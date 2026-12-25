@@ -29,8 +29,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_messaging::Intent;
 use flotilla_protocol::{
-    CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, HostName, LifecycleReading,
-    PrincipalRef, ResourceRef,
+    CommandValue, CrewCommandContext, CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, LifecycleReading, PrincipalRef,
+    ResourceRef,
 };
 use flotilla_resources::checkout_integration::change_request_subjects_from_claim;
 use flotilla_resources::checkout_records::{latest_launches, CheckoutRecord};
@@ -166,7 +166,6 @@ pub struct CrewService {
     pub(super) clock: Arc<dyn Clock>,
     provisioning_namespace: Arc<std::sync::RwLock<String>>,
     config: Arc<ConfigStore>,
-    host_name: HostName,
     brief_artifact_writer: Arc<RwLock<Option<Arc<dyn BriefArtifactWriter>>>>,
 }
 

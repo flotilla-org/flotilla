@@ -1725,7 +1725,6 @@ impl InProcessDaemon {
                 .clock(Arc::clone(&clock))
                 .provisioning_namespace(Arc::clone(&provisioning_namespace))
                 .config(Arc::clone(&config))
-                .host_name(host_name.clone())
                 .brief_artifact_writer(Arc::clone(&brief_artifact_writer))
                 .build(),
         );
