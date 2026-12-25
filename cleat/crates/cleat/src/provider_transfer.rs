@@ -219,10 +219,14 @@ fn transfer_session(session: &mut CleatSession, name: String) -> Result<(), Stri
         let (channel, slot) = connection.open_session_channel(
             id.clone(),
             geometry,
-            crate::packet::ChannelRole::Controller,
+            cleat_protocol::packet::ChannelRole::Controller,
             session.transfer.identity.clone(),
         );
-        Ok(DaemonSession { dedicated_connection: true, id, view: DaemonView::new(connection, channel, crate::packet::DEFAULT_VIEW, slot) })
+        Ok(DaemonSession {
+            dedicated_connection: true,
+            id,
+            view: DaemonView::new(connection, channel, cleat_protocol::packet::DEFAULT_VIEW, slot),
+        })
     })();
     match result {
         Ok(daemon) => {
@@ -257,7 +261,7 @@ fn adopt_session(session: &mut CleatSession) -> Result<(), String> {
     )
     .map_err(|err| err.to_string())?;
     let response = crate::http_uds::read_response(&mut inspect_stream).map_err(|err| err.to_string())?;
-    let inspect: crate::protocol::InspectResult =
+    let inspect: cleat_protocol::protocol::InspectResult =
         serde_json::from_slice(&response.body).map_err(|err| format!("inspect before adoption: {err}"))?;
     let dir = layout.session_dir(&daemon.id);
     let holder = crate::embedded_transfer::lock_holder(&dir)?;
@@ -307,7 +311,7 @@ fn check_borrows(session: &CleatSession) -> Result<(), String> {
             .map_err(|_| "session channel lock poisoned")?
             .views
             .keys()
-            .any(|view| *view != crate::packet::DEFAULT_VIEW)
+            .any(|view| *view != cleat_protocol::packet::DEFAULT_VIEW)
         {
             return Err("destroy the session's other views before changing hosting".into());
         }

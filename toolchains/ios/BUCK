@@ -1,0 +1,24 @@
+# Rust's aarch64-apple-ios-sim target. A target built for it goes through
+# configured_alias (cleat/targets.bzl's protocol-ios).
+platform(
+    name = "ios",
+    constraint_values = [
+        "prelude//os/constraints:os[iphoneos]",
+        "prelude//cpu/constraints:cpu[arm64]",
+    ],
+    visibility = ["PUBLIC"],
+)
+
+# Its standard library, for the toolchain rust-toolchain.toml pins. Fetched
+# here, not listed there: a crew image's toolchain is read-only, and rustup
+# would stop every cargo command to install it.
+RUST_VERSION = "1.99.0"
+
+http_archive(
+    name = "rust-std",
+    urls = ["https://static.rust-lang.org/dist/rust-std-{}-aarch64-apple-ios-sim.tar.xz".format(RUST_VERSION)],
+    sha256 = "3f8d01bdbcdccfc708e7c93faa658895a6e79729a8cf0b2f747477fe23c43e91",
+    strip_prefix = "rust-std-{}-aarch64-apple-ios-sim/rust-std-aarch64-apple-ios-sim".format(RUST_VERSION),
+    type = "tar.xz",
+    visibility = ["PUBLIC"],
+)

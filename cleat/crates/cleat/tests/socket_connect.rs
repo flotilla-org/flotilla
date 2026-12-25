@@ -102,7 +102,8 @@ mod live {
             let _ = self.0.wait();
         }
     }
-    use cleat::{runtime::RuntimeLayout, server::SessionService, vt::VtEngineKind};
+    use cleat::{runtime::RuntimeLayout, server::SessionService};
+    use cleat_protocol::vt::VtEngineKind;
 
     use super::*;
 

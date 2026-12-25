@@ -9,6 +9,19 @@ CONPTY_DLL = "runtimes/win-x64/native/conpty.dll"
 OPENCONSOLE_EXE = "build/native/runtimes/x64/OpenConsole.exe"
 
 def targets():
+    # The protocol crate as a browser and an iPhone client build it. The iOS one
+    # is a library only, so any host can build it.
+    native.configured_alias(
+        name = "protocol-wasm32",
+        actual = ":cleat-protocol--no-local-images[static]",
+        platform = "toolchains//wasm32:wasm32",
+    )
+    native.configured_alias(
+        name = "protocol-ios",
+        actual = ":cleat-protocol--no-local-images[static]",
+        platform = "toolchains//ios:ios",
+    )
+
     # The C ABI Wheelhouse's native app links: the header beside the library.
     native.cxx_library(
         name = "cleat-c",

@@ -40,13 +40,17 @@ use super::{
 };
 #[cfg(unix)]
 use crate::platform::pty::PtyChild;
-use crate::{
-    platform::ChildExit,
-    protocol::{InspectResult, SignalTarget},
+use cleat_protocol::{
+    protocol::InspectResult,
     provider::{
         DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
         ViewportCommand, ViewportCommandOutcome,
     },
+};
+
+use crate::{
+    platform::ChildExit,
+    protocol::SignalTarget,
     screen_activity::ScreenActivityTracker,
     session_runtime::{PtyOutput, SessionRuntime},
     vt,
@@ -112,7 +116,7 @@ pub(crate) struct ObservationState {
     pub(crate) observed_generation: u64,
     dirty: DirtyState,
     dirty_rows: Vec<u16>,
-    terminal_modes: Option<vt::TerminalModeState>,
+    terminal_modes: Option<cleat_protocol::vt::TerminalModeState>,
     /// Publication is held for an open synchronized-output batch.
     held: bool,
     mirror: Option<Arc<ObservationMirror>>,
@@ -214,7 +218,7 @@ impl ObservationState {
         }
     }
 
-    pub(crate) fn sync_terminal_modes(&mut self, terminal_modes: vt::TerminalModeState) -> bool {
+    pub(crate) fn sync_terminal_modes(&mut self, terminal_modes: cleat_protocol::vt::TerminalModeState) -> bool {
         let previous = self.terminal_modes.replace(terminal_modes);
         match previous {
             None => false,
@@ -407,7 +411,7 @@ pub(crate) enum SessionCommand {
     },
     Key {
         source: u128,
-        event: Box<crate::provider::TerminalKeyEvent>,
+        event: Box<cleat_protocol::provider::TerminalKeyEvent>,
         reply: mpsc::Sender<Result<usize, String>>,
     },
     ReleaseInput {
@@ -421,7 +425,7 @@ pub(crate) enum SessionCommand {
     },
     CaptureAttachmentView {
         id: u128,
-        reply: mpsc::Sender<Result<Option<crate::provider::CapturedView>, String>>,
+        reply: mpsc::Sender<Result<Option<cleat_protocol::provider::CapturedView>, String>>,
     },
     ReleaseAttachmentView {
         id: u128,
@@ -442,7 +446,7 @@ pub(crate) enum SessionCommand {
     },
     ControllerInput {
         source: u128,
-        event: Box<crate::provider::TerminalInputEvent>,
+        event: Box<cleat_protocol::provider::TerminalInputEvent>,
         reply: mpsc::Sender<Result<(), String>>,
     },
     Send {
@@ -486,7 +490,7 @@ pub(crate) enum SessionCommand {
     },
     PacketRender {
         full: bool,
-        reply: mpsc::Sender<Result<Option<crate::image_delivery::RenderBundle>, String>>,
+        reply: mpsc::Sender<Result<Option<cleat_protocol::image_delivery::RenderBundle>, String>>,
     },
     ScreenTree {
         reply: mpsc::Sender<Result<terminal_screen::ScreenTree, String>>,
@@ -907,7 +911,8 @@ fn wait_actor_ready_poll(pty_fd: RawFd, command_fd: RawFd, timeout: Option<Durat
 }
 
 // One tracker cut point for attachment forwarding and ActivityEvent subscribers.
-type ProgramStatusObservation = (u64, bool, Vec<crate::program_status::ProgramStatusRecord>, Vec<crate::recognizer::Role>, bool);
+type ProgramStatusObservation =
+    (u64, bool, Vec<cleat_protocol::program_status::ProgramStatusRecord>, Vec<cleat_protocol::recognizer::Role>, bool);
 
 impl SessionActor {
     pub(crate) fn spawn(
@@ -1069,7 +1074,7 @@ impl SessionActor {
     pub(crate) fn has_program_status(&self) -> bool {
         self.program_status.as_ref().is_some_and(|tracker| !tracker.is_empty())
     }
-    pub(crate) fn program_status_matches(&self, states: &[crate::program_status::ProgramState]) -> bool {
+    pub(crate) fn program_status_matches(&self, states: &[cleat_protocol::program_status::ProgramState]) -> bool {
         self.program_status.as_ref().is_some_and(|tracker| tracker.matches_states(states))
     }
     pub(crate) fn program_status_since(&self, generation: Option<u64>) -> Option<ProgramStatusObservation> {
@@ -1097,7 +1102,7 @@ impl SessionActor {
         self.request_result(|reply| SessionCommand::SetCellSize { cell_width_px, cell_height_px, reply })
     }
 
-    pub(crate) fn controller_input(&self, source: u128, event: crate::provider::TerminalInputEvent) -> Result<(), String> {
+    pub(crate) fn controller_input(&self, source: u128, event: cleat_protocol::provider::TerminalInputEvent) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::ControllerInput { source, event: Box::new(event), reply })
     }
 
@@ -1134,7 +1139,7 @@ impl SessionActor {
         self.request_result(|reply| SessionCommand::ApplicationWheel { event, reply })
     }
 
-    pub(crate) fn key(&self, source: u128, event: crate::provider::TerminalKeyEvent) -> Result<usize, String> {
+    pub(crate) fn key(&self, source: u128, event: cleat_protocol::provider::TerminalKeyEvent) -> Result<usize, String> {
         self.request_result(|reply| SessionCommand::Key { source, event: Box::new(event), reply })
     }
     pub(crate) fn retain_input_sources(&self, sources: Vec<u128>) -> Result<(), String> {
@@ -1166,7 +1171,7 @@ impl SessionActor {
 
     /// Render for the packet cache; `None` while a synchronized-output batch
     /// withholds publication (the cache already holds the retained frame).
-    pub(crate) fn packet_render(&self, full: bool) -> Result<Option<crate::image_delivery::RenderBundle>, String> {
+    pub(crate) fn packet_render(&self, full: bool) -> Result<Option<cleat_protocol::image_delivery::RenderBundle>, String> {
         self.request_result(|reply| SessionCommand::PacketRender { full, reply })
     }
 
@@ -1338,7 +1343,7 @@ struct SessionActorLoopState {
     controller: ControllerActivity,
     submission: Option<Submission>,
     controller_queue: ControllerReplayQueue,
-    images: crate::image_delivery::CaptureImages,
+    images: cleat_protocol::image_delivery::CaptureImages,
     observation: ObservationState,
     presentation: PresentationGate,
     exited: bool,
@@ -1814,7 +1819,7 @@ fn session_actor_handle_command(
                     runtime.with_image_resource_data(id, generation, callback)
                 })?;
                 state.presentation.retain(&update);
-                Ok(Some(crate::image_delivery::RenderBundle::live(update, images)))
+                Ok(Some(cleat_protocol::image_delivery::RenderBundle::live(update, images)))
             })();
             if let Ok(Some(bundle)) = &result {
                 // The daemon cache owns this captured generation, independently
@@ -2059,8 +2064,12 @@ fn session_actor_handle_command(
     stop
 }
 
-fn write_controller_event(runtime: &mut SessionRuntime, source: u128, event: crate::provider::TerminalInputEvent) -> Result<bool, String> {
-    use crate::provider::TerminalInputEvent as E;
+fn write_controller_event(
+    runtime: &mut SessionRuntime,
+    source: u128,
+    event: cleat_protocol::provider::TerminalInputEvent,
+) -> Result<bool, String> {
+    use cleat_protocol::provider::TerminalInputEvent as E;
     match event {
         E::RawBytes(bytes) => runtime.write_input(&bytes).map(|_| !bytes.is_empty()),
         E::Text(event) => runtime.write_input(event.text.as_bytes()).map(|_| !event.text.is_empty()),
@@ -2311,7 +2320,7 @@ fn viewport_delta_rows_from_wheel(event: SessionWheelEvent) -> i64 {
     rows.saturating_neg()
 }
 
-pub(crate) fn alternate_scroll_cursor_bytes_from_wheel(event: SessionWheelEvent, modes: vt::TerminalModeState) -> Vec<u8> {
+pub(crate) fn alternate_scroll_cursor_bytes_from_wheel(event: SessionWheelEvent, modes: cleat_protocol::vt::TerminalModeState) -> Vec<u8> {
     let count = wheel_tick_count(event.wheel_delta_y);
     if count == 0 {
         return Vec::new();
@@ -2330,7 +2339,7 @@ pub(crate) fn alternate_scroll_cursor_bytes_from_wheel(event: SessionWheelEvent,
     seq.repeat(count)
 }
 
-pub(crate) fn mouse_report_bytes_from_wheel(event: SessionWheelEvent, modes: vt::TerminalModeState) -> Option<Vec<u8>> {
+pub(crate) fn mouse_report_bytes_from_wheel(event: SessionWheelEvent, modes: cleat_protocol::vt::TerminalModeState) -> Option<Vec<u8>> {
     let y_count = wheel_tick_count(event.wheel_delta_y);
     let x_count = wheel_tick_count(event.wheel_delta_x);
     if y_count == 0 && x_count == 0 {
@@ -2355,7 +2364,7 @@ fn append_mouse_report(
     button_code: u16,
     count: usize,
     event: SessionWheelEvent,
-    modes: vt::TerminalModeState,
+    modes: cleat_protocol::vt::TerminalModeState,
 ) -> Option<()> {
     let (x, y) = if modes.mouse_sgr_pixels {
         (pixel_coordinate(event.x_px), pixel_coordinate(event.y_px))
@@ -2410,7 +2419,9 @@ mod idle_tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::vt::{ClientCapabilities, ScreenGrid, VtEngine};
+    use cleat_protocol::vt::ScreenGrid;
+
+    use crate::vt::{ClientCapabilities, VtEngine};
 
     struct ObservedEngine {
         inner: Box<dyn VtEngine>,
@@ -2444,7 +2455,7 @@ mod idle_tests {
         fn size(&self) -> (u16, u16) {
             self.inner.size()
         }
-        fn terminal_mode_state(&self) -> Result<vt::TerminalModeState, String> {
+        fn terminal_mode_state(&self) -> Result<cleat_protocol::vt::TerminalModeState, String> {
             self.polls.fetch_add(1, Ordering::SeqCst);
             self.inner.terminal_mode_state()
         }
@@ -2528,7 +2539,7 @@ mod synchronized_output_tests {
             move || {
                 let session = crate::runtime::SessionMetadata {
                     id,
-                    vt_engine: vt::VtEngineKind::Ghostty,
+                    vt_engine: cleat_protocol::vt::VtEngineKind::Ghostty,
                     cwd: None,
                     cmd: Some(command),
                     argv: None,
@@ -2796,19 +2807,23 @@ mod tests {
 #[cfg(all(test, unix))]
 pub(crate) mod submission_tests {
     use super::*;
-    use crate::provider::{TerminalInputEvent, TerminalPasteEvent, TerminalTextEvent};
+    use cleat_protocol::provider::{TerminalInputEvent, TerminalPasteEvent, TerminalTextEvent};
 
     pub(crate) fn spawn(command: &str) -> (tempfile::TempDir, SessionActor, RawOutputTap) {
-        spawn_with(command, vt::VtEngineKind::Passthrough, vec![])
+        spawn_with(command, cleat_protocol::vt::VtEngineKind::Passthrough, vec![])
     }
 
-    fn spawn_with(command: &str, kind: vt::VtEngineKind, tags: Vec<String>) -> (tempfile::TempDir, SessionActor, RawOutputTap) {
+    fn spawn_with(
+        command: &str,
+        kind: cleat_protocol::vt::VtEngineKind,
+        tags: Vec<String>,
+    ) -> (tempfile::TempDir, SessionActor, RawOutputTap) {
         spawn_before_subscribe(command, kind, tags, |_, _| {})
     }
 
     fn spawn_before_subscribe(
         command: &str,
-        kind: vt::VtEngineKind,
+        kind: cleat_protocol::vt::VtEngineKind,
         tags: Vec<String>,
         before_subscribe: impl FnOnce(&SessionActor, &std::path::Path),
     ) -> (tempfile::TempDir, SessionActor, RawOutputTap) {
@@ -2881,11 +2896,12 @@ pub(crate) mod submission_tests {
     // its startup barrier before the subscribing caller is scheduled.
     #[test]
     fn startup_output_waits_for_raw_subscription() {
-        let (_temp, _actor, tap) = spawn_before_subscribe("printf READY; sleep 10", vt::VtEngineKind::Passthrough, vec![], |actor, dir| {
-            actor.flush_recording().unwrap();
-            let recorded = std::fs::read_to_string(dir.join(crate::recording::CAST_FILE_NAME)).unwrap();
-            assert!(!recorded.contains("READY"), "child ran before subscription: {recorded}");
-        });
+        let (_temp, _actor, tap) =
+            spawn_before_subscribe("printf READY; sleep 10", cleat_protocol::vt::VtEngineKind::Passthrough, vec![], |actor, dir| {
+                actor.flush_recording().unwrap();
+                let recorded = std::fs::read_to_string(dir.join(crate::recording::CAST_FILE_NAME)).unwrap();
+                assert!(!recorded.contains("READY"), "child ran before subscription: {recorded}");
+            });
         let mut output = Vec::new();
         collect_until(&tap, &mut output, b"READY");
         assert_eq!(output, b"READY", "startup handshake must not leak into probe output");
@@ -3053,7 +3069,7 @@ pub(crate) mod submission_tests {
         ] {
             let (_temp, actor, tap) = spawn_with(
                 "stty raw -echo; printf 'Draft: abandoned'; dd bs=1 count=6 2>/dev/null | od -An -tx1 | tr -d ' \\n'; printf PROBED; sleep 10",
-                vt::VtEngineKind::Ghostty,
+                cleat_protocol::vt::VtEngineKind::Ghostty,
                 tags,
             );
             let mut output = Vec::new();
@@ -3087,20 +3103,20 @@ pub(crate) mod submission_tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn matched_composer_replaces_unverifiable_echo_fence() {
-        use crate::protocol::{ControllerFenceClearanceCause, ControllerFenceState};
+        use cleat_protocol::protocol::{ControllerFenceClearanceCause, ControllerFenceState};
         for (draft, cursor_col) in [("", 3), ("draft", 8)] {
             let (_temp, actor, tap) = spawn_with(
                 &format!(
                     "stty raw -echo; rule=$(printf '%80s' '' | sed 's/ /─/g'); printf '\\033[2J\\033[H\\r\\n%s\\r\\n❯ {draft}\\r\\n%s\\r\\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\\r\\n\\r\\nREADY\\033[3;{cursor_col}H' \"$rule\" \"$rule\"; \
                      dd bs=1 count=5 2>/dev/null | od -An -tx1 | tr -d ' \\n'; printf DONE; sleep 10"
                 ),
-                vt::VtEngineKind::Ghostty,
+                cleat_protocol::vt::VtEngineKind::Ghostty,
                 vec!["recognizer:claude-code".into()],
             );
             let mut output = Vec::new();
             collect_until(&tap, &mut output, b"READY");
-            let left = crate::provider::TerminalKeyEvent {
-                key: crate::provider::TerminalKey::Named(crate::provider::TerminalNamedKey::ArrowLeft),
+            let left = cleat_protocol::provider::TerminalKeyEvent {
+                key: cleat_protocol::provider::TerminalKey::Named(cleat_protocol::provider::TerminalNamedKey::ArrowLeft),
                 modifiers: Default::default(),
                 consumed_modifiers: Default::default(),
                 action: Default::default(),
@@ -3140,7 +3156,7 @@ pub(crate) mod submission_tests {
     fn atomic_selector_controller_interleavings() {
         let (_temp, actor, tap) = spawn_with(
             "stty raw -echo; printf READY; dd bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \\n'; printf DONE; sleep 10",
-            vt::VtEngineKind::Ghostty,
+            cleat_protocol::vt::VtEngineKind::Ghostty,
             vec![],
         );
         let mut output = Vec::new();

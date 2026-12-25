@@ -99,6 +99,7 @@ system_rust_toolchain(
             "-Cdebug-assertions=on",
             "-Coverflow-checks=on",
         ],
+        "prelude//os:iphoneos": ["-L$(location toolchains//ios:rust-std)/lib/rustlib/aarch64-apple-ios-sim/lib"],
     }) + RELEASE_RUSTC_FLAGS,
     # The prelude's default triple has no wasm32 case (rust_triple.bzl).
     rustc_target_triple = RUSTC_TARGET_TRIPLE,

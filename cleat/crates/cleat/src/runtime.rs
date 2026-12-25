@@ -3,9 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use cleat_protocol::vt::{TerminalColors, VtEngineKind};
 use uuid::Uuid;
-
-use crate::vt::{TerminalColors, VtEngineKind};
 
 const SESSION_ROOT_DIR: &str = "cleat";
 const SESSIONS_DIR: &str = "sessions";
@@ -153,7 +152,7 @@ pub struct DaemonCoordinates {
     pub generation: Option<u64>,
     pub alive: bool,
     pub drain_state: String,
-    pub build: Option<crate::build_info::BuildInfo>,
+    pub build: Option<cleat_protocol::build_info::BuildInfo>,
     pub name: String,
     pub runtime_root: PathBuf,
 }

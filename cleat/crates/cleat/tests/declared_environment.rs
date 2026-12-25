@@ -11,8 +11,8 @@ use cleat::{
     runtime::{ChildEnvironmentPolicy, RuntimeLayout},
     server::SessionService,
     session::SessionStartOptions,
-    vt::VtEngineKind,
 };
+use cleat_protocol::vt::VtEngineKind;
 
 struct Daemon(Child);
 impl Drop for Daemon {

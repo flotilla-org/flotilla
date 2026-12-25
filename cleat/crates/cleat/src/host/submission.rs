@@ -2,7 +2,7 @@
 //! These types are independent of a VT engine; the actor owns their PTY transaction.
 use std::time::{Duration, Instant};
 
-use crate::protocol::{
+use cleat_protocol::protocol::{
     ControllerFence, ControllerFenceCause, ControllerFenceClearance, ControllerFenceClearanceCause, ControllerFenceState,
 };
 
@@ -306,7 +306,7 @@ impl ControllerActivity {
 }
 
 pub(super) enum QueuedControllerInput {
-    Event { source: u128, event: crate::provider::TerminalInputEvent },
+    Event { source: u128, event: cleat_protocol::provider::TerminalInputEvent },
     Release(u128),
     Retain(Vec<u128>),
     Focus(bool),
@@ -347,8 +347,8 @@ impl ControllerReplayQueue {
     }
 }
 
-pub(super) fn controller_event_size(event: &crate::provider::TerminalInputEvent) -> usize {
-    use crate::provider::TerminalInputEvent as E;
+pub(super) fn controller_event_size(event: &cleat_protocol::provider::TerminalInputEvent) -> usize {
+    use cleat_protocol::provider::TerminalInputEvent as E;
     match event {
         E::Text(event) => event.text.len(),
         E::Paste(event) => event.text.len(),
@@ -358,7 +358,7 @@ pub(super) fn controller_event_size(event: &crate::provider::TerminalInputEvent)
                 + event.generated_text.as_ref().map_or(0, String::len)
                 + event.physical_key.as_ref().map_or(0, String::len)
                 + match &event.key {
-                    crate::provider::TerminalKey::Code(code) => code.len(),
+                    cleat_protocol::provider::TerminalKey::Code(code) => code.len(),
                     _ => 0,
                 }
         }
@@ -368,8 +368,8 @@ pub(super) fn controller_event_size(event: &crate::provider::TerminalInputEvent)
     }
 }
 
-pub(super) fn controller_expected_echo(event: &crate::provider::TerminalInputEvent) -> Option<Vec<u8>> {
-    use crate::provider::{TerminalInputEvent as E, TerminalKey};
+pub(super) fn controller_expected_echo(event: &cleat_protocol::provider::TerminalInputEvent) -> Option<Vec<u8>> {
+    use cleat_protocol::provider::{TerminalInputEvent as E, TerminalKey};
     match event {
         E::Text(event) => Some(event.text.as_bytes().to_vec()),
         E::Paste(event) => Some(event.text.as_bytes().to_vec()),
@@ -386,8 +386,8 @@ pub(super) fn controller_expected_echo(event: &crate::provider::TerminalInputEve
     }
 }
 
-pub(super) fn controller_event_is_activity(event: &crate::provider::TerminalInputEvent) -> bool {
-    use crate::provider::{TerminalInputEvent as E, TerminalKeyAction};
+pub(super) fn controller_event_is_activity(event: &cleat_protocol::provider::TerminalInputEvent) -> bool {
+    use cleat_protocol::provider::{TerminalInputEvent as E, TerminalKeyAction};
     match event {
         E::Text(event) => !event.text.is_empty(),
         E::Paste(event) => !event.text.is_empty(),
@@ -644,7 +644,7 @@ mod controller_fence_properties {
                 let should_accept = model.len() < CONTROLLER_QUEUE_EVENTS && model.iter().sum::<usize>() + len <= CONTROLLER_QUEUE_BYTES;
                 let result = queue.push(QueuedControllerInput::Event {
                     source: 0,
-                    event: crate::provider::TerminalInputEvent::RawBytes(vec![b'x'; len]),
+                    event: cleat_protocol::provider::TerminalInputEvent::RawBytes(vec![b'x'; len]),
                 });
                 assert_eq!(result.is_ok(), should_accept);
                 if should_accept {
@@ -657,7 +657,9 @@ mod controller_fence_properties {
         while queue.pop().is_some() {}
         assert_eq!(queue.bytes, 0);
         for _ in 0..CONTROLLER_QUEUE_EVENTS {
-            queue.push(QueuedControllerInput::Event { source: 0, event: crate::provider::TerminalInputEvent::RawBytes(vec![]) }).unwrap();
+            queue
+                .push(QueuedControllerInput::Event { source: 0, event: cleat_protocol::provider::TerminalInputEvent::RawBytes(vec![]) })
+                .unwrap();
         }
         assert!(queue.push(QueuedControllerInput::Release(0)).unwrap_err().contains("refused"));
     }

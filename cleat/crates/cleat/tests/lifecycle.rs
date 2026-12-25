@@ -15,18 +15,14 @@ use std::{
 };
 
 #[cfg(feature = "ghostty-vt")]
-use cleat::packet::ScreenActivity;
+use cleat::provider_ffi::{
+    cleat_session_attach, cleat_session_role, cleat_session_take_control, CLEAT_PROVIDER_VT_GHOSTTY, CLEAT_ROLE_CONTROLLER,
+    CLEAT_ROLE_WATCHER, CLEAT_SESSION_STREAMING,
+};
 #[cfg(feature = "ghostty-vt")]
 use cleat::session::foreground_path;
 use cleat::{
     cli::{self, Cli, ExecResult},
-    packet::{
-        ActivityEvent, ActivitySnapshot, ControlHello, DirectoryDelta, DirectorySnapshot, PacketFrame, CHANNEL_CONTROL,
-        MIN_SUPPORTED_PROTOCOL_VERSION, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_DIRECTORY_DELTA,
-        MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_HELLO,
-    },
-    protocol::{AttachmentIdentity, AttachmentKind, Frame, SeatState, SessionInfo},
-    provider::ProviderFeatures,
     provider_ffi::{
         cleat_provider_close, cleat_provider_directory_generation, cleat_provider_directory_release, cleat_provider_directory_snapshot,
         cleat_provider_open, cleat_session_connection_state, cleat_session_create, cleat_session_destroy, cleat_session_id,
@@ -37,19 +33,27 @@ use cleat::{
     runtime::{RuntimeLayout, TerminalSize, DEFAULT_DAEMON_NAME},
     server::{AttachOptions, EndBound, SessionService, StartBound},
     session::{daemon_pid_path, ensure_session_started, run_session_daemon, session_socket_path, SessionStartOptions},
-    vt::{self, ClientCapabilities, ColorLevel, VtEngineKind},
+    vt::{self, ClientCapabilities, ColorLevel},
 };
 #[cfg(feature = "ghostty-vt")]
-use cleat::{
+use cleat_protocol::screen_activity::ScreenActivity;
+#[cfg(feature = "ghostty-vt")]
+use cleat_protocol::{
     packet::{
         Ack, ChannelRole, Input, OpenChannel, RenderPacket, RoleRequest, RoleState, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK,
         MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_ROLE,
     },
     provider::{TerminalInputEvent, TerminalPasteEvent, TerminalRenderUpdate, TerminalTextEvent},
-    provider_ffi::{
-        cleat_session_attach, cleat_session_role, cleat_session_take_control, CLEAT_PROVIDER_VT_GHOSTTY, CLEAT_ROLE_CONTROLLER,
-        CLEAT_ROLE_WATCHER, CLEAT_SESSION_STREAMING,
+};
+use cleat_protocol::{
+    packet::{
+        ActivityEvent, ActivitySnapshot, ControlHello, DirectoryDelta, DirectorySnapshot, PacketFrame, CHANNEL_CONTROL,
+        MIN_SUPPORTED_PROTOCOL_VERSION, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_DIRECTORY_DELTA,
+        MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_HELLO,
     },
+    protocol::{AttachmentIdentity, AttachmentKind, Frame, SeatState, SessionInfo},
+    provider::ProviderFeatures,
+    vt::VtEngineKind,
 };
 
 fn service_for(path: &std::path::Path) -> SessionService {
@@ -1055,7 +1059,7 @@ fn list_and_inspect_report_opaque_tags() {
             cleat::session::SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec!["task=99".into(), "role=impl".into(), "role=impl".into()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1119,7 +1123,7 @@ fn detached_spinner_activity_changes_from_active_to_stable() {
     let active_deadline = Instant::now() + Duration::from_secs(5);
     let active = loop {
         let inspected = service.inspect("alpha").expect("inspect active session");
-        if inspected.screen_activity == cleat::protocol::ScreenActivity::Active {
+        if inspected.screen_activity == cleat_protocol::screen_activity::ScreenActivity::Active {
             break inspected;
         }
         assert!(Instant::now() < active_deadline, "session never reported active: {inspected:?}");
@@ -1132,7 +1136,7 @@ fn detached_spinner_activity_changes_from_active_to_stable() {
     let stable_deadline = Instant::now() + Duration::from_secs(8);
     let stable = loop {
         let inspected = service.inspect("alpha").expect("inspect stabilizing session");
-        if inspected.screen_activity == cleat::protocol::ScreenActivity::Stable && inspected.last_output_at.is_some() {
+        if inspected.screen_activity == cleat_protocol::screen_activity::ScreenActivity::Stable && inspected.last_output_at.is_some() {
             break inspected;
         }
         assert!(Instant::now() < stable_deadline, "session never reported stable: {inspected:?}");
@@ -1143,7 +1147,7 @@ fn detached_spinner_activity_changes_from_active_to_stable() {
     assert!(stable.attachments.is_empty(), "session should remain detached");
 
     let listed = service.list().expect("list stable session");
-    assert_eq!(listed[0].screen_activity, cleat::protocol::ScreenActivity::Stable);
+    assert_eq!(listed[0].screen_activity, cleat_protocol::screen_activity::ScreenActivity::Stable);
     assert_eq!(listed[0].stable_since, stable.stable_since);
     assert_eq!(listed[0].last_output_at, stable.last_output_at);
 
@@ -1165,7 +1169,7 @@ fn list_selector_requires_exact_opaque_tag_matches() {
             cleat::session::SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec!["role=impl".into(), "task=99".into()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1182,7 +1186,7 @@ fn list_selector_requires_exact_opaque_tag_matches() {
             cleat::session::SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec!["role=shepherd".into()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1271,7 +1275,7 @@ fn directory_subscription_filters_and_emits_lifecycle_deltas() {
             cleat::session::SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec![selector.clone()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1301,7 +1305,7 @@ fn directory_subscription_filters_and_emits_lifecycle_deltas() {
             cleat::session::SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec![selector.clone()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1333,7 +1337,7 @@ fn directory_subscription_filters_and_emits_lifecycle_deltas() {
             cleat::session::SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec![selector.clone()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1369,7 +1373,7 @@ fn activity_subscription_snapshot_covers_all_matching_sessions() {
                 SessionStartOptions {
                     record: false,
                     initial_size: TerminalSize::default(),
-                    colors: cleat::vt::TerminalColors::default(),
+                    colors: cleat_protocol::vt::TerminalColors::default(),
                     tags,
                     environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                     environment: Vec::new(),
@@ -1415,7 +1419,7 @@ fn activity_subscription_emits_threshold_transitions() {
             SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec![selector.clone()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1478,7 +1482,7 @@ fn activity_subscription_emits_membership_deltas_and_reconnects_with_a_fresh_sna
                 SessionStartOptions {
                     record: false,
                     initial_size: TerminalSize::default(),
-                    colors: cleat::vt::TerminalColors::default(),
+                    colors: cleat_protocol::vt::TerminalColors::default(),
                     tags,
                     environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                     environment: Vec::new(),
@@ -1505,7 +1509,7 @@ fn activity_subscription_emits_membership_deltas_and_reconnects_with_a_fresh_sna
             SessionStartOptions {
                 record: false,
                 initial_size: TerminalSize::default(),
-                colors: cleat::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: vec![selector.clone()],
                 environment_policy: cleat::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -1561,7 +1565,7 @@ fn list_reports_watch_only_session_as_detached() {
 
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, "alpha");
-    assert_eq!(listed[0].status, cleat::protocol::SessionStatus::Detached);
+    assert_eq!(listed[0].status, cleat_protocol::protocol::SessionStatus::Detached);
 }
 
 #[test]
@@ -1592,7 +1596,7 @@ fn session_daemon_accepts_http_control_requests_on_session_socket() {
     let root_json: serde_json::Value = serde_json::from_str(http_body(&root)).expect("root json");
     let daemon_build = service.daemon_build_info().expect("daemon build").expect("build metadata");
     assert_eq!(root_json["build"], serde_json::to_value(&daemon_build).unwrap());
-    assert_eq!(daemon_build, cleat::build_info::BuildInfo::current());
+    assert_eq!(daemon_build, cleat::build_info::current());
 
     let inspect = http_session_request(temp.path(), "alpha", "GET /sessions/alpha HTTP/1.1\r\nHost: cleat\r\n\r\n");
     assert!(inspect.starts_with("HTTP/1.1 200 OK\r\n"), "{inspect}");
@@ -2192,7 +2196,7 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
     assert_eq!(
         directory_frame.decode::<DirectorySnapshot>().expect("decode directory").sessions,
         vec![
-            cleat::packet::DirectoryEntry {
+            cleat_protocol::packet::DirectoryEntry {
                 session_id: "alpha".to_string(),
                 tags: Vec::new(),
                 state: "running".to_string(),
@@ -2203,7 +2207,7 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
                 cols: 80,
                 rows: 24,
             },
-            cleat::packet::DirectoryEntry {
+            cleat_protocol::packet::DirectoryEntry {
                 session_id: "beta".to_string(),
                 tags: Vec::new(),
                 state: "running".to_string(),
@@ -2223,7 +2227,7 @@ fn packet_connect_emits_hello_and_directory_snapshot() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn packet_declaration_capability_preserves_legacy_output() {
-    use cleat::packet::{
+    use cleat_protocol::packet::{
         ImageFile, ImageFileResult, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT, MSG_SESSION_RENDER_VIRTUAL,
     };
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
@@ -2350,7 +2354,7 @@ fn packet_channel_initial_render_and_packet_input_flow() {
 
     packet_open_channel(&mut stream, 1, "alpha");
     let initial = read_packet_render(&mut stream, &mut buffer, 1, Duration::from_secs(2));
-    assert_eq!(initial.dirty, cleat::provider::DirtyState::Full);
+    assert_eq!(initial.dirty, cleat_protocol::provider::DirtyState::Full);
     assert!(!initial.ops.is_empty());
     packet_ack(&mut stream, 1, initial.render_generation);
 
@@ -2399,11 +2403,11 @@ fn packet_history_is_independent_and_typing_returns_only_its_driver_live() {
     packet_write(
         watcher.stream,
         1,
-        cleat::packet::MSG_SESSION_VIEWPORT,
-        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+        cleat_protocol::packet::MSG_SESSION_VIEWPORT,
+        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::Top },
     );
     let history = watcher.render(1, Duration::from_secs(2));
-    assert_eq!(history.viewport_kind, cleat::provider::TerminalViewportKind::NormalScrollback);
+    assert_eq!(history.viewport_kind, cleat_protocol::provider::TerminalViewportKind::NormalScrollback);
     assert_eq!(history.scrollbar.viewport_top_row, 0);
     assert!(!history.cursor.visible);
     let watcher_history_generation = history.render_generation;
@@ -2412,18 +2416,18 @@ fn packet_history_is_independent_and_typing_returns_only_its_driver_live() {
     packet_write(
         driver.stream,
         1,
-        cleat::packet::MSG_SESSION_VIEWPORT,
-        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+        cleat_protocol::packet::MSG_SESSION_VIEWPORT,
+        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::Top },
     );
     let history = driver.render(1, Duration::from_secs(2));
-    assert_eq!(history.viewport_kind, cleat::provider::TerminalViewportKind::NormalScrollback);
+    assert_eq!(history.viewport_kind, cleat_protocol::provider::TerminalViewportKind::NormalScrollback);
     packet_ack(driver.stream, 1, history.render_generation);
     packet_input(driver.stream, 1, TerminalInputEvent::Paste(TerminalPasteEvent { text: "new-live-line\n".into() }));
     let live = driver.render(1, Duration::from_secs(2));
-    assert_eq!(live.viewport_kind, cleat::provider::TerminalViewportKind::LiveNormal);
+    assert_eq!(live.viewport_kind, cleat_protocol::provider::TerminalViewportKind::LiveNormal);
     packet_ack(driver.stream, 1, live.render_generation);
     let still_history = watcher.render(1, Duration::from_secs(2));
-    assert_eq!(still_history.viewport_kind, cleat::provider::TerminalViewportKind::NormalScrollback);
+    assert_eq!(still_history.viewport_kind, cleat_protocol::provider::TerminalViewportKind::NormalScrollback);
     assert_eq!(still_history.scrollbar.viewport_top_row, 0);
     assert!(still_history.render_generation > watcher_history_generation);
     assert!(service.capture("alpha").unwrap().contains("new-live-line"));
@@ -2457,27 +2461,27 @@ fn packet_history_budget_failure_keeps_channel_usable() {
     packet_write(
         reader.stream,
         1,
-        cleat::packet::MSG_SESSION_VIEWPORT,
-        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+        cleat_protocol::packet::MSG_SESSION_VIEWPORT,
+        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::Top },
     );
     let state = reader
         .next_matching(
             Duration::from_secs(5),
-            |frame| frame.channel == 1 && frame.msg_type == cleat::packet::MSG_SESSION_VIEW_STATE,
+            |frame| frame.channel == 1 && frame.msg_type == cleat_protocol::packet::MSG_SESSION_VIEW_STATE,
             "stale history status",
         )
-        .decode::<cleat::provider::ViewState>()
+        .decode::<cleat_protocol::provider::ViewState>()
         .unwrap();
-    assert_eq!(state.status, cleat::provider::ViewStatus::Stale);
+    assert_eq!(state.status, cleat_protocol::provider::ViewStatus::Stale);
     assert!(state.notice.unwrap().contains("cell budget"));
     packet_write(
         reader.stream,
         1,
-        cleat::packet::MSG_SESSION_VIEWPORT,
-        &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Bottom },
+        cleat_protocol::packet::MSG_SESSION_VIEWPORT,
+        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::Bottom },
     );
     let recovered = reader.render(1, Duration::from_secs(5));
-    assert_eq!(recovered.viewport_kind, cleat::provider::TerminalViewportKind::LiveNormal);
+    assert_eq!(recovered.viewport_kind, cleat_protocol::provider::TerminalViewportKind::LiveNormal);
     packet_ack(reader.stream, 1, recovered.render_generation);
     packet_input(reader.stream, 1, TerminalInputEvent::Paste(TerminalPasteEvent { text: "still-connected\n".into() }));
     wait_until("input after failed capture", || service.capture("alpha").unwrap().contains("still-connected"));
@@ -2503,16 +2507,21 @@ fn packet_shared_drivers_intersect_geometry_and_keep_watchers_connected() {
         assert_eq!(grant.participants.len(), streams.len() + 1);
         let initial = reader.render(1, Duration::from_secs(2));
         packet_ack(reader.stream, 1, initial.render_generation);
-        packet_write(reader.stream, 1, cleat::packet::MSG_SESSION_RESIZE, &cleat::packet::Resize { cols, rows });
+        packet_write(reader.stream, 1, cleat_protocol::packet::MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols, rows });
         streams.push(stream);
     }
     wait_until("controller size intersection", || {
         let size = service.inspect("alpha").unwrap().terminal;
         (size.cols, size.rows) == (80, 20)
     });
-    packet_write(&mut streams[0], 1, cleat::packet::MSG_SESSION_SIZE_POLICY, &Some(cleat::packet::Resize { cols: 90, rows: 30 }));
+    packet_write(
+        &mut streams[0],
+        1,
+        cleat_protocol::packet::MSG_SESSION_SIZE_POLICY,
+        &Some(cleat_protocol::packet::Resize { cols: 90, rows: 30 }),
+    );
     wait_until("fixed geometry", || service.inspect("alpha").unwrap().terminal.cols == 90);
-    packet_write(&mut streams[0], 1, cleat::packet::MSG_SESSION_SIZE_POLICY, &None::<cleat::packet::Resize>);
+    packet_write(&mut streams[0], 1, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY, &None::<cleat_protocol::packet::Resize>);
     wait_until("controller sizing restored", || {
         let size = service.inspect("alpha").unwrap().terminal;
         (size.cols, size.rows) == (80, 20)
@@ -2536,7 +2545,7 @@ fn packet_shared_drivers_intersect_geometry_and_keep_watchers_connected() {
     service.send_keys("alpha", b"out-of-band\n").unwrap();
     wait_until("send-keys bypasses attachment exclusivity", || service.capture("alpha").unwrap().contains("out-of-band"));
     packet_write(&mut streams[1], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: false });
-    packet_write(&mut streams[1], 1, cleat::packet::MSG_SESSION_RESIZE, &cleat::packet::Resize { cols: 80, rows: 39 });
+    packet_write(&mut streams[1], 1, cleat_protocol::packet::MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols: 80, rows: 39 });
     wait_until("exclusive release processed before peer promotion", || service.inspect("alpha").unwrap().terminal.rows == 39);
     packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: false });
     wait_until("shared control restored explicitly", || service.inspect("alpha").unwrap().terminal.rows == 20);
@@ -2659,7 +2668,10 @@ fn packet_role_denial_identifies_legacy_stream_holder_and_inspect_exposes_it() {
     let mut reader = PacketReader::new(&mut stream);
     let denied = reader.role_state(1, Duration::from_secs(2));
     assert_eq!(denied.role, ChannelRole::Watcher);
-    assert_eq!(denied.denial_reason, Some(cleat::packet::RoleDenialReason { held_by: cleat::packet::ControllerHolder::Stream }));
+    assert_eq!(
+        denied.denial_reason,
+        Some(cleat_protocol::packet::RoleDenialReason { held_by: cleat_protocol::packet::ControllerHolder::Stream })
+    );
 
     let inspected = service.inspect("alpha").expect("inspect denied packet attachment");
     let watcher = inspected.attachments.iter().find(|attachment| attachment.role == "watcher").expect("watcher attachment");
@@ -2708,7 +2720,8 @@ fn interactive_packet_attach_is_demoted_by_take_without_losing_recording_state()
     assert!(inspected.attachments.iter().any(|attachment| {
         attachment.role == "watcher"
             && attachment.identity == first_identity
-            && attachment.denial_reason == Some(cleat::packet::RoleDenialReason { held_by: cleat::packet::ControllerHolder::Packet })
+            && attachment.denial_reason
+                == Some(cleat_protocol::packet::RoleDenialReason { held_by: cleat_protocol::packet::ControllerHolder::Packet })
     }));
 }
 
@@ -2739,7 +2752,7 @@ fn packet_mode_only_change_produces_zero_row_ops() {
     let update = read_packet_render(&mut stream, &mut buffer, 1, Duration::from_secs(2));
 
     assert!(update.terminal_modes.mouse_tracking);
-    assert_eq!(update.terminal_modes.mouse_tracking_mode, vt::MouseTrackingMode::Any);
+    assert_eq!(update.terminal_modes.mouse_tracking_mode, cleat_protocol::vt::MouseTrackingMode::Any);
     assert!(update.ops.is_empty(), "mode-only packet should not carry row ops: {:?}", update.ops);
 }
 
@@ -2772,7 +2785,7 @@ fn packet_render_ack_enforces_one_in_flight_and_coalesces_slow_clients() {
     let coalesced = read_packet_render(&mut stream, &mut buffer, 1, Duration::from_secs(2));
     assert!(coalesced.render_generation > first.render_generation);
     assert!(
-        coalesced.ops.iter().all(|op| op.kind != cleat::provider::TerminalRenderUpdateOpKind::FullVisibleReplace),
+        coalesced.ops.iter().all(|op| op.kind != cleat_protocol::provider::TerminalRenderUpdateOpKind::FullVisibleReplace),
         "catching up a slow client must not force full VT extraction"
     );
     packet_ack(&mut stream, 1, coalesced.render_generation);
@@ -3164,11 +3177,11 @@ fn attach_falls_back_strictly_refuses_and_take_demotes_without_losing_session_st
     assert_eq!(
         before.attachments,
         vec![
-            cleat::protocol::AttachmentInspect { role: "controller".to_string(), identity: alice, denial_reason: None },
-            cleat::protocol::AttachmentInspect {
+            cleat_protocol::protocol::AttachmentInspect { role: "controller".to_string(), identity: alice, denial_reason: None },
+            cleat_protocol::protocol::AttachmentInspect {
                 role: "watcher".to_string(),
                 identity: bob,
-                denial_reason: Some(cleat::packet::RoleDenialReason { held_by: cleat::packet::ControllerHolder::Stream }),
+                denial_reason: Some(cleat_protocol::packet::RoleDenialReason { held_by: cleat_protocol::packet::ControllerHolder::Stream }),
             },
         ]
     );
@@ -3185,7 +3198,7 @@ fn attach_falls_back_strictly_refuses_and_take_demotes_without_losing_session_st
     assert!(after.recording.active);
     assert_eq!(
         after.attachments.iter().filter(|attachment| attachment.role == "controller").collect::<Vec<_>>(),
-        vec![&cleat::protocol::AttachmentInspect { role: "controller".to_string(), identity: carol.clone(), denial_reason: None }]
+        vec![&cleat_protocol::protocol::AttachmentInspect { role: "controller".to_string(), identity: carol.clone(), denial_reason: None }]
     );
     assert_eq!(service.list().expect("list sessions")[0].controller, Some(carol));
 }
@@ -4956,7 +4969,7 @@ fn replay_with_session_and_markers_while_daemon_alive() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn packet_shared_input_releases_on_driver_loss_and_history() {
-    use cleat::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers};
+    use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers};
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     for (mouse, cleanup) in
         [false, true].into_iter().flat_map(|mouse| ["disconnect", "history", "takeover"].map(|cleanup| (mouse, cleanup)))
@@ -4987,10 +5000,10 @@ fn packet_shared_input_releases_on_driver_loss_and_history() {
                 stream,
                 1,
                 if mouse {
-                    TerminalInputEvent::Mouse(cleat::provider::TerminalMouseEvent {
-                        kind: cleat::provider::TerminalMouseEventKind::Press,
-                        button: Some(cleat::provider::TerminalMouseButton::Left),
-                        buttons: cleat::provider::TerminalMouseButtons::LEFT,
+                    TerminalInputEvent::Mouse(cleat_protocol::provider::TerminalMouseEvent {
+                        kind: cleat_protocol::provider::TerminalMouseEventKind::Press,
+                        button: Some(cleat_protocol::provider::TerminalMouseButton::Left),
+                        buttons: cleat_protocol::provider::TerminalMouseButtons::LEFT,
                         modifiers: TerminalModifiers::empty(),
                         cell_col: 2,
                         cell_row: 3,
@@ -5013,7 +5026,7 @@ fn packet_shared_input_releases_on_driver_loss_and_history() {
             );
             // A subsequent resize on this channel fences processing of its press.
             let rows = 23 - index as u16;
-            packet_write(stream, 1, cleat::packet::MSG_SESSION_RESIZE, &cleat::packet::Resize { cols: 80, rows });
+            packet_write(stream, 1, cleat_protocol::packet::MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols: 80, rows });
             wait_until("driver input processed", || service.inspect("alpha").unwrap().terminal.rows == rows);
         }
         packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Watcher, take: false });
@@ -5026,8 +5039,8 @@ fn packet_shared_input_releases_on_driver_loss_and_history() {
             "history" => packet_write(
                 &mut streams[1],
                 1,
-                cleat::packet::MSG_SESSION_VIEWPORT,
-                &cleat::packet::Viewport { command: cleat::provider::ViewportCommand::Top },
+                cleat_protocol::packet::MSG_SESSION_VIEWPORT,
+                &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::Top },
             ),
             "takeover" => packet_write(&mut streams[0], 1, MSG_SESSION_ROLE, &RoleRequest { role: ChannelRole::Controller, take: true }),
             _ => unreachable!(),
@@ -5065,7 +5078,7 @@ fn controller_activity_raw_path_without_vt() {
     }
     let inspect = service.inspect("controller-raw").unwrap();
     assert!(inspect.last_controller_input_at.is_some());
-    assert_eq!(inspect.controller_fence.state, cleat::protocol::ControllerFenceState::Pending);
+    assert_eq!(inspect.controller_fence.state, cleat_protocol::protocol::ControllerFenceState::Pending);
     assert!(!serde_json::to_string(&inspect).unwrap().contains(secret));
     let response = http_session_request(temp.path(), "controller-raw", "GET /sessions/controller-raw HTTP/1.1\r\nHost: cleat\r\n\r\n");
     assert!(response.starts_with("HTTP/1.1 200"));
@@ -5099,7 +5112,7 @@ fn controller_activity_raw_path_without_vt() {
     // A replacement child activation starts with no controller evidence or timestamps.
     service.create(Some("controller-raw".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), true).unwrap();
     let fresh = service.inspect("controller-raw").unwrap();
-    assert_eq!(fresh.controller_fence, cleat::protocol::ControllerFence::default());
+    assert_eq!(fresh.controller_fence, cleat_protocol::protocol::ControllerFence::default());
     assert_eq!(fresh.controller_input_generation, 0);
     service.kill("controller-raw").unwrap();
 }
@@ -5163,7 +5176,7 @@ fn send_paste_delivers_one_bracketed_paste_without_enter() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn controller_activity_packet_paths() {
-    use cleat::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers, TerminalResizeEvent};
+    use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers, TerminalResizeEvent};
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let service = service_for(temp.path());
@@ -5223,7 +5236,11 @@ fn program_status_unavailable_without_vt() {
     assert!(!result.program_status_available);
     assert!(result.program_status.is_empty());
     let err = service
-        .wait("status", vec![cleat::protocol::WaitCondition::ProgramState { states: vec![cleat::program_status::ProgramState::Idle] }], 100)
+        .wait(
+            "status",
+            vec![cleat::protocol::WaitCondition::ProgramState { states: vec![cleat_protocol::program_status::ProgramState::Idle] }],
+            100,
+        )
         .unwrap_err();
     assert!(err.contains("unavailable"), "{err}");
     service.kill("status").unwrap();
@@ -5234,10 +5251,8 @@ fn program_status_unavailable_without_vt() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn program_status_inspect_and_wait() {
-    use cleat::{
-        program_status::ProgramState,
-        protocol::{WaitCondition, WaitStatus},
-    };
+    use cleat::protocol::{WaitCondition, WaitStatus};
+    use cleat_protocol::program_status::ProgramState;
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let service = service_for(temp.path());
@@ -5341,7 +5356,7 @@ fn program_status_events_are_opt_in() {
     service.send_keys("status", b"\n").unwrap();
     let ActivityEvent::ProgramStatusChanged { session, .. } = subscriber.read_activity_event().unwrap() else { panic!("changed status") };
     assert_eq!(session.session_id, "status");
-    assert_eq!(session.records[0].state, cleat::program_status::ProgramState::Blocked);
+    assert_eq!(session.records[0].state, cleat_protocol::program_status::ProgramState::Blocked);
     // Metadata changes publish the session's new attribution even when the record generation is unchanged.
     let records = session.records;
     service.update_tags("status", vec!["status-tag".into()], vec![]).unwrap();
@@ -5364,10 +5379,8 @@ fn program_status_events_are_opt_in() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn program_status_survives_child_exit() {
-    use cleat::{
-        program_status::ProgramState,
-        protocol::{WaitCondition, WaitStatus},
-    };
+    use cleat::protocol::{WaitCondition, WaitStatus};
+    use cleat_protocol::program_status::ProgramState;
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let service = service_for(temp.path());
@@ -5451,7 +5464,7 @@ fn passthrough_program_status_is_byte_for_byte() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn recognizer_selection_publication_and_failure_isolation() {
-    use cleat::program_status::{ProgramState, ProgramStatusSource};
+    use cleat_protocol::program_status::{ProgramState, ProgramStatusSource};
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().unwrap();
     let addons = temp.path().join("recognizers");

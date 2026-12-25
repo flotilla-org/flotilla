@@ -7,15 +7,15 @@ use std::{
 };
 
 use crate::{
+    image_backing::{ImageBacking, RetainedImage},
     packet::{ImageChunk, PacketFrame, RenderPacket, MSG_SESSION_IMAGE},
     provider::{TerminalImageResource, TerminalRenderUpdate},
 };
 
-pub(crate) type ImageKey = (u32, u64);
-use crate::image_backing::{ImageBacking, LocalImage, RetainedImage};
-pub(crate) type Image = Arc<RetainedImage>;
-pub(crate) const MAX_VIEW_IMAGE_BYTES: usize = 320 * 1024 * 1024;
-pub(crate) const IMAGE_CHUNK_BYTES: usize = 64 * 1024;
+pub type ImageKey = (u32, u64);
+pub type Image = Arc<RetainedImage>;
+pub const MAX_VIEW_IMAGE_BYTES: usize = 320 * 1024 * 1024;
+pub const IMAGE_CHUNK_BYTES: usize = 64 * 1024;
 fn key(image: &RetainedImage) -> ImageKey {
     (image.image_id, image.generation)
 }
@@ -24,7 +24,7 @@ fn resource_key(image: &TerminalImageResource) -> ImageKey {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct RenderBundle {
+pub struct RenderBundle {
     pub packet: RenderPacket,
     pub images: Vec<Image>,
 }
@@ -35,7 +35,7 @@ impl RenderBundle {
 }
 
 #[derive(Default)]
-pub(crate) struct CaptureImages(HashMap<ImageKey, Weak<RetainedImage>>);
+pub struct CaptureImages(HashMap<ImageKey, Weak<RetainedImage>>);
 impl CaptureImages {
     /// Called in the actor's render command, before any further VT mutation.
     pub fn capture(
@@ -86,7 +86,7 @@ impl CaptureImages {
 /// One render delivery: its images, then the render. A channel writes its
 /// deliveries in order. Chunks are encoded on demand, not queued as a second
 /// whole-image copy behind a blocked socket.
-pub(crate) struct ImageTransfer {
+pub struct ImageTransfer {
     images: VecDeque<Image>,
     offset: usize,
     render: Option<PacketFrame>,
@@ -216,13 +216,14 @@ impl ImageTransfer {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct ImageReceiver {
+pub struct ImageReceiver {
     resident: HashMap<ImageKey, Image>,
     incoming: HashMap<ImageKey, Image>,
     partial: Option<(ImageKey, usize, Vec<u8>)>,
     incoming_bytes: usize,
 }
 impl ImageReceiver {
+    #[cfg(feature = "local-images")]
     pub fn file(&mut self, file: &crate::packet::ImageFile) -> bool {
         let id = (file.image_id, file.generation);
         let Ok(len) = usize::try_from(file.len) else { return false };
@@ -233,7 +234,7 @@ impl ImageReceiver {
         {
             return false;
         }
-        let Ok(local) = LocalImage::acquire(std::path::Path::new(&file.path), len) else {
+        let Ok(local) = crate::local_image::LocalImage::acquire(std::path::Path::new(&file.path), len) else {
             return false;
         };
         self.incoming_bytes += len;
@@ -304,7 +305,6 @@ impl ImageReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packet::MSG_SESSION_RENDER;
     fn bundle(generation: u64, size: usize) -> RenderBundle {
         let image = Arc::new(RetainedImage { image_id: 7, generation, backing: ImageBacking::Bytes(vec![generation as u8; size]) });
         RenderBundle::live(
@@ -356,8 +356,11 @@ mod tests {
         assert!(Arc::ptr_eq(&first[0], &second[0]));
         assert_eq!(first[0].bytes(), vec![1; 3]);
     }
+    #[cfg(feature = "local-images")]
     #[test]
     fn local_offer_is_shared_without_pixel_chunks_and_failure_falls_back() {
+        use crate::packet::MSG_SESSION_RENDER;
+
         let original = bundle(1, 17);
         let retained = RetainedImage::from_owned(crate::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
         let original_path = retained.backing.path().unwrap().to_path_buf();
@@ -386,77 +389,6 @@ mod tests {
         transfer.next(3).unwrap();
         transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: 1, acquired: false }).unwrap();
         assert_eq!(transfer.next(3).unwrap().unwrap().msg_type, MSG_SESSION_IMAGE);
-    }
-
-    #[cfg(all(unix, feature = "ghostty-vt"))]
-    #[test]
-    fn direct_file_and_shm_inputs_survive_source_removal_and_late_capture() {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        struct ShmName(std::ffi::CString);
-        impl Drop for ShmName {
-            fn drop(&mut self) {
-                unsafe {
-                    libc::shm_unlink(self.0.as_ptr());
-                }
-            }
-        }
-
-        use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
-        for medium in ["d", "f", "s"] {
-            let bytes = [11, 22, 33, 255];
-            let file = tempfile::NamedTempFile::new().unwrap();
-            std::fs::write(file.path(), bytes).unwrap();
-            let name = std::ffi::CString::new(format!("/c206-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])).unwrap();
-            let _shm_cleanup = ShmName(name.clone());
-            let payload = match medium {
-                "d" => crate::kitty_output::base64(&bytes),
-                "f" => crate::kitty_output::base64(file.path().to_str().unwrap().as_bytes()),
-                _ => {
-                    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600) };
-                    assert!(fd >= 0);
-                    let shm = unsafe { std::fs::File::from_raw_fd(fd) };
-                    assert_eq!(unsafe { libc::ftruncate(shm.as_raw_fd(), bytes.len() as libc::off_t) }, 0);
-                    let mapping = unsafe {
-                        libc::mmap(
-                            std::ptr::null_mut(),
-                            bytes.len(),
-                            libc::PROT_READ | libc::PROT_WRITE,
-                            libc::MAP_SHARED,
-                            shm.as_raw_fd(),
-                            0,
-                        )
-                    };
-                    assert_ne!(mapping, libc::MAP_FAILED);
-                    unsafe {
-                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.cast::<u8>(), bytes.len());
-                        libc::munmap(mapping, bytes.len());
-                    }
-                    crate::kitty_output::base64(name.as_bytes())
-                }
-            };
-            let mut source = GhosttyVtEngine::new(10, 10);
-            source.feed(format!("\x1b_Ga=T,C=1,q=0,i=7,f=32,s=1,v=1,c=1,r=1,t={medium};{payload}\x1b\\").as_bytes()).unwrap();
-            assert!(String::from_utf8_lossy(&source.drain_replies()).contains("OK"));
-            if medium == "s" {
-                assert_eq!(unsafe { libc::shm_unlink(name.as_ptr()) }, -1, "engine must consume the original shm name");
-            }
-            drop(file);
-            let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
-            assert_eq!(update.image_resources.len(), 1);
-            let mut capture = CaptureImages::default();
-            let assets = capture
-                .capture(&update.image_resources, |id, generation, copy| source.with_image_resource_data(id, generation, copy))
-                .unwrap();
-            drop(source);
-            assert_eq!(assets[0].bytes(), &bytes);
-            let mut receiver = ImageReceiver::default();
-            let mut transfer = ImageTransfer::new(3, RenderBundle::live(update.clone(), assets), &mut HashSet::new()).unwrap();
-            let offer = transfer.next(3).unwrap().unwrap().decode::<crate::packet::ImageFile>().unwrap();
-            assert!(receiver.file(&offer));
-            transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true }).unwrap();
-            drop(transfer);
-            assert_eq!(receiver.commit(&update.image_resources).unwrap()[0].bytes(), &bytes);
-        }
     }
 
     #[test]

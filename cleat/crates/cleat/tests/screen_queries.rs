@@ -9,7 +9,8 @@ use std::{
 
 #[cfg(feature = "ghostty-vt")]
 use cleat::runtime::TerminalSize;
-use cleat::{runtime::RuntimeLayout, server::SessionService, vt::VtEngineKind};
+use cleat::{runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::vt::VtEngineKind;
 use serde_json::{json, Value};
 
 struct Fixture {
@@ -126,7 +127,7 @@ fn recorded_sessions_select_regions_and_wait() {
             .unwrap();
         assert_eq!(f.cli(&["wait", "screen", "--text", composer, "--timeout", "10"]).status.code(), Some(0));
         let (mut packets, _) = f.service.connect_packets("screen").unwrap();
-        packets.open_channel(1, "screen", cleat::packet::ChannelRole::Watcher).unwrap();
+        packets.open_channel(1, "screen", cleat_protocol::packet::ChannelRole::Watcher).unwrap();
         let _ = packets.read_render(1).unwrap();
         // Keep a legacy HTTP attachment alive alongside the packet watcher.
         let mut http_watch = UnixStream::connect(cleat::session::session_socket_path(f.temp.path(), "screen")).unwrap();

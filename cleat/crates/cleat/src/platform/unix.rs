@@ -167,7 +167,7 @@ impl PtyChild {
     }
 
     /// Unix PTYs have no ConPTY.
-    pub fn conpty(&self) -> Option<&crate::protocol::ConptyInfo> {
+    pub fn conpty(&self) -> Option<&cleat_protocol::protocol::ConptyInfo> {
         None
     }
 
@@ -727,12 +727,12 @@ fn is_executable_file(path: &Path) -> bool {
 
 #[cfg(test)]
 fn filtered_envp_from(env: impl IntoIterator<Item = (OsString, OsString)>) -> Result<Vec<CString>, String> {
-    child_envp_from(env, crate::vt::VtEngineKind::Passthrough, &[], None, None)
+    child_envp_from(env, cleat_protocol::vt::VtEngineKind::Passthrough, &[], None, None)
 }
 
 fn child_envp_from(
     env: impl IntoIterator<Item = (OsString, OsString)>,
-    vt_engine: crate::vt::VtEngineKind,
+    vt_engine: cleat_protocol::vt::VtEngineKind,
     overrides: &[(String, String)],
     coordinates: Option<&AmbientSessionCoordinates>,
     cwd: Option<&std::path::Path>,
@@ -916,12 +916,10 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use cleat_protocol::vt::{TerminalColors, VtEngineKind};
     use nix::{sys::wait::WaitStatus, unistd::Pid};
 
-    use crate::{
-        runtime::{SessionMetadata, TerminalSize},
-        vt::{TerminalColors, VtEngineKind},
-    };
+    use crate::runtime::{SessionMetadata, TerminalSize};
 
     #[test]
     fn exit_code_from_normal_exit() {

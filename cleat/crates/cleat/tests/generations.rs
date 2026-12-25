@@ -1,4 +1,5 @@
-use cleat::{runtime::RuntimeLayout, server::SessionService, vt::VtEngineKind};
+use cleat::{runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::vt::VtEngineKind;
 
 fn launch(service: &SessionService, id: &str) {
     let command = if cfg!(windows) { "cmd.exe /D /C ping -n 120 127.0.0.1 >NUL" } else { "sleep 120" };
