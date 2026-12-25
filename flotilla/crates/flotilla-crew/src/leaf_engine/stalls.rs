@@ -12,8 +12,7 @@ use flotilla_resources::feeder_records::FeederRecord;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, record_name},
-    convoy::engine::{checkout_holder, convoy_address},
-    convoy::engine::{note, note_with},
+    convoy::engine::{checkout_holder, convoy_address, note, note_with},
     convoy_notes::NotePatch,
     convoy_reads,
     convoy_reads::ConvoyRead,
@@ -2196,7 +2195,8 @@ impl ReconcilerWake {
 
     /// Withdraws each attention [`Self::tell_operator`] raised for launch `name`'s seats once
     /// its notes no longer hold that seat at the operator: the stall closed, a supervisor took
-    /// it, or the launch ended (`convoy` is none). One that could not be withdrawn is tried again after a while.
+    /// it, or the launch ended (`convoy` is none). One that could not be withdrawn is tried again
+    /// after a while.
     async fn settle_operator_attention(&self, tick: StallTick<'_>, name: &str, convoy: Option<&ConvoyRead>) {
         let StallTick { namespace, .. } = tick;
         let key = (namespace.to_owned(), name.to_owned());
@@ -2513,7 +2513,7 @@ impl super::LeafSubscriptionTable {
     /// Notes again, once per namespace after a start, the stalls that were open before it: the notes
     /// are memory, and what a stall's supervision was sent is its durable record. A stall told to a
     /// person is one of the stall judge's open attentions, and one with a supervising crew the open
-    /// escalation its seat awaits a reply to.
+    /// escalation its seat awaits a reply to. A stall whose ladder does not read is noted without it.
     pub(crate) async fn restore_stalls(&self, namespace: &str) -> Result<(), String> {
         let mut restored = self.inner.stall_records.lock().await;
         // Without a designation no message reads; its change judges again.
@@ -2527,7 +2527,7 @@ impl super::LeafSubscriptionTable {
                 for (role, stall) in roles.iter().filter_map(|(role, seat)| Some((role, seat.stalled.as_ref()?))) {
                     let noted = convoy.notes.stalls.about(Some((work, role))).is_some();
                     if !noted && !told.contains(&(convoy.name().to_owned(), role.clone())) {
-                        off_frame(|| self.restore_supervised_stall(namespace, convoy, (work, role), stall)).await?;
+                        off_frame(|| self.restore_supervised_stall(namespace, convoy, (work, role), stall)).await;
                     }
                 }
             }
@@ -2562,7 +2562,9 @@ impl super::LeafSubscriptionTable {
             if convoy.notes.stalls.about(Some((work.as_str(), role.as_str()))).is_some() {
                 continue;
             }
-            let ladder = self.seat_ladder(namespace, convoy, None).await?;
+            let ladder = self.seat_ladder(namespace, convoy, None).await.inspect_err(|error| {
+                tracing::warn!(namespace, convoy = %name, %role, %error, "a told stall's supervision could not be read");
+            });
             let condition = StalledCondition {
                 leaves: vec![Leaf {
                     address: LeafAddress::Work { convoy: name.clone(), work: (*work).clone() },
@@ -2578,14 +2580,16 @@ impl super::LeafSubscriptionTable {
                 rung: StallRung::Operator,
                 supervisor: None,
                 supervision_message: None,
-                supervision_index: Some(ladder.policy.len()),
+                supervision_index: ladder.ok().map(|ladder| ladder.policy.len()),
                 supervision_exhausted: true,
                 reason: None,
                 proposed_disposition: None,
                 nudge_history: Vec::new(),
             };
-            note(&self.inner.convoy_engine, convoy, &NotePatch::SetStall { condition })?;
-            tracing::info!(namespace, convoy = %name, %role, "a told stall noted again after a start");
+            match note(&self.inner.convoy_engine, convoy, &NotePatch::SetStall { condition }) {
+                Ok(_) => tracing::info!(namespace, convoy = %name, %role, "a told stall noted again after a start"),
+                Err(error) => tracing::warn!(namespace, convoy = %name, %error, "a told stall could not be noted again"),
+            }
         }
         Ok(told)
     }
@@ -2593,16 +2597,13 @@ impl super::LeafSubscriptionTable {
     /// Notes again the stall seat `(vessel, role)` of `convoy` declared, as its open stall record
     /// carries it, with the supervising crew that holds it. Where none does any more, as when the
     /// crew was replaced, the judge tells its ladder afresh.
-    async fn restore_supervised_stall(
-        &self,
-        namespace: &str,
-        convoy: &ConvoyRead,
-        (vessel, role): (&str, &str),
-        stall: &SeatStall,
-    ) -> Result<(), String> {
+    async fn restore_supervised_stall(&self, namespace: &str, convoy: &ConvoyRead, (vessel, role): (&str, &str), stall: &SeatStall) {
         // A stall no crew declared is judged afresh.
-        let (Some(report), Some(reason)) = (&stall.report, stall.reason) else { return Ok(()) };
-        let escalated = self.open_escalation(namespace, convoy, (vessel, role), report).await?;
+        let (Some(report), Some(reason)) = (&stall.report, stall.reason) else { return };
+        let escalated = self.open_escalation(namespace, convoy, (vessel, role), report).await.unwrap_or_else(|error| {
+            tracing::warn!(namespace, convoy = %convoy.name(), %vessel, %role, %error, "who holds a declared stall could not be read");
+            None
+        });
         let declared = NotePatch::StallCrew {
             vessel: vessel.to_owned(),
             role: role.to_owned(),
@@ -2613,7 +2614,7 @@ impl super::LeafSubscriptionTable {
         };
         let mut notes = convoy.notes.clone();
         declared.apply(convoy, &mut notes);
-        let Some(noted) = notes.stalls.about(Some((vessel, role))).cloned() else { return Ok(()) };
+        let Some(noted) = notes.stalls.about(Some((vessel, role))).cloned() else { return };
         let mut condition = noted.clone();
         if let Some(Escalated { index, rung, supervisor, message, .. }) = escalated {
             condition.maker = Some(LeafMaker::Supervisor {
@@ -2626,10 +2627,10 @@ impl super::LeafSubscriptionTable {
             condition.supervision_message = Some(message);
             condition.supervision_index = Some(index);
         }
-        if self.note_supervised(convoy, &declared, &noted, condition)? {
-            tracing::info!(namespace, convoy = %convoy.name(), %vessel, %role, "a declared stall noted again after a start");
+        match self.note_supervised(convoy, &declared, &noted, condition) {
+            Ok(_) => tracing::info!(namespace, convoy = %convoy.name(), %vessel, %role, "a declared stall noted again after a start"),
+            Err(error) => tracing::warn!(namespace, convoy = %convoy.name(), %error, "a declared stall could not be noted again"),
         }
-        Ok(())
     }
 
     /// Raises the one attention about the stall `condition` of `convoy`, saying `reason`, to
