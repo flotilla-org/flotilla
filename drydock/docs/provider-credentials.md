@@ -12,7 +12,7 @@ Every environment that runs an image reports the image's `User` as `image_user`.
 | `e2b` | the `drydock.image-user` metadata entry |
 | `sail` | `DRYDOCK_IMAGE_USER` in the Sailbox's environment, which every process in it sees: a Sailbox has no labels |
 | `tensorlake` | the registered image's name, after `-u` in base32: a sandbox has no labels, and its row states its image. Images registered under the older names are built again once |
-| `firecracker`, `hyperv` | the VM's record, from `bases/<base>.user.json` in the cache |
+| `firecracker`, `hyperv` | the VM's record |
 
 In a tag, `_` alone is an image that declares no user. The TypeScript host's modules (`modal`, `namespace`) store any other user as it is; the Rust host's write letters, digits, `.` and `-` as they are and any other byte as `_` and two hex digits. A user too long for the vendor's tag is reported by the provision and not kept. Environments made before this was recorded report none.
 

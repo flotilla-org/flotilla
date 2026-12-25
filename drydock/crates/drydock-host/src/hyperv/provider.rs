@@ -746,17 +746,16 @@ impl Provider for HyperV {
         let (_, platform) = check_prepare(HYPERV, &r, &[ImageRouteKind::RegistryPull], &platform())?;
         let id = content_name("hv-base-", 24, &[&r.image_digest, &platform.to_string(), BASE_FORMAT]);
         let base = self.vms.cache.join("bases").join(format!("{id}.vhdx"));
-        let mut prepared = Prepared {
+        let image_user = self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
+        let prepared = Prepared {
             provider: self.name.clone(),
             id,
             platform: platform.clone(),
             image_digest: r.image_digest.clone(),
             tools_digest: r.tools_digest.clone(),
-            image_user: None,
+            image_user,
         };
         let _building = self.vms.hold(&prepared.id).await;
-        self.vms.keep_image_user(&prepared.id, &self.image_users, &r, &platform).await;
-        prepared.image_user = self.vms.image_user(&prepared.id).await;
         if base.exists() {
             return Ok(prepared);
         }
@@ -802,7 +801,7 @@ impl Provider for HyperV {
             platform: platform(),
             prepared: prepared.id.clone(),
             kernel: self.kernel_identity.clone(),
-            image_user: self.vms.image_user(&prepared.id).await,
+            image_user: prepared.image_user.clone(),
             shared: shared.clone(),
         };
         // Made in `work/` and moved into `vms/` whole, record included: a
