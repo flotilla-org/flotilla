@@ -338,6 +338,17 @@ async fn a_fleet_of_two_homes_is_one_and_either_serves() {
     let one = once(&machine, &["--json", "fleet", "list"], |output| listed(output)["fleets"].as_array().map(Vec::len) == Some(1)).await;
     assert_eq!(listed(&one)["fleets"][0]["homes"].as_array().map(Vec::len), Some(2), "{one:?}");
 
+    // Neither lists the other now: two fleets, whatever each holds of the other's designation.
+    for (daemon, home) in [&kiwi, &feta].into_iter().zip(homes) {
+        list_members(daemon, &[home], &[("james", &person)]).await;
+    }
+    once(&machine, &["--json", "fleet", "list"], |output| listed(output)["fleets"].as_array().map(Vec::len) == Some(2)).await;
+
+    // They are one again, and one of them goes.
+    for daemon in [&kiwi, &feta] {
+        list_members(daemon, &homes, &[("james", &person)]).await;
+    }
+    once(&machine, &["convoy", "list"], |output| output.status.success()).await;
     drop(linked);
     drop(feta);
     once(&machine, &["convoy", "list"], |output| output.status.success()).await;
