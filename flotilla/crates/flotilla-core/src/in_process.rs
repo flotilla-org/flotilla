@@ -121,6 +121,7 @@ use crate::host_identity::resolve_or_create_remote_environment_id;
 use crate::host_identity::resolve_or_create_remote_host_id;
 use crate::model::repo_name;
 use crate::model::RepoModel;
+use crate::proven::Proven;
 use crate::repo_state::RepoRootState;
 use crate::repo_state::RepoState;
 use crate::repository_inspection::GitRepositoryInspector;
@@ -769,7 +770,18 @@ use flotilla_projections::dispatch_board::DispatchBoardInputs;
 
 const ENVIRONMENT_ADOPTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
-pub struct InProcessDaemon {
+pub struct InProcessDaemon(Proven<DaemonState>);
+
+impl std::ops::Deref for InProcessDaemon {
+    type Target = DaemonState;
+
+    fn deref(&self) -> &DaemonState {
+        &self.0
+    }
+}
+
+/// What an [`InProcessDaemon`] holds.
+pub struct DaemonState {
     change_stream_rounds: change_stream::Rounds,
     decided_store: Arc<flotilla_engine_store::stream::Service>,
     /// How far the views this daemon's reads are answered from have reached.
@@ -1745,7 +1757,7 @@ impl InProcessDaemon {
         // What this daemon's crews report of their accounts' usage (#5045), which the account draw
         // reads (#5046).
         let account_usage = Arc::new(flotilla_resources::account_usage::AccountUsage::default());
-        let daemon = Arc::new_cyclic(|self_weak| Self {
+        let state = |self_weak: &Weak<Self>| DaemonState {
             dispatch_board_cache,
             repos: Arc::clone(&repos),
             repo_order: RwLock::new(order),
@@ -1874,7 +1886,8 @@ impl InProcessDaemon {
             ssh_host_vessels: std::sync::RwLock::new(None),
             local_provider_statuses: RwLock::new(local_provider_statuses),
             local_placement_provider_statuses: RwLock::new(Vec::new()),
-        });
+        };
+        let daemon = Arc::new_cyclic(|self_weak| Self(Proven::new(state(self_weak))));
         daemon.observe_decided_store()?;
         daemon.install_message_path(
             Arc::clone(&engine.observations) as Arc<dyn flotilla_resources::observation_records::ObservationRecords>

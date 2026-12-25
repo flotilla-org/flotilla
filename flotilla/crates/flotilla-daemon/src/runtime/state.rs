@@ -14,6 +14,7 @@ use flotilla_agent::{adapter::AgentAdapter, process::ExitReceiptObserver};
 use flotilla_config::ConfigStore;
 use flotilla_config::DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY;
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_core::proven::Proven;
 use flotilla_credentials::{AgentMaterialRegistry, CredentialStore};
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_environment::environment::{host_direct::HostVesselAgent, vessel_ops::RunnerVesselAgent, EnvironmentHandle, VesselAgent};
@@ -49,7 +50,24 @@ pub(super) enum OnHost<T> {
     Missing(String),
 }
 
-pub(super) struct ControllerRuntimeState {
+pub(super) struct ControllerRuntimeState(Proven<RuntimeFields>);
+
+impl std::ops::Deref for ControllerRuntimeState {
+    type Target = RuntimeFields;
+
+    fn deref(&self) -> &RuntimeFields {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ControllerRuntimeState {
+    fn deref_mut(&mut self) -> &mut RuntimeFields {
+        &mut self.0
+    }
+}
+
+/// What a [`ControllerRuntimeState`] holds.
+pub(super) struct RuntimeFields {
     pub(super) daemon: Arc<InProcessDaemon>,
     pub(super) config: Arc<ConfigStore>,
     /// This host's providers as startup found them. Its environment providers do not change after.
@@ -527,7 +545,7 @@ impl ControllerRuntimeState {
         let (environment_backings, environment_backing_events) = tokio::sync::mpsc::unbounded_channel();
         let (checkout_rechecks, checkout_recheck_events) = tokio::sync::mpsc::channel(64);
         let (vessel_rechecks, vessel_recheck_events) = tokio::sync::mpsc::channel(64);
-        Self {
+        Self(Proven::new(RuntimeFields {
             environment_providers,
             skill_trees,
             local_core_count: std::thread::available_parallelism,
@@ -579,7 +597,7 @@ impl ControllerRuntimeState {
             door_changes: Default::default(),
             session_logs: Default::default(),
             session_log_stores: Default::default(),
-        }
+        }))
     }
 
     /// Captures vessels through `purser`, whose clients' credentials `credential_store` puts there.
