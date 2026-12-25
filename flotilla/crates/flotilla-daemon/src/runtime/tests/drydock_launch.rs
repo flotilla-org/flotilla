@@ -803,7 +803,10 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     let guest = guest_root.join("default@1").join("socket");
     let _daemon = cleat_daemon(&guest, b"cleat in the vessel");
     let mut tender = TestTender::start(&stand_in.root().join("t")).await;
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", RuntimeHealth::default());
+    let own = tender.scope().await.owner().expect("an instance").0;
+    super::front_door_publication::designate(&stand_in.state.daemon, vec![own]).await;
+    let members = crate::fleet_members::FleetMembers::new(Arc::clone(&stand_in.state.daemon));
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", members, RuntimeHealth::default());
 
     held(publisher.pass(&carried([launch(1, stand_in.env_id.as_str(), &guest_root, "default@1")], "kiwi"), None, &stand_in.state)).await;
     let (_, entry) = tender.listed(&publication()).await;
@@ -833,7 +836,10 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
         .await
         .expect("provision");
     let mut tender = TestTender::start(&stand_in.root().join("t")).await;
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", RuntimeHealth::default());
+    let own = tender.scope().await.owner().expect("an instance").0;
+    super::front_door_publication::designate(&stand_in.state.daemon, vec![own]).await;
+    let members = crate::fleet_members::FleetMembers::new(Arc::clone(&stand_in.state.daemon));
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", members, RuntimeHealth::default());
     let feeder = FeederRecord {
         name: format!("feeder-{}-coder#1", stand_in.vessel),
         home: "kiwi".into(),

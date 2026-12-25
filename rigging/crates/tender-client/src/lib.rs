@@ -3,17 +3,17 @@
 //! behind a connection Tender made to a published endpoint. [`TenderWatch`] says
 //! when to look again.
 
-use std::{error, fmt, path::Path};
+use std::{collections::BTreeSet, error, fmt, path::Path};
 
 use reqwest::{Method, Request, StatusCode, Url, header};
 use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
 use rigging_process::busy;
 use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
-    Publication, PublicationId,
+    Fingerprint, Publication, PublicationId,
     api::{
-        BINDINGS, BindingEntry, Caller, DIAGNOSTICS, Diagnostics, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH, PublicationList,
-        PublishEndpoint, TRUSTED, TrustedMember, WITHDRAW, caller_path,
+        AUDIENCE, BINDINGS, BindingEntry, Caller, DIAGNOSTICS, Diagnostics, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH,
+        PublicationList, PublishEndpoint, SetAudience, TRUSTED, TrustedMember, WITHDRAW, caller_path,
     },
     paths::control_socket,
 };
@@ -88,6 +88,17 @@ impl TenderControl {
 
     pub async fn withdraw(&self, id: &PublicationId) -> Result<(), ControlError> {
         self.call(Method::POST, WITHDRAW, Some(id)).await
+    }
+
+    /// Replaces the audience of `id`, a live publication of this instance's own, in place: only the
+    /// streams of callers no longer admitted close. None when this Tender is older than
+    /// [`AUDIENCE`], where a publication changes its audience only by being published again.
+    pub async fn set_audience(&self, id: &PublicationId, audience: &BTreeSet<Fingerprint>) -> Result<Option<Publication>, ControlError> {
+        let request = SetAudience { id: id.clone(), audience: audience.clone() };
+        match self.call(Method::POST, AUDIENCE, Some(&request)).await {
+            Err(ControlError::Refused { status: StatusCode::NOT_FOUND, code, .. }) if code != "unknown_publication" => Ok(None),
+            answered => answered.map(Some),
+        }
     }
 
     fn request(method: Method, path: &str, body: Option<&impl Serialize>, accept: &'static str) -> Result<Request, ControlError> {

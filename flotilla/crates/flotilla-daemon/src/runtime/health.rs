@@ -27,7 +27,7 @@ use super::discovery::LocalProvisioningProfile;
 use super::seed::{ensure_host_exists, ensure_host_matches};
 use super::tasks::{AGGREGATOR_CONTROLLER, CONVOY_ENSURE_CONDITION_TYPE, RETENTION_CONDITION_TYPE};
 use crate::{
-    fleet_members::NoHomes, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
+    fleet_members::Unlisted, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
     supervisor::RestartBudgetExhausted,
 };
 
@@ -179,17 +179,18 @@ impl RuntimeHealth {
         }
     }
 
-    /// Says that the fleet lists no homes, so this host's front door is shut (#5372), or clears it.
-    pub(super) fn report_no_homes(&self, none: Option<&NoHomes>) {
+    /// Says that the fleet lists no homes, so this host's front door is shut (#5372), or not this
+    /// host, so nothing it publishes reaches the host itself (#5546), or clears it.
+    pub(super) fn report_unlisted(&self, unlisted: Option<&Unlisted>) {
         let mut failures = self.failures.lock().expect("runtime health lock poisoned");
-        match none.map(NoHomes::to_string) {
-            Some(message) if failures.get(FLEET_HOMES_CONDITION_TYPE).is_some_and(|held| held.message == message) => return,
-            Some(message) => {
-                warn!(%message, "the front door is shut");
+        match unlisted.map(|unlisted| (unlisted.reason(), unlisted.to_string())) {
+            Some((_, message)) if failures.get(FLEET_HOMES_CONDITION_TYPE).is_some_and(|held| held.message == message) => return,
+            Some((reason, message)) => {
+                warn!(%message, "the fleet's designation leaves out what this host needs");
                 let condition = HostCondition::builder()
                     .condition_type(FLEET_HOMES_CONDITION_TYPE)
                     .value(ConditionValue::False)
-                    .reason("NoHomesListed")
+                    .reason(reason)
                     .message(message)
                     .observed_at(flotilla_resources::clock::now())
                     // This machine's own callers are served, and its vessels run.

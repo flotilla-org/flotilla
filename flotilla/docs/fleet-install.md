@@ -332,8 +332,8 @@ Run it on one side; it trusts the far key and has the far side trust this one, a
 follow each other over the one connection this side dialled. Pairing sets up no return
 route: never pass `--return`, since everything works over one connection and a host the far
 side cannot dial still reaches it over that link. Nothing is trusted before the fingerprint
-is confirmed, which is why pairing is not part of the roll. Pairing alone opens no front door:
-each home's serves the homes and people its fleet's charter lists
+is confirmed, which is why pairing is not part of the roll. Pairing alone opens nothing:
+each home's front door, terminals and conversations reach the homes and people its fleet's charter lists
 ([The fleet's homes and people](configuration.md#the-fleets-homes-and-people)).
 
 Pairing this way needs an ordinary login. A person's machine that should reach the home and
@@ -351,7 +351,9 @@ plus `cleat/<home>/<daemon>`, where the home is the node id of the daemon runnin
 `terminal_session` table names each session's publication: a vessel's scope and name, or for
 a session in no vessel the name alone, whose scope a viewer reads from the home's front door
 (`flotilla/http/<fleet>/<home>`) Binding, which that same instance publishes. A viewer reaches the daemon at that Binding's path
-(`tender path <scope> <name>`). Only Trusted Group members are admitted, so pair the
+(`tender path <scope> <name>`). These, and each vessel's Fearnought server
+(`agent-view/fearnought`, label `agent-view`), reach the homes and people the fleet's charter
+lists and nobody else, as the front door does. A viewer must be both listed and trusted, so pair the
 flotillad account's instance with the person's machines once, as above, running
 `tender trust pair` as the account flotillad runs as (for a service account, for example
 `sudo -u <account> tender trust pair …`). While flotillad finds no Tender instance it

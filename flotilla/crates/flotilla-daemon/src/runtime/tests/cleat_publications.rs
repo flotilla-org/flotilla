@@ -4,7 +4,7 @@
 //! see, so the tests run in real time and their bounds are real seconds.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -24,7 +24,7 @@ use flotilla_schema::KindCode;
 use flotilla_test_support::TestSocketDir;
 use notify::{RecursiveMode, Watcher};
 use tender::daemon::{Daemon, Paths};
-use tender_types::{paths::binding_path, Availability, PublicationId, Scope};
+use tender_types::{paths::binding_path, Availability, Fingerprint, PublicationId, Scope};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -32,10 +32,12 @@ use tokio::{
     task::JoinHandle,
 };
 
+use super::front_door_publication::{designate, designated};
+use crate::fleet_members::FleetMembers;
 use crate::runtime::{
     cleat_publications::{carried, follow, CarriedDaemon, CleatPublisher, CleatSockets, Endpoint},
     health::RuntimeHealth,
-    tender_link::TENDER_CONDITION_TYPE,
+    tender_link::{TenderControl, TENDER_CONDITION_TYPE},
 };
 
 const VESSEL: &str = "convoy-7-work#3";
@@ -88,6 +90,14 @@ impl TestTender {
             .expect("tender answers");
         serde_json::from_slice(response.body()).expect("a control API answer")
     }
+}
+
+/// The members of a fleet whose one home is `tender`'s instance, so what is published to them is
+/// bound there.
+pub(super) async fn members_of(dir: &TestSocketDir, tender: &TestTender) -> FleetMembers {
+    let daemon = designated(dir).await;
+    designate(&daemon, vec![tender.scope().await.owner().expect("an instance").0]).await;
+    FleetMembers::new(daemon)
 }
 
 /// A stand-in Cleat daemon: it greets each connection with its name, which is all the test asks
@@ -198,7 +208,7 @@ async fn a_vessels_cleat_daemon_is_published_until_its_vessel_ends_here() {
     let root = dir.path().join("cleat");
     let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat default@1");
     let health = RuntimeHealth::default();
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, health.clone());
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, members_of(&dir, &tender).await, health.clone());
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let id = publication();
     let binding = binding_path(&tender.paths.runtime, &id);
@@ -246,7 +256,7 @@ async fn the_newest_launch_names_the_generation_and_the_environment_names_the_so
     let _second = cleat_daemon(&root.join("default@2").join("socket"), b"second");
     let exposed = dir.path().join("exposed.sock");
     let _exposure = cleat_daemon(&exposed, b"exposed");
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, RuntimeHealth::default());
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, members_of(&dir, &tender).await, RuntimeHealth::default());
     let sockets = Sockets { exposed: exposed.clone() };
     let binding = binding_path(&tender.paths.runtime, &publication());
 
@@ -271,7 +281,9 @@ async fn without_tender_the_host_says_why_and_publishes_once_it_answers() {
     let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat");
     let health = RuntimeHealth::default();
     let runtime = dir.path().join("t").join("run");
-    let publisher = CleatPublisher::new(Ok(runtime.clone()), HOST, health.clone());
+    let daemon = designated(&dir).await;
+    let members = FleetMembers::new(Arc::clone(&daemon));
+    let publisher = CleatPublisher::new(Ok(runtime.clone()), HOST, members.clone(), health.clone());
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let running = carried([launch(1, HOST_DIRECT, &root, "default@1")], HOST);
 
@@ -281,11 +293,12 @@ async fn without_tender_the_host_says_why_and_publishes_once_it_answers() {
     assert!(!condition.blocks_readiness && !condition.blocks_forge_observation, "it is diagnostic: {condition:?}");
     assert!(condition.message.starts_with("no Tender instance reachable"), "{}", condition.message);
 
-    let no_directory = CleatPublisher::new(Err("XDG_RUNTIME_DIR is not this user's".into()), HOST, health.clone());
+    let no_directory = CleatPublisher::new(Err("XDG_RUNTIME_DIR is not this user's".into()), HOST, members, health.clone());
     no_directory.pass(&running, None, &sockets).await;
     assert!(tender_condition(&health).expect("still a condition").message.contains("XDG_RUNTIME_DIR"));
 
     let mut tender = TestTender::start(&dir.path().join("t")).await;
+    designate(&daemon, vec![tender.scope().await.owner().expect("an instance").0]).await;
     publisher.pass(&running, None, &sockets).await;
     assert!(tender_condition(&health).is_none(), "an answering Tender clears it");
     greets(&runtime, &binding_path(&runtime, &publication()), b"cleat").await;
@@ -300,7 +313,7 @@ async fn launch_changes_and_a_restarted_tender_drive_the_publications() {
     let mut tender = TestTender::start(&dir.path().join("t")).await;
     let root = dir.path().join("cleat");
     let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat");
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, RuntimeHealth::default());
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, members_of(&dir, &tender).await, RuntimeHealth::default());
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let launches = Arc::new(Mutex::new(Vec::new()));
     let (changed, changes) = broadcast::channel(16);
@@ -344,7 +357,7 @@ async fn sessions_in_no_vessel_are_published_under_the_hosts_own_scope() {
     let mut tender = TestTender::start(&dir.path().join("t")).await;
     let root = dir.path().join("cleat");
     let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"host cleat");
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, RuntimeHealth::default());
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, members_of(&dir, &tender).await, RuntimeHealth::default());
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let own = PublicationId { scope: tender.scope().await, name: format!("cleat/{HOST}/default") };
 
@@ -386,7 +399,7 @@ async fn an_environment_registered_after_the_first_pass_has_its_vessel_published
     let mut tender = TestTender::start(&dir.path().join("t")).await;
     let root = dir.path().join("cleat");
     let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat");
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, RuntimeHealth::default());
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, members_of(&dir, &tender).await, RuntimeHealth::default());
     let sockets = Registering { registered: AtomicBool::new(false), asked: Notify::new() };
     let launches = vec![launch(1, "vessel-env", &root, "default@1")];
     let (_changed, changes) = broadcast::channel(16);
@@ -408,4 +421,181 @@ async fn an_environment_registered_after_the_first_pass_has_its_vessel_published
         () = following => panic!("the publisher stopped following"),
         () = script => {}
     }
+}
+
+/// Stands in for a Tender older than changing an audience in place (#5546), at a runtime directory
+/// of its own: it carries the control API of `newer` without that call and without the audience
+/// each publication asked for.
+fn older_tender(newer: &TestTender, runtime: &Path) -> JoinHandle<()> {
+    use axum::{extract::State, routing, Json, Router};
+    use tender_types::api::{self, Instance, PublicationList, PublishEndpoint};
+    let control = || Arc::new(TenderControl::open(&newer.paths.runtime).expect("control"));
+    type Newer = State<Arc<TenderControl>>;
+    let router = Router::new()
+        .route(api::IDENTITY, routing::get(async |State(newer): Newer| Json::<Instance>(newer.identity().await.expect("identity"))))
+        .route(
+            api::PUBLICATIONS,
+            routing::get(async |State(newer): Newer| {
+                let mut listing = newer.publications().await.expect("listing");
+                listing.publications.iter_mut().for_each(|entry| entry.requested_audience = None);
+                Json::<PublicationList>(listing)
+            }),
+        )
+        .route(
+            api::PUBLISH,
+            routing::post(async |State(newer): Newer, Json(request): Json<PublishEndpoint>| {
+                Json(newer.publish(&request).await.expect("published"))
+            }),
+        )
+        .route(
+            api::WITHDRAW,
+            routing::post(async |State(newer): Newer, Json(id): Json<PublicationId>| {
+                newer.withdraw(&id).await.expect("withdrawn");
+                Json(())
+            }),
+        )
+        .with_state(control());
+    let socket = tender_types::paths::control_socket(runtime);
+    std::fs::create_dir_all(socket.parent().expect("runtime directory")).expect("runtime directory");
+    let listener = UnixListener::bind(socket).expect("control socket");
+    tokio::spawn(async move { axum::serve(listener, router).await.expect("served") })
+}
+
+// Behaviour (#5546): what is published follows the fleet's members, and is withdrawn while they are
+// nobody. Tender changes the audience of a live publication in place, at its generation, and says
+// what was asked for, so a flotillad that starts again leaves it. An older Tender has it published
+// again instead, at a new generation: at each change, and once for a flotillad that starts again,
+// which cannot tell whom it was for, but not at any other pass.
+#[tokio::test]
+async fn publications_follow_the_fleets_members_under_a_tender_of_either_age() {
+    for in_place in [true, false] {
+        let dir = TestSocketDir::new();
+        let mut tender = TestTender::start(&dir.path().join("t")).await;
+        let runtime = if in_place { tender.paths.runtime.clone() } else { dir.path().join("old") };
+        let _older = (!in_place).then(|| older_tender(&tender, &runtime));
+        let root = dir.path().join("cleat");
+        let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat");
+        let daemon = designated(&dir).await;
+        let members = FleetMembers::new(Arc::clone(&daemon));
+        let start = || CleatPublisher::new(Ok(runtime.clone()), HOST, members.clone(), RuntimeHealth::default());
+        let sockets = Sockets { exposed: dir.path().join("unused") };
+        let running = carried([launch(1, HOST_DIRECT, &root, "default@1")], HOST);
+        let own = tender.scope().await.owner().expect("an instance").0;
+        let live = async || {
+            let (_, entry) = tender.listed(&publication()).await;
+            entry.filter(|entry| entry.publication.availability == Availability::Available)
+        };
+        let asked = |homes: &[&str]| Some(homes.iter().map(|home| Fingerprint((*home).to_owned())).collect::<BTreeSet<_>>());
+        let another = "a".repeat(64);
+
+        designate(&daemon, Vec::new()).await;
+        let publisher = start();
+        publisher.pass(&running, None, &sockets).await;
+        assert!(live().await.is_none(), "published while the fleet lists nobody");
+
+        designate(&daemon, vec![own.clone()]).await;
+        publisher.pass(&running, None, &sockets).await;
+        let first = live().await.expect("published");
+        assert_eq!(first.requested_audience, asked(&[&own]));
+        publisher.pass(&running, None, &sockets).await;
+        assert_eq!(live().await, Some(first.clone()), "a pass with nothing changed");
+
+        // The launch here is not read, nor could its socket be: the publication follows all the same.
+        designate(&daemon, vec![own.clone(), another.clone()]).await;
+        publisher.pass(&[], Some(&"a launch does not read"), &sockets).await;
+        let second = live().await.expect("still published");
+        assert_eq!((&second.requested_audience, &second.endpoint), (&asked(&[&own, &another]), &first.endpoint));
+        assert_eq!(second.publication.generation == first.publication.generation, in_place);
+
+        let publisher = start();
+        publisher.pass(&running, None, &sockets).await;
+        let third = live().await.expect("still published");
+        assert_eq!(third.requested_audience, second.requested_audience);
+        assert_eq!(third.publication.generation == second.publication.generation, in_place);
+        publisher.pass(&running, None, &sockets).await;
+        assert_eq!(live().await, Some(third), "a pass with nothing changed");
+
+        designate(&daemon, Vec::new()).await;
+        publisher.pass(&running, None, &sockets).await;
+        assert!(live().await.is_none(), "published while the fleet lists nobody");
+        tender.stop().await;
+    }
+}
+
+// Behaviour (#5546): a publication an earlier build made for the whole Trusted Group is taken to the
+// fleet's members in place, its open streams with it.
+#[tokio::test]
+async fn a_publication_to_the_whole_trusted_group_is_narrowed_in_place() {
+    let dir = TestSocketDir::new();
+    let mut tender = TestTender::start(&dir.path().join("t")).await;
+    let root = dir.path().join("cleat");
+    let socket = root.join("default@1").join("socket");
+    let _daemon = cleat_daemon(&socket, b"cleat");
+    let request = tender_types::api::PublishEndpoint {
+        id: publication(),
+        label: tender_types::Label("cleat".into()),
+        display: String::new(),
+        endpoint: socket,
+        audience: None,
+    };
+    let earlier = TenderControl::open(&tender.paths.runtime).expect("control").publish(&request).await.expect("published");
+    let daemon = designated(&dir).await;
+    let publisher =
+        CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, FleetMembers::new(Arc::clone(&daemon)), RuntimeHealth::default());
+    let sockets = Sockets { exposed: dir.path().join("unused") };
+    publisher.pass(&carried([launch(1, HOST_DIRECT, &root, "default@1")], HOST), None, &sockets).await;
+    let (_, entry) = tender.listed(&publication()).await;
+    let entry = entry.expect("published").publication;
+    assert_eq!((entry.generation, entry.availability), (earlier.generation, Availability::Available));
+    assert!(entry.audience.is_empty(), "the one home listed is not this instance: {entry:?}");
+    tender.stop().await;
+}
+
+/// Never answers, as a vessel's machine that is gone.
+struct Unanswering {
+    asked: Notify,
+}
+
+#[async_trait]
+impl CleatSockets for Unanswering {
+    async fn socket(&self, _: &CarriedDaemon) -> Result<PathBuf, String> {
+        self.asked.notify_one();
+        std::future::pending().await
+    }
+}
+
+// Behaviour (#5546): someone taken out of the fleet loses what is published at once, though the
+// publisher is waiting on a vessel that does not answer for its socket.
+#[tokio::test]
+async fn a_change_to_the_members_does_not_wait_for_a_vessels_socket() {
+    let dir = TestSocketDir::new();
+    let mut tender = TestTender::start(&dir.path().join("t")).await;
+    let root = dir.path().join("cleat");
+    let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat");
+    let own = tender.scope().await.owner().expect("an instance").0;
+    let daemon = designated(&dir).await;
+    designate(&daemon, vec![own.clone()]).await;
+    let publisher =
+        CleatPublisher::new(Ok(tender.paths.runtime.clone()), HOST, FleetMembers::new(Arc::clone(&daemon)), RuntimeHealth::default());
+    let running = vec![launch(1, HOST_DIRECT, &root, "default@1")];
+    publisher.pass(&carried(running.clone(), HOST), None, &Sockets { exposed: dir.path().join("unused") }).await;
+    let binding = binding_path(&tender.paths.runtime, &publication());
+    greets(&tender.paths.runtime, &binding, b"cleat").await;
+
+    let sockets = Unanswering { asked: Notify::new() };
+    let (_changed, changes) = broadcast::channel(16);
+    let (_feeders_changed, feeder_changes) = broadcast::channel(16);
+    let (_registered, registrations) = watch::channel(());
+    let following =
+        follow(&publisher, HOST, move || Ok((carried(running.clone(), HOST), None)), changes, feeder_changes, registrations, &sockets);
+    let script = async {
+        sockets.asked.notified().await;
+        designate(&daemon, vec!["a".repeat(64)]).await;
+        greets(&tender.paths.runtime, &binding, b"").await;
+    };
+    tokio::select! {
+        () = following => panic!("the publisher stopped following"),
+        () = script => {}
+    }
+    tender.stop().await;
 }

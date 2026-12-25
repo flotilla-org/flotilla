@@ -3,15 +3,21 @@
 //! a backoff, the one clock here, and a daemon or Tender that cannot be reached is reached again
 //! after it; the facet ending, seen through the tables' watches, stops it.
 
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use flotilla_client::DaemonEndpoint;
 use flotilla_protocol::{commands::AttachMode, result_set::front_door};
+use futures::{Stream, StreamExt};
 use tender_types::{
-    api::{Event, EVENTS},
+    api::{BindingEntry, Event, EVENTS},
     paths::control_socket,
-    BindingState,
+    Availability, BindingState, Publication, PublicationId, UnavailableReason,
 };
 
 use super::{
@@ -80,6 +86,9 @@ pub enum Note<'a> {
     /// The facet's environment runs but its daemon has not taken it back, as this says; the facet
     /// opens once it has.
     Unadopted(&'a str),
+    /// This host's Tender has had no Binding to open the facet by for a while, as this says; the
+    /// facet opens once it has.
+    Unbound(&'a Facet, &'a str),
     Reconnecting(&'a Facet),
     Followed(&'a str),
     /// The daemon or Tender could not be reached, as this says; it is reached again.
@@ -261,12 +270,12 @@ impl Tender {
     /// The local endpoint of this host's Binding of the publication `facet`'s endpoint names, once
     /// it is available: its `name` under its `scope`, or with no scope, under the scope of the
     /// instance whose front door serves its `host`. A Tender that cannot be reached is reached
-    /// again after the backoff.
+    /// again after the backoff; one that has no Binding for a while is waited for, saying why.
     async fn bound(&self, facet: &Facet, notes: &Notes<'_, '_>) -> Result<PathBuf, String> {
         let mut retry = Retry::default();
         loop {
             let opened = tokio::time::Instant::now();
-            match self.watch(facet).await {
+            match self.watch(facet, notes).await {
                 Ok(endpoint) => return Ok(endpoint),
                 Err(Failure::Refused(why)) => return Err(why),
                 Err(Failure::Unreachable(why)) => {
@@ -278,41 +287,155 @@ impl Tender {
     }
 
     /// [`Tender::bound`], through one connection to Tender's change feed.
-    async fn watch(&self, facet: &Facet) -> Result<PathBuf, Failure> {
-        let refused = |why: String| Failure::Refused(why);
-        let name = facet.field("name").ok_or_else(|| refused(format!("{} names no publication", facet.address)))?;
-        // The host's front door, of whichever fleet: a home's node id names one machine's daemon.
-        let host = facet.field("host");
-        let mut instance = None;
-        let mut available = BTreeMap::new();
-        let mut lines = get(connect(&control_socket(&self.runtime)).await?, "tender", EVENTS, "application/jsonl").await?;
-        while let Some(line) = lines.next().await.map_err(|error| Failure::Unreachable(format!("Tender's change feed: {error}")))? {
-            match serde_json::from_slice(&line).map_err(|error| refused(format!("Tender's change feed: {error}")))? {
-                Event::Binding { binding } => {
-                    let publication = &binding.publication;
-                    if host.is_some_and(|host| front_door(&publication.name).is_some_and(|(_, home)| home == host))
-                        && publication.scope.owner().is_some()
-                    {
-                        instance = Some(publication.scope.0.clone());
-                    }
-                    if publication.name == name {
-                        match binding.state {
-                            BindingState::Available { .. } => available.insert(publication.scope.0.clone(), binding.local_endpoint.clone()),
-                            _ => available.remove(&publication.scope.0),
-                        };
-                    }
-                }
-                Event::BindingRemoved { publication } if publication.name == name => {
-                    available.remove(&publication.scope.0);
-                }
-                _ => {}
+    async fn watch(&self, facet: &Facet, notes: &Notes<'_, '_>) -> Result<PathBuf, Failure> {
+        let lines = get(connect(&control_socket(&self.runtime)).await?, "tender", EVENTS, "application/jsonl").await?;
+        let events = futures::stream::try_unfold(lines, |mut lines| async move {
+            let line = lines.next().await.map_err(|error| Failure::Unreachable(format!("Tender's change feed: {error}")))?;
+            let read = |line: Vec<u8>| serde_json::from_slice::<Event>(&line);
+            let event = line.map(read).transpose().map_err(|error| Failure::Refused(format!("Tender's change feed: {error}")))?;
+            Ok(event.map(|event| (event, lines)))
+        });
+        binding_of(facet, events, notes).await
+    }
+}
+
+/// The local endpoint of the Binding `facet`'s endpoint names, once Tender's `events` tell it is
+/// available. Once they have given the same reason for none for [`UNBOUND_GRACE`], it is said.
+async fn binding_of(facet: &Facet, events: impl Stream<Item = Result<Event, Failure>>, notes: &Notes<'_, '_>) -> Result<PathBuf, Failure> {
+    let name = facet.field("name").ok_or_else(|| Failure::Refused(format!("{} names no publication", facet.address)))?;
+    let mut awaited = Awaited::new(name, facet.field("scope"), facet.field("host"));
+    let mut events = std::pin::pin!(events);
+    let (mut unbound, mut since, mut said) = (None, tokio::time::Instant::now(), false);
+    loop {
+        let event = tokio::select! {
+            biased;
+            () = tokio::time::sleep_until(since + UNBOUND_GRACE), if unbound.is_some() && !said => {
+                notes.say(Note::Unbound(facet, unbound.as_deref().unwrap_or_default()));
+                said = true;
+                continue;
             }
-            let scope = facet.field("scope").map(str::to_owned).or_else(|| instance.clone());
-            if let Some(endpoint) = scope.and_then(|scope| available.get(&scope)) {
-                return Ok(endpoint.clone());
-            }
+            event = events.next() => event,
+        };
+        let Some(event) = event.transpose()? else {
+            return Err(Failure::Unreachable(format!("Tender stopped before {name} of {} was available", facet.address)));
+        };
+        awaited.receive(event);
+        if let Some(endpoint) = awaited.endpoint() {
+            return Ok(endpoint);
         }
-        Err(Failure::Unreachable(format!("Tender stopped before {name} of {} was available", facet.address)))
+        let now = awaited.unbound();
+        if now != unbound {
+            (unbound, since, said) = (now, tokio::time::Instant::now(), false);
+        }
+    }
+}
+
+/// How long a terminal may be without a Binding before the viewer says so: what publishing it, or
+/// Tender starting again, ordinarily takes is waited for in silence.
+const UNBOUND_GRACE: Duration = BACKOFF_CAP;
+
+/// One publication, as this host's Tender tells of it: its Binding here, and whether this same
+/// Tender publishes it.
+struct Awaited<'a> {
+    name: &'a str,
+    /// The scope the endpoint names, if it does.
+    scope: Option<&'a str>,
+    /// The node id of the home running the terminal, whose front door is under the scope of the
+    /// instance that publishes for it, whatever its fleet.
+    host: Option<&'a str>,
+    /// That instance's scope, once its front door is seen.
+    instance: Option<String>,
+    /// The Bindings of the name, by scope.
+    bindings: BTreeMap<String, BindingEntry>,
+    /// The scopes this host's own Tender publishes the name under.
+    published_here: BTreeSet<String>,
+    /// Whether the feed has told all there is.
+    current: bool,
+}
+
+impl<'a> Awaited<'a> {
+    fn new(name: &'a str, scope: Option<&'a str>, host: Option<&'a str>) -> Self {
+        Self { name, scope, host, instance: None, bindings: BTreeMap::new(), published_here: BTreeSet::new(), current: false }
+    }
+
+    fn receive(&mut self, event: Event) {
+        match event {
+            Event::Binding { binding } => {
+                self.see_front_door(&binding.publication);
+                if binding.publication.name == self.name {
+                    self.bindings.insert(binding.publication.scope.0.clone(), binding);
+                }
+            }
+            Event::BindingRemoved { publication } if publication.name == self.name => {
+                self.bindings.remove(&publication.scope.0);
+            }
+            Event::Publication { entry } => {
+                let Publication { id, availability, .. } = entry.publication;
+                self.see_front_door(&id);
+                if id.name == self.name {
+                    match availability {
+                        Availability::Available => self.published_here.insert(id.scope.0),
+                        _ => self.published_here.remove(&id.scope.0),
+                    };
+                }
+            }
+            Event::PublicationRemoved { id } if id.name == self.name => {
+                self.published_here.remove(&id.scope.0);
+            }
+            Event::Current => self.current = true,
+            _ => {}
+        }
+    }
+
+    fn see_front_door(&mut self, id: &PublicationId) {
+        let of_host = self.host.is_some_and(|host| front_door(&id.name).is_some_and(|(_, home)| home == host));
+        if of_host && id.scope.owner().is_some() {
+            self.instance = Some(id.scope.0.clone());
+        }
+    }
+
+    fn scope(&self) -> Option<&str> {
+        self.scope.or(self.instance.as_deref())
+    }
+
+    /// The Binding's local endpoint, while it is available.
+    fn endpoint(&self) -> Option<PathBuf> {
+        let binding = self.bindings.get(self.scope()?)?;
+        matches!(binding.state, BindingState::Available { .. }).then(|| binding.local_endpoint.clone())
+    }
+
+    /// Why there is no endpoint, as far as this host's Tender tells; none until it has told all.
+    fn unbound(&self) -> Option<String> {
+        if !self.current {
+            return None;
+        }
+        let name = self.name;
+        let theirs = "`flotilla host list` shows whether the terminal's host reports why";
+        let Some(scope) = self.scope() else {
+            return Some(format!(
+                "this host's Tender has no Binding of the front door of the terminal's host, which tells whose `{name}` to open; {theirs}"
+            ));
+        };
+        let Some(binding) = self.bindings.get(scope) else {
+            return Some(if self.published_here.contains(scope) {
+                format!(
+                    "this host's Tender publishes `{name}` of `{scope}`, but has no Binding of it itself; \
+                     `flotilla host list` shows whether this host reports why"
+                )
+            } else {
+                format!("this host's Tender has no Binding of `{name}` of `{scope}`; {theirs}")
+            });
+        };
+        let state = match &binding.state {
+            BindingState::Available { .. } => return None,
+            BindingState::Revoked => "is revoked: it no longer admits this machine",
+            BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable, .. } => "is unavailable: its publisher went away",
+            BindingState::Unavailable { reason: UnavailableReason::Withdrawn, .. } => "is unavailable: its publisher withdrew it",
+            BindingState::Unavailable { reason: UnavailableReason::RouteUnavailable, .. } => {
+                "is unavailable: no route reaches the Tender that publishes it"
+            }
+        };
+        Some(format!("this host's Binding of `{name}` of `{scope}` {state}; {theirs}"))
     }
 }
 
@@ -369,6 +492,7 @@ impl Seat for crate::terminal::ChildSeat {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use tender_types::{Fingerprint, Label, Route};
 
     use super::{
         super::tables::{AGENTS, CONVOYS, TERMINALS},
@@ -448,5 +572,72 @@ mod tests {
         tables.receive(AGENTS, json!({"type": "delete", "key": ["kiwi", "s"]}));
         terminal(&mut tables, "Lost");
         assert_eq!(end_now(&mut tables, &mut facet).await, Some(format!("{session} ended: Lost")));
+    }
+
+    fn binding(state: BindingState) -> Event {
+        let publication = PublicationId::new("vessel/v", "cleat/default");
+        let label = Label("cleat".into());
+        Event::Binding { binding: BindingEntry { publication, label, display: String::new(), local_endpoint: "/here".into(), state } }
+    }
+
+    fn available() -> Event {
+        binding(BindingState::Available { route: Route { instance: Fingerprint("a".repeat(64)), via: None } })
+    }
+
+    fn unavailable(reason: UnavailableReason) -> Event {
+        binding(BindingState::Unavailable { reason, route: None })
+    }
+
+    /// Waits for the Binding of `cleat/default` of `vessel/v` while Tender tells `events`, each
+    /// after so many seconds: what was said, and at which second.
+    async fn said_while(events: Vec<(u64, Event)>) -> Vec<(u64, String)> {
+        let mut facet = Selection::new("coder").expect("a reference").select(&tables()).expect("one facet");
+        facet.endpoint = [("name", "cleat/default"), ("scope", "vessel/v")].map(|(field, value)| (field.to_owned(), json!(value))).into();
+        let started = tokio::time::Instant::now();
+        let mut said = Vec::new();
+        let mut note = |note: Note<'_>| {
+            if let Note::Unbound(_, why) = note {
+                said.push((started.elapsed().as_secs(), why.to_owned()));
+            }
+        };
+        let events = futures::stream::iter(events).then(|(after, event)| async move {
+            tokio::time::sleep(Duration::from_secs(after)).await;
+            Ok(event)
+        });
+        let bound = binding_of(&facet, events, &Notes(RefCell::new(&mut note))).await;
+        assert_eq!(bound, Ok("/here".into()));
+        said
+    }
+
+    // The ordinary wait for a Binding, as while a vessel's daemon is first published or Tender
+    // starts again, is silent, and so is each short step of it (#5546).
+    #[tokio::test(start_paused = true)]
+    async fn a_short_wait_for_a_binding_says_nothing() {
+        let steps = vec![
+            (0, Event::Current),
+            (4, unavailable(UnavailableReason::PublisherUnavailable)),
+            (4, unavailable(UnavailableReason::RouteUnavailable)),
+            (4, available()),
+        ];
+        assert_eq!(said_while(steps).await, []);
+    }
+
+    // A longer wait says why once it has lasted, as this host's Tender tells it, and again only when
+    // that changes (#5546).
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_for_a_binding_says_why_each_time_that_changes() {
+        let steps = vec![
+            (0, Event::Current),
+            (60, unavailable(UnavailableReason::RouteUnavailable)),
+            (60, unavailable(UnavailableReason::RouteUnavailable)),
+            (60, binding(BindingState::Revoked)),
+            (60, available()),
+        ];
+        let said = said_while(steps).await;
+        let expected = [(5, "has no Binding"), (65, "no route reaches"), (185, "is revoked")];
+        assert_eq!(said.len(), expected.len(), "{said:?}");
+        for ((at, why), (second, telling)) in said.iter().zip(expected) {
+            assert!(*at == second && why.contains(telling) && why.contains("`flotilla host list`"), "{at}: {why}");
+        }
     }
 }

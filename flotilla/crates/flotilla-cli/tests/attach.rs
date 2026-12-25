@@ -423,6 +423,72 @@ async fn attaching_to_a_vessel_not_taken_back_says_why_it_waits() {
     assert!(recorded_argv(sockets.path()).is_none(), "no client opened");
 }
 
+/// Has `daemon`'s designation list `homes`.
+async fn list_homes(daemon: &TestDaemon, homes: &[&str]) {
+    use flotilla_resources::{FleetDesignation, FLEET_DESIGNATION_NAME};
+    let mut designation = daemon.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the seeded designation").spec;
+    designation.homes = homes.iter().map(|home| (*home).to_owned()).collect();
+    daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
+}
+
+/// What `host` says its fleet's designation leaves out, while it does.
+fn unlisted(host: &flotilla_resources::ResourceObject<flotilla_resources::Host>) -> Option<&str> {
+    let conditions = &host.status.as_ref()?.conditions;
+    conditions.iter().find(|condition| condition.condition_type == "FleetHomes").map(|condition| condition.message.as_str())
+}
+
+// A host whose own Tender instance its designation leaves out, listing another home, cannot reach
+// its own terminals through Tender (#5546). Its health names the instance, the fleet, what stops
+// and what to do; attaching there says what it waits for, claiming no cause but pointing at that
+// health, once. Listing the instance clears the condition and the waiting attach opens the terminal.
+#[tokio::test(start_paused = true)]
+async fn attaching_at_a_home_its_designation_leaves_out_says_so_and_opens_once_it_is_listed() {
+    let cleat = socket_dir();
+    let daemon = TestDaemon::builder()
+        .host_direct(true)
+        .tender(true)
+        .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
+        .start()
+        .await;
+    let _daemon = stand_in_daemon(cleat.path());
+    let own = daemon.account_tender().identity().await.fingerprint.0;
+    let other = "0".repeat(64);
+    list_homes(&daemon, &[&other]).await;
+    let host = daemon.wait("the host left out", |host| unlisted(host).is_some()).await;
+    let condition = unlisted(&host).expect("degraded");
+    for told in [own.as_str(), "fleet `lab`", "`flotilla attach`", "`spec.homes`"] {
+        assert!(condition.contains(told), "{told}: {condition}");
+    }
+
+    let convoy = daemon.dispatch(CrewMix::Coder, &host_direct_kind(&daemon).await).await;
+    running_sessions(&daemon, 1).await;
+    let sockets = socket_dir();
+    let (reach, _socket) = reached(&daemon, sockets.path(), true);
+    let client = stand_in_client(sockets.path(), false);
+    let attach = Attach { reference: convoy, mode: AttachMode::Shared, follow: false, wait: false };
+    let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&client];
+    let (said, mut says) = tokio::sync::mpsc::unbounded_channel();
+    let mut note = |note: Note<'_>| {
+        if let Note::Unbound(_, why) = note {
+            said.send(why.to_owned()).expect("the test listens");
+        }
+    };
+    let listing = async {
+        // The publication may land after the viewer's first word.
+        let told = async { while !says.recv().await.expect("the viewer says why").contains("publishes `cleat/default`") {} };
+        tokio::time::timeout(std::time::Duration::from_secs(3600), told).await.expect("the viewer says this host publishes it");
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        assert!(says.try_recv().is_err(), "said once");
+        assert!(recorded_argv(sockets.path()).is_none(), "no client opened");
+        list_homes(&daemon, &[&other, &own]).await;
+        daemon.wait("the host no longer degraded", |host| unlisted(host).is_none()).await;
+    };
+    let (ended, ()) = tokio::join!(view(&attach, &reach, &clients, &mut note), listing);
+
+    assert_eq!(ended, Ok(Ended::Exited(Some(0))));
+    assert!(recorded_argv(sockets.path()).is_some(), "the client ran");
+}
+
 // Neither Tender being out of reach nor the daemon restarting ends the viewer: each is reached
 // again, the client opens once Tender is there, and the facet's end is still seen after the
 // daemon's restart.

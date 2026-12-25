@@ -44,6 +44,12 @@ contract suite in `tests/contracts.rs` states each rule against both adapters.
   injecting bytes.
 - **Labels.** Each publication carries a protocol `Label` and display text.
   Tender never interprets either; the application's handshake checks the label.
+- **Changing the audience.** The publisher holding the lease replaces the
+  audience it asked for with `MemoryTender::set_audience`, within the grant's
+  ceiling as when it published. The generation and the route stay, and so do
+  the streams of every caller still admitted; those of a caller left out close
+  at once. The last audience asked for is what a change to the Trusted Group or
+  the grant is applied to.
 - **Default audience.** A request with no audience gets the host's Trusted
   Group (`MemoryTender::set_trusted_group`), within the grant's ceiling, and
   follows the group as it changes. The host's own publications never reach
@@ -88,6 +94,7 @@ closes or the system shuts down.
   | `GET /v1/publications` | | `PublicationList`: the start `epoch` and every `PublicationEntry` this instance hosts |
   | `POST /v1/publish` | `PublishEndpoint` | the `Publication`, unavailable when the endpoint does not answer yet; 400 `relative_endpoint`; 409 `live_publisher` while one is live |
   | `POST /v1/withdraw` | `PublicationId` | withdraws a publication this instance published, again harmlessly; 403 `denied` once another publisher has taken it over; 404 when the authority has no such publication |
+  | `POST /v1/audience` | `SetAudience` | the live `Publication`, its audience replaced in place; 403 `denied` once another publisher has taken it over; 404 `unknown_publication` when the authority has no such publication; 410 `withdrawn` |
   | `GET /v1/trusted` | | the Trusted Group, as `TrustedMember`s |
   | `POST /v1/trusted` | `TrustedInstance` | adds or replaces a member |
   | `POST /v1/trusted/remove` | `Untrust` | 404 unless a member |
@@ -104,6 +111,13 @@ closes or the system shuts down.
 - **`trusted.toml`** holds the Trusted Group as `[[instance]]`s with `key`,
   `name` and an optional `route`. The daemon rewrites it when the group
   changes through the control API.
+
+A `PublicationEntry` of this instance's own gives `requested_audience`, the
+audience asked for, beside the publication's `audience`, the part of it the
+Trusted Group admits now. It is left out when the request named none, which is
+the whole group. A Tender from before `/v1/audience` answers it 404 with no
+code, and never lists `requested_audience`; a publisher there withdraws and
+publishes again.
 
 The daemon publishes a local socket as itself and never starts or stops the
 service behind it. It probes the endpoint first: one that does not answer is

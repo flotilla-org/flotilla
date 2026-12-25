@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, future::Future, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
 
 use flotilla_agent::{AgentEntry, SharedAgentStateStore};
 use flotilla_core::in_process::InProcessDaemon;
@@ -140,7 +140,9 @@ impl<'a> RequestDispatcher<'a> {
         self
     }
 
-    pub(super) fn dispatch(&self, id: u64, request: Request) -> std::pin::Pin<Box<impl Future<Output = Message> + '_>> {
+    /// Its future is proved `Send` here, once: a caller's proof that went on into every request's
+    /// future would pass the compiler's recursion limit.
+    pub(super) fn dispatch(&self, id: u64, request: Request) -> futures::future::BoxFuture<'_, Message> {
         Box::pin(inherit_or(
             client_route(&request),
             self.written.collecting(async move {
