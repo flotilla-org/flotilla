@@ -108,3 +108,41 @@ test("a page that failed is asked for again only when the reader goes back for i
   await answer(page, 1, 1, 20);
   expect(await all(page)).toEqual(numbers(55));
 });
+
+test("a conversation closed by its host takes what still comes for it", async ({ page }) => {
+  const errors: Error[] = [];
+  page.on("pageerror", (error) => errors.push(error));
+  await open(page, "question");
+  await page.evaluate(() => {
+    const widget = window.demo.widget()!;
+    widget.update({ onAnswer: () => widget.destroy() });
+  });
+  await page.getByRole("radio", { name: /Two letters/ }).check();
+  await page.getByRole("checkbox", { name: /Commands/ }).check();
+  await page.getByRole("button", { name: "Submit" }).click();
+  await expect(scroller(page)).toHaveCount(0);
+
+  await page.evaluate(
+    async (events) => {
+      const { ConversationWidget, jsonl } = window.demo;
+      const widget = await ConversationWidget.create(document.querySelector("main")!, {
+        onLoadEarlier: (request) => {
+          widget.destroy();
+          widget.loadedEarlier(request, "{}");
+          widget.loadEarlierFailed(request);
+          widget.answerFailed("");
+          widget.append("");
+          widget.scrollToEnd();
+          widget.openFind();
+          widget.closeFind();
+          widget.destroy();
+        },
+      });
+      widget.append(jsonl(events as Parameters<typeof jsonl>[0]));
+    },
+    snapshot(2, 3),
+  );
+  await expect(scroller(page)).toHaveCount(0);
+  await drawn(page);
+  expect(errors).toEqual([]);
+});

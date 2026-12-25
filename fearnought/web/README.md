@@ -46,7 +46,7 @@ Give the element a height: the conversation scrolls inside it. For a finished lo
 | `answerFailed(input)` | the `input` that `onAnswer` gave couldn't be posted: the user can answer again |
 | `update(callbacks)` | replaces the callbacks given |
 | `scrollToEnd()`, `openFind()`, `closeFind()` | |
-| `destroy()` | takes it off the page and frees its memory |
+| `destroy()` | takes it off the page and frees its memory. Later calls do nothing |
 
 Ctrl or Cmd with F, while the focus is in the conversation, opens its own find: the browser's sees only what is drawn, this one all that is loaded. Ctrl or Cmd with A selects all that is loaded, and a copy has it all, as text and as HTML.
 

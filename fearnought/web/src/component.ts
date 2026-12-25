@@ -64,6 +64,8 @@ export class ConversationWidget {
   private readonly observer: ResizeObserver;
   private readonly listeners = new AbortController();
 
+  /** The wasm side is freed: nothing may call it. */
+  private destroyed = false;
   private frame = 0;
   private backfilling: boolean;
   private finding = false;
@@ -165,6 +167,7 @@ export class ConversationWidget {
 
   /** More of the log or the watched stream, as JSON Lines cut anywhere. */
   append(events: Uint8Array | string) {
+    if (this.destroyed) return;
     this.conversation.append(bytes(events));
     this.schedule();
   }
@@ -174,17 +177,20 @@ export class ConversationWidget {
    * One asked for before the stream started over is dropped.
    */
   loadedEarlier(request: EarlierRequest, page: Uint8Array | string) {
+    if (this.destroyed) return;
     this.conversation.page(request.id, bytes(page));
     this.schedule();
   }
 
   /** That page couldn't be had: `onLoadEarlier` asks again when the user next scrolls. */
   loadEarlierFailed(request: EarlierRequest) {
+    if (this.destroyed) return;
     this.conversation.pageFailed(request.id);
   }
 
   /** The `input` that `onAnswer` gave couldn't be posted: the user can answer again. */
   answerFailed(input: string) {
+    if (this.destroyed) return;
     this.conversation.answerFailed(input);
     this.schedule();
   }
@@ -195,21 +201,26 @@ export class ConversationWidget {
   }
 
   scrollToEnd() {
+    if (this.destroyed) return;
     this.conversation.scrollToEnd();
     this.scrolling = false;
     this.schedule();
   }
 
   openFind() {
+    if (this.destroyed) return;
     this.findBar.open();
   }
 
   closeFind() {
+    if (this.destroyed) return;
     this.findBar.close();
   }
 
-  /** Takes the conversation off the page and frees the wasm side. */
+  /** Takes the conversation off the page and frees the wasm side. Later calls do nothing. */
   destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
     cancelAnimationFrame(this.frame);
     this.listeners.abort();
     this.observer.disconnect();
@@ -219,6 +230,7 @@ export class ConversationWidget {
   }
 
   private schedule() {
+    if (this.destroyed) return;
     this.frame ||= requestAnimationFrame(() => {
       this.frame = 0;
       this.draw();
@@ -290,6 +302,8 @@ export class ConversationWidget {
     if (!this.activity.hidden && this.activity.textContent !== doing) this.activity.textContent = doing;
 
     if (placement.earlier) this.callbacks.onLoadEarlier?.(placement.earlier);
+    // The host may have.
+    if (this.destroyed) return;
     if (this.backfilling) {
       this.backfilling = conversation.backfill(BACKFILL_MS, () => performance.now());
       this.schedule();
