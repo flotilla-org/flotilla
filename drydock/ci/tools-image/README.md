@@ -105,7 +105,7 @@ relative to the crate manifest, including `cargo install` and a Git dependency
 built in another workspace. A build-time `DRYDOCK_TOOLS_IMAGE` overrides the pin;
 runtime environment cannot replace the compiled selection. An installed fleet
 release's flotillad asks for the image its release names instead, and uses the pin
-only when the release names none. `drydockd`'s own launch API (`drydock launch`)
+only when the release names none, or, with a warning in its log, when it can't read what the release names. `drydockd`'s own launch API (`drydock launch`)
 always uses the pin. The crate includes
 the file so consumers need no CI release metadata.
 

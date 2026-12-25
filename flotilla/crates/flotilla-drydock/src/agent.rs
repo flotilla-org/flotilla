@@ -30,10 +30,19 @@ impl AgentLink for DrydockLink {
         Ok(Arc::new(DrydockClient(client)))
     }
     fn tools_image(&self) -> Result<String, String> {
-        // Outside a release: the address compiled into drydock, whose agent the first hello replaces.
+        let compiled = || drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string());
         match GuestTools::installed_tools_image() {
-            Some(image) => Ok(image),
-            None => drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string()),
+            Ok(Some(image)) => Ok(image),
+            // The address compiled into drydock, whose agent the first hello replaces.
+            Ok(None) => compiled(),
+            Err(reason) => {
+                // The installed release is checked once per process, so the reason never changes.
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    tracing::warn!(%reason, "cannot read this release's drydock tools image; using the one compiled in, so new vessels get an agent upload");
+                });
+                compiled()
+            }
         }
     }
 }

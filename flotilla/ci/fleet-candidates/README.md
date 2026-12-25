@@ -808,13 +808,15 @@ refuses a catalog whose embedded copy differs from the source.
 
 #### The agent and the tools image
 
-A new Docker vessel, and one on a drydock module that bakes its images, starts with
-the agent in the drydock tools image. The host replaces that agent on first connect
+A new vessel on flotilla's own Docker, or on a drydock module that bakes its images,
+starts with the agent in the drydock tools image. (On drydock's Docker module, drydockd
+puts its own release's agent in.) The host replaces that agent on first connect
 unless its bytes are the release's own. So the Linux build takes the release's agent
 from the tools image published for its commit
 ([how images are named](../../../drydock/ci/tools-image/README.md#an-image-is-named-by-its-inputs)),
 and the catalog names that image as `tools_image` (#5465). flotillad asks for the
-image by that address. `release_agent.py` finds it, without a login:
+image by that address. If it can't read the catalog of the release it runs from, it logs
+one warning with the reason and uses the address compiled in. `release_agent.py` finds it, without a login:
 
 | Commit | Its image is published | It is not |
 | --- | --- | --- |
