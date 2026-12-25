@@ -279,6 +279,10 @@ pub struct AgentHookEvent {
     /// Absent on every other hook, and from an older hook client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_notice: Option<String>,
+    /// The prompt submitted, verbatim (#5481): Codex's `UserPromptSubmit`. It tells which typed turns
+    /// the agent took up, and is never stored. Absent on every other hook, and from an older hook client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     /// The usage windows the harness reported with this event (#5045), as it reported them:
     /// Claude Code's status line input carries them. Empty when it reported none, and from an
     /// older hook client.

@@ -28,6 +28,8 @@ pub struct ParsedHookEvent {
     /// The harness's own notice that it stopped the turn on an error (#4906): Claude Code's
     /// `StopFailure`. Absent for every other hook.
     pub stop_notice: Option<String>,
+    /// The prompt submitted (#5481): Codex's `UserPromptSubmit`. Absent for every other hook.
+    pub prompt: Option<String>,
     /// The usage windows the payload reported (#5045): Claude Code's status line input carries
     /// them. Empty for every other hook.
     pub usage: Vec<flotilla_protocol::UsageWindowReport>,
@@ -47,6 +49,7 @@ struct CodexNativePayload {
     model: Option<String>,
     agent_id: Option<String>,
     transcript_path: Option<String>,
+    prompt: Option<String>,
 }
 
 impl HarnessHookParser for CodexParser {
@@ -76,6 +79,7 @@ impl HarnessHookParser for CodexParser {
             transcript_path: parsed.transcript_path,
             native_codex_hook: true,
             stop_notice: None,
+            prompt: parsed.prompt.filter(|_| parsed.agent_id.is_none()),
             usage: Vec::new(),
         })
     }
@@ -148,6 +152,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -162,6 +167,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -176,6 +182,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -199,6 +206,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -213,6 +221,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -232,6 +241,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -254,6 +264,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: Vec::new(),
                 })
             }
@@ -270,6 +281,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    prompt: None,
                     usage: crate::usage::claude_code_status_line_usage(&input),
                 })
             }
@@ -462,6 +474,7 @@ pub fn hook_event(
         .maybe_transcript_path(parsed.transcript_path)
         .native_codex_hook(parsed.native_codex_hook)
         .maybe_stop_notice(parsed.stop_notice)
+        .maybe_prompt(parsed.prompt)
         .usage(parsed.usage)
         .maybe_terminal(terminal)
         .build())
@@ -988,6 +1001,7 @@ mod tests {
             assert_eq!(parsed.session_id.as_deref(), Some("session-1"));
             assert_eq!(parsed.model.as_deref(), payload["model"].as_str());
             assert_eq!(parsed.transcript_path.as_deref(), payload["transcript_path"].as_str());
+            assert_eq!(parsed.prompt.as_deref(), payload["prompt"].as_str().filter(|_| !child));
             assert!(parsed.native_codex_hook);
             payload["session_id"] = "".into();
             assert!(CodexParser.parse_event(event, &serde_json::to_vec(&payload).unwrap()).is_err());
