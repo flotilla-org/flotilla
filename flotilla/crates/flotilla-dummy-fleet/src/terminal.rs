@@ -535,13 +535,13 @@ impl TerminalPool for DummyTerminalPool {
     /// and answers when it was first accepted, across a restart of the daemon too; a refused
     /// send writes nothing.
     async fn guarded_deliver(&self, session_name: &str, text: &str, key: &str) -> Result<TerminalSubmission, String> {
+        tokio::time::sleep(std::time::Duration::from_millis(self.fleet.config.terminal.answer_delay_ms)).await;
         if let Some(at_unix_ms) = self.own(session_name).and_then(|session| session.accepted(key)) {
             return Ok(TerminalSubmission::AlreadySubmitted { at_unix_ms });
         }
         if let Some(reason) = self.refusal() {
             return Ok(TerminalSubmission::Refused(reason));
         }
-        tokio::time::sleep(std::time::Duration::from_millis(self.fleet.config.terminal.accept_delay_ms)).await;
         let queued_at = match self.own(session_name).filter(|session| session.working() && !self.drops(session)) {
             Some(session) => self.queue(&session).await,
             None => None,

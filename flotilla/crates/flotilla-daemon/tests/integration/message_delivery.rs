@@ -318,7 +318,7 @@ async fn told_of_held_turns(fleet: &TestDaemon) -> usize {
 #[tokio::test(start_paused = true)]
 async fn a_turn_its_agent_drops_is_typed_once_more_as_its_hold_ends() {
     let fleet =
-        TestDaemon::builder().agent("stall_rate = 1.0\ndropped_turns = 1").terminal("accept_delay_ms = 50").resync(RESYNC).start().await;
+        TestDaemon::builder().agent("stall_rate = 1.0\ndropped_turns = 1").terminal("answer_delay_ms = 50").resync(RESYNC).start().await;
     let name = stalled_coder(&fleet).await;
     let before = fleet.counts().turns_received;
     send_to_coder(&fleet, &name, "dropped").await;
