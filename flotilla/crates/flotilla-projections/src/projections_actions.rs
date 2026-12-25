@@ -15,15 +15,9 @@ use flotilla_protocol::NodeId;
 use flotilla_protocol::ResourceCursor;
 use flotilla_protocol::ResourceRecordType;
 use flotilla_resources::Clock;
-use flotilla_resources::IssueSourceResolution;
-use flotilla_resources::IssueSourceUnavailable;
-use flotilla_resources::ProjectSpec;
-use flotilla_resources::Repository;
 use flotilla_resources::ResourceError;
-use flotilla_store::resolve_project_issue_sources;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
-use tracing::warn;
 
 use crate::read_projections;
 use flotilla_protocol::RepoIdentity;
@@ -261,44 +255,7 @@ impl ProjectionsActions<'_> {
                     Err(error) => return Ok(CommandValue::Error { message: error.to_string() }),
                 };
                 let (resource_version, generation) = (position, None);
-                let mut value = visible.value;
-                if visible.kind == "Project" {
-                    match serde_json::from_value::<ProjectSpec>(value["spec"].clone()) {
-                        Ok(spec) => {
-                            match resolve_project_issue_sources(&*self.resource_reads.keyed::<Repository>(), namespace, &spec).await {
-                                IssueSourceResolution::Available { bindings } => {
-                                    value["resolvedIssueSources"] = serde_json::Value::Array(
-                                        bindings
-                                            .into_iter()
-                                            .map(|binding| {
-                                                serde_json::json!({
-                                                    "service": binding.source.service,
-                                                    "scope": binding.source.scope,
-                                                    "alias": binding.alias,
-                                                    "creatable": binding.creatable,
-                                                })
-                                            })
-                                            .collect(),
-                                    );
-                                }
-                                IssueSourceResolution::Unavailable(reason) => {
-                                    value["resolvedIssueSources"] = serde_json::Value::Array(Vec::new());
-                                    let message = match reason {
-                                        IssueSourceUnavailable::RepositoryUnavailable { repository, message } => {
-                                            format!("repository {repository}: {message}")
-                                        }
-                                        IssueSourceUnavailable::InvalidBindings { message } => message,
-                                        IssueSourceUnavailable::NoIssueSource => format!("project {name} has no issue source"),
-                                    };
-                                    value["issueSourceResolutionError"] = serde_json::Value::String(message);
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            warn!(resource_kind = %visible.kind, resource = %name, %error, "failed to decode project spec for resource read");
-                        }
-                    }
-                }
+                let value = visible.value;
                 let record = resource_record(ResourceRecordType::Current, value, self.node_id);
                 Ok(CommandValue::ResourceRead(Box::new(resource_read_envelope(
                     visible.kind,

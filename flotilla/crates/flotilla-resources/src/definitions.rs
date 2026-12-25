@@ -27,7 +27,7 @@ use crate::{
 /// as its change's items and rebuilds it from them, so a value a change cannot hold is optional.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DefinitionOrigin {
-    /// Applied by an operator (`resource apply`, `workflow-template apply`), declared by no source.
+    /// Applied by an operator (`manifest apply`, `workflow-template apply`), declared by no source.
     Operator,
     /// Declared by a document of a manifest tree, applied by its ManifestRoot's reconciler.
     Manifest {

@@ -26,8 +26,9 @@ async fn run() -> Result<()> {
     match cli.command.take() {
         Some(SubCommand::Domain(command)) => frontend::resource::run_domain_command(&cli, command, format).await,
         Some(SubCommand::Attach(args)) => frontend::attach::run_attach(&cli, args, format).await,
-        Some(SubCommand::Resource { command }) => frontend::resource::run_resource_command(&cli, command, format).await,
+        Some(SubCommand::Resource { command }) => frontend::resource::run_resource_command(command, format),
         Some(SubCommand::Manifest { command }) => frontend::manifest::run_manifest_command(&cli, command, format).await,
+        Some(SubCommand::Reconcile(args)) => frontend::manifest::run_reconcile_command(&cli, args, format).await,
         Some(SubCommand::Ensure { command }) => frontend::manifest::run_ensure_command(&cli, command, format).await,
         Some(SubCommand::Table(args)) => {
             // Never spawns a daemon: the sibling reads the vessel's host socket, as every command here does.

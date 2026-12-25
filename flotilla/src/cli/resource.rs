@@ -8,10 +8,10 @@ use flotilla_protocol::output::OutputFormat;
 
 use super::sibling::record_exit_status;
 
-pub(crate) async fn run_resource_command(cli: &Cli, command: ResourceSubCommand, format: OutputFormat) -> Result<()> {
+pub(crate) fn run_resource_command(cli: &Cli, command: ResourceSubCommand, format: OutputFormat) -> Result<()> {
     match command {
         ResourceSubCommand::Validate(args) => run_validate(cli, args),
-        command => flotilla_cli::frontend::resource::run_resource_command(cli, command, format).await,
+        command => flotilla_cli::frontend::resource::run_resource_command(command, format),
     }
 }
 

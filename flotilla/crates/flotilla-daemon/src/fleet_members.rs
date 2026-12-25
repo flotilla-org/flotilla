@@ -33,7 +33,7 @@ impl fmt::Display for NoHomes {
             formatter,
             "{}: it serves only callers on its own machine. List each home's Tender instance fingerprint \
              (`tender identity`) under `spec.homes` of the charter's FleetDesignation; a fleet's first host can take it \
-             on that machine with `flotilla resource apply --file`",
+             on that machine with `flotilla manifest apply --file`",
             self.0
         )
     }

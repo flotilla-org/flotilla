@@ -7,6 +7,7 @@ from pathlib import Path
 import socketserver
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import unquote
@@ -136,18 +137,18 @@ class Drydockd(unittest.TestCase):
 
 
 class SeededDaemon:
-    """A daemon whose store holds the seeded catalog, with a designation naming `fleet` and `homes`."""
+    """A daemon whose tables hold the seeded catalog, with a designation naming `fleet` and `homes`."""
 
     def __init__(self, fleet, homes=("a" * 64,)):
         self.homes = list(homes)
-        self.records = {"FulfilmentKind": "dummy-crews-b3", "Project": "fleet", "WorkflowTemplate": "dummy-coder", "FleetDesignation": "fleet"}
-        self.fleet = fleet
+        self.tables = {"fulfilment_kind": [{}], "project": [{}], "workflow_template": [{}], "fleet_designation": [{"fleet": fleet}],
+                       "fleet_designation_homes": [{"value": home} for home in homes]}
 
-    def listed(self, kind):
-        return [{"metadata": {"name": self.records[kind]}, "spec": {"fleet": self.fleet, "homes": self.homes} if kind == "FleetDesignation" else {}}], "cursor"
+    def rows(self, table, condition, deadline, what):
+        return self.tables[table]
 
-    def await_record(self, kind, matches, deadline, what):
-        return next(item for item in self.listed(kind)[0] if matches(item))
+    def await_row(self, table, condition, deadline, what):
+        return self.rows(table, condition, deadline, what)[0]
 
 
 class Seed(unittest.TestCase):
@@ -182,11 +183,11 @@ class Seed(unittest.TestCase):
         class Unseeded(SeededDaemon):
             seeded = False
 
-            def listed(self, kind):
-                return super().listed(kind) if self.seeded else ([], "cursor")
+            def rows(self, table, *args):
+                return super().rows(table, *args) if self.seeded else []
 
             def run(self, *args, **_):
-                self.seeded = True
+                self.seeded = args[:3] == ("manifest", "apply", "--file")
                 return 0, "", ""
 
             def tender_fingerprint(self):
@@ -216,26 +217,35 @@ class Tables(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class Watched(http.server.BaseHTTPRequestHandler):
+    # Chunked, as the daemon streams a watch. An HTTP/1.0 answer ends with its connection, and
+    # http.client would end the bridge on reading its headers.
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self):
         self.server.asked.append(unquote(self.path))
         self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         self.say({"type": "rows", "rows": self.server.rows, "partial": False}, {"type": "synced"}, {"type": "progress"})
         self.server.created.wait(10)
         self.say(*self.server.after)
+        self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = True
 
     def say(self, *messages):
         for message in messages:
-            self.wfile.write(json.dumps(message).encode() + b"\n")
+            line = json.dumps(message).encode() + b"\n"
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
 
     def log_message(self, *_):
         pass
 
 
-class CreatingDaemon:
-    """A daemon that admits what it is asked to create, and explains its launch as `explained`."""
+class CreatingDaemon(scenario.Daemon):
+    """This host's daemon, that admits what it is asked to create, and explains its launch as `explained`."""
 
     def __init__(self, tables=None, explained=None):
+        super().__init__()
         self.tables, self.explained, self.waited = tables, explained, []
 
     def run(self, *args, limit=60):
@@ -284,6 +294,54 @@ class Dispatch(unittest.TestCase):
             self.dispatch()
         with self.assertRaisesRegex(scenario.StepFailed, "resynced: replaced"):
             self.dispatch(after=[{"type": "resync", "reason": "replaced"}])
+
+
+class PeerTables(unittest.TestCase):
+    """The peer's tables are read as this daemon's are, over the bridge ssh runs there."""
+
+    HOST = {"resource.name": "b5"}
+
+    def awaited(self, tables, bridge):
+        with tempfile.TemporaryDirectory() as home:
+            path, ssh = Path(home, "flotilla.sock"), Path(home, "ssh")
+            served = Tables(path, *tables)
+            served.created.set()
+            serving = threading.Thread(target=served.serve_forever)
+            serving.start()
+            # Stands in for ssh, at the process boundary: `bridge` is what the peer runs.
+            ssh.write_text(f"#!/usr/bin/env python3\nSOCKET = {str(path)!r}\n{bridge}")
+            ssh.chmod(0o755)
+            try:
+                with patch.dict(scenario.ENV, {"PATH": f"{home}:{scenario.ENV['PATH']}"}):
+                    return scenario.Daemon("b5").await_row("host", scenario.named("b5"), time.monotonic() + 20, "the Host"), served
+            finally:
+                served.shutdown()
+                serving.join()
+                served.server_close()
+
+    BRIDGE = """
+import os, socket, sys, threading
+assert "daemon-bridge" in sys.argv[-1], sys.argv
+there = socket.socket(socket.AF_UNIX)
+there.connect(SOCKET)
+def ask():
+    while data := os.read(0, 4096):
+        there.sendall(data)
+threading.Thread(target=ask, daemon=True).start()
+while data := there.recv(4096):
+    os.write(1, data)
+"""
+
+    def test_a_row_held_or_arriving_is_found(self):
+        for tables in (([self.HOST], []), ([], [{"type": "upsert", "row": self.HOST}])):
+            with self.subTest(tables):
+                row, served = self.awaited(tables, self.BRIDGE)
+                self.assertEqual(row, self.HOST)
+                self.assertEqual(served.asked, ['/tables/host/rows?watch=true&where=resource.name == "b5"'])
+
+    def test_a_peer_that_cannot_be_reached_is_named_with_what_ssh_said(self):
+        with self.assertRaisesRegex(scenario.StepFailed, "the Host on b5: the daemon does not answer: no route to b5"):
+            self.awaited(([], []), 'import sys\nsys.exit("no route to b5")\n')
 
 
 class Lands(unittest.TestCase):

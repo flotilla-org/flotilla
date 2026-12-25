@@ -70,7 +70,7 @@ def main():
 
             daemon = subprocess.Popen([flotillad, '--timeout', '0'], cwd='/', stdout=output, stderr=output, start_new_session=True)
             try:
-                wait('the daemon answers', lambda: cli('resource', 'list', 'hosts', '--local-only'))
+                wait('the daemon answers', lambda: cli('host', 'list'))
                 paths = subprocess.run([catalog, '--host-ref', HOST, '--out-dir', root / 'catalog', '--home', NO_TENDER_HOME],
                                        check=True, capture_output=True, text=True).stdout.split()
                 documents = [json.loads(Path(path).read_text()) for path in paths]
@@ -87,7 +87,7 @@ def main():
                         continue  # The standing governor; it would only add load.
                     path = root / 'document.json'
                     path.write_text(json.dumps(document))
-                    cli('resource', 'apply', '--file', str(path))
+                    cli('manifest', 'apply', '--file', str(path))
 
                 # Another project's crew alone is no evidence.
                 start('other', 'porthole')

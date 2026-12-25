@@ -12,6 +12,8 @@ use super::http::{get_from, Failure, Lines};
 pub const TERMINALS: &str = "terminal_session";
 pub const AGENTS: &str = "agent_session";
 pub const CONVOYS: &str = "convoys";
+/// The standing roles every home declares.
+pub const ENSURES: &str = "convoy_ensure";
 /// The running environments the daemon has not taken back since it started. An older daemon has no
 /// such table.
 pub const UNADOPTED: &str = "unadopted_environment";

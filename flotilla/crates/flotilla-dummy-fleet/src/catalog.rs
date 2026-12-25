@@ -203,7 +203,7 @@ pub fn cloud_fulfilment_kind() -> FulfilmentKindSpec {
         .build()
 }
 
-/// One catalog resource as the document `flotilla resource apply --file` reads.
+/// One catalog resource as the document `flotilla manifest apply --file` reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogDocument {
     pub kind: &'static str,

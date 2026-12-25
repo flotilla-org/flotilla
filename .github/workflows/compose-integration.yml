@@ -68,12 +68,13 @@ jobs:
       # tokio worker stacks for unoptimized futures (crates/flotillad/src/main.rs;
       # issue #2346, fixed by PR #2347). Each node runs the account's Tender
       # beside flotillad; replication follows its Bindings.
-      - name: Build flotilla, flotillad and tender
+      - name: Build flotilla, flotilla-table, flotillad and tender
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           mkdir -p flotilla/target/debug
           buck2 build //flotilla:flotilla-bin-flotilla --out flotilla/target/debug/flotilla
           buck2 build //flotilla:flotillad-bin-flotillad --out flotilla/target/debug/flotillad
+          buck2 build //flotilla:flotilla-table-bin-flotilla-table --out flotilla/target/debug/flotilla-table
           buck2 build //rigging:tender-bin-tender --out flotilla/target/debug/tender
       - uses: actions/upload-artifact@v4
         with:
@@ -81,6 +82,7 @@ jobs:
           path: |
             flotilla/target/debug/flotilla
             flotilla/target/debug/flotillad
+            flotilla/target/debug/flotilla-table
             flotilla/target/debug/tender
           if-no-files-found: error
           retention-days: 1
@@ -162,7 +164,7 @@ jobs:
           # directory in the monorepo tree (#4791), but leaves an expression as it is.
           path: flotilla/target/debug
       - name: Restore executable bits
-        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
+        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/flotilla-table" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
         with:
           daemon-config: |
@@ -244,7 +246,7 @@ jobs:
           # directory in the monorepo tree (#4791), but leaves an expression as it is.
           path: flotilla/target/debug
       - name: Restore executable bits
-        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/tender"
+        run: chmod +x "$FLOTILLA_BIN_DIR/flotilla" "$FLOTILLA_BIN_DIR/flotillad" "$FLOTILLA_BIN_DIR/flotilla-table" "$FLOTILLA_BIN_DIR/tender"
       - uses: docker/setup-docker-action@v4
         with:
           daemon-config: |

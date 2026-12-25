@@ -111,6 +111,16 @@ class Processes:
         self.calls.append(['GET', str(daemon_socket), table])
         if daemon_socket != self.root / 'config/run/flotilla.sock':
             raise AssertionError('probe must read only its own daemon')
+        host = {'resource.home': 'home', 'resource.name': 'canary-host'}
+        observed = {
+            'host': [host] + ([{'resource.home': 'fleet', 'resource.name': 'fleet-host'}] if self.failure == 'federated' else []),
+            'host_observation_facts_harnesses': [] if self.failure == 'harness-observation' else [
+                {**host, 'facts_key': 'fleet-canary', 'key': 'fleet-canary', 'value': '5.2.21'}],
+            'host_observation_held_credentials': [] if self.failure == 'credential-observation' else [
+                {**host, 'value': canary.REGISTRY_CREDENTIAL}],
+        }
+        if table in observed:
+            return observed[table]
         kind, _, log = table.partition('.')
         records = self.records()[kind]
         if log != 'log':
@@ -149,20 +159,7 @@ class Processes:
         if Path(args[0]).name != 'flotilla' or args[1:4] != ['--socket', str(self.root / 'config/run/flotilla.sock'), '--json']:
             raise AssertionError('all CLI calls must use the incoming binary and canary socket')
         command = args[4:]
-        if command[:2] == ['resource', 'list']:
-            kind = command[2]
-            if command[3:] != ['--local-only']:
-                raise AssertionError('probe must inspect only its own store')
-            resources = {
-                'hosts': [{'metadata': {'name': 'canary-host'}, 'status': {'capabilities': {
-                    'held_credentials': [] if self.failure == 'credential-observation' else [canary.REGISTRY_CREDENTIAL]},
-                    'fulfilment_facts': {'fleet-canary': {'harnesses': {} if self.failure == 'harness-observation' else {
-                        'fleet-canary': {'version': '5.2.21'}}}}}}],
-            }
-            if kind == 'hosts' and self.failure == 'federated':
-                resources[kind].append({'metadata': {'name': 'fleet-host'}})
-            return json.dumps({'records': [{'object': item} for item in resources[kind]]})
-        if command[:2] == ['resource', 'apply']:
+        if command[:2] == ['manifest', 'apply']:
             path = Path(command[3])
             # The CLI process boundary must consume the actual manifest bytes;
             # a missing retired payload cannot be accepted by the stand-in.
@@ -224,6 +221,23 @@ class Contract(unittest.TestCase):
                 canary.canary_image(image)
 
     @staticmethod
+    def this_host(args):
+        """The installed client saying which host this is: `kiwi`, whose home is `home`."""
+        if args[2:] == ['host', 'list']:
+            return json.dumps({'hosts': [{'host': 'feta', 'is_local': False}, {'host': 'kiwi', 'is_local': True}]})
+        assert args[2:] == ['host', 'kiwi', 'status'], args
+        return json.dumps({'node': {'node_id': 'home'}, 'environment_id': 'host:kiwi'})
+
+    def declared(self, answer):
+        """The installed client answering `answer` for the credential declarations of host `kiwi`."""
+        def run(_, args, *, cwd=None):
+            if args[2] == 'host':
+                return self.this_host(args)
+            assert args[2:] == ['table', 'credential_spec'], args
+            return answer
+        return patch.object(canary.Commands, 'run', run)
+
+    @staticmethod
     def host(convoys, vessels):
         """The installed client answering for host `kiwi`: `convoys` as (name, project), `vessels` as
         (launch, convoy, host, the facts its environment records, if it has one)."""
@@ -239,8 +253,8 @@ class Contract(unittest.TestCase):
         }
 
         def run(self, args, *, cwd=None):
-            if args[2:] == ['resource', 'list', 'hosts', '--local-only']:
-                return json.dumps({'records': [{'object': {'metadata': {'name': 'kiwi'}}}]})
+            if args[2] == 'host':
+                return Contract.this_host(args)
             assert args[2] == 'table', args
             return json.dumps(tables[args[3]])
         return patch.object(canary.Commands, 'run', run)
@@ -280,16 +294,20 @@ class Contract(unittest.TestCase):
             self.assertIn('no flotilla crew image on this host', stderr.getvalue())
             self.assertEqual(sorted(path.name for path in Path(directory).iterdir()), ['commands.log'])
 
+    # The installed client's table holds every home's declarations: this host's is used, whichever
+    # home the row before it is of, and a client that fails is no evidence there is none.
     def test_live_registry_lookup(self):
+        row = {'consumer': 'DockerRegistry', 'consumer_registry': 'live.example', 'consumer_username': 'live-user',
+               'source': 'File', 'source_path': '/host/token', 'lifecycle': 'Static'}
         live = {'consumer': {'adapter': 'docker-registry', 'registry': 'live.example', 'username': 'live-user'},
                 'source': {'kind': 'file', 'path': '/host/token'}, 'lifecycle': 'static'}
-        for records, expected in [([], None), ([{'metadata': {'name': 'other'}, 'spec': {}}], None),
-                                  ([{'metadata': {'name': canary.REGISTRY_CREDENTIAL}, 'spec': live}], live)]:
-            with self.subTest(records=records), patch.object(canary.Commands, 'run', return_value=json.dumps({
-                    'records': [{'object': item} for item in records]})) as run:
+
+        def at(home, name=canary.REGISTRY_CREDENTIAL, **fields):
+            return {'resource.home': home, 'resource.name': name, **row, **fields}
+        theirs = at('elsewhere', source_path='/their/token')
+        for rows, expected in [([], None), ([at('home', 'other')], None), ([theirs], None), ([theirs, at('home')], live)]:
+            with self.subTest(rows=rows), self.declared(json.dumps(rows)):
                 self.assertEqual(canary.live_registry_spec(io.StringIO()), expected)
-                self.assertEqual(run.call_args.args[0], [
-                    'flotilla', '--json', 'resource', 'list', 'credentialspecs', '--local-only'])
         with patch.object(canary.Commands, 'run', side_effect=canary.CanaryFailure('host unavailable')):
             with self.assertRaisesRegex(canary.CanaryFailure, 'host unavailable'):
                 canary.live_registry_spec(io.StringIO())
@@ -354,16 +372,11 @@ class Contract(unittest.TestCase):
                         canary.CanaryFailure, canary.REGISTRY_CREDENTIAL + '.*' + diagnostic):
                     canary.registry_credential(home, live)
 
-    # Malformed host list records must retain named canary diagnostics, including
-    # absent metadata/spec and invalid JSON, rather than leak a raw traceback.
+    # Rows this script cannot read, and answers that are not rows, keep the named diagnostic.
     def test_invalid_host_registry_records(self):
-        records = [{}, {'metadata': None}, {'metadata': {}}, {'metadata': {'name': None}},
-                   {'metadata': {'name': canary.REGISTRY_CREDENTIAL}},
-                   {'metadata': {'name': canary.REGISTRY_CREDENTIAL}, 'spec': None}]
-        responses = [json.dumps({'records': [{'object': record}]}) for record in records]
-        responses.extend(('invalid-json', '{}', '{"records": null}'))
-        for response in responses:
-            with self.subTest(response=response), patch.object(canary.Commands, 'run', return_value=response):
+        ours = {'resource.home': 'home', 'resource.name': canary.REGISTRY_CREDENTIAL}
+        for answer in ('invalid-json', '{}', '[{}]', '[null]', json.dumps([ours]), json.dumps([{**ours, 'consumer': None}])):
+            with self.subTest(answer=answer), self.declared(answer):
                 with self.assertRaisesRegex(canary.CanaryFailure, canary.REGISTRY_CREDENTIAL + '.*invalid host'):
                     canary.live_registry_spec(io.StringIO())
 
