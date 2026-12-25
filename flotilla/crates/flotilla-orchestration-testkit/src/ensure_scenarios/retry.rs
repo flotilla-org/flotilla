@@ -37,14 +37,14 @@ pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_wh
         .expect("remain held")
         .is_empty());
     assert_eq!(daemon.convoy_ensures().next_due("flotilla"), None, "a hold waits for a person, not a time");
-    assert_eq!(generations(&daemon).len(), 3);
+    assert_eq!(quartermaster(&daemon).await.convoy_ref, held.convoy_ref, "a held role is admitted no other");
 
     assert_eq!(acknowledge_waiting(&daemon).await, 1, "operator acknowledges escalation");
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("clear hold");
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("schedule fresh episode");
     clock.advance(ChronoDuration::seconds(30));
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("resume admission");
-    assert_eq!(generations(&daemon).len(), 4);
+    assert_ne!(Some(open_generation(&daemon).launch.name), held.convoy_ref);
 }
 
 pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_immediately() {
@@ -61,7 +61,8 @@ pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_
     assert_eq!(outcome, "started quartermaster@standing-project");
     let reconciled = quartermaster(&daemon).await;
     assert_eq!(reconciled.next_attempt, None);
-    assert_eq!(generations(&daemon).len(), 2);
+    assert_eq!(reconciled.convoy_ref, Some(open_generation(&daemon).launch.name));
+    assert_ne!(reconciled.convoy_ref, backed_off.convoy_ref);
     // ConvoyEnsure B: reconcile-now skips the wait but does not erase the failed generation the
     // strike count is derived from: the new generation failing is the run's second strike.
     let live = reconciled.convoy_ref.expect("the admitted generation");
@@ -78,7 +79,7 @@ pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass
         clock.advance(ChronoDuration::seconds(delay));
         daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("restart");
     }
-    fail_ensured_generation(&daemon).await;
+    let last_failed = fail_ensured_generation(&daemon).await;
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("exhaust restart budget");
 
     let outcome = daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &VerifiedDeadBacking).await.expect("forced restart");
@@ -86,7 +87,7 @@ pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass
     assert_eq!(outcome, "started quartermaster@standing-project");
     let running = quartermaster(&daemon).await;
     assert_eq!((running.hold, running.next_attempt), (None, None));
-    assert_eq!(generations(&daemon).len(), 4);
+    assert_ne!(open_generation(&daemon).launch.name, last_failed);
     assert!(open_holds(&daemon).await.is_empty());
     // ConvoyEnsure B: reconcile-now admits whatever the strikes say; only an acknowledgement ends
     // the run, so the three failed generations still count when the forced one fails too.
@@ -207,7 +208,7 @@ pub async fn changing_ensure_config_starts_a_fresh_retry_episode() {
         clock.advance(ChronoDuration::seconds(delay));
         daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("admit replacement");
     }
-    fail_ensured_generation(&daemon).await;
+    let last_failed = fail_ensured_generation(&daemon).await;
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("exhaust retry budget");
 
     let definitions = reads.listed::<ConvoyEnsure>();
@@ -232,7 +233,7 @@ pub async fn changing_ensure_config_starts_a_fresh_retry_episode() {
     assert_eq!(fresh.strikes, 0);
     assert_eq!(fresh.hold, None);
     assert!(open_attentions(&daemon).await.is_empty());
-    assert_eq!(generations(&daemon).len(), 4);
+    assert_ne!(open_generation(&daemon).launch.name, last_failed);
 }
 
 pub async fn standing_ensure_retries_convoy_that_failed_before_provisioning() {

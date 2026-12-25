@@ -545,7 +545,8 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let abandon = tool("convoy_abandon").expect("a crew may abandon what it started");
     assert_eq!(abandon["annotations"]["destructiveHint"], true);
     assert_eq!(abandon["inputSchema"]["required"], serde_json::json!(["subjects", "reason"]));
-    assert!(abandon["description"].as_str().unwrap().contains("\nApplies when: .status.phase != Landed and "), "{abandon}");
+    let end = tool("convoy_end").expect("a crew may end what it started");
+    assert!(end["description"].as_str().unwrap().contains("\nApplies when: .status.phase != Landed and "), "{end}");
     assert_eq!(tool("convoy_explain").expect("explain")["annotations"]["readOnlyHint"], true);
     assert!(tool("convoy_stall").is_some());
     assert!(tool("fleet_weigh").is_none(), "a verb only the user runs lists no tool for a crew");

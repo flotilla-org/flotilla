@@ -22,7 +22,7 @@ use flotilla_resources::{
         Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoys, RelaunchCause as OldCause, SettlementEvidence, VerdictScope,
         ENDED_DISPOSITION,
     },
-    convoy_records::ConvoyRecord,
+    convoy_records::{ConvoyEnd, ConvoyRecord},
     promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource, Promises as OldPromises},
     relaunches::launch_name,
     Forge, ForgeSpec, SubjectDiscoverySource,
@@ -41,6 +41,7 @@ use flotilla_store::kind_ports::KindListed;
 use super::{
     admitting::{Held, Uniqueness},
     convoy_map::{self as map, Crews},
+    convoy_records::end_held,
     convoys::{Convoys, EditError, Retirement},
 };
 
@@ -202,14 +203,26 @@ fn open(promise: &Promise) -> bool {
     matches!(promise.progress.value, Progress::Pending | Progress::Submitted)
 }
 
+/// How `convoy`, which has ended, did: as `current` holds it, or, once that has retired and holds it
+/// no longer, as `convoy` was read.
+fn how_ended(current: &ConvoyState, convoy: &ConvoyRecord) -> String {
+    let read = || convoy.ended.as_ref().and_then(|ending| ending.held()).map(|(end, _)| end.clone());
+    match end_held(current).or_else(read) {
+        Some(ConvoyEnd::Delivered { disposition }) => format!("delivered: {disposition}"),
+        Some(ConvoyEnd::Failed { reason }) => format!("failed: {reason}"),
+        Some(ConvoyEnd::Abandoned { reason }) => format!("abandoned: {reason}"),
+        None => "retired".into(),
+    }
+}
+
 impl ConvoyEngine {
-    /// Ends `convoy` without delivering it, for `cause`; an ended convoy is left as it is.
-    async fn end(&self, convoy: &ConvoyRecord, principal: &str, reason: &str, cause: AbandonCause) -> Result<(), String> {
-        let (name, by, reason) = (convoy.name.clone(), operator(principal), reason.to_owned());
+    /// Ends `convoy` without delivering it, for `cause`. One that had already ended is left as it
+    /// is, and how it ended is answered.
+    async fn end(&self, convoy: &ConvoyRecord, principal: &str, reason: &str, cause: AbandonCause) -> Result<Option<String>, String> {
+        let (name, by, reason, read) = (convoy.name.clone(), operator(principal), reason.to_owned(), convoy.clone());
         self.edit(convoy, move |current, world| {
-            // An ended engine convoy has nothing left to abandon.
             if current.label() != ConvoyLabel::Open {
-                return Ok((Vec::new(), ()));
+                return Ok((Vec::new(), Some(how_ended(current.state(), &read))));
             }
             let authority = input(&name, if cause == AbandonCause::Failed { "fail" } else { "abandon" });
             world.authority.put(&Ref::new(authority.as_str()), true);
@@ -219,7 +232,7 @@ impl ConvoyEngine {
                 reason: reason.clone(),
                 authority: Ref::new(authority),
             };
-            Ok((vec![abandon.into()], ()))
+            Ok((vec![abandon.into()], None))
         })
         .await
     }
@@ -534,7 +547,10 @@ impl EngineConvoys for ConvoyEngine {
     }
 
     async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
-        self.end(convoy, principal, reason, AbandonCause::Operator).await
+        match self.end(convoy, principal, reason, AbandonCause::Operator).await? {
+            None => Ok(()),
+            Some(ended) => Err(format!("convoy `{}` has already ended ({ended}); there is nothing to abandon", convoy.name)),
+        }
     }
 
     async fn end_delivered(&self, convoy: &ConvoyRecord, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
@@ -596,7 +612,7 @@ impl EngineConvoys for ConvoyEngine {
     }
 
     async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
-        self.end(convoy, principal, reason, AbandonCause::Failed).await
+        self.end(convoy, principal, reason, AbandonCause::Failed).await.map(drop)
     }
 
     async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String> {

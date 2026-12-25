@@ -60,15 +60,16 @@ impl LaunchEnd {
         self.finished_at - self.admitted_at >= RESET_AFTER
     }
 
-    /// Whether `values` already count it: it was the last folded, or ended before that one. A
-    /// role folded per convoy before #4957 counted ends by their convoy's launch number.
+    /// Whether `values` already count it: it is the last folded, or ended before that one, two that
+    /// ended at once in the order of their names. A role folded per convoy before #4957 counted
+    /// ends by their convoy's launch number.
     fn counted(&self, values: &RunningValues) -> bool {
-        if values.counted_launch.as_deref() == Some(self.launch.as_str()) {
-            return true;
-        }
+        let last = values.counted_launch.as_deref();
         match values.counted_through {
-            Some(through) => self.finished_at < through,
-            None => self.number.zip(values.counted).is_some_and(|(number, counted)| number <= counted),
+            Some(through) => last.map_or(self.finished_at < through, |last| (self.finished_at, self.launch.as_str()) <= (through, last)),
+            None => {
+                last == Some(self.launch.as_str()) || self.number.zip(values.counted).is_some_and(|(number, counted)| number <= counted)
+            }
         }
     }
 }

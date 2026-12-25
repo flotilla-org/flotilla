@@ -102,7 +102,14 @@ fn an_end_folds_once() {
 
     // Launches at two homes number apart: a second launch ending at the same time still counts.
     let twin = LaunchEnd { launch: "vessel#100@other".into(), ..failed(100, 10) };
-    assert_eq!(fold(&once, &twin).strikes, 2);
+    let both = fold(&once, &twin);
+    assert_eq!(both.strikes, 2);
+    let again = [failed(100, 10), twin].iter().fold(both.clone(), |values, end| fold(&values, end));
+    assert_eq!(again, both, "two that ended at once are each counted once, however often they are read");
+
+    // Two homes may give their launches one name: a later end under it is another launch's.
+    let namesake = LaunchEnd { launch: "vessel#100@home".into(), ..failed(200, 10) };
+    assert_eq!(fold(&once, &namesake).strikes, 2);
 }
 
 // Behaviour (#4957): a role folded per convoy before launches were counted keeps what it

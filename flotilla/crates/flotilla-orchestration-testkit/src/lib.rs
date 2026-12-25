@@ -477,6 +477,14 @@ fn generation(daemon: &InProcessDaemon, name: &str) -> ConvoyRead {
     convoy_reads::held(daemon.lifecycle_reads().as_ref(), name).expect("the convoy reads")
 }
 
+/// The one open convoy of `daemon`'s home. One it replaced leaves the listing as it retires, in its own
+/// time, so it is read by name ([`generation`]).
+fn open_generation(daemon: &InProcessDaemon) -> ConvoyRead {
+    let open: Vec<_> = generations(daemon).into_iter().filter(|convoy| !convoy.is_over()).collect();
+    let [open] = <[_; 1]>::try_from(open).unwrap_or_else(|open| panic!("one open convoy, not {}", open.len()));
+    open
+}
+
 /// The convoys of `daemon`'s home that have not retired.
 fn generations(daemon: &InProcessDaemon) -> Vec<ConvoyRead> {
     let reads = daemon.lifecycle_reads();
