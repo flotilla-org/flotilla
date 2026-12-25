@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flotilla_schema::{
-    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, Started, What},
+    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, History, Started, What},
     KindRegistry, Timestamp,
 };
 use flotilla_schema_sqlite::{MemoryState, SqliteLog, Store};
@@ -294,9 +294,15 @@ fn seed(temp: &TempLog, log: &SqliteLog, entries: &[Entry]) -> u64 {
     cut
 }
 
+/// The position of record `name`'s expunge.
+fn expunged(entries: &[Entry], name: &str) -> Vec<u64> {
+    let of = |entry: &&Entry| entry.what() == What::Expunge && entry.record().is_some_and(|(_, record)| record == name);
+    entries.iter().filter(of).map(Entry::position).collect()
+}
+
 /// The positions of the entries `log` still holds of record `name`.
 fn positions_of(log: &SqliteLog, name: &str) -> Vec<u64> {
-    log.history(LOCAL, "ms", name, 0, u32::MAX).expect("history").iter().map(|logged| logged.position()).collect()
+    log.history(History::of(LOCAL, "ms", name, u32::MAX)).expect("history").iter().map(|logged| logged.position()).collect()
 }
 
 // Behaviour (#5105, from #5081's comment): a log begun from a snapshot (a full copy from another
@@ -336,8 +342,7 @@ fn a_log_begun_from_a_snapshot_keeps_its_records_when_another_is_removed() {
     engine.commit(rest(&entries, held_before)).expect("commit");
     engine.snapshot(LOCAL).expect("snapshot").expect("taken");
     assert!(log.snapshots(LOCAL).expect("snapshots").iter().all(|snapshot| snapshot.position > cut), "the seed is dropped");
-    assert_eq!(positions_of(&log, "m1"), Vec::<u64>::new(), "every kept snapshot is past m1: its entries are gone");
-    assert_eq!(log.remove_record(LOCAL, "ms", "m1").expect("remove"), 0, "nothing of m1's is left");
+    assert_eq!(positions_of(&log, "m1"), expunged(&entries, "m1"), "every kept snapshot is past m1: only its expunge stays");
     let info = log.info(LOCAL).expect("info").expect("a log");
     assert!(info.floor > cut + 1, "{info:?}");
     drop(engine);
@@ -389,7 +394,7 @@ fn a_removal_waits_for_every_kept_snapshot() {
     let (expected, _) = full_replay(&entries);
     engine.commit(rest(&entries, held_before)).expect("commit");
     engine.snapshot(LOCAL).expect("snapshot").expect("taken");
-    assert_eq!(positions_of(&log, "m1"), Vec::<u64>::new(), "the sweep removed m1's entries");
+    assert_eq!(positions_of(&log, "m1"), expunged(&entries, "m1"), "the sweep removed m1's entries before its expunge");
     assert!(engine.collect_documents().expect("collect") > 0, "no kept snapshot names m1's documents now");
     assert!(log.documents(&m1_documents).expect("documents").is_empty());
     drop(engine);
@@ -573,7 +578,7 @@ fn snapshots_archives_and_restarts_in_any_order_keep_every_record(tc: TestCase) 
                     let oldest = log.snapshots(LOCAL).expect("snapshots").last().expect("one kept").position;
                     for entry in entries[..committed].iter().filter(|entry| entry.what() == What::Expunge && entry.position() <= oldest) {
                         let (kind, name) = entry.record().expect("an expunge names its record");
-                        let left = log.history(LOCAL, kind, name, 0, u32::MAX).expect("history");
+                        let left = log.history(History::of(LOCAL, kind, name, u32::MAX)).expect("history");
                         assert!(left.iter().all(|logged| logged.position() > entry.position()), "{step:?}: {kind}:{name} {left:?}");
                     }
                 }

@@ -181,7 +181,7 @@ mod tests {
         grants: BTreeSet<String>,
         #[store(cbor)]
         realisation: PreviousRealisation,
-        /// The store widens a previous generation's table with this column, NULL in its rows.
+        /// A previous generation's record, stored without it, reads with none.
         idle_suspend_grace_seconds: Option<u64>,
     }
 

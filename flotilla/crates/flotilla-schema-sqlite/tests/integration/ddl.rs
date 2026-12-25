@@ -2,13 +2,14 @@ use std::{env, fs, path::Path};
 
 use flotilla_schema::{render_view, Kind, Timestamp};
 use flotilla_schema_sqlite::DdlMode;
-use flotilla_schema_sqlite::{schema_ddl, Store};
+use flotilla_schema_sqlite::{schema_ddl, SqliteState};
 use flotilla_state_machines::{
     machines::message::{Deliver, MemoryMessageWorld, MessageSpec, MessageWorld},
     Ref, Transport,
 };
+use rusqlite::Connection;
 
-use crate::fixtures::{addr, engine, message, origin, registry, store, Message, Resource, LOCAL};
+use crate::fixtures::{addr, engine, kind_tables, message, origin, registry, restarted, store, Message, Resource, LOCAL};
 
 // Behaviour (#3320 DDL snapshot): the fixtures' DDL is deterministic and checked in. Any diff
 // fails; `UPDATE_DDL_SNAPSHOT=1` rewrites the snapshot for review.
@@ -55,7 +56,7 @@ fn every_table_is_strict_and_foreign_keys_hold() {
     write.update(&current, &message.with_spec(MessageSpec { inbox: addr("c"), ..spec }), &origin()).expect("update");
     write.commit().expect("commit");
 
-    let conn = store.into_connection();
+    let conn = kind_tables(&store);
     let mut statement = conn
         .prepare("SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
         .expect("table list");
@@ -86,6 +87,7 @@ fn every_table_is_strict_and_foreign_keys_hold() {
             "dossier_deliverables_evidence_metadata",
             "dossier_inputs",
             "dossier_inputs_items",
+            "engine_state",
             "home_sequence",
             "log",
             "message",
@@ -119,7 +121,7 @@ fn every_table_is_strict_and_foreign_keys_hold() {
     assert!(enabled);
 }
 
-// Behaviour: opening an existing database is idempotent and keeps its rows.
+// Behaviour: opening an existing store keeps its records.
 #[test]
 fn reopening_keeps_tables_and_rows() {
     let mut store = store();
@@ -127,21 +129,22 @@ fn reopening_keeps_tables_and_rows() {
     let message = message::sample_in(addr("kept"));
     let stamp = write.insert("m", &message, &origin()).expect("insert");
     write.commit().expect("commit");
-    let mut store = Store::open(store.into_connection(), LOCAL, registry()).expect("reopen");
+    let mut store = restarted(store);
     let mut read = store.read().expect("read");
-    assert_eq!(read.load::<Resource<Message>>(stamp.id).expect("load").expect("present").value, message.with_identity("m", stamp.version));
+    let id = read.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").expect("kept");
+    assert_eq!(read.load::<Resource<Message>>(id).expect("load").expect("present").value, message.with_identity("m", stamp.version));
 }
 
 // Behaviour (#3392 ruling D4): codes stay short, and each kind table has a readable view naming
 // every code by its variant and every interned column by its text, through `codes` and
-// `strings`. Reopening replaces a kind's `codes` rows and recreates its views.
+// `strings`. Opening replaces a kind's `codes` rows and recreates its views.
 #[test]
 fn readable_views_name_codes_and_strings() {
     let mut store = store();
     let mut write = store.write().expect("write");
     write.insert("m", &message::sample_in(addr("inbox-a")), &origin()).expect("insert");
     write.commit().expect("commit");
-    let conn = Store::open(store.into_connection(), LOCAL, registry()).expect("reopen").into_connection();
+    let conn = kind_tables(&store);
     let raw: (String, String) =
         conn.query_row("SELECT state, expectation FROM message", [], |row| Ok((row.get(0)?, row.get(1)?))).expect("raw");
     assert_eq!(raw, ("pe".to_owned(), "re".to_owned()), "the table holds codes");
@@ -174,7 +177,7 @@ fn the_log_view_names_edges_and_labels_by_the_entrys_kind() {
     let (edge, _) = engine::step(&resource, "deliverer", deliver, &*world, Timestamp(4)).expect("delivered");
     write.apply_edge(stamp, edge.clone(), &flotilla_schema::NewChange::new("deliverer", edge.at())).expect("edge");
     write.commit().expect("commit");
-    let conn = store.into_connection();
+    let conn = kind_tables(&store);
     let raw: (String, String, String) = conn
         .query_row("SELECT edge, \"from\", \"to\" FROM log WHERE cause = 'edge'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .expect("raw");
@@ -216,46 +219,43 @@ fn text(value: rusqlite::types::Value) -> Option<String> {
     }
 }
 
+/// The kind tables in a file of their own, as the state backend opens them.
+struct Tables(tempfile::TempDir);
+
+impl Tables {
+    fn new() -> Tables {
+        let tables = Tables(tempfile::tempdir().expect("directory"));
+        tables.reopen();
+        tables
+    }
+
+    fn open(&self) -> Connection {
+        Connection::open(self.0.path().join("state.sqlite")).expect("connection")
+    }
+
+    fn reopen(&self) {
+        SqliteState::open(self.open(), registry()).expect("the state opens");
+    }
+}
+
 // Behaviour (#3392 D4, review of 2026-10-17): reopening an unchanged schema changes nothing: no
 // row is written and the schema cookie stays, so other connections keep their prepared
 // statements. A view that is missing is created again.
 #[test]
 fn reopening_an_unchanged_schema_changes_nothing() {
-    let conn = store().into_connection();
-    let cookie = |conn: &rusqlite::Connection| -> i64 { conn.query_row("PRAGMA schema_version", [], |row| row.get(0)).expect("cookie") };
-    let before = (cookie(&conn), conn.total_changes());
-    let conn = Store::open(conn, LOCAL, registry()).expect("reopen").into_connection();
-    assert_eq!((cookie(&conn), conn.total_changes()), before);
+    let tables = Tables::new();
+    let conn = tables.open();
+    let cookie = |conn: &Connection| -> i64 { conn.query_row("PRAGMA schema_version", [], |row| row.get(0)).expect("cookie") };
+    let written = |conn: &Connection| -> i64 { conn.query_row("PRAGMA data_version", [], |row| row.get(0)).expect("data version") };
+    let before = (cookie(&conn), written(&conn));
+    tables.reopen();
+    assert_eq!((cookie(&conn), written(&conn)), before);
     conn.execute_batch("DROP VIEW message_view").expect("drop");
-    let conn = Store::open(conn, LOCAL, registry()).expect("reopen").into_connection();
+    tables.reopen();
     let views: i64 = conn
         .query_row("SELECT count(*) FROM sqlite_schema WHERE type = 'view' AND name = 'message_view'", [], |row| row.get(0))
         .expect("count");
     assert_eq!(views, 1, "a missing view is recreated");
-}
-
-// Behaviour (Message index ruling, 2026-11-12): opening a store brings kind tables' indexes up to
-// the declarations. An index whose definition differs is recreated as declared, one no kind
-// declares any longer is dropped, and an index on a table no registered kind owns is left alone.
-#[test]
-fn opening_syncs_kind_indexes_with_their_declarations() {
-    let conn = store().into_connection();
-    let stored = |conn: &rusqlite::Connection, name: &str| -> Option<String> {
-        conn.query_row("SELECT sql FROM sqlite_schema WHERE type = 'index' AND name = ?1", [name], |row| row.get(0)).ok()
-    };
-    let declared = stored(&conn, "message_by_reply").expect("declared index");
-    conn.execute_batch(
-        "DROP INDEX message_by_reply;
-         CREATE INDEX message_by_reply ON message (in_reply_to, admitted_seq);
-         CREATE INDEX message_retired ON message (admitted_seq);
-         CREATE TABLE unowned (a INTEGER);
-         CREATE INDEX unowned_by_a ON unowned (a);",
-    )
-    .expect("drift");
-    let conn = Store::open(conn, LOCAL, registry()).expect("reopen").into_connection();
-    assert_eq!(stored(&conn, "message_by_reply"), Some(declared), "a changed index is recreated as declared");
-    assert_eq!(stored(&conn, "message_retired"), None, "an undeclared index on a kind table is dropped");
-    assert!(stored(&conn, "unowned_by_a").is_some(), "an index on another table is left alone");
 }
 
 // ADR 0067: the existing Message kind describes enum values, typed references and generated

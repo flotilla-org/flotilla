@@ -12,6 +12,7 @@ use flotilla_core::in_process::{
     EngineIdentity, InProcessDaemon,
 };
 use flotilla_dummy_fleet::STATE_FILE;
+use flotilla_engine_store::store::{Store, StoreError};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::Views;
 use flotilla_resources::SystemClock;
@@ -19,10 +20,10 @@ use flotilla_test_support::TestDir;
 
 /// A copy of a daemon's configuration and state directory as it was at one moment.
 ///
-/// It is taken holding the store's lock, which every write holds through its commit and through
-/// the checkpoint that may follow it. So the database and its write-ahead log are copied at one
-/// moment of the store: each commit is in the copy whole or not at all, and one whose caller has
-/// been told it is done is in it, since the caller is told after the commit.
+/// It is taken between two commits of the store's log, whose one writer waits meanwhile. So the
+/// database and its write-ahead log are copied at one moment of the store: each commit is in the
+/// copy whole or not at all, and one whose caller has been told it is done is in it, since the
+/// caller is told after the commit. A write queued and not yet committed is lost, as a death loses it.
 pub(crate) struct Disk(TestDir);
 
 /// The dummy fleet's own file, which no daemon writes: the fleet runs on when a daemon dies.
@@ -66,8 +67,8 @@ impl Disk {
         let copy = TestDir::new().expect("a directory for the copy");
         let leaving = |name: &std::ffi::OsStr| is_the_fleets(name) || is_shared_memory(name);
         service
-            .with_store(|_| Ok(copy_tree(config, copy.path(), &leaving)))
-            .expect("the store's lock")
+            .with_reader(|store| Ok(store.between_commits(|| copy_tree(config, copy.path(), &leaving))))
+            .expect("the store")
             .unwrap_or_else(|error| panic!("copy {}: {error}", config.display()));
         Self(copy)
     }
@@ -109,7 +110,7 @@ pub struct Held {
 impl Held {
     /// What `service` holds, each home read through the end of its log.
     pub(crate) fn of(service: &Service) -> Self {
-        let read = || -> Result<Self, flotilla_engine_store::store::StoreError> {
+        let read = || -> Result<Self, StoreError> {
             let views = Views::of(&service.store())?;
             for home in service.homes() {
                 views.bring_up(&home)?;
@@ -145,7 +146,18 @@ impl Held {
 }
 
 /// Checks, as it is dropped, that a daemon started again over this one's store would read the
-/// records this one holds (#5382). Every test ends with it, since a `TestDaemon` holds one.
+/// records this one holds (#5382), and that its snapshots stand for its log (#5081). Every test ends
+/// with it, since a `TestDaemon` holds one:
+///
+/// 1. started over the store as it was left, a daemon reads the records this one holds;
+/// 2. the log replayed as far back as it goes, every entry through the same code, gives that state;
+/// 3. started once more from a snapshot of every log taken then, a daemon reads the same records.
+///
+/// A log that goes back to its first entry is replayed from nothing. One that begins from a
+/// snapshot (a home followed from a full copy, or a log past an archived record's removed entries)
+/// has no entries from before it, so it is replayed from its oldest snapshot kept: with two kept,
+/// that checks the newer against the older and the entries between; with one, only what followed it,
+/// and what the snapshot itself holds is checked by the first step alone, against the daemon.
 ///
 /// A drop runs on the test's only thread, so nothing the daemon does asynchronously moves on
 /// meanwhile: that is the point the daemon stops at. A write already on a blocking thread may still
@@ -167,18 +179,27 @@ impl Ending {
         self.daemon = None;
     }
 
+    /// The second step, and the snapshots the third starts from.
+    fn check_snapshots(&self, store: &Store) -> Result<(), StoreError> {
+        for log in store.replayed()? {
+            assert!(log.differ.is_empty(), "the log of {} replayed from {:?} differs: {}", log.log, log.from, log.differ.join("; "));
+        }
+        store.snapshot_now().map(drop)
+    }
+
     fn check(&self, daemon: &InProcessDaemon) {
         let service = daemon.decided_store();
         // Only the writes already on blocking threads can still commit, so this ends.
         for _ in 0..100 {
             let held = Held::of(&service);
             let disk = Disk::copy(&service, &self.config);
-            let identity = EngineIdentity {
+            let identity = || EngineIdentity {
                 node_id: daemon.node_id().clone(),
                 host_id: daemon.local_host_id().expect("the daemon's host"),
                 clock: Arc::new(SystemClock),
             };
-            let again = decided::open(disk.path(), identity).unwrap_or_else(|error| panic!("open the store again: {error}"));
+            let open = || decided::open(disk.path(), identity()).unwrap_or_else(|error| panic!("open the store again: {error}"));
+            let again = open();
             let read = Held::of(&again.service);
             if held.through != read.through {
                 // A write committed between the two readings.
@@ -189,6 +210,25 @@ impl Ending {
             assert!(
                 differ.is_empty(),
                 "{} records read otherwise once {}'s store is opened again:\n{}",
+                differ.len(),
+                daemon.host_name(),
+                differ.join("\n")
+            );
+            again.service.with_reader(|store| self.check_snapshots(store)).unwrap_or_else(|error| panic!("check the log: {error}"));
+            drop(again);
+            let again = open();
+            again
+                .service
+                .with_reader(|store| {
+                    let unsnapped: Vec<_> = store.started().iter().filter(|log| log.snapshot.is_none() && log.unknown.is_empty()).collect();
+                    assert!(unsnapped.is_empty(), "started from no snapshot: {unsnapped:?}");
+                    Ok(())
+                })
+                .expect("the store");
+            let differ = held.against(&Held::of(&again.service));
+            assert!(
+                differ.is_empty(),
+                "{} records read otherwise once {}'s store is opened from its snapshots:\n{}",
                 differ.len(),
                 daemon.host_name(),
                 differ.join("\n")

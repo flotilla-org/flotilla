@@ -29,18 +29,14 @@ pub struct OtherHome {
 impl OtherHome {
     pub fn open(home: &str) -> Self {
         let dir = tempfile::TempDir::new().expect("other home directory");
-        let mut opened = Self::open_at(&dir.path().join("decided.sqlite"), home);
+        let mut opened = Self::open_at(&dir.path().join("engine.sqlite"), home);
         opened._dir = Some(dir);
         opened
     }
 
     /// Opens the home in `target`'s directory, so it goes when the test removes that directory.
     fn open_beside(target: &Service, home: &str) -> Self {
-        let target_path = target
-            .with_store(|store| Ok(store.file().map(std::path::Path::to_path_buf)))
-            .expect("the target store's path")
-            .filter(|path| !path.as_os_str().is_empty())
-            .expect("a target store in a file");
+        let target_path = target.with_reader(|store| Ok(store.file().to_path_buf())).expect("the target store's path");
         let directory = target_path.parent().expect("the target store's directory");
         Self::open_at(&directory.join(format!("other-home-{home}.sqlite")), home)
     }

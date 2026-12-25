@@ -165,7 +165,7 @@ impl Host {
 
     /// The store's files: its database and the write-ahead log beside it.
     fn store(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        Self::files(&self.state()).into_iter().filter(|(path, _)| path.to_string_lossy().contains("decided.sqlite")).collect()
+        Self::files(&self.state()).into_iter().filter(|(path, _)| path.to_string_lossy().contains("engine.sqlite")).collect()
     }
 }
 

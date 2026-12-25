@@ -25,14 +25,14 @@ use std::{
 
 use flotilla_schema::{
     engine::{
-        snapshot::digest, AppendListener, Batch, Entry, EntryLog, LogError, LogInfo, Logged, Page, PageLimit, SavedSnapshot, SnapshotInfo,
-        SnapshotPart, SnapshotRefusal, What,
+        snapshot::digest, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page,
+        PageLimit, Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What,
     },
     ChangeHeader, Event, Hash, Timestamp, LOG_LIMITS,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use crate::wal::{Checkpointer, Readers, WalCheckpoints, WalPolicy};
+use crate::wal::{Checkpointer, WalCheckpoints, WalPolicy};
 
 /// The file format this build writes: `PRAGMA user_version`. A file with a higher number is refused.
 pub const ENGINE_LOG_FORMAT: i64 = 1;
@@ -95,16 +95,24 @@ const CONNECTION_PRAGMAS: &str = "PRAGMA journal_mode = WAL;\nPRAGMA synchronous
 const LOG_INSERT: &str = "INSERT INTO log (name) VALUES (?1) RETURNING id";
 const LOG_ALL: &str = "SELECT id, name, floor, heard_at FROM log ORDER BY name";
 const LOG_FLOOR: &str = "UPDATE log SET floor = max(floor, ?2) WHERE id = ?1";
+const LOG_FLOOR_SET: &str = "UPDATE log SET floor = ?2 WHERE id = ?1";
 const LOG_HEAR: &str = "UPDATE log SET heard_at = ?2 WHERE id = ?1";
 const ENTRY_INSERT: &str = "INSERT INTO entry (log, position, what, kind, name, about, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
 const ENTRY_PAGE: &str = "SELECT position, what, body FROM entry WHERE log = ?1 AND position >= ?2 ORDER BY position LIMIT ?3";
 const ENTRY_AT: &str = "SELECT position, what, body FROM entry WHERE log = ?1 AND position = ?2";
 const ENTRY_HISTORY: &str = "SELECT position, what, body FROM entry \
-     WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position >= ?4 ORDER BY position LIMIT ?5";
-const ENTRY_ABOUT: &str = "SELECT log, position, what, body FROM entry WHERE about = ?1 ORDER BY log, position LIMIT ?2";
+     WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position >= ?4 AND (?6 IS NULL OR what = ?6) ORDER BY position LIMIT ?5";
+const ENTRY_HISTORY_BACK: &str = "SELECT position, what, body FROM entry \
+     WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position <= ?4 AND (?6 IS NULL OR what = ?6) ORDER BY position DESC LIMIT ?5";
+const ENTRY_OF_KIND: &str =
+    "SELECT position, what, body FROM entry WHERE log = ?1 AND position >= ?2 AND kind = ?4 ORDER BY position LIMIT ?3";
+const ENTRY_ABOUT: &str = "SELECT log, position, what, body FROM entry \
+     WHERE about = ?1 AND (log, position) > (?2, ?3) ORDER BY log, position LIMIT ?4";
+const ENTRY_CLEAR: &str = "DELETE FROM entry WHERE log = ?1";
+const ENTRY_HELD: &str = "SELECT 1 FROM entry WHERE log = ?1 AND position = ?2";
 const ENTRY_RECORD_POSITIONS: &str = "SELECT max(position) FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3";
 const ENTRY_RECORD_DELETE: &str = "DELETE FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3";
-const ENTRY_RECORD_DELETE_THROUGH: &str = "DELETE FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position <= ?4";
+const ENTRY_RECORD_DELETE_BEFORE: &str = "DELETE FROM entry WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position < ?4";
 const ENTRY_EXPUNGES_THROUGH: &str =
     "SELECT kind, name, position FROM entry WHERE log = ?1 AND what = 'expunge' AND position <= ?2 ORDER BY position";
 const ENTRY_LAST: &str = "SELECT max(position) FROM entry WHERE log = ?1";
@@ -121,6 +129,8 @@ const SNAPSHOT_GET: &str = "SELECT saved_at, parts FROM snapshot WHERE log = ?1 
 const SNAPSHOT_LAST: &str = "SELECT max(position) FROM snapshot WHERE log = ?1";
 const SNAPSHOT_FIRST: &str = "SELECT min(position) FROM snapshot WHERE log = ?1";
 const SNAPSHOT_DELETE: &str = "DELETE FROM snapshot WHERE log = ?1 AND position = ?2";
+const LOG_DELETE: &str = "DELETE FROM log WHERE id = ?1";
+const SNAPSHOT_CLEAR: &str = "DELETE FROM snapshot WHERE log = ?1";
 const SNAPSHOT_PART_INSERT: &str = "INSERT INTO snapshot_part (log, position, part, kind, digest, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 const SNAPSHOT_PART_LIST: &str = "SELECT part, kind, digest, body FROM snapshot_part WHERE log = ?1 AND position = ?2 ORDER BY part";
 
@@ -132,11 +142,13 @@ pub struct LogOptions {
     /// Read connections kept.
     pub readers: usize,
     pub wal: WalPolicy,
+    /// Whether each commit is flushed to disk. Only a store that goes with its process is not.
+    pub flush: bool,
 }
 
 impl Default for LogOptions {
     fn default() -> Self {
-        Self { group: 512, readers: 4, wal: WalPolicy::default() }
+        Self { group: 512, readers: 4, wal: WalPolicy::default(), flush: true }
     }
 }
 
@@ -183,7 +195,7 @@ struct Meta {
 struct Shared {
     metas: Mutex<BTreeMap<String, Meta>>,
     listeners: Mutex<Vec<Weak<AppendListener>>>,
-    /// Held while the writer may not start its next commit: see [`SqliteLog::hold_writes`].
+    /// Held by the writer through each commit, and by whoever keeps it between two: see [`SqliteLog::hold_writes`].
     hold: Mutex<()>,
     /// Jobs sent and not yet finished.
     queued: AtomicU64,
@@ -198,7 +210,8 @@ impl Shared {
 type Reply<T> = mpsc::SyncSender<Result<T, LogError>>;
 
 enum Job {
-    Append { batch: Batch, reply: Reply<u64> },
+    Append { batch: Batch, bodies: Vec<Vec<u8>>, reply: Reply<u64> },
+    Write { link: Option<u64>, steps: Vec<(LogStep, Vec<Vec<u8>>)>, reply: Reply<()> },
     Snapshot { log: String, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>, reply: Reply<SnapshotInfo> },
     Retain { log: String, keep: usize, reply: Reply<()> },
     RemoveRecord { log: String, kind: String, name: String, reply: Reply<usize> },
@@ -220,6 +233,8 @@ pub struct SqliteLog {
 /// Read connections, each used for one short read at a time.
 struct ReadPool {
     path: PathBuf,
+    /// Whether the log is open to read alone: its connections then cannot create anything.
+    inspected: bool,
     idle: Mutex<Vec<Connection>>,
     keep: usize,
 }
@@ -229,6 +244,7 @@ impl ReadPool {
         let pooled = self.idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
         let conn = match pooled {
             Some(conn) => conn,
+            None if self.inspected => open_inspected(&self.path).map_err(LogError::storage)?,
             None => open_reader(&self.path).map_err(LogError::storage)?,
         };
         // One read transaction, ended before the result is returned: no read outlives the call.
@@ -255,10 +271,26 @@ fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
+/// A connection to a log another process may be writing, which writes nothing itself.
+fn open_inspected(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
 /// Holds the writer between commits until dropped: jobs sent meanwhile wait, and the writer takes
 /// them together once it is released. For a copy of the file taken between commits.
 pub struct WriterHold<'a> {
     _hold: MutexGuard<'a, ()>,
+}
+
+/// A removal queued and not yet made.
+pub(crate) struct Removal(mpsc::Receiver<Result<usize, LogError>>);
+
+impl Removal {
+    pub(crate) fn wait(self) -> Result<usize, LogError> {
+        self.0.recv().unwrap_or(Err(LogError::Closed))
+    }
 }
 
 impl SqliteLog {
@@ -266,24 +298,50 @@ impl SqliteLog {
     /// is a file that is not an engine log.
     pub fn open(path: &Path, options: LogOptions) -> Result<SqliteLog, LogError> {
         let mut conn = Connection::open(path).map_err(LogError::storage)?;
+        // Looked at before the first pragma, which writes to the file: a refused one is left as it was.
+        if file_format(&conn).map_err(LogError::storage)? != (0, 0) {
+            check_file(&conn)?;
+        }
         conn.execute_batch(CONNECTION_PRAGMAS).map_err(LogError::storage)?;
+        if !options.flush {
+            conn.pragma_update(None, "synchronous", false).map_err(LogError::storage)?;
+        }
         prepare_file(&mut conn)?;
         let metas = load_metas(&conn).map_err(LogError::storage)?;
-        let checkpointer = Checkpointer::own(&conn, options.wal, Arc::new(Readers::default())).map_err(LogError::storage)?;
+        let checkpointer = Checkpointer::own(&conn, options.wal).map_err(LogError::storage)?;
         let checkpoints = checkpointer.checkpoints();
         let shared = Arc::new(Shared { metas: Mutex::new(metas), ..Shared::default() });
         let stats = Arc::new(LogStats::default());
         let (sender, receiver) = mpsc::channel();
-        let writer = Writer { conn, shared: Arc::clone(&shared), stats: Arc::clone(&stats), checkpointer, group: options.group.max(1) };
-        let handle =
-            std::thread::Builder::new().name("engine-log-writer".into()).spawn(move || writer.run(receiver)).map_err(LogError::storage)?;
+        let writer =
+            Writer { conn, shared: Arc::clone(&shared), stats: Arc::clone(&stats), checkpointer, group: options.group.max(1), linked: 0 };
+        // The writer logs where whoever opened the log does.
+        let logging = tracing::dispatcher::get_default(Clone::clone);
+        let run = move || tracing::dispatcher::with_default(&logging, || writer.run(receiver));
+        let handle = std::thread::Builder::new().name("engine-log-writer".into()).spawn(run).map_err(LogError::storage)?;
         Ok(SqliteLog {
             shared,
             jobs: Mutex::new(Some(sender)),
             writer: Mutex::new(Some(handle)),
-            readers: ReadPool { path: path.to_owned(), idle: Mutex::new(Vec::new()), keep: options.readers },
+            readers: ReadPool { path: path.to_owned(), inspected: false, idle: Mutex::new(Vec::new()), keep: options.readers },
             stats,
             checkpoints,
+        })
+    }
+
+    /// The log file at `path` as it is now, to read alone: a running daemon may be writing it.
+    /// Nothing is created, and every write is refused as to a closed log.
+    pub fn inspect(path: &Path) -> Result<SqliteLog, LogError> {
+        let conn = open_inspected(path).map_err(LogError::storage)?;
+        check_file(&conn)?;
+        let metas = load_metas(&conn).map_err(LogError::storage)?;
+        Ok(SqliteLog {
+            shared: Arc::new(Shared { metas: Mutex::new(metas), ..Shared::default() }),
+            jobs: Mutex::new(None),
+            writer: Mutex::new(None),
+            readers: ReadPool { path: path.to_owned(), inspected: true, idle: Mutex::new(vec![conn]), keep: 1 },
+            stats: Arc::default(),
+            checkpoints: Arc::default(),
         })
     }
 
@@ -309,7 +367,17 @@ impl SqliteLog {
         WriterHold { _hold: self.shared.hold.lock().unwrap_or_else(PoisonError::into_inner) }
     }
 
+    /// Queues [`EntryLog::remove_documents`], in its order among the writes queued.
+    pub(crate) fn queue_removal(&self, hashes: Vec<Hash>) -> Result<Removal, LogError> {
+        Ok(Removal(self.enqueue(|reply| Job::Collect { hashes, reply })?))
+    }
+
     fn send<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<T, LogError> {
+        self.enqueue(job)?.recv().unwrap_or(Err(LogError::Closed))
+    }
+
+    /// Hands the writer a job: its answer comes once the job's commit lands.
+    fn enqueue<T>(&self, job: impl FnOnce(Reply<T>) -> Job) -> Result<mpsc::Receiver<Result<T, LogError>>, LogError> {
         let (reply, answer) = mpsc::sync_channel(1);
         {
             let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
@@ -320,7 +388,7 @@ impl SqliteLog {
                 return Err(LogError::Closed);
             }
         }
-        answer.recv().unwrap_or(Err(LogError::Closed))
+        Ok(answer)
     }
 
     fn meta(&self, log: &str) -> Option<Meta> {
@@ -339,33 +407,37 @@ impl Drop for SqliteLog {
 /// Creates the tables in a new file, and checks an existing one is an engine log this build reads.
 fn prepare_file(conn: &mut Connection) -> Result<(), LogError> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(LogError::storage)?;
-    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(LogError::storage)?;
-    if version > ENGINE_LOG_FORMAT {
-        return Err(LogError::Format { found: version, known: ENGINE_LOG_FORMAT });
+    let (version, tables) = file_format(&tx).map_err(LogError::storage)?;
+    if (version, tables) == (0, 0) {
+        tx.execute_batch(ENGINE_LOG_DDL).map_err(LogError::storage)?;
+        tx.pragma_update(None, "user_version", ENGINE_LOG_FORMAT).map_err(LogError::storage)?;
     }
-    let tables: i64 =
-        tx.query_row("SELECT count(*) FROM sqlite_schema WHERE type = 'table'", [], |row| row.get(0)).map_err(LogError::storage)?;
-    match version {
-        0 if tables == 0 => {
-            tx.execute_batch(ENGINE_LOG_DDL).map_err(LogError::storage)?;
-            tx.pragma_update(None, "user_version", ENGINE_LOG_FORMAT).map_err(LogError::storage)?;
-        }
-        0 => return Err(LogError::Storage("the file is not an engine log: it has tables and no format".into())),
-        _ => {
-            let found: i64 = tx
-                .query_row(
-                    "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN \
-                     ('log', 'entry', 'document', 'entry_document', 'snapshot', 'snapshot_part')",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(LogError::storage)?;
-            if found != 6 {
-                return Err(LogError::Storage(format!("the engine log file has {found} of its 6 tables")));
-            }
-        }
-    }
+    check_file(&tx)?;
     tx.commit().map_err(LogError::storage)
+}
+
+/// A file's format, and how many tables it has.
+fn file_format(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
+    let version = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let tables = conn.query_row("SELECT count(*) FROM sqlite_schema WHERE type = 'table'", [], |row| row.get(0))?;
+    Ok((version, tables))
+}
+
+/// Refuses a file that is not an engine log, or is one of a later format than this build reads.
+fn check_file(conn: &Connection) -> Result<(), LogError> {
+    let (version, _) = file_format(conn).map_err(LogError::storage)?;
+    match version {
+        0 => return Err(LogError::Storage("the file is not an engine log: it has no format".into())),
+        version if version > ENGINE_LOG_FORMAT => return Err(LogError::Format { found: version, known: ENGINE_LOG_FORMAT }),
+        _ => {}
+    }
+    const OWN: &str = "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name IN \
+         ('log', 'entry', 'document', 'entry_document', 'snapshot', 'snapshot_part')";
+    let found: i64 = conn.query_row(OWN, [], |row| row.get(0)).map_err(LogError::storage)?;
+    match found {
+        6 => Ok(()),
+        _ => Err(LogError::Storage(format!("the engine log file has {found} of its 6 tables"))),
+    }
 }
 
 fn load_metas(conn: &Connection) -> rusqlite::Result<BTreeMap<String, Meta>> {
@@ -396,6 +468,24 @@ fn encode_body(entry: &Entry) -> Result<Vec<u8>, String> {
         Entry::Change(change) => flotilla_cbor::to_vec(&change, &LOG_LIMITS).map_err(|error| error.to_string()),
         Entry::Event(event) => event.encode().map_err(|error| error.to_string()),
     }
+}
+
+/// `entries` as `log` stores them: each body encoded and each document checked against its hash, on
+/// the caller's thread, so the writer only writes.
+fn encode_bodies(log: &str, entries: &[Entry]) -> Result<Vec<Vec<u8>>, LogError> {
+    let refused = |reason: String| LogError::Refused { log: log.to_owned(), reason };
+    entries
+        .iter()
+        .map(|entry| {
+            if entry.log() != log {
+                return Err(refused(format!("an entry of log {} in a batch for this one", entry.log())));
+            }
+            if let Some((hash, _)) = entry.documents().find(|(hash, bytes)| Hash::of(bytes) != **hash) {
+                return Err(refused(format!("document {hash:?} does not match its hash")));
+            }
+            encode_body(entry).map_err(refused)
+        })
+        .collect()
 }
 
 fn decode_body(what: &str, body: &[u8]) -> rusqlite::Result<Entry> {
@@ -430,9 +520,56 @@ fn read_entries(conn: &Connection, id: i64, rows: Vec<(i64, String, Vec<u8>)>) -
         .collect()
 }
 
+/// `query`'s rows (position, what, body), stopping once `bytes` of bodies are read: always one.
+fn take_bytes(query: &mut rusqlite::Rows<'_>, bytes: usize) -> rusqlite::Result<Vec<(i64, String, Vec<u8>)>> {
+    let mut rows = Vec::new();
+    let mut read = 0usize;
+    while let Some(row) = query.next()? {
+        let body: Vec<u8> = row.get(2)?;
+        read += body.len();
+        rows.push((row.get(0)?, row.get(1)?, body));
+        if read >= bytes {
+            break;
+        }
+    }
+    Ok(rows)
+}
+
+/// [`read_entries`] of rows that lie apart in their log: each one's documents by its own position.
+fn read_scattered(conn: &Connection, id: i64, rows: Vec<(i64, String, Vec<u8>)>) -> rusqlite::Result<Vec<Logged>> {
+    let mut logged = Vec::with_capacity(rows.len());
+    for row in rows {
+        logged.extend(read_entries(conn, id, vec![row])?);
+    }
+    Ok(logged)
+}
+
 impl EntryLog for SqliteLog {
     fn append(&self, batch: Batch) -> Result<u64, LogError> {
-        self.send(|reply| Job::Append { batch, reply })
+        let bodies = encode_bodies(&batch.log, &batch.entries)?;
+        self.send(|reply| Job::Append { batch, bodies, reply })
+    }
+
+    fn queue(&self, write: LogWrite) -> Result<Queued, LogError> {
+        let mut written = BTreeMap::new();
+        let steps = write
+            .steps
+            .into_iter()
+            .map(|step| {
+                let bodies = match &step {
+                    LogStep::Append(batch) => encode_bodies(&batch.log, &batch.entries)?,
+                    LogStep::Replace(copy) => encode_bodies(&copy.log, &copy.carried)?,
+                    LogStep::Carry { log, entries } => encode_bodies(log, entries)?,
+                    LogStep::Hear { .. } | LogStep::Forget { .. } => Vec::new(),
+                };
+                if let LogStep::Append(Batch { log, .. }) | LogStep::Carry { log, .. } = &step {
+                    *written.entry(log.clone()).or_default() += bodies.iter().map(|body| body.len() as u64).sum::<u64>();
+                }
+                Ok((step, bodies))
+            })
+            .collect::<Result<_, LogError>>()?;
+        let answer = self.enqueue(|reply| Job::Write { link: write.link, steps, reply })?;
+        Ok(Queued::new(written, move || answer.recv().unwrap_or(Err(LogError::Closed))))
     }
 
     fn read(&self, log: &str, from: u64, limit: PageLimit) -> Result<Page, LogError> {
@@ -441,17 +578,8 @@ impl EntryLog for SqliteLog {
         let wanted = limit.entries.max(1);
         let entries = self.readers.with(|conn| {
             let mut statement = conn.prepare_cached(ENTRY_PAGE)?;
-            let mut rows = Vec::new();
-            let mut bytes = 0usize;
             let mut query = statement.query(params![meta.id, from_sql, i64::from(wanted)])?;
-            while let Some(row) = query.next()? {
-                let body: Vec<u8> = row.get(2)?;
-                bytes += body.len();
-                rows.push((row.get(0)?, row.get(1)?, body));
-                if bytes >= limit.bytes {
-                    break;
-                }
-            }
+            let rows = take_bytes(&mut query, limit.bytes)?;
             drop(query);
             read_entries(conn, meta.id, rows)
         })?;
@@ -473,27 +601,45 @@ impl EntryLog for SqliteLog {
         })
     }
 
-    fn history(&self, log: &str, kind: &str, name: &str, from: u64, limit: u32) -> Result<Vec<Logged>, LogError> {
-        let Some(meta) = self.meta(log) else { return Ok(Vec::new()) };
-        let from = to_i64(from)?;
+    fn history(&self, history: History<'_>) -> Result<Vec<Logged>, LogError> {
+        let Some(meta) = self.meta(history.log) else { return Ok(Vec::new()) };
+        let from = i64::try_from(history.from).unwrap_or(i64::MAX);
+        let statement = if history.newest_first { ENTRY_HISTORY_BACK } else { ENTRY_HISTORY };
+        let what = history.only.map(What::name);
         self.readers.with(|conn| {
             let rows: Vec<(i64, String, Vec<u8>)> = conn
-                .prepare_cached(ENTRY_HISTORY)?
-                .query_map(params![meta.id, kind, name, from, i64::from(limit.max(1))], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                .prepare_cached(statement)?
+                .query_map(params![meta.id, history.kind, history.name, from, i64::from(history.limit.max(1)), what], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?
                 .collect::<Result<_, _>>()?;
-            let mut logged = Vec::with_capacity(rows.len());
-            for row in rows {
-                logged.extend(read_entries(conn, meta.id, vec![row])?);
-            }
-            Ok(logged)
+            read_scattered(conn, meta.id, rows)
         })
     }
 
-    fn about(&self, about: &str, limit: u32) -> Result<Vec<Logged>, LogError> {
+    fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError> {
+        let Some(meta) = self.meta(log) else { return Ok(Vec::new()) };
+        let from = to_i64(from)?;
+        self.readers.with(|conn| {
+            let mut statement = conn.prepare_cached(ENTRY_OF_KIND)?;
+            let mut query = statement.query(params![meta.id, from, i64::from(limit.entries.max(1)), kind])?;
+            let rows = take_bytes(&mut query, limit.bytes)?;
+            drop(query);
+            read_scattered(conn, meta.id, rows)
+        })
+    }
+
+    fn about(&self, about: &str, after: Option<(&str, u64)>, limit: u32) -> Result<Vec<Logged>, LogError> {
+        let (log, position) = match after {
+            None => (0, 0),
+            Some((log, position)) => (self.meta(log).map_or(0, |meta| meta.id), to_i64(position)?),
+        };
         self.readers.with(|conn| {
             let rows: Vec<(i64, i64, String, Vec<u8>)> = conn
                 .prepare_cached(ENTRY_ABOUT)?
-                .query_map(params![about, i64::from(limit.max(1))], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
+                .query_map(params![about, log, position, i64::from(limit.max(1))], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
                 .collect::<Result<_, _>>()?;
             let mut logged = Vec::with_capacity(rows.len());
             for (log, position, what, body) in rows {
@@ -615,13 +761,13 @@ impl EntryLog for SqliteLog {
         self.send(|reply| Job::Hear { log, at, reply })
     }
 
-    fn collect_documents(&self, named: &(dyn Fn(&Hash) -> bool + Sync)) -> Result<usize, LogError> {
-        // Found by a read, judged here, and deleted by the writer only if still unlinked: an entry
-        // committed meanwhile that names one keeps it.
+    fn unlinked_documents(&self) -> Result<Vec<Hash>, LogError> {
         let unlinked: Vec<Vec<u8>> =
             self.readers.with(|conn| conn.prepare_cached(DOCUMENT_UNLINKED)?.query_map([], |row| row.get(0))?.collect())?;
-        let hashes: Vec<Hash> =
-            unlinked.into_iter().filter_map(|bytes| <[u8; 32]>::try_from(bytes).ok().map(Hash)).filter(|hash| !named(hash)).collect();
+        Ok(unlinked.into_iter().filter_map(|bytes| <[u8; 32]>::try_from(bytes).ok().map(Hash)).collect())
+    }
+
+    fn remove_documents(&self, hashes: Vec<Hash>) -> Result<usize, LogError> {
         if hashes.is_empty() {
             return Ok(0);
         }
@@ -646,6 +792,8 @@ struct Writer {
     stats: Arc<LogStats>,
     checkpointer: Checkpointer,
     group: usize,
+    /// The last write of the chain taken: see [`LogWrite::link`].
+    linked: u64,
 }
 
 /// A job's answer, sent once its commit lands.
@@ -680,9 +828,11 @@ impl Answer {
 
 impl Writer {
     fn run(mut self, jobs: mpsc::Receiver<Job>) {
+        let shared = Arc::clone(&self.shared);
         while let Ok(first) = jobs.recv() {
-            // A hold keeps the writer here, between commits, while jobs gather.
-            drop(self.shared.hold.lock().unwrap_or_else(PoisonError::into_inner));
+            // A hold keeps the writer here, between commits, while jobs gather; and a hold asked for
+            // during a commit waits for it, and the checkpoint after it, to end.
+            let _between = shared.hold.lock().unwrap_or_else(PoisonError::into_inner);
             let mut group = vec![first];
             while group.len() < self.group {
                 match jobs.try_recv() {
@@ -697,6 +847,7 @@ impl Writer {
     /// Runs `group` in one transaction, each job in a savepoint, commits once and answers each.
     fn commit(&mut self, group: Vec<Job>) {
         let count = group.len() as u64;
+        let linked = self.linked;
         let mut metas = self.shared.metas().clone();
         let mut answers = Vec::with_capacity(group.len());
         let began = self.conn.execute_batch("BEGIN IMMEDIATE");
@@ -709,7 +860,7 @@ impl Writer {
             return;
         }
         for job in group {
-            let before = metas.clone();
+            let before = (metas.clone(), self.linked);
             let savepoint = self.conn.execute_batch("SAVEPOINT job");
             let answer = match savepoint {
                 Ok(()) => self.run_job(&mut metas, job),
@@ -717,7 +868,7 @@ impl Writer {
             };
             let undone = match answer.failed() {
                 true => {
-                    metas = before;
+                    (metas, self.linked) = before;
                     self.conn.execute_batch("ROLLBACK TO job; RELEASE job")
                 }
                 false => self.conn.execute_batch("RELEASE job"),
@@ -753,6 +904,7 @@ impl Writer {
             Err(error) => {
                 let message = error.to_string();
                 tracing::error!(%message, "engine log commit failed");
+                self.linked = linked;
                 if !self.conn.is_autocommit() {
                     let _ = self.conn.execute_batch("ROLLBACK");
                 }
@@ -793,7 +945,8 @@ impl Writer {
             result.map_err(|Failed(error)| error)
         }
         match job {
-            Job::Append { batch, reply } => Answer::U64(reply, done(self.append(metas, batch))),
+            Job::Append { batch, bodies, reply } => Answer::U64(reply, done(self.append(metas, batch, bodies))),
+            Job::Write { link, steps, reply } => Answer::Unit(reply, done(self.write(metas, link, steps))),
             Job::Snapshot { log, position, saved_at, parts, reply } => {
                 Answer::Info(reply, done(self.snapshot(metas, &log, position, saved_at, parts)))
             }
@@ -821,7 +974,39 @@ impl Writer {
         Ok(meta)
     }
 
-    fn append(&mut self, metas: &mut BTreeMap<String, Meta>, batch: Batch) -> Done<u64> {
+    /// Takes a write's steps, all or none: a failure rolls back the job's savepoint.
+    fn write(&mut self, metas: &mut BTreeMap<String, Meta>, link: Option<u64>, steps: Vec<(LogStep, Vec<Vec<u8>>)>) -> Done<()> {
+        if let Some(link) = link {
+            if link != self.linked + 1 {
+                return Err(LogError::Unlinked { link, taken: self.linked }.into());
+            }
+            self.linked = link;
+        }
+        for (step, bodies) in steps {
+            match step {
+                LogStep::Append(batch) => drop(self.append(metas, batch, bodies)?),
+                LogStep::Replace(copy) => self.replace(metas, copy, bodies)?,
+                LogStep::Carry { log, entries } => self.carry(metas, &log, &entries, bodies)?,
+                LogStep::Hear { log, at } => self.hear(metas, &log, at)?,
+                LogStep::Forget { log } => self.forget(metas, &log)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `entry`, its body encoded and its documents checked, into log `id`.
+    fn insert(&mut self, id: i64, entry: &Entry, body: Vec<u8>) -> Done<()> {
+        let (kind, name) = entry.record().map_or((None, None), |(kind, name)| (Some(kind), Some(name)));
+        let at = to_i64(entry.position())?;
+        self.conn.prepare_cached(ENTRY_INSERT)?.execute(params![id, at, entry.what().name(), kind, name, entry.about(), body])?;
+        for (hash, bytes) in entry.documents() {
+            self.conn.prepare_cached(DOCUMENT_INSERT)?.execute(params![&hash.0[..], bytes])?;
+            self.conn.prepare_cached(ENTRY_DOCUMENT_INSERT)?.execute(params![&hash.0[..], id, at])?;
+        }
+        Ok(())
+    }
+
+    fn append(&mut self, metas: &mut BTreeMap<String, Meta>, batch: Batch, bodies: Vec<Vec<u8>>) -> Done<u64> {
         let refused = |reason: String| LogError::Refused { log: batch.log.clone(), reason };
         if batch.entries.is_empty() {
             return Err(refused("an empty batch".into()).into());
@@ -834,31 +1019,61 @@ impl Writer {
             return Err(LogError::Moved { log: batch.log.clone(), expected: batch.expected, next: meta.next }.into());
         }
         let mut next = meta.next;
-        for entry in &batch.entries {
-            if entry.log() != batch.log {
-                return Err(refused(format!("an entry of log {} in a batch for this one", entry.log())).into());
-            }
+        for (entry, body) in batch.entries.iter().zip(bodies) {
             let position = entry.position();
             if position < next {
                 return Err(refused(format!("position {position} is not after {}", next - 1)).into());
             }
-            let body = encode_body(entry).map_err(refused)?;
-            let (kind, name) = entry.record().map_or((None, None), |(kind, name)| (Some(kind), Some(name)));
-            let at = to_i64(position)?;
-            self.conn.prepare_cached(ENTRY_INSERT)?.execute(params![meta.id, at, entry.what().name(), kind, name, entry.about(), body])?;
-            for (hash, bytes) in entry.documents() {
-                if Hash::of(bytes) != *hash {
-                    return Err(refused(format!("document {hash:?} does not match its hash")).into());
-                }
-                self.conn.prepare_cached(DOCUMENT_INSERT)?.execute(params![&hash.0[..], bytes])?;
-                self.conn.prepare_cached(ENTRY_DOCUMENT_INSERT)?.execute(params![&hash.0[..], meta.id, at])?;
-            }
+            self.insert(meta.id, entry, body)?;
             next = position + 1;
         }
         meta.next = next;
         meta.term = batch.term;
         metas.insert(batch.log, meta);
         Ok(next)
+    }
+
+    /// Replaces a followed host's log with a full copy: see [`LogStep::Replace`]. Its documents
+    /// are linked to no entry, so the copy's own documents are stored by their hash alone.
+    fn replace(&mut self, metas: &mut BTreeMap<String, Meta>, copy: FullCopy, bodies: Vec<Vec<u8>>) -> Done<()> {
+        let mut meta = self.ensure_log(metas, &copy.log)?;
+        self.conn.prepare_cached(ENTRY_CLEAR)?.execute([meta.id])?;
+        self.conn.prepare_cached(SNAPSHOT_CLEAR)?.execute([meta.id])?;
+        let floor = copy.position + 1;
+        self.conn.prepare_cached(LOG_FLOOR_SET)?.execute(params![meta.id, to_i64(floor)?])?;
+        (meta.next, meta.floor) = (floor, floor);
+        metas.insert(copy.log.clone(), meta);
+        for (hash, bytes) in &copy.documents {
+            self.conn.prepare_cached(DOCUMENT_INSERT)?.execute(params![&hash.0[..], bytes])?;
+        }
+        self.snapshot(metas, &copy.log, copy.position, copy.saved_at, copy.parts)?;
+        self.carry(metas, &copy.log, &copy.carried, bodies)
+    }
+
+    /// Drops everything held of a followed host's log: see [`LogStep::Forget`].
+    fn forget(&mut self, metas: &mut BTreeMap<String, Meta>, log: &str) -> Done<()> {
+        let Some(meta) = metas.remove(log) else { return Ok(()) };
+        for clear in [ENTRY_CLEAR, SNAPSHOT_CLEAR, LOG_DELETE] {
+            self.conn.prepare_cached(clear)?.execute([meta.id])?;
+        }
+        Ok(())
+    }
+
+    /// Keeps entries from before the log's next position: see [`LogStep::Carry`].
+    fn carry(&mut self, metas: &mut BTreeMap<String, Meta>, log: &str, entries: &[Entry], bodies: Vec<Vec<u8>>) -> Done<()> {
+        let meta = self.ensure_log(metas, log)?;
+        for (entry, body) in entries.iter().zip(bodies) {
+            let position = entry.position();
+            if position >= meta.next {
+                let reason = format!("position {position} is not before {}: it is no earlier entry", meta.next);
+                return Err(LogError::Refused { log: log.to_owned(), reason }.into());
+            }
+            let held = self.conn.prepare_cached(ENTRY_HELD)?.exists(params![meta.id, to_i64(position)?])?;
+            if !held {
+                self.insert(meta.id, entry, body)?;
+            }
+        }
+        Ok(())
     }
 
     fn snapshot(
@@ -937,9 +1152,12 @@ impl Writer {
         let mut removed = 0;
         let mut highest = None;
         for (kind, name, position) in expunges {
-            // The record's entries through its expunge: a later record of the same name keeps its own.
-            removed += self.conn.prepare_cached(ENTRY_RECORD_DELETE_THROUGH)?.execute(params![meta.id, kind, name, position])?;
-            highest = Some(to_u64(position));
+            // The record's entries before its expunge: a later record of the same name keeps its own.
+            let gone = self.conn.prepare_cached(ENTRY_RECORD_DELETE_BEFORE)?.execute(params![meta.id, kind, name, position])?;
+            if gone > 0 {
+                removed += gone;
+                highest = Some(to_u64(position) - 1);
+            }
         }
         if let Some(highest) = highest {
             self.raise_floor(metas, log, meta, highest)?;
@@ -962,6 +1180,7 @@ fn answer_of(job: Job, error: Result<(), LogError>) -> Answer {
     let again = || LogError::Storage(message.clone());
     match job {
         Job::Append { reply, .. } => Answer::U64(reply, Err(error)),
+        Job::Write { reply, .. } => Answer::Unit(reply, Err(error)),
         Job::Snapshot { reply, .. } => Answer::Info(reply, Err(error)),
         Job::Retain { reply, .. } | Job::Hear { reply, .. } => Answer::Unit(reply, Err(again())),
         Job::RemoveRecord { reply, .. } | Job::RemoveExpunged { reply, .. } | Job::Collect { reply, .. } => {

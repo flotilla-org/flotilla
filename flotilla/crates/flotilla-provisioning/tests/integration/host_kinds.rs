@@ -16,8 +16,9 @@ use flotilla_provisioning::{
 };
 use flotilla_provisioning_testkit::served_corpus::{self, Checked};
 use flotilla_resources::{ConditionValue, HostCondition, HostConnection, HostSpec, HostStatus};
-use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{schema_ddl, DdlMode};
+use flotilla_schema::{Kind, Timestamp};
+use flotilla_schema_sqlite::moving::copy;
+use flotilla_schema_sqlite_testkit::write_kind_tables;
 use serde_json::json;
 
 fn ssh(owner: &str) -> HostSpec {
@@ -289,14 +290,27 @@ fn registry_with_required_flags() -> flotilla_schema::KindRegistry {
     older
 }
 
+/// `store` as an earlier build's kind tables held it, `predate` run on them, moved to a log this
+/// build opens.
+fn moved(store: &Store, predate: &str) -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().expect("directory");
+    let (old, new) = (dir.path().join("decided.sqlite"), dir.path().join("engine.sqlite"));
+    write_kind_tables(store, || rusqlite::Connection::open(&old).expect("SQLite"));
+    rusqlite::Connection::open(&old).expect("SQLite").execute_batch(predate).expect("the earlier build's tables");
+    let kinds = host_kinds::registry().expect("registry");
+    let moved = copy(&old, &new, &kinds, &mut |_| {}).expect("moves");
+    assert_eq!(moved.differences, []);
+    (dir, Store::open(&new, "home", kinds).expect("the log opens"))
+}
+
 // Behaviour (ADR 0047 N→N+1, #3108): a store written while the free-space flag, the Codex login
-// and the crew-pool flag were required opens under this build, which widens the columns: each
-// stored row reads back as known, and unknown flags are then written.
+// and the crew-pool flag were required, and holding the retired `tender_instance`, moves to the log
+// under this build: each record reads back as known and without what is retired, and unknown flags
+// are then written.
 #[test]
-fn stored_required_flags_read_as_known_and_widen_to_unknown() {
+fn stored_required_flags_read_as_known_and_unknown_ones_are_then_written() {
     use flotilla_schema::NewChange;
     let mut old = Store::in_memory("home", registry_with_required_flags()).expect("old store");
-    let mut ids = Vec::new();
     let known = |below: bool| host_kinds::HostObservation {
         below_free_space_floor: Some(below),
         codex_central_login: Some(below),
@@ -306,24 +320,27 @@ fn stored_required_flags_read_as_known_and_widen_to_unknown() {
         )]),
         ..Default::default()
     };
-    for (name, below) in [("kiwi", true), ("feta", false)] {
-        let observation = known(below);
+    let hosts = [("kiwi", true), ("feta", false)];
+    for (name, below) in hosts {
         let mut write = old.write().expect("write");
-        let change = write.open_change(&NewChange::new("probe", Timestamp(1))).expect("change");
-        ids.push((write.insert(name, &observation, change).expect("insert").id, below));
+        write.insert(name, &known(below), &NewChange::new("probe", Timestamp(1))).expect("insert");
         write.commit().expect("commit");
     }
-    let conn = old.into_connection();
-    assert!(conn.execute("UPDATE host_observation SET below_free_space_floor = NULL", []).is_err(), "the old column is required");
-    assert!(conn.execute("UPDATE host_observation_facts SET crew_pool_missing = NULL", []).is_err(), "the old column is required");
-
-    let mut store = Store::open(conn, "home", host_kinds::registry().expect("registry")).expect("opens widened");
-    for (id, below) in &ids {
-        let read = store.read().expect("read").load::<host_kinds::HostObservation>(*id).expect("load").expect("kept");
-        assert_eq!(read.value, known(*below));
+    let retired =
+        "ALTER TABLE host_observation ADD COLUMN tender_instance TEXT; UPDATE host_observation SET tender_instance = 'tender/abc';";
+    let (_dir, mut store) = moved(&old, retired);
+    let id = |store: &mut Store, name: &str| {
+        let resolved = store.read().expect("read").resolve(host_kinds::HostObservation::CODE, name, "home");
+        resolved.expect("resolve").expect("moved")
+    };
+    for (name, below) in hosts {
+        let id = id(&mut store, name);
+        let read = store.read().expect("read").load::<host_kinds::HostObservation>(id).expect("load").expect("kept");
+        assert_eq!(read.value, known(below));
     }
+    let kiwi = id(&mut store, "kiwi");
     let mut write = store.write().expect("write");
-    let current = write.load::<host_kinds::HostObservation>(ids[0].0).expect("load").expect("held");
+    let current = write.load::<host_kinds::HostObservation>(kiwi).expect("load").expect("held");
     let change = write.open_change(&NewChange::new("probe", Timestamp(2))).expect("change");
     let unknown = host_kinds::HostObservation {
         facts: BTreeMap::from([("kind".into(), host_kinds::Facts::new(&flotilla_resources::FulfilmentFacts::default()))]),
@@ -331,37 +348,6 @@ fn stored_required_flags_read_as_known_and_widen_to_unknown() {
     };
     write.update(&current, &unknown, change).expect("unknown flags are written");
     write.commit().expect("commit");
-    let read = store.read().expect("read").load::<host_kinds::HostObservation>(ids[0].0).expect("load").expect("kept");
+    let read = store.read().expect("read").load::<host_kinds::HostObservation>(kiwi).expect("load").expect("kept");
     assert_eq!(read.value, unknown);
-    let conn = store.into_connection();
-    let stored: String =
-        conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'host_observation'", [], |row| row.get(0)).expect("table");
-    assert!(schema_ddl(&host_kinds::registry().expect("registry"), DdlMode::Create).contains(&format!("{stored};\n")), "{stored}");
-}
-
-// Behaviour (ADR 0047 N→N+1): a store the previous generation wrote holds the retired
-// `host_observation.tender_instance` column. Opening it rebuilds the table without the column and
-// keeps the rows.
-#[test]
-fn a_store_holding_the_retired_tender_instance_column_opens_without_it() {
-    let registry = host_kinds::registry().expect("registry");
-    let conn = rusqlite::Connection::open_in_memory().expect("memory");
-    conn.execute_batch(&schema_ddl(&registry, DdlMode::Create)).expect("create");
-    conn.execute_batch("ALTER TABLE host_observation ADD COLUMN tender_instance TEXT;").expect("the previous generation's column");
-    conn.execute_batch(
-        "INSERT INTO strings (id, domain, s) VALUES (1, 'n', 'feta'); INSERT INTO resource_identity (id, kind, name, home) VALUES (1, 'ob', 1, 1);",
-    )
-    .expect("its identity");
-    conn.execute("INSERT INTO host_observation (id, version, tender_instance) VALUES (1, 1, 'tender/abc')", []).expect("an old row");
-    let columns = |conn: &rusqlite::Connection| -> Vec<String> {
-        let mut statement = conn.prepare("SELECT name FROM pragma_table_info('host_observation')").expect("columns");
-        statement.query_map([], |row| row.get(0)).expect("query").collect::<Result<_, _>>().expect("names")
-    };
-    assert!(columns(&conn).contains(&"tender_instance".to_owned()));
-
-    let store = Store::open(conn, "home", registry).expect("opens");
-    let conn = store.connection();
-    assert!(!columns(conn).contains(&"tender_instance".to_owned()));
-    let rows: i64 = conn.query_row("SELECT count(*) FROM host_observation", [], |row| row.get(0)).expect("count");
-    assert_eq!(rows, 1);
 }

@@ -125,13 +125,11 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         let loaded = read.load::<Resource<Convoy>>(id).unwrap().unwrap();
         assert_eq!(&loaded.value, &*held);
         let changes = read.changes(id, 0, 100).unwrap();
-        let headers = read.changes_of(&changes).unwrap();
+        drop(read);
         let mut replica = Store::in_memory("replica", convoy_registry().unwrap()).unwrap();
         let mut write = replica.write().unwrap();
-        // Each entry's change first, as the stream sends it (#4024).
-        headers.iter().for_each(|header| write.record_change(header).unwrap());
         for change in &changes {
-            write.apply(change).unwrap();
+            flotilla_schema_sqlite_testkit::carry(&mut database, &mut write, change).unwrap();
         }
         let peer_id = write.resolve(Resource::<Convoy>::CODE, name, "home").unwrap().unwrap();
         let after = write.load::<Resource<Convoy>>(peer_id).unwrap().unwrap();

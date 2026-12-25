@@ -16,7 +16,7 @@ use flotilla_core::{
     in_process::{decided::ENGINE_STORE, DEFAULT_PROVISIONING_NAMESPACE},
     repository_inspection::GitRepositoryInspector,
 };
-use flotilla_daemon::stopped_store::StoppedStore;
+use flotilla_daemon::{stopped_store::StoppedStore, store_inspection::StoreInspection};
 use flotilla_environment::environment::command_image_cache;
 use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
 use flotilla_protocol::NodeId;
@@ -93,7 +93,14 @@ pub async fn run(config_dir: &Path, state_dir: &Path, socket: &Path, args: Valid
     }
     // A peer's records are read alone: its observation roots are its own.
     let (roots, socket) = match args.host.as_deref() {
-        None => (Some(observation_roots()?), socket.to_path_buf()),
+        None => {
+            // The daemon answers with records alone: its log is read beside it, as it stands.
+            if state_dir.join(ENGINE_STORE).exists() {
+                let log = StoreInspection::open(state_dir).and_then(|store| store.check()).map_err(|error| eyre!("{error}"))?;
+                println!("{log}");
+            }
+            (Some(observation_roots()?), socket.to_path_buf())
+        }
         Some(host) if host.is_empty() || host.contains(['/', '\\', '\0']) || host == "." || host == ".." => {
             return Err(eyre!("invalid peer host name: {host}"));
         }
@@ -616,6 +623,7 @@ async fn validate_store_with_options(
         );
         return Ok(0);
     };
+    println!("{}", store.read());
     validate_daemon_with_options(store.socket(), Some(local_roots), skill_catalog, probes).await
 }
 

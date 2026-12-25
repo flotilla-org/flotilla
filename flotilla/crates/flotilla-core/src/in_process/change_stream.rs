@@ -155,15 +155,21 @@ mod tests {
 
     // A source failure ends the round with a failure frame saying why.
     #[tokio::test]
-    #[cfg(unix)] // The injected failure unlinks a database while its writer is open.
     async fn a_source_failure_is_the_rounds_last_frame() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("home.db");
         let service = Arc::new(Service::open(&path, "home", KindRegistry::new()).unwrap());
-        std::fs::remove_file(path).unwrap();
+        service
+            .with_store(|store| {
+                let mut write = store.write()?;
+                write.open_change(&flotilla_schema::NewChange::new("test", Timestamp(1)))?;
+                write.commit()
+            })
+            .unwrap();
+        rusqlite::Connection::open(&path).unwrap().execute_batch("DROP TABLE entry").unwrap();
         let rounds = Rounds::default();
-        let frames = frames(rounds.open(service, None, at(1)).unwrap()).await;
+        let frames = frames(rounds.open(service, Some(0), at(1)).unwrap()).await;
         let Some(Frame::Failure { message }) = frames.last() else { panic!("a failure: {frames:?}") };
-        assert!(message.contains("unable to open database file"), "{message}");
+        assert!(message.contains("no such table: entry"), "{message}");
     }
 }

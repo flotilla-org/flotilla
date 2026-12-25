@@ -6,7 +6,10 @@
 //! declare (a kind, a table or a column) is kept as [`Extras`] and written back into the next
 //! snapshot as it was read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_schema::{
     engine::{
@@ -57,7 +60,7 @@ impl RecordExtras {
     }
 
     /// The documents its values name.
-    fn documents(&self, into: &mut BTreeSet<Hash>) {
+    pub(crate) fn documents(&self, into: &mut BTreeSet<Hash>) {
         let values = self
             .columns
             .values()
@@ -136,9 +139,12 @@ impl Held {
     /// The record as readers see it: unread when marked, or when its kind is closed and the
     /// snapshot held a value of it this build leaves out.
     pub(crate) fn seen(&self, closed: bool) -> StateRecord {
-        let mut record = self.record.clone();
-        record.unread = self.marked || closed && self.extras.holds_values();
-        record
+        StateRecord { unread: self.unread(closed), ..self.record.clone() }
+    }
+
+    /// Whether a reader finds the record unread: see [`Held::seen`].
+    pub(crate) fn unread(&self, closed: bool) -> bool {
+        self.marked || closed && self.extras.holds_values()
     }
 }
 
@@ -150,12 +156,17 @@ pub(crate) struct ReadPart {
 
 /// Every known kind's tables, to read and write parts.
 pub(crate) struct Codec {
-    kinds: BTreeMap<KindCode, KindSql>,
+    kinds: Arc<BTreeMap<KindCode, KindSql>>,
 }
 
 impl Codec {
     pub(crate) fn new(kinds: &KindRegistry) -> Codec {
-        Codec { kinds: kinds.iter().map(|set| (set.code, KindSql::render(set))).collect() }
+        Codec { kinds: Arc::new(kinds.iter().map(|set| (set.code, KindSql::render(set))).collect()) }
+    }
+
+    /// Every known kind's tables.
+    pub(crate) fn tables(&self) -> &Arc<BTreeMap<KindCode, KindSql>> {
+        &self.kinds
     }
 
     pub(crate) fn knows(&self, kind: &str) -> Option<KindCode> {
@@ -171,7 +182,7 @@ impl Codec {
     }
 
     /// This build's tables of `kind`, as a part names them.
-    fn headers(sql: &KindSql) -> Vec<SnapshotTable> {
+    pub(crate) fn headers(sql: &KindSql) -> Vec<SnapshotTable> {
         sql.headers().into_iter().map(|header| SnapshotTable { path: header.path, key: header.key, columns: header.columns }).collect()
     }
 
@@ -259,7 +270,7 @@ impl Codec {
         &self,
         kind: KindCode,
         records: impl IntoIterator<Item = &'h Held>,
-        deleted: impl IntoIterator<Item = (&'h String, &'h u64)>,
+        deleted: impl IntoIterator<Item = (&'h str, u64)>,
     ) -> Result<SnapshotPart, StateError> {
         let sql = self.kinds.get(&kind).ok_or_else(|| StateError::storage(format!("kind {kind} is not known")))?;
         let mut tables = Codec::headers(sql);
@@ -325,7 +336,7 @@ impl Codec {
             });
         }
         document.records.sort_by(|left, right| left.n.cmp(&right.n));
-        document.deleted = deleted.into_iter().map(|(n, s)| SnapshotDeleted { n: n.clone(), s: *s }).collect();
+        document.deleted = deleted.into_iter().map(|(n, s)| SnapshotDeleted { n: n.to_owned(), s }).collect();
         document.deleted.sort();
         let body = document.encode().map_err(StateError::storage)?;
         Ok(SnapshotPart { kind: kind.as_str().to_owned(), body })

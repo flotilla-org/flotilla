@@ -273,7 +273,7 @@ impl Builder {
     ) -> Self {
         let directory = tempfile::tempdir().expect("directory");
         let service = Arc::new(
-            Service::open(&directory.path().join("decided.sqlite"), BUILDER_HOME, decided_registry().expect("registry")).expect("store"),
+            Service::open(&directory.path().join("engine.sqlite"), BUILDER_HOME, decided_registry().expect("registry")).expect("store"),
         );
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {

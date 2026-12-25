@@ -18,7 +18,7 @@ mod unix {
 
     use clap::Parser;
     use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
-    use flotilla_daemon::store_inspection::{RecordName, StoreInspection};
+    use flotilla_daemon::store_inspection::{rehearse_move, RecordName, StoreInspection};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
 
     use crate::validate::{self, ValidateArgs};
@@ -62,7 +62,7 @@ mod unix {
     enum Command {
         /// Validate resource documents, or a daemon's stored records, against this binary's schema
         Validate(ValidateArgs),
-        /// Read the records stored in --state-dir as JSON, one a line, without a daemon
+        /// Read the records stored in --state-dir as JSON, one a line, or rehearse a store's move, without a daemon
         Store {
             #[command(subcommand)]
             command: StoreCommand,
@@ -81,17 +81,26 @@ mod unix {
             /// <kind>/<name>, or <kind>/<name>@<home> for one home's
             record: RecordName,
         },
+        /// Write the engine log this build would make of an earlier build's store, and compare them:
+        /// a rehearsal of the move a daemon makes on its first start, for a copy of a host's store
+        RehearseMove {
+            /// The earlier store's file (`decided.sqlite`), which is only read
+            from: PathBuf,
+            /// The log to write, which must not exist
+            to: PathBuf,
+        },
     }
 
     impl StoreCommand {
         fn run(self, state_dir: &std::path::Path) -> Result<(), String> {
-            let mut store = StoreInspection::open(state_dir)?;
             let mut out = std::io::BufWriter::new(std::io::stdout().lock());
-            match self {
-                StoreCommand::Show { record } => store.show(record.as_ref(), &mut out)?,
-                StoreCommand::Log { record } => store.log(&record, &mut out)?,
-            }
-            out.flush().map_err(|error| error.to_string())
+            let ran = match self {
+                StoreCommand::Show { record } => StoreInspection::open(state_dir)?.show(record.as_ref(), &mut out),
+                StoreCommand::Log { record } => StoreInspection::open(state_dir)?.log(&record, &mut out),
+                StoreCommand::RehearseMove { from, to } => rehearse_move(&from, &to, &mut out),
+            };
+            out.flush().map_err(|error| error.to_string())?;
+            ran
         }
     }
 

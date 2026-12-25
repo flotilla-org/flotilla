@@ -17,10 +17,9 @@ use flotilla_state_machines::{
     Home, Kind as ReadKind, Ref, Source, Transport, Version, WriteError,
 };
 use hegel::TestCase;
-use rusqlite::Connection;
 
 use crate::fixtures::{
-    addr, agent_session, engine, message, origin, registry, store,
+    addr, agent_session, engine, message, origin, registry, restarted, store,
     synthetic::{DossierEdge, DossierEvent, DossierState},
     AgentSession, Dossier, Fixture, GateRead, Message, Payload, Pick, Referral, Resource, LOCAL,
 };
@@ -28,7 +27,7 @@ use crate::fixtures::{
 const REPLICA: &str = "replica";
 
 fn replica() -> Store {
-    Store::open(Connection::open_in_memory().expect("db"), REPLICA, registry()).expect("open replica")
+    Store::in_memory(REPLICA, registry()).expect("open replica")
 }
 
 fn dossier_event(args: DossierEdge, from: DossierState, to: DossierState, at: i64, reads: Vec<GateRead>) -> DossierEvent {
@@ -47,12 +46,18 @@ fn log(store: &mut Store, home: &str) -> Vec<Event> {
 /// Applies every entry of `home` in `source` after `after` to `target`, returning what each did.
 fn replay(source: &mut Store, target: &mut Store, after: u64) -> Vec<Applied> {
     let entries: Vec<Event> = log(source, LOCAL).into_iter().filter(|entry| entry.home_seq > after).collect();
-    let changes = source.read().expect("read").changes_of(&entries).expect("changes");
     let mut write = target.write().expect("write");
-    changes.iter().for_each(|change| write.record_change(change).expect("record"));
-    let applied = entries.iter().map(|entry| write.apply(entry).expect("apply")).collect();
+    let applied = entries.iter().map(|entry| crate::fixtures::carry(source, &mut write, entry).expect("apply")).collect();
     write.commit().expect("commit");
     applied
+}
+
+/// Writes a record of its own to `store`.
+fn write_another(store: &mut Store) {
+    let name = format!("another-{}", store.read().expect("read").last_sequence(LOCAL).expect("last"));
+    let mut write = store.write().expect("write");
+    write.insert(&name, &message::sample(), &origin()).expect("insert");
+    write.commit().expect("commit");
 }
 
 // Behaviour (#3392 G8, the edge log's coverage restated on the log): every edge appends exactly one
@@ -117,13 +122,10 @@ fn an_engine_edge_entry_holds_its_arguments(tc: TestCase) {
 }
 
 // Behaviour (#3392 G9, A1): a delete is an event. The resource's rows go; its entries (the delete
-// last) and identity stay, so `changes` from 0 is its whole history. An expunge removes the
-// history: its entries, then its identity, in one transaction, leaving one `expunge` entry that
-// names the identity by kind, name and home and references no identity row. A replica applying
-// the log does the same, an expunge applied again is a duplicate, and a replica that never held
-// the resource (its entries were gone before it read the log) logs the expunge alone. A late copy
-// of an old entry, at a replica or arriving after the expunge at a fresh one, meets the expunge
-// entry as a tombstone and is a duplicate: an expunged resource never returns.
+// last) and identity stay, so `changes` from 0 is its whole history. An expunge drops the identity,
+// and its entries once every kept snapshot is past it, leaving the one `expunge` entry that names
+// it by kind, name and home. A replica applying the log does the same, and an expunge applied again
+// is a duplicate, as is a late copy of an old entry: an expunged resource never returns.
 #[test]
 fn a_delete_keeps_history_and_an_expunge_removes_it() {
     let mut source = store();
@@ -148,26 +150,28 @@ fn a_delete_keeps_history_and_an_expunge_removes_it() {
     let mut write = source.write().expect("write");
     let expunged = write.expunge::<Resource<Message>>(stamp.id, &NewChange::new("expunger", Timestamp(10))).expect("expunge");
     write.commit().expect("commit");
+    // Its entries go once every snapshot kept is past its expunge.
+    for _ in 0..2 {
+        write_another(&mut source);
+        source.snapshot_now().expect("snapshot");
+    }
     let identity = Identity { kind: Resource::<Message>::CODE, name: "m".into(), home: LOCAL.into() };
     assert_eq!(source.read().expect("read").resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve"), None, "the identity is gone");
     let entries = log(&mut source, LOCAL);
-    let last = entries.last().expect("the expunge entry");
+    let last = entries.iter().find(|entry| entry.cause == Cause::Expunge).expect("the expunge entry");
     assert_eq!(
         (last.cause, last.home_seq, last.identity(), last.prev_seq),
         (Cause::Expunge, expunged, identity.clone(), history[2].home_seq)
     );
     assert_eq!(last.effect.expunged.as_ref(), Some(&identity));
     assert!(entries.iter().all(|entry| entry.name != "m" || entry.cause == Cause::Expunge), "the resource's other entries are gone");
-    let conn = source.into_connection();
-    let orphaned: i64 =
-        conn.query_row("SELECT count(*) FROM log WHERE resource IS NULL AND cause = 'expunge'", [], |row| row.get(0)).expect("count");
-    assert_eq!(orphaned, 1, "the expunge entry references no identity row");
-    let mut source = Store::open(conn, LOCAL, registry()).expect("reopen");
+    let mut source = restarted(source);
 
-    assert_eq!(replay(&mut source, &mut target, seen), [Applied::Expunged]);
+    assert_eq!(replay(&mut source, &mut target, seen)[0], Applied::Expunged);
     assert_eq!(target.read().expect("read").resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve"), None);
+    target.snapshot_now().expect("snapshot");
     assert_eq!(log(&mut target, LOCAL), log(&mut source, LOCAL), "the replica's log is the home's");
-    assert_eq!(replay(&mut source, &mut target, seen), [Applied::AlreadyExpunged], "a replayed expunge is a duplicate");
+    assert_eq!(replay(&mut source, &mut target, seen)[0], Applied::AlreadyExpunged, "a replayed expunge is a duplicate");
     // Late duplicates of the expunged resource's old entries meet its expunge entry, the tombstone
     // that outlives its identity: each is a duplicate, and nothing is recreated.
     let mut write = target.write().expect("write");
@@ -175,15 +179,6 @@ fn a_delete_keeps_history_and_an_expunge_removes_it() {
         assert_eq!(write.apply(entry).expect("a late duplicate"), Applied::AlreadyExpunged, "{entry:?}");
     }
     assert_eq!(write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve"), None, "no expunged resource returns");
-    write.commit().expect("commit");
-
-    let mut fresh = replica();
-    let applied = replay(&mut source, &mut fresh, 0);
-    assert_eq!(applied.last(), Some(&Applied::Expunged), "never held, the expunge is logged alone");
-    assert_eq!(log(&mut fresh, LOCAL), log(&mut source, LOCAL));
-    let mut write = fresh.write().expect("write");
-    assert_eq!(write.apply(&history[0]).expect("an old create after the expunge"), Applied::AlreadyExpunged);
-    assert_eq!(write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve"), None);
     write.commit().expect("commit");
 }
 
@@ -206,17 +201,15 @@ fn an_expunge_refuses_live_and_referenced_resources() {
     assert_eq!(write.resolve(Resource::<AgentSession>::CODE, "session", LOCAL).expect("resolve"), Some(session.id));
     write.commit().expect("commit");
 
-    let mut remote = Store::open(Connection::open_in_memory().expect("db"), "remote", registry()).expect("open remote");
+    let mut remote = Store::in_memory("remote", registry()).expect("open remote");
     let mut write = remote.write().expect("write");
     let far = write.insert("far", &message::sample(), &origin()).expect("insert");
     write.delete::<Resource<Message>>(far, &origin()).expect("delete");
     write.commit().expect("commit");
     let entries = remote.read().expect("read").changes_since("remote", 0, 10).expect("log");
-    let changes = remote.read().expect("read").changes_of(&entries).expect("changes");
     let mut write = store.write().expect("write");
-    changes.iter().for_each(|change| write.record_change(change).expect("record"));
     for entry in entries {
-        write.apply(&entry).expect("apply");
+        crate::fixtures::carry(&mut remote, &mut write, &entry).expect("apply");
     }
     let id = write.resolve(Resource::<Message>::CODE, "far", "remote").expect("resolve").expect("present");
     assert!(matches!(write.expunge::<Resource<Message>>(id, &origin()), Err(StoreError::NotHome { .. })), "only the home expunges");
@@ -224,8 +217,8 @@ fn an_expunge_refuses_live_and_referenced_resources() {
 }
 
 // Behaviour (#3392 G11, A2): an edge naming its master is read back among the master's entries, in
-// time order and paged. Expunging the master keeps every entry about it, `about` set to null, which
-// the log's CHECK admits; the entry still reads, as does a replica's copy.
+// time order and paged. Expunging the master keeps every entry about it, as written: a log's
+// entries never change. A replica's copy is the same.
 #[test]
 fn entries_about_a_master_outlive_its_expunge() {
     let mut source = store();
@@ -262,7 +255,7 @@ fn entries_about_a_master_outlive_its_expunge() {
         let entries = read.changes(id, 0, 10).expect("history");
         let edges: Vec<&Event> = entries.iter().filter(|entry| matches!(entry.cause, Cause::Edge { .. })).collect();
         assert_eq!(edges.len(), 3, "every entry about the master stays");
-        assert!(edges.iter().all(|entry| entry.about.is_none()), "about is null once the master is expunged");
+        assert!(edges.iter().all(|entry| entry.about.as_ref() == Some(&identity)), "each still names it");
     }
 }
 
@@ -274,7 +267,7 @@ fn entries_about_a_master_outlive_its_expunge() {
 fn entries_about_a_master_on_a_restored_replica_start_at_its_snapshot() {
     let mut source = store();
     let mut write = source.write().expect("write");
-    write.insert("m", &message::sample(), &origin()).expect("insert");
+    let master = write.insert("m", &message::sample(), &origin()).expect("insert");
     let identity = Identity { kind: Resource::<Message>::CODE, name: "m".into(), home: LOCAL.into() };
     let mut dossier = write.insert("d", &Dossier::sample(0), &origin()).expect("insert");
     let open = Dossier::sample(0).state;
@@ -286,7 +279,7 @@ fn entries_about_a_master_on_a_restored_replica_start_at_its_snapshot() {
         dossier = write.apply_edge(dossier, promise(at), &NewChange::new("w", Timestamp(at))).expect("edge");
     }
     write.commit().expect("commit");
-    let taken = source.read().expect("read").load_snapshot(dossier.id).expect("snapshot").expect("present");
+    let taken = [master.id, dossier.id].map(|id| source.read().expect("read").load_snapshot(id).expect("snapshot").expect("present"));
     let mut write = source.write().expect("write");
     for at in [8, 7, 9] {
         dossier = write.apply_edge(dossier, promise(at), &NewChange::new("w", Timestamp(at))).expect("edge");
@@ -294,13 +287,13 @@ fn entries_about_a_master_on_a_restored_replica_start_at_its_snapshot() {
     write.commit().expect("commit");
 
     let mut target = replica();
-    let tail = source.read().expect("read").changes(dossier.id, taken.version, 10).expect("tail");
-    let changes = source.read().expect("read").changes_of(&tail).expect("changes");
+    let tail = source.read().expect("read").changes(dossier.id, taken[1].version, 10).expect("tail");
     let mut write = target.write().expect("write");
-    write.restore(&taken).expect("seed");
-    changes.iter().for_each(|change| write.record_change(change).expect("record"));
+    write.reset_replica(LOCAL).expect("copy");
+    taken.iter().for_each(|taken| write.restore(taken).expect("seed"));
+    write.finish_snapshot(LOCAL, taken[1].version).expect("seeded");
     for entry in tail {
-        assert!(matches!(write.apply(&entry).expect("apply"), Applied::Applied(_)));
+        assert!(matches!(crate::fixtures::carry(&mut source, &mut write, &entry).expect("apply"), Applied::Applied(_)));
     }
     write.commit().expect("commit");
     let times = |store: &mut Store| {
@@ -365,13 +358,19 @@ fn edge_codes_are_checked_by_the_writer_not_by_apply() {
 
     let mut target = replica();
     let mut write = target.write().expect("write");
-    crate::fixtures::carry_changes(&mut source, &mut write, &entries);
-    write.apply(&entries[0]).expect("create");
+    crate::fixtures::carry(&mut source, &mut write, &entries[0]).expect("create");
     let Cause::Edge { from, to, .. } = entries[1].cause else { panic!("an edge") };
     let later = Event { cause: Cause::Edge { edge: Code::new("zz"), from, to }, ..entries[1].clone() };
-    assert!(matches!(write.apply(&later).expect("another home's edge applies unchecked"), Applied::Applied(_)));
+    assert!(matches!(
+        crate::fixtures::carry(&mut source, &mut write, &later).expect("another home's edge applies unchecked"),
+        Applied::Applied(_)
+    ));
     let about = Event { about: entries[0].about.clone().or(Some(entries[0].identity())), ..entries[0].clone() };
-    let refused = write.apply(&Event { home_seq: 99, prev_seq: entries[1].home_seq, cause: Cause::Edit, ..about });
+    let refused = crate::fixtures::carry(
+        &mut source,
+        &mut write,
+        &Event { home_seq: entries[1].home_seq + 1, prev_seq: entries[1].home_seq, cause: Cause::Edit, ..about },
+    );
     assert!(matches!(refused, Err(StoreError::MalformedEvent(Malformed::Shape { .. }))), "only an edge names a master: {refused:?}");
     write.commit().expect("commit");
 }
@@ -428,7 +427,7 @@ fn renamed_fields_read_entries_written_under_their_aliases() {
     let open = |home: &str, register: fn(&mut KindRegistry)| {
         let mut kinds = KindRegistry::new();
         register(&mut kinds);
-        Store::open(Connection::open_in_memory().expect("db"), home, kinds).expect("open")
+        Store::in_memory(home, kinds).expect("open")
     };
     let mut old = open(LOCAL, |kinds| kinds.register::<Before>().expect("register"));
     let mut notes = Records::new();
@@ -452,8 +451,7 @@ fn renamed_fields_read_entries_written_under_their_aliases() {
 
     let mut new = open(REPLICA, |kinds| kinds.register::<After>().expect("register"));
     let mut write = new.write().expect("write");
-    crate::fixtures::carry_changes(&mut old, &mut write, &entries);
-    let Applied::Applied(stamp) = write.apply(&entries[0]).expect("apply") else { panic!("applied") };
+    let Applied::Applied(stamp) = crate::fixtures::carry(&mut old, &mut write, &entries[0]).expect("apply") else { panic!("applied") };
     let loaded = write.load::<After>(stamp.id).expect("load").expect("present").value;
     assert_eq!(
         (loaded.heading.as_str(), loaded.by.name.as_str(), loaded.labels.clone()),

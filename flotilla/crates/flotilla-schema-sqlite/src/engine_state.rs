@@ -6,5 +6,7 @@ mod codec;
 mod memory;
 mod sqlite;
 
+pub(crate) use codec::{row_documents, Codec, Held, RecordExtras};
 pub use memory::MemoryState;
+pub(crate) use memory::{Found, Placed};
 pub use sqlite::{SqliteState, STATE_HOME};

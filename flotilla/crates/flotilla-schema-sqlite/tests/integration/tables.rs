@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Edge, Hash, Kind, Records, State, Table, Timestamp};
+use flotilla_schema::{Change, Edge, Event, Hash, Kind, Records, State, Table, Timestamp};
 use flotilla_schema_sqlite::quote_ident;
 use flotilla_schema_sqlite::{Loaded, Stamp, Store, StoreError};
 use flotilla_state_machines::{
@@ -15,7 +15,7 @@ use rusqlite::Connection;
 use crate::fixtures::{
     addr,
     engine::{step, NAME},
-    message, origin, registry, store,
+    kind_tables, message, origin, store,
     synthetic::{workflow, Deliverable, DeliverableState, Evidence, InputValue, PromiseKind, PromiseSource},
     AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service, TerminalSession, Vessel,
     LOCAL,
@@ -136,15 +136,15 @@ fn evidence_row() -> Evidence {
     evidence("e2")
 }
 
-/// Rows written by `f`: inserted, updated and deleted rows of every table, counted by SQLite.
-fn rows_written(store: Store, f: impl FnOnce(&mut Store)) -> (Store, u64) {
-    let conn = store.into_connection();
-    let before = conn.total_changes();
-    let mut store = Store::open(conn, LOCAL, registry()).expect("reopen");
-    f(&mut store);
-    let conn = store.into_connection();
-    let written = conn.total_changes() - before;
-    (Store::open(conn, LOCAL, registry()).expect("reopen"), written)
+/// The one entry a write logged, or none when it wrote nothing.
+fn written(store: &mut Store, write: impl FnOnce(&mut Store)) -> Option<Event> {
+    let before = store.read().expect("read").last_sequence(LOCAL).expect("last");
+    write(store);
+    let mut entries = store.read().expect("read").changes_since(LOCAL, before, 10).expect("changes");
+    let last = store.read().expect("read").last_sequence(LOCAL).expect("last");
+    assert_eq!(last - before, 2 * entries.len() as u64, "each write takes its change's sequence and its own");
+    assert!(entries.len() <= 1, "{entries:?}");
+    entries.pop()
 }
 
 fn update<K: Kind>(store: &mut Store, current: &Loaded<K>, next: &K) {
@@ -159,33 +159,16 @@ fn apply_edge<K: Kind>(store: &mut Store, current: Stamp, edge: Edge<K>) {
     write.commit().expect("commit");
 }
 
-// Behaviour (#3320 production shape, #3392 G8): a write touches only its rows, plus the home
-// sequence, the identity's sequence and one log row, and the change it is part of (#4024). An engine edge moving the state is one row
-// write (the one state statement that also moves the version and writes the label's data),
-// whatever gate reads its document holds: the event is the log row. A spec edit
-// changing one of three inputs is one update and the root version; an unchanged value writes
-// nothing.
+// Behaviour (#3320 production shape, #3392 G8): a write logs one entry naming only what it moved. An
+// engine edge moving the state is one change, whatever gate reads its document holds. A spec edit
+// changing one of three inputs is one change; an unchanged value writes nothing.
 #[test]
-fn writes_touch_only_their_rows() {
-    let store = store();
+fn writes_log_only_what_they_move() {
+    let mut store = store();
     let dossier = Dossier {
         inputs: ["a", "b", "c"].into_iter().map(|key| (key.to_owned(), InputValue::Text { value: key.into() })).collect(),
         ..Dossier::sample(0)
     };
-    let (mut store, _) = rows_written(store, |_| {});
-    // The strings the edges write are interned first, so no `strings` row is counted below.
-    for (n, (session, host)) in [("s", "h"), ("w", "w")].into_iter().enumerate() {
-        let awaiting = MessageState::Awaiting { receiver: message::agent(session, host), delivered_at: Timestamp(0) };
-        let mut write = store.write().expect("pre-intern");
-        write
-            .insert(
-                &format!("pre{n}"),
-                &message::sample().with_state(State::new(awaiting, Timestamp(0))),
-                &flotilla_schema::NewChange::new("w", Timestamp(0)),
-            )
-            .expect("pre-intern writer and receiver domains");
-        write.commit().expect("commit");
-    }
     let current = insert(&mut store, "m", &message::sample());
     let dossier_current = insert(&mut store, "d", &dossier);
 
@@ -195,37 +178,33 @@ fn writes_touch_only_their_rows() {
     let world: Box<dyn MessageWorld> = Box::new(world);
     let deliver = Deliver { receiver: message::agent("s", "h"), transport: Transport::Turn };
     let (edge, delivered) = step(&current.value, "w", deliver, &*world, Timestamp(5)).expect("delivered");
-    let (mut store, written) = rows_written(store, |store| apply_edge(store, current.stamp(), edge));
-    assert_eq!(
-        written, 6,
-        "the state with the version, the home and identity sequences, the log entry, and its change with the sequence it takes"
-    );
+    let entry = written(&mut store, |store| apply_edge(store, current.stamp(), edge)).expect("an entry");
+    assert!(matches!(entry.effect.changes.as_slice(), [Change::State { .. }]), "{entry:?}");
 
     let current = load(&mut store, &current);
     let (edge, _) = step(&delivered, "w", Settle { by: Settlement::Answered }, &*world, Timestamp(6)).expect("settled");
-    let (store, written) = rows_written(store, |store| apply_edge(store, current.stamp(), edge));
-    assert_eq!(written, 6, "gate reads add no rows, and leaving a label's data is the same statement");
+    let entry = written(&mut store, |store| apply_edge(store, current.stamp(), edge)).expect("an entry");
+    assert!(matches!(entry.effect.changes.as_slice(), [Change::State { .. }]), "leaving a label's data is the same change: {entry:?}");
 
     let mut changed = dossier.clone();
     changed.inputs.insert("b".into(), InputValue::Text { value: "B".into() });
-    let (mut store, written) = rows_written(store, |store| update(store, &dossier_current, &changed));
-    assert_eq!(written, 7, "one input row, the root version, the home sequence, the identity sequence, the log entry, and its change with the sequence it takes");
+    let entry = written(&mut store, |store| update(store, &dossier_current, &changed)).expect("an entry");
+    assert!(matches!(entry.effect.changes.as_slice(), [Change::Put { collection, .. }] if collection == "inputs"), "{entry:?}");
 
     let dossier_current = load(&mut store, &dossier_current);
-    let (_, written) = rows_written(store, |store| update(store, &dossier_current, &changed));
-    assert_eq!(written, 0, "an unchanged value writes nothing");
+    assert_eq!(written(&mut store, |store| update(store, &dossier_current, &changed)), None, "an unchanged value writes nothing");
 }
 
-// Behaviour (#3320 representation): equal frozen content is one `objects` row (keyed by the
+// Behaviour (#3320 representation): equal frozen content is one document (keyed by the
 // SHA-256 of its bytes, which are canonical CBOR, so no media column) shared by every resource naming it; different content is another row.
 #[test]
-fn equal_frozen_snapshots_share_one_object_row() {
+fn equal_frozen_snapshots_share_one_document() {
     let mut store = store();
     let first = insert(&mut store, "a", &Dossier::sample(0));
     insert(&mut store, "b", &Dossier::sample(0));
-    let conn = store.into_connection();
+    let conn = Connection::open(store.file()).expect("the store's file");
     let objects: Vec<(Vec<u8>, Vec<u8>)> = conn
-        .prepare("SELECT hash, bytes FROM objects")
+        .prepare("SELECT hash, bytes FROM document")
         .expect("prepare")
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
         .expect("query")
@@ -235,32 +214,15 @@ fn equal_frozen_snapshots_share_one_object_row() {
     let (hash, bytes) = &objects[0];
     assert_eq!(hash.as_slice(), &workflow(0).hash().0[..]);
     assert_eq!(Hash::of(bytes), workflow(0).hash());
-    let distinct: i64 = conn.query_row("SELECT count(DISTINCT workflow) FROM dossier", [], |row| row.get(0)).expect("count");
-    assert_eq!(distinct, 1);
 
-    let mut store = Store::open(conn, LOCAL, registry()).expect("reopen");
     insert(&mut store, "c", &Dossier::sample(1));
     assert_eq!(load(&mut store, &first).value.workflow.value(), workflow(0).value());
-    let conn = store.into_connection();
-    let count: i64 = conn.query_row("SELECT count(*) FROM objects", [], |row| row.get(0)).expect("count");
+    let count: i64 = conn.query_row("SELECT count(*) FROM document", [], |row| row.get(0)).expect("count");
     assert_eq!(count, 2, "different snapshots make two objects");
 }
 
 fn foreign_key_violations(conn: &Connection) -> i64 {
     conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get(0)).expect("check")
-}
-
-/// Rows of every table of `K` owned by resource `id`.
-fn owned_rows<K: Kind>(conn: &Connection, id: i64) -> Vec<(String, i64)> {
-    let set = K::table_set();
-    set.tables
-        .iter()
-        .map(|table| {
-            let owner = if table.parent.is_none() { "id" } else { set.parent_key_column() };
-            let sql = format!("SELECT count(*) FROM {} WHERE {owner} = ?1", quote_ident(&table.name));
-            (table.name.clone(), conn.query_row(&sql, [id], |row| row.get(0)).expect("count"))
-        })
-        .collect()
 }
 
 // Behaviour (DESIGN keys): removing a child row removes the rows nested under it (here an input
@@ -278,20 +240,19 @@ fn nested_rows_go_with_their_parent() {
     let current = insert(&mut store, "c", &dossier);
     let next = Dossier { inputs: [("b".to_owned(), InputValue::Text { value: "t".into() })].into(), ..current.value.clone() };
     update(&mut store, &current, &next);
-    let conn = store.into_connection();
+    let conn = kind_tables(&store);
     let items: i64 = conn.query_row("SELECT count(*) FROM dossier_inputs_items", [], |row| row.get(0)).expect("count");
     assert_eq!(items, 0, "a removed input's items and a switched variant's items are gone");
     assert_eq!(foreign_key_violations(&conn), 0);
 
-    let mut store = Store::open(conn, LOCAL, registry()).expect("reopen");
     let current = load(&mut store, &current);
     assert_eq!(current.value, next);
     let mut write = store.write().expect("write");
     write.delete::<Dossier>(current.stamp(), &origin()).expect("delete");
     write.commit().expect("commit");
-    let conn = store.into_connection();
-    for (table, rows) in owned_rows::<Dossier>(&conn, current.id.0) {
-        assert_eq!(rows, 0, "{table} kept rows of a deleted dossier");
+    let conn = kind_tables(&store);
+    for table in &Dossier::table_set().tables {
+        assert_eq!(owned_rows_in(&conn, table), 0, "{} kept rows of a deleted dossier", table.name);
     }
     assert_eq!(foreign_key_violations(&conn), 0);
 }
@@ -302,8 +263,7 @@ fn delete_cascades<K: Fixture>(tc: &TestCase) {
     for index in 0..K::COVERING {
         loaded.push(insert(&mut store, &format!("r{index}"), &K::generate(tc, Pick::Cover(index))));
     }
-    let conn = store.connection();
-    let before: i64 = loaded.iter().flat_map(|current| owned_rows::<K>(conn, current.id.0)).map(|(_, rows)| rows).sum();
+    let conn = &kind_tables(&store);
     let tables_with_rows = K::table_set().tables.iter().filter(|table| owned_rows_in(conn, table) > 0).count();
     assert_eq!(tables_with_rows, K::table_set().tables.len(), "the covering values fill every table");
     let mut write = store.write().expect("write");
@@ -311,8 +271,7 @@ fn delete_cascades<K: Fixture>(tc: &TestCase) {
         write.delete::<K>(current.stamp(), &origin()).expect("delete");
     }
     write.commit().expect("commit");
-    let conn = store.into_connection();
-    assert!(before > 0);
+    let conn = kind_tables(&store);
     for table in &K::table_set().tables {
         assert_eq!(owned_rows_in(&conn, table), 0, "{} kept rows of deleted resources", table.name);
     }

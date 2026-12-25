@@ -7,7 +7,7 @@ use std::{
 };
 
 use flotilla_schema::{
-    engine::{Batch, Entry, EntryLog, LogError, PageLimit, SnapshotPart, SnapshotRefusal},
+    engine::{Batch, Entry, EntryLog, History, LogError, PageLimit, SnapshotPart, SnapshotRefusal},
     Hash, Timestamp,
 };
 use flotilla_schema_sqlite::{LogOptions, SqliteLog, WalPolicy, ENGINE_LOG_DDL};
@@ -98,12 +98,12 @@ fn appended_entries_read_back_a_page_at_a_time(tc: TestCase) {
     assert_eq!(log.info(LOCAL).expect("info").map(|info| info.next), (!entries.is_empty()).then_some(next));
     for entry in &entries {
         if let Some((kind, name)) = entry.record() {
-            let history = log.history(LOCAL, kind, name, 0, 1000).expect("history");
+            let history = log.history(History::of(LOCAL, kind, name, 1000)).expect("history");
             assert!(history.iter().any(|logged| logged.position() == entry.position()));
             assert!(history.iter().all(|logged| logged.entry.record() == Some((kind, name))));
         }
         if let Some(about) = entry.about() {
-            assert!(log.about(&about, 1000).expect("about").iter().any(|logged| logged.position() == entry.position()));
+            assert!(log.about(&about, None, 1000).expect("about").iter().any(|logged| logged.position() == entry.position()));
         }
     }
     let documents: usize = temp.raw().query_row("SELECT count(*) FROM document", [], |row| row.get(0)).expect("count");
@@ -238,6 +238,11 @@ fn snapshots_load_as_saved_and_a_missing_or_damaged_part_refuses_one() {
     assert!(matches!(log.load_snapshot(LOCAL, 10), Err(LogError::Snapshot { reason: SnapshotRefusal::Absent, .. })));
 }
 
+/// Removes the documents no entry names, but those `named` does.
+fn collect(log: &SqliteLog, named: &dyn Fn(&Hash) -> bool) -> Result<usize, LogError> {
+    log.remove_documents(log.unlinked_documents()?.into_iter().filter(|hash| !named(hash)).collect())
+}
+
 // Behaviour: a document is deleted only when no entry names it and the state (as the caller says)
 // does not: removing an archived record's entries unlinks the documents only they named, raises the
 // floor past them, and the next position never falls back onto a removed one, also after reopening.
@@ -253,7 +258,7 @@ fn a_document_goes_only_when_neither_state_nor_an_entry_names_it() {
     };
     let named: Vec<Hash> = entries.iter().flat_map(|entry| entry.documents().map(|(hash, _)| *hash)).collect();
     assert!(!named.is_empty(), "a message names documents");
-    assert_eq!(log.collect_documents(&|_| false).expect("collect"), 0, "every document is named by an entry");
+    assert_eq!(collect(&log, &|_| false).expect("collect"), 0, "every document is named by an entry");
     assert_eq!(log.remove_record(LOCAL, "ms", "m1").expect("remove"), 0, "no snapshot is past the record yet");
     assert_eq!(log.info(LOCAL).expect("info").expect("held").floor, 0);
     log.save_snapshot(LOCAL, next - 1, Timestamp(1), Vec::new()).expect("a snapshot past both");
@@ -261,7 +266,7 @@ fn a_document_goes_only_when_neither_state_nor_an_entry_names_it() {
     assert!(removed >= 2, "the records' entries go: {removed}");
     assert_eq!(documents(&log), 0);
     let state_names = named[0];
-    let collected = log.collect_documents(&|hash| *hash == state_names).expect("collect");
+    let collected = collect(&log, &|hash| *hash == state_names).expect("collect");
     assert_eq!(log.documents(&named).expect("documents").keys().copied().collect::<Vec<_>>(), vec![state_names], "{collected}");
     let info = log.info(LOCAL).expect("info").expect("held");
     assert!(info.floor > 1 && info.next == next, "{info:?}");

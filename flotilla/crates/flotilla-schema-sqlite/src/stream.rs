@@ -1,18 +1,24 @@
 //! Whole-home snapshot/tail protocol. The handler owns no listener or clock: a transport
 //! supplies a sink and the home's time. Each emitted CBOR frame is bounded by LOG_LIMITS.
-//! Snapshots hold a consistent read transaction; consumers install them in one transaction.
+//! A snapshot is read of the store as of one commit; consumers install it in one write.
 //! A failed/disconnected sink rolls back its uncommitted snapshot. No replica runs machines.
 
 //! See the [implementation choice](https://github.com/flotilla-org/flotilla/blob/main/docs/implementation-choices/change-stream.md).
 
-use flotilla_schema::{ChangeHeader, Event, Identity, KindCode, Timestamp, LOG_LIMITS};
+use flotilla_schema::{
+    engine::{Entry, Logged},
+    ChangeHeader, Event, Identity, KindCode, Timestamp, LOG_LIMITS,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, OnceLock, RwLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak},
 };
 
-use crate::{Snapshot, Store, StoreError, StoreHandle, StreamResourceLimit, Write, MAX_PAGE};
+use crate::{
+    line::Core, record::NeedsReceipts, CarriedEdges, Snapshot, Store, StoreError, StoreHandle, StoreOptions, StreamResourceLimit, Write,
+    MAX_PAGE,
+};
 
 /// Local gate input. Missing metadata means zero/epoch, never proof of freshness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +111,9 @@ pub fn continues(read: &mut impl crate::LogReads, home: &str, after: u64, last: 
     Ok(!read.change_seqs(home, after, next.saturating_add(1))?.is_empty())
 }
 
-/// One round of `source`'s own log, its keepalive saying the home was heard at `now`.
+/// One round of `source`'s own log, its keepalive saying the home was heard at `now`. It reads the
+/// entries after the cursor alone, or every record for a snapshot, of the store as of when it
+/// began; it holds nothing the writer waits for.
 fn serve_round(
     source: &mut Store,
     now: Timestamp,
@@ -117,16 +125,20 @@ fn serve_round(
     let mut read = source.read()?;
     let floor = read.resume_floor(&home)?;
     let last = read.last_sequence(&home)?;
-    let emit = |frame: Frame, send: &mut dyn FnMut(&[u8]) -> Result<(), StoreError>| send(&frame.encode()?);
-    let keepalive = |home_seq: u64| Frame::Keepalive { home: home.clone(), watermark: Watermark { home_seq, applied_through: now } };
+    let mut emit = |frame: Frame| send(&frame.encode()?);
+    let mut entries = Vec::new();
     let after = match after.filter(|seq| *seq >= floor && *seq <= last) {
-        Some(seq) if continues(&mut read, &home, seq, last)? => Some(seq),
-        _ => None,
+        Some(seq) => {
+            entries = read.entries_after(&home, seq, MAX_PAGE)?;
+            let continues = seq == last || entries.first().is_some_and(|logged| logged.position() == seq + 1);
+            continues.then_some(seq)
+        }
+        None => None,
     };
     let mut cursor = match after {
         Some(cursor) => cursor,
         None => {
-            emit(Frame::Begin { home: home.clone(), home_seq: last }, &mut send)?;
+            emit(Frame::Begin { home: home.clone(), home_seq: last })?;
             for kind in kinds {
                 let mut after_id = None;
                 loop {
@@ -140,50 +152,41 @@ fn serve_round(
                         } else {
                             let (identity, home_seq) =
                                 read.identity(*id)?.ok_or_else(|| StoreError::Stream("missing snapshot identity".into()))?;
-                            emit(Frame::Tombstone { identity, home_seq }, &mut send)?;
+                            send(&Frame::Tombstone { identity, home_seq }.encode()?)?;
                         }
                     }
                     after_id = ids.last().copied();
                 }
             }
-            emit(Frame::End { home: home.clone(), home_seq: last }, &mut send)?;
+            send(&Frame::End { home: home.clone(), home_seq: last }.encode()?)?;
+            entries.clear();
             last
         }
     };
+    let mut emit = |frame: Frame| send(&frame.encode()?);
     // Changes take sequences as entries do, so the tail is every change and entry after the
     // cursor in sequence order; an entry's change opened before the cursor (before a snapshot's
     // cut) is sent ahead of it too, once per round.
+    let began = cursor;
     let mut sent = std::collections::BTreeSet::new();
-    let reason = |read: &mut crate::Read<'_>, seq: u64, send: &mut dyn FnMut(&[u8]) -> Result<(), StoreError>| {
-        let change = read.change(&home, seq)?.ok_or_else(|| StoreError::Stream("missing change".into()))?;
-        emit(Frame::Reason(Box::new(change)), send)
-    };
-    loop {
-        let events = read.changes_since(&home, cursor, MAX_PAGE)?;
-        // The page's changes, read once: those before each entry go out ahead of it, and once the
-        // log is exhausted the changes after the last entry end the tail.
-        let through = events.last().map_or(last.saturating_add(1), |event| event.home_seq);
-        let mut changes = read.change_seqs(&home, cursor, through)?.into_iter().peekable();
-        if events.is_empty() {
-            for seq in changes {
-                reason(&mut read, seq, &mut send)?;
-                cursor = seq;
+    while let Some(through) = entries.last().map(Logged::position) {
+        for logged in read.whole(std::mem::take(&mut entries))? {
+            match logged {
+                Entry::Change(change) => emit(Frame::Reason(Box::new(change)))?,
+                Entry::Event(event) => {
+                    if event.change <= began && sent.insert(event.change) {
+                        let missing = || StoreError::Stream("missing change".into());
+                        let change = read.change(&home, event.change)?.ok_or_else(missing)?;
+                        emit(Frame::Reason(Box::new(change)))?;
+                    }
+                    emit(Frame::Change(Box::new(event)))?;
+                }
             }
-            break;
         }
-        for event in events {
-            while let Some(seq) = changes.next_if(|seq| *seq < event.home_seq) {
-                reason(&mut read, seq, &mut send)?;
-                sent.insert(seq);
-            }
-            if event.change <= cursor && sent.insert(event.change) {
-                reason(&mut read, event.change, &mut send)?;
-            }
-            cursor = event.home_seq;
-            emit(Frame::Change(Box::new(event)), &mut send)?;
-        }
+        cursor = through;
+        entries = read.entries_after(&home, cursor, MAX_PAGE)?;
     }
-    emit(keepalive(cursor), &mut send)?;
+    emit(Frame::Keepalive { home: home.clone(), watermark: Watermark { home_seq: cursor, applied_through: now } })?;
     Ok(ServedRound { watermark: cursor, snapshot: after.is_none() })
 }
 
@@ -441,10 +444,6 @@ impl flotilla_cbor::Message for Frame {
 
 /// Bounded exceptional resource assembly, well above WORKLOAD.md's 100 KiB convoy width.
 /// A resource crossing this boundary needs retention or an incremental restore design.
-/// The read-only connections a served store keeps for its readers: enough that a client's read
-/// rarely waits behind the controllers' reads, few enough that each keeps a warm cache.
-const READERS: usize = 4;
-
 pub const MAX_RESOURCE_ASSEMBLY_BYTES: usize = 64 * 1024 * 1024;
 
 pub const PATH: &str = "/apis/flotilla.work/v1/change-stream";
@@ -461,24 +460,14 @@ pub(crate) type Watermarks = Arc<RwLock<HashMap<String, Watermark>>>;
 pub(crate) type Positions = Arc<RwLock<HashMap<String, u64>>>;
 
 pub(crate) fn watermark(marks: &Watermarks, home: &str) -> Watermark {
-    marks.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(home).copied().unwrap_or(Watermark::ZERO)
+    marks.read().unwrap_or_else(PoisonError::into_inner).get(home).copied().unwrap_or(Watermark::ZERO)
 }
 
 /// Listener-independent store service. The daemon's HTTP adapter supplies the transport and
 /// injected home time. All production writes, gates and followers share this same store.
 pub struct Service {
-    store: std::sync::Arc<StoreHandle>,
-    source: Source,
-    watermarks: Watermarks,
-    applied: AppliedListeners,
-    commits: Commits,
-    heards: Heards,
+    store: Arc<StoreHandle>,
     serve_observer: OnceLock<Arc<ServeObserver>>,
-    /// The edges each kind's snapshots carry, shared with the readers that serve them.
-    carriers: crate::store::Carriers,
-    checkpoints: Arc<crate::WalCheckpoints>,
-    /// The serving rounds reading now, which a starved checkpoint names.
-    readers: Arc<crate::wal::Readers>,
 }
 /// A completed serving round. Tail success does not prove snapshot servability.
 pub struct ServedRound {
@@ -489,7 +478,7 @@ pub struct ServedRound {
 /// Called after a follower commits another home's entries, with the kinds they are of; listeners
 /// must not block.
 pub type AppliedListener = dyn Fn(&std::collections::BTreeSet<KindCode>) + Send + Sync;
-pub type AppliedListeners = std::sync::Arc<std::sync::RwLock<Vec<std::sync::Arc<AppliedListener>>>>;
+pub type AppliedListeners = Arc<std::sync::RwLock<Vec<Arc<AppliedListener>>>>;
 
 /// Called after each committed write, local or applied from another home, with what it changed;
 /// listeners must not block. A listener held only weakly here lapses when its owner drops it.
@@ -524,22 +513,22 @@ impl Committed<'_> {
 /// following the log wakes when one lands, without holding a thread.
 #[derive(Default)]
 pub struct CommitSignal {
-    listeners: Mutex<Vec<std::sync::Weak<CommitListener>>>,
+    listeners: Mutex<Vec<Weak<CommitListener>>>,
 }
-pub(crate) type Commits = std::sync::Arc<CommitSignal>;
+pub(crate) type Commits = Arc<CommitSignal>;
 
 impl CommitSignal {
     pub(crate) fn committed(&self, committed: &Committed<'_>) {
         tell(&self.listeners, committed);
     }
 
-    pub(crate) fn listen(&self, listener: std::sync::Weak<CommitListener>) {
-        self.listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(listener);
+    pub(crate) fn listen(&self, listener: Weak<CommitListener>) {
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
     }
 }
 
-fn tell(listeners: &Mutex<Vec<std::sync::Weak<CommitListener>>>, committed: &Committed<'_>) {
-    let mut listeners = listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+fn tell(listeners: &Mutex<Vec<Weak<CommitListener>>>, committed: &Committed<'_>) {
+    let mut listeners = listeners.lock().unwrap_or_else(PoisonError::into_inner);
     listeners.retain(|listener| match listener.upgrade() {
         Some(listener) => {
             listener(committed);
@@ -557,13 +546,13 @@ pub type HeardListener = dyn Fn(&str) + Send + Sync;
 /// The homes heard from without a write, told to each listener.
 #[derive(Default)]
 pub struct HeardSignal {
-    listeners: Mutex<Vec<std::sync::Weak<HeardListener>>>,
+    listeners: Mutex<Vec<Weak<HeardListener>>>,
 }
-pub(crate) type Heards = std::sync::Arc<HeardSignal>;
+pub(crate) type Heards = Arc<HeardSignal>;
 
 impl HeardSignal {
     pub(crate) fn heard(&self, home: &str) {
-        let mut listeners = self.listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut listeners = self.listeners.lock().unwrap_or_else(PoisonError::into_inner);
         listeners.retain(|listener| match listener.upgrade() {
             Some(listener) => {
                 listener(home);
@@ -573,8 +562,8 @@ impl HeardSignal {
         });
     }
 
-    pub(crate) fn listen(&self, listener: std::sync::Weak<HeardListener>) {
-        self.listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(listener);
+    pub(crate) fn listen(&self, listener: Weak<HeardListener>) {
+        self.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
     }
 }
 
@@ -582,166 +571,114 @@ impl HeardSignal {
 pub type ServeObserver = dyn Fn(&Result<ServedRound, StoreError>) + Send + Sync;
 
 impl Service {
+    fn core(&self) -> &Arc<Core> {
+        self.store.core()
+    }
     pub fn observe_serving(&self, observer: Arc<ServeObserver>) -> Result<(), String> {
         self.serve_observer.set(observer).map_err(|_| "stream observer already installed".into())
     }
     /// Calls `listener` after each commit that applies another home's entries here, with the kinds
     /// they are of.
-    pub fn on_applied(&self, listener: std::sync::Arc<AppliedListener>) {
-        self.applied.write().unwrap_or_else(std::sync::PoisonError::into_inner).push(listener);
+    pub fn on_applied(&self, listener: Arc<AppliedListener>) {
+        self.core().applied.write().unwrap_or_else(PoisonError::into_inner).push(listener);
     }
-    /// Gates read committed progress independently of database writers and network delivery.
+    /// Gates read committed progress independently of writers and network delivery.
     pub fn watermark(&self, home: &str) -> Result<Watermark, StoreError> {
-        Ok(watermark(&self.watermarks, home))
+        Ok(watermark(&self.core().watermarks, home))
     }
     /// Calls `listener` after each commit to this store, while the caller keeps it alive.
-    pub fn on_commit(&self, listener: std::sync::Weak<CommitListener>) {
-        self.commits.listen(listener);
+    pub fn on_commit(&self, listener: Weak<CommitListener>) {
+        self.store.on_commit(listener);
     }
     /// Calls `listener` with each home heard from without a write, while the caller keeps it
     /// alive: with [`Service::on_commit`]'s [`Committed::heard`], every time a home is heard from.
-    pub fn on_heard(&self, listener: std::sync::Weak<HeardListener>) {
-        self.heards.listen(listener);
+    pub fn on_heard(&self, listener: Weak<HeardListener>) {
+        self.core().heards.listen(listener);
     }
     /// Whether a complete round has committed, including an empty snapshot at zero.
     pub fn has_watermark(&self, home: &str) -> bool {
-        self.watermarks.read().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(home)
+        self.core().watermarks.read().unwrap_or_else(PoisonError::into_inner).contains_key(home)
     }
     /// The home this store writes as.
     pub fn home(&self) -> &str {
-        &self.source.home
+        self.store.home()
     }
     /// This home and every home whose stream this store has applied, sorted.
     pub fn homes(&self) -> Vec<String> {
-        let mut homes: Vec<String> = self.watermarks.read().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
-        homes.push(self.source.home.clone());
-        homes.sort();
-        homes.dedup();
-        homes
+        self.store.homes()
     }
-    /// `op` on one of the store's read-only connections: it waits for no writer, and sees every
-    /// commit made before it began. Only synchronous local work belongs here.
+    /// `op` on the store, to read: it waits for no writer, and sees every commit reported done
+    /// before it began. Only synchronous local work belongs here.
     pub fn with_reader<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
         op(&mut *self.store.reader()?)
     }
-    /// Only synchronous local work belongs here; never wait on a network inside this closure. A
-    /// poisoned lock is taken as it is: the write that panicked holding it rolled back (#3755).
+    /// `op` holding the turn to write. Only synchronous local work belongs here; never wait on a
+    /// network inside this closure.
     pub fn with_store<T>(&self, op: impl FnOnce(&mut Store) -> Result<T, StoreError>) -> Result<T, StoreError> {
-        let mut store = self.store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        op(&mut store)
+        op(&mut self.store.lock().unwrap_or_else(PoisonError::into_inner))
     }
-    /// The store's shared handle, for engine logs that write through the same
-    /// connection and lock as the service's followers (#3317).
-    pub fn store(&self) -> std::sync::Arc<StoreHandle> {
-        std::sync::Arc::clone(&self.store)
+    /// The store's shared handle, for engine logs that write as the service's followers do (#3317).
+    pub fn store(&self) -> Arc<StoreHandle> {
+        Arc::clone(&self.store)
     }
     pub fn open(path: &std::path::Path, home: &str, kinds: flotilla_schema::KindRegistry) -> Result<Self, StoreError> {
-        Self::open_with_wal(path, home, kinds, crate::WalPolicy::default())
+        Self::open_with(path, home, kinds, StoreOptions::default())
     }
-    /// [`Service::open`], its writer checkpointing the write-ahead log under `policy`.
-    pub fn open_with_wal(
+    /// [`Service::open`], keeping its snapshots and its log's file as `options` says.
+    pub fn open_with(
         path: &std::path::Path,
         home: &str,
         kinds: flotilla_schema::KindRegistry,
-        policy: crate::WalPolicy,
+        options: StoreOptions,
     ) -> Result<Self, StoreError> {
-        let conn = rusqlite::Connection::open(path)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        let source = Source { path: path.to_owned(), home: home.to_owned(), kinds: kinds.clone() };
-        let mut store = Store::open(conn, home, kinds)?;
-        let readers = Arc::new(crate::wal::Readers::default());
-        let checkpoints = store.own_wal(policy, Arc::clone(&readers))?;
-        let watermarks = store.watermarks();
-        let applied = store.applied_listeners();
-        let commits = store.commits();
-        let carriers = store.carriers();
-        let heards = store.heards();
-        // A store held in memory has no file another connection could read.
-        let handle = match store.connection().path().filter(|file| !file.is_empty()) {
-            Some(_) => {
-                let readers = store.readers_at(path, READERS)?;
-                StoreHandle::with_readers(store, readers)
-            }
-            None => StoreHandle::new(store),
-        };
-        Ok(Self {
-            store: std::sync::Arc::new(handle),
-            source,
-            watermarks,
-            applied,
-            commits,
-            heards,
-            serve_observer: OnceLock::new(),
-            carriers,
-            checkpoints,
-            readers,
-        })
+        Ok(Self::over(Store::open_with(path, home, kinds, options)?))
+    }
+    /// The service of an opened store.
+    pub fn over(store: Store) -> Self {
+        Self { store: Arc::new(StoreHandle::new(store)), serve_observer: OnceLock::new() }
     }
     /// What the writer's write-ahead log checkpoints have found: the log's frames, those a reader
     /// kept the last checkpoint from copying back, and the checkpoints that completed or starved.
     pub fn wal(&self) -> crate::WalReading {
-        self.checkpoints.reading()
+        self.core().log.checkpoints().reading()
     }
     /// From now on each snapshot of a resource of `kind` this service sends or reads carries the
     /// newest entry of each edge `edges` names for it: see [`Store::carry`].
-    pub fn carry(&self, kind: KindCode, edges: Arc<crate::store::CarriedEdges>) {
-        self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).edges.insert(kind, edges);
+    pub fn carry(&self, kind: KindCode, edges: Arc<CarriedEdges>) {
+        self.core().carriers.write().unwrap_or_else(PoisonError::into_inner).edges.insert(kind, edges);
     }
     /// From now on each snapshot of a resource of `kind` this service sends or reads carries the
     /// entries it wrote about others ([`Snapshot::receipts`]): every one about another home's
     /// record, which that home may not have acted on, and those about a record of its own home that
     /// `needed` says still needs them.
-    pub fn carry_receipts(&self, kind: KindCode, needed: Arc<crate::store::NeedsReceipts>) {
-        self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).receipts.insert(kind, needed);
-    }
-    /// A reader of this service's store, carrying in its snapshots what the store's do.
-    fn reader(&self) -> Result<Store, StoreError> {
-        let mut reader = Store::open_reader(&self.source.path, &self.source.home, self.source.kinds.clone())?;
-        reader.share_carriers(Arc::clone(&self.carriers));
-        Ok(reader)
+    pub fn carry_receipts(&self, kind: KindCode, needed: Arc<NeedsReceipts>) {
+        self.core().carriers.write().unwrap_or_else(PoisonError::into_inner).receipts.insert(kind, needed);
     }
     /// The highest sequence of `home` this store holds; 0 when none.
     pub fn last_sequence(&self, home: &str) -> Result<u64, StoreError> {
-        self.with_reader(|store| store.read()?.last_sequence(home))
+        Ok(self.store.position(home))
     }
-    /// One round of this store's own log after `after`, heard at `now`.
+    /// One round of this store's own log after `after`, heard at `now`. A slow peer holds the
+    /// state as it was when the round began, and nothing a writer or a checkpoint waits for.
     pub fn serve(&self, after: Option<u64>, now: Timestamp, sink: impl FnMut(&[u8]) -> Result<(), StoreError>) -> Result<u64, StoreError> {
-        let home = &self.source.home;
-        // Wait for any writer currently holding the mutex before taking the read snapshot;
-        // this is not a FIFO guarantee for queued writers. Release the writer lock
-        // before delivery: a slow peer holds only this round's read-only connection.
-        self.with_store(|_| Ok(()))?;
-        let mut reader = self.reader()?;
-        // The round holds one read transaction until its consumer has taken every frame, so a
-        // slow consumer keeps the writer's checkpoints from completing: registered to be named.
-        let from = after.map_or_else(|| "a snapshot".to_owned(), |seq| format!("sequence {seq}"));
-        let hold = self.readers.hold(format!("serving round of `{home}` from {from}"));
-        let result = serve_round(&mut reader, now, after, sink);
-        drop((reader, hold));
+        let result = serve_round(&mut Store::over(Arc::clone(self.core())), now, after, sink);
         if let Some(observer) = self.serve_observer.get() {
             observer(&result);
         }
         result.map(|round| round.watermark)
     }
     pub fn query(&self, kind: KindCode, name: &str, now: Timestamp) -> Result<Vec<u8>, StoreError> {
-        let mut store = self.reader()?;
+        let mut store = Store::over(Arc::clone(self.core()));
         let mut read = store.read()?;
-        let value = read.resolve(kind, name, &self.source.home)?.map(|id| read.load_snapshot(id)).transpose()?.flatten();
-        Frame::Read { home: self.source.home.clone(), value, served_at: now }.encode()
+        let value = read.resolve(kind, name, self.home())?.map(|id| read.load_snapshot(id)).transpose()?.flatten();
+        Frame::Read { home: self.home().to_owned(), value, served_at: now }.encode()
     }
-}
-
-struct Source {
-    path: std::path::PathBuf,
-    home: String,
-    kinds: flotilla_schema::KindRegistry,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use flotilla_schema::{KindCode, KindRegistry, Row, Rows, Value};
-    use rusqlite::Connection;
 
     fn snapshot(value: Value) -> Snapshot {
         let mut rows = Rows::with_tables(1);
@@ -808,7 +745,7 @@ mod tests {
     // rejects the whole transaction and leaves its committed watermark unchanged.
     #[test]
     fn unfinished_chunks_cannot_exceed_resource_assembly_budget() {
-        let mut store = Store::open(Connection::open_in_memory().unwrap(), "replica", KindRegistry::new()).unwrap();
+        let mut store = Store::in_memory("replica", KindRegistry::new()).unwrap();
         let begin = Frame::Begin { home: "home".into(), home_seq: 0 }.encode().unwrap();
         let chunk = Frame::ResourceChunk { value: snapshot(Value::Text("x".repeat(1024 * 1024))), last: false }.encode().unwrap();
         let error = Follower::new(&mut store)

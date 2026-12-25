@@ -18,12 +18,12 @@ use std::{
 };
 
 use flotilla_schema::{
-    reads::ReadShape, AnyValue, ChangeHeader, Code, Condition, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows,
-    TableSet, Tokens, Value,
+    reads::ReadShape, AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, Tokens,
+    Value,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
-    Lowered, Lowering, Snapshot, StoreError, StoreHandle,
+    Lowered, Lowering, Plans, Snapshot, StoreError, StoreHandle,
 };
 use tokio::sync::Notify;
 
@@ -234,104 +234,6 @@ impl Partition {
             .flat_map(move |rows| rows.range(from.clone()..))
             .take_while(move |row| row.index == index && row.key.starts_with(eq))
     }
-}
-
-/// Where an index reads a value of a row: its key, or its data.
-#[derive(Clone, Copy, Debug)]
-enum Column {
-    Key(usize),
-    Value(usize),
-}
-
-impl Column {
-    fn of(self, row: &flotilla_schema::Row) -> &Value {
-        match self {
-            Column::Key(at) => &row.key[at],
-            Column::Value(at) => &row.values[at],
-        }
-    }
-}
-
-/// One declared index as the views keep it.
-#[derive(Debug)]
-struct IndexPlan {
-    name: String,
-    table: usize,
-    /// The `eq` columns, then the `order` columns.
-    columns: Vec<Column>,
-    /// Its partial predicate: each column holds one of its values, or is present when none.
-    predicate: Vec<(Column, Option<Vec<Value>>)>,
-}
-
-/// Each kind's declared indexes, as the views keep them.
-#[derive(Debug, Default)]
-struct Plans(BTreeMap<KindCode, Vec<IndexPlan>>);
-
-impl Plans {
-    fn of(kinds: &KindRegistry) -> Self {
-        Self(kinds.iter().map(|set| (set.code, plans(set))).collect())
-    }
-
-    /// The keys `rows`, a resource of `kind`, takes in its kind's indexes.
-    fn keys(&self, kind: KindCode, rows: &Rows) -> Arc<[(usize, Vec<Value>)]> {
-        let Some(plans) = self.0.get(&kind) else { return Arc::from(Vec::new()) };
-        let mut keys = Vec::new();
-        for (at, plan) in plans.iter().enumerate() {
-            for row in rows.tables.get(plan.table).into_iter().flatten() {
-                let holds = plan.predicate.iter().all(|(column, codes)| match (column.of(row), codes) {
-                    (Value::Null, _) => false,
-                    (_, None) => true,
-                    (value, Some(codes)) => codes.contains(value),
-                });
-                let key = (at, plan.columns.iter().map(|column| column.of(row).clone()).collect::<Vec<_>>());
-                if holds && !keys.contains(&key) {
-                    keys.push(key);
-                }
-            }
-        }
-        Arc::from(keys)
-    }
-
-    /// The index named `name` of `kind`: a root index before a nested one of the same name.
-    fn find(&self, kind: KindCode, name: &str) -> Option<usize> {
-        let plans = self.0.get(&kind)?;
-        let named = || plans.iter().enumerate().filter(|(_, plan)| plan.name == name);
-        named().find(|(_, plan)| plan.table == 0).or_else(|| named().next()).map(|(at, _)| at)
-    }
-}
-
-/// `set`'s declared indexes, each column placed in its table's rows.
-fn plans(set: &TableSet) -> Vec<IndexPlan> {
-    let mut plans = Vec::new();
-    for index in &set.indexes {
-        let Some(table) = set.tables.iter().position(|table| table.name == index.table) else { continue };
-        let place = |name: &str| -> Option<Column> {
-            let described = &set.tables[table];
-            described
-                .key
-                .iter()
-                .position(|column| column.name == name)
-                .map(Column::Key)
-                .or_else(|| described.columns.iter().position(|column| column.name == name).map(Column::Value))
-        };
-        let Some(columns) = index.columns().map(place).collect::<Option<Vec<_>>>() else { continue };
-        let Some(predicate) = index
-            .predicate
-            .iter()
-            .map(|condition| {
-                let column = place(condition.column())?;
-                Some(match condition {
-                    Condition::In { codes, .. } => (column, Some(codes.iter().map(|code| flotilla_schema::code_value(*code)).collect())),
-                    Condition::NotNull { .. } => (column, None),
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
-        plans.push(IndexPlan { name: index.name.clone(), table, columns, predicate });
-    }
-    plans
 }
 
 /// What changed since a position: see [`ViewRead::changed_since`].
@@ -624,7 +526,7 @@ impl ViewRead {
         partitions: impl IntoIterator<Item = &'a Arc<Partition>>,
     ) -> Result<Vec<(&'a IndexRow, &'a Arc<Partition>)>, flotilla_schema_sqlite::StoreError> {
         let kind = query.kind();
-        let index = self
+        let (index, _) = self
             .plans
             .find(kind, query.index())
             .ok_or_else(|| flotilla_schema_sqlite::StoreError::UnknownIndex { kind, index: query.index().to_owned() })?;

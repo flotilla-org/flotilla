@@ -16,6 +16,7 @@ use flotilla_state_machines::{
     EdgeEventOf, EdgePayload, Home, InputRead, Label, Log, LogError, LoggedEdgeOf, Machine, Ref, Resource, StoredState, Transport, Version,
     WriteError,
 };
+use rusqlite::Connection;
 
 use crate::fixtures::{addr, message, store, LOCAL};
 
@@ -227,30 +228,26 @@ fn occurrences(bytes: &[u8], needle: &[u8]) -> usize {
     bytes.windows(needle.len()).filter(|window| *window == needle).count()
 }
 
-// Behaviour (#3424 ruling 4): a message's body is stored at most twice, once in `objects` and once
-// among its create entry's effect objects. The create's change names the records admission relied
-// on, never the request, so neither it nor the entry copies the spec and its body.
+// Behaviour (#3424 ruling 4): a message's body is stored once, as a document its create entry names.
+// The create's change names the records admission relied on, never the request, so neither it nor the
+// entry copies the spec and its body.
 #[test]
-fn a_messages_body_is_stored_at_most_twice() {
+fn a_messages_body_is_stored_once() {
     let mut home = home();
     let text = "a body worth storing once ".repeat(40);
     let spec = MessageSpec { body: MessageBody::text(text.clone()).expect("a small body"), ..message::sample_spec() };
     home.create("m", spec, &MemoryMessageWorld::default(), at(1)).expect("created");
     let needle = text.as_bytes();
 
-    let mut store = std::mem::replace(home.log_mut().store.get_mut().expect("store"), store());
+    let store = home.log_mut().store.get_mut().expect("store");
     let entries = store.read().expect("read").changes_since(LOCAL, 0, 10).expect("log");
     let [create] = entries.as_slice() else { panic!("one entry: {entries:?}") };
     assert_eq!(create.arguments, None, "a create has no arguments");
-    assert_eq!(occurrences(&create.encode().expect("encodes"), needle), 1, "the effect carries the body once, as its object");
-
-    let conn = store.into_connection();
-    let objects: Vec<Vec<u8>> = conn
-        .prepare("SELECT bytes FROM objects")
-        .expect("prepare")
-        .query_map([], |row| row.get(0))
-        .expect("query")
-        .collect::<Result<_, _>>()
-        .expect("rows");
-    assert_eq!(objects.iter().map(|bytes| occurrences(bytes, needle)).sum::<usize>(), 1, "one object row holds it");
+    let conn = Connection::open(store.file()).expect("the store's file");
+    let holding = |sql: &str| -> usize {
+        let mut statement = conn.prepare(sql).expect("prepare");
+        let rows = statement.query_map([], |row| row.get::<_, Vec<u8>>(0)).expect("query").collect::<Result<Vec<_>, _>>().expect("rows");
+        rows.iter().map(|bytes| occurrences(bytes, needle)).sum()
+    };
+    assert_eq!((holding("SELECT bytes FROM document"), holding("SELECT body FROM entry")), (1, 0), "one document holds it, and no entry");
 }

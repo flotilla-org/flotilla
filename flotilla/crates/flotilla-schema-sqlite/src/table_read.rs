@@ -1,30 +1,22 @@
-//! Natural-value reads of a kind's log, the table the views do not hold, and of its observed
-//! transitions. The SQL boundary validates every identifier and comparison before preparing a
-//! statement, and applies all predicates. Enum columns read as their readable names
-//! ([`Table::readable`]): short codes stay in storage and in the SQL below, and filters compare
-//! names.
+//! Reads of a kind's log as a table, and of its observed transitions: what the views, which hold
+//! each record as it is, do not. Enum columns read as their readable names ([`Table::readable`]):
+//! short codes stay in storage, and filters compare names.
 //!
-//! A filter is a checked condition in the `rigging-condition` language (#4108), translated through
-//! a [`ColumnMap`] of the expressions this module writes: field paths never reach the SQL, and
-//! every literal is a parameter.
-use crate::{ddl::text_literal, quote_ident, StoreError};
-use flotilla_schema::{ColumnDef, ColumnType, Filterable, KindRegistry, Table, Value};
-use rigging_condition::{Checked, Column, ColumnMap, Condition, Param, Path};
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
-use std::collections::BTreeMap;
+//! A filter is a checked condition in the `rigging-condition` language (#4108), evaluated on each
+//! row by the path the table's [`Filterable`] gives each column.
 
-/// `expression` named: each stored value of `column`'s categories read as its readable name.
-/// There is no `ELSE`: a value outside the categories reads as null, never as a code on the wire.
-/// None can be stored, as the column's CHECK lists exactly these codes; for the log's `edge`,
-/// `from` and `to`, `log_view` already names the codes and its categories map each name to itself.
-fn named(expression: String, column: &ColumnDef) -> String {
-    if !matches!(column.ty, ColumnType::Code(_)) || column.categories.is_empty() {
-        return expression;
-    }
-    let arms: String =
-        column.categories.iter().map(|(value, name)| format!(" WHEN {} THEN {}", text_literal(value), text_literal(name))).collect();
-    format!("CASE {expression}{arms} END")
-}
+use std::{borrow::Cow, collections::BTreeMap};
+
+use flotilla_schema::{
+    engine::{Entry, EntryLog, Logged, PageLimit},
+    Cause, Code, Event, Filterable, KindRegistry, Table, TableSet, Value,
+};
+use rigging_condition::{Checked, Condition, Lookup, Path, Row, Timestamp, Type, Value as Cell};
+
+use crate::{store::View, StoreError};
+
+/// How much of a log one page of a read takes.
+const PAGE: PageLimit = PageLimit { entries: 1024, bytes: 8 * 1024 * 1024 };
 
 pub struct TableRead {
     pub descriptor: Table,
@@ -32,55 +24,97 @@ pub struct TableRead {
     pub sequence: u64,
 }
 
-/// Each filterable column of a read, by the path the table's [`Filterable`] gives it.
-struct Columns {
-    fields: Filterable,
-    columns: BTreeMap<String, Column>,
+/// One row of the read, by its filterable columns' paths.
+struct Cells<'a> {
+    row: &'a BTreeMap<String, Value>,
+    fields: &'a Filterable,
 }
 
-impl ColumnMap for Columns {
-    fn column(&self, path: &Path) -> Option<Column> {
-        self.fields.column(path).and_then(|name| self.columns.get(name)).cloned()
+impl Row for Cells<'_> {
+    fn get(&self, path: &Path) -> Lookup<'_> {
+        let field = self.fields.column(path).zip(self.fields.schema().field(path));
+        let cell = field.and_then(|(column, field)| match (&field.ty, self.row.get(column)?) {
+            (Type::Timestamp, Value::Int(micros)) => Some(Cell::Timestamp(Timestamp::from_unix_micros(*micros)?)),
+            (_, Value::Int(value)) => Some(Cell::Int(*value)),
+            (_, Value::Text(value)) => Some(Cell::String(value.clone())),
+            _ => None,
+        });
+        cell.map_or(Lookup::Absent, |cell| Lookup::Present(Cow::Owned(cell)))
     }
 }
 
-/// The `WHERE` text of `filter` and its parameters, numbered from `?1`; `1` with none.
-fn translate(filter: Option<&Checked<Condition>>, columns: &Columns) -> Result<(String, Vec<SqlValue>), StoreError> {
-    let Some(filter) = filter else { return Ok(("1".into(), vec![])) };
-    let (sql, params) = filter.to_sql(columns).map_err(|error| StoreError::Stream(format!("filter: {error}")))?;
-    let params = params
-        .into_iter()
-        .map(|param| match param {
-            Param::Integer(value) => SqlValue::Integer(value),
-            Param::Real(value) => SqlValue::Real(value),
-            Param::Text(value) => SqlValue::Text(value),
-        })
-        .collect();
-    Ok((sql, params))
+/// The names of a kind's edges and of its root state's labels, which its log's entries hold as
+/// codes. A code a later build wrote has none here.
+struct Names<'k> {
+    set: &'k TableSet,
+    labels: &'k [(String, String)],
 }
 
-/// Every home's last sequence summed: it moves with each entry any home's log adds here.
-const SEQUENCE: &str = "SELECT coalesce(sum(last),0) FROM home_sequence";
+impl<'k> Names<'k> {
+    fn of(set: &'k TableSet) -> Self {
+        let labels = set.edge_state().map_or(&[][..], |(field, _)| &set.tables[0].columns[field.columns.start].categories);
+        Self { set, labels }
+    }
+
+    fn edge(&self, code: Code) -> Option<&'k str> {
+        self.set.edges.iter().position(|edge| *edge == code).map(|at| self.set.edge_names[at].as_str())
+    }
+
+    fn label(&self, code: Code) -> Option<&'k str> {
+        self.labels.iter().find(|(label, _)| label == code.as_str()).map(|(_, name)| name.as_str())
+    }
+}
+
+/// Hands `each` every event of `set`'s kind in `home`'s log, in order, a page at a time, until it
+/// says it has enough. The expunge of an archived record is not one: it is about none that is left.
+fn events(view: &View<'_>, set: &TableSet, home: &str, mut each: impl FnMut(&Event) -> Result<bool, StoreError>) -> Result<(), StoreError> {
+    let through = view.last_sequence(home);
+    let mut from = 1;
+    loop {
+        let page = view.core.log.of_kind(home, set.code.as_str(), from, PAGE)?;
+        let Some(last) = page.last().map(Logged::position) else { return Ok(()) };
+        for logged in page.iter().filter(|logged| logged.position() <= through) {
+            let Entry::Event(event) = &logged.entry else { continue };
+            // An archived record's entries stay until the kept snapshots are past its expunge, and are
+            // read no more.
+            let archived = event.cause == Cause::Expunge || view.state.find(&event.identity()).id().is_none();
+            if !archived && !each(event)? {
+                return Ok(());
+            }
+        }
+        if last >= through {
+            return Ok(());
+        }
+        from = last + 1;
+    }
+}
 
 pub(crate) fn observed(
-    conn: &Connection,
+    view: &View<'_>,
+    kinds: &KindRegistry,
     kind: &str,
     home: Option<&str>,
     name: Option<&str>,
 ) -> Result<Vec<(String, String, u64)>, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT v.\"from\",v.\"to\",count(*) FROM log_view v \
-         WHERE v.kind=? AND (? IS NULL OR v.home=?) AND v.cause='edge' AND (? IS NULL OR v.name=?) \
-         GROUP BY v.\"from\",v.\"to\"",
-    )?;
-    let edges = statement
-        .query_map(rusqlite::params![kind, home, home, name, name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<Result<_, _>>()?;
-    Ok(edges)
+    let Some(set) = kinds.iter().find(|set| set.code.as_str() == kind) else { return Ok(Vec::new()) };
+    let names = Names::of(set);
+    let mut counted: BTreeMap<(String, String), u64> = BTreeMap::new();
+    for log in view.state.log_names().filter(|log| home.is_none_or(|home| home == &***log)) {
+        events(view, set, log, |event| {
+            let Cause::Edge { from, to, .. } = event.cause else { return Ok(true) };
+            if name.is_none_or(|name| name == event.name) {
+                if let Some((from, to)) = names.label(from).zip(names.label(to)) {
+                    *counted.entry((from.to_owned(), to.to_owned())).or_default() += 1;
+                }
+            }
+            Ok(true)
+        })?;
+    }
+    Ok(counted.into_iter().map(|((from, to), count)| (from, to, count)).collect())
 }
 
 pub(crate) fn read_log(
-    conn: &Connection,
+    view: &View<'_>,
     kinds: &KindRegistry,
     name: &str,
     filter: Option<&Checked<Condition>>,
@@ -92,58 +126,44 @@ pub(crate) fn read_log(
     let root = name.strip_suffix(".log").ok_or_else(|| StoreError::Stream("unknown log table".into()))?;
     let set = kinds.iter().find(|set| set.tables[0].name == root).ok_or_else(|| StoreError::Stream("unknown log kind".into()))?;
     let stored = set.log_projection();
-    let descriptor = stored.readable();
-    // The outer query reads the projection's readable names, so every column compares as the
-    // rows carry it.
-    let columns = descriptor
-        .key
-        .iter()
-        .chain(&descriptor.columns)
-        .map(|column| {
-            let source = if column.name == "sequence" { "home_seq" } else { &column.name };
-            (column.name.clone(), Column::Value { expr: quote_ident(source), codes: None })
-        })
-        .collect();
-    let (clause, mut values) = translate(filter, &Columns { fields: descriptor.filterable(), columns })?;
-    // The filter's parameters are `?1`…`?n`; the inner query's `kind` and the limit follow.
-    let (kind_param, limit_param) = (values.len() + 1, values.len() + 2);
-    values.extend([SqlValue::Text(set.code.to_string()), SqlValue::Integer(limit as i64)]);
-    let tx = conn.unchecked_transaction()?;
-    let sequence = tx.query_row(SEQUENCE, [], |row| row.get(0))?;
-    let rows = {
-        let projected: Vec<String> = stored
-            .key
-            .iter()
-            .chain(&stored.columns)
-            .map(|column| {
-                let source = if column.name == "sequence" { "home_seq" } else { &column.name };
-                format!("{} AS {}", named(quote_ident(source), column), quote_ident(source))
-            })
-            .collect();
-        let sql = format!(
-            "SELECT * FROM (SELECT {} FROM log_view WHERE kind=?{kind_param}) WHERE {clause} ORDER BY home, home_seq LIMIT ?{limit_param}",
-            projected.join(","),
-        );
-        let mut statement = tx.prepare(&sql)?;
-        let mapped = statement.query_map(params_from_iter(values), |row| {
-            descriptor
-                .key
-                .iter()
-                .chain(&descriptor.columns)
-                .enumerate()
-                .map(|(index, column)| {
-                    let value = match row.get::<_, SqlValue>(index)? {
-                        SqlValue::Null => Value::Null,
-                        SqlValue::Text(value) => Value::Text(value),
-                        SqlValue::Integer(value) => Value::Int(value),
-                        _ => return Err(rusqlite::Error::InvalidQuery),
-                    };
-                    Ok((column.name.clone(), value))
-                })
-                .collect::<Result<BTreeMap<_, _>, _>>()
-        })?;
-        mapped.collect::<Result<Vec<_>, _>>()?
+    let causes: BTreeMap<&str, &str> = {
+        let cause = stored.columns.iter().find(|column| column.name == "cause");
+        cause.into_iter().flat_map(|column| &column.categories).map(|(code, name)| (code.as_str(), name.as_str())).collect()
     };
-    tx.commit()?;
+    let descriptor = stored.readable();
+    let fields = descriptor.filterable();
+    let names = Names::of(set);
+    let text = |value: Option<&str>| value.map_or(Value::Null, |value| Value::Text(value.to_owned()));
+    // Every home's last sequence summed: it moves with each entry any home's log adds here.
+    let sequence = view.state.log_names().map(|log| view.last_sequence(log)).sum();
+    let mut rows = Vec::new();
+    for home in view.state.log_names() {
+        events(view, set, home, |event| {
+            let missing = || StoreError::MissingChange { home: event.home.clone(), seq: event.change };
+            let at = view.change(&event.home, event.change)?.ok_or_else(missing)?.at;
+            let (edge, from, to) = match event.cause {
+                Cause::Edge { edge, from, to } => (names.edge(edge), names.label(from), names.label(to)),
+                _ => (None, None, None),
+            };
+            let cells = [
+                ("home", text(Some(&event.home))),
+                ("sequence", Value::Int(i64::try_from(event.home_seq).unwrap_or(i64::MAX))),
+                ("name", text(Some(&event.name))),
+                ("cause", text(causes.get(event.cause.name()).copied())),
+                ("edge", text(edge)),
+                ("from", text(from)),
+                ("to", text(to)),
+                ("at", Value::Int(at.micros())),
+            ];
+            let row: BTreeMap<String, Value> = cells.map(|(name, value)| (name.to_owned(), value)).into();
+            if filter.is_none_or(|filter| filter.evaluate(&Cells { row: &row, fields: &fields }).is_true()) {
+                rows.push(row);
+            }
+            Ok(rows.len() < limit)
+        })?;
+        if rows.len() >= limit {
+            break;
+        }
+    }
     Ok(TableRead { descriptor, rows, sequence })
 }

@@ -28,8 +28,7 @@ where
 {
     let mut registry = KindRegistry::new();
     registry.register::<Resource<M>>().expect("stored kind");
-    let connection = rusqlite::Connection::open_in_memory().expect("memory");
-    StoreLog::new(Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("store"))))
+    StoreLog::new(Arc::new(StoreHandle::new(Store::in_memory(HOME, registry).expect("store"))))
 }
 
 /// Every resource `home` holds is stored as it holds it.

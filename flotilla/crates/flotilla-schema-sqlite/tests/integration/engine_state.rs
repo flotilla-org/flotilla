@@ -11,7 +11,7 @@ use flotilla_schema::{
     },
     ChangeHeader, Hash, Kind, KindCode, KindRegistry, Value,
 };
-use flotilla_schema_sqlite::{MemoryState, ResourceId, SqliteState, Stamp, Store, Write};
+use flotilla_schema_sqlite::{MemoryState, ResourceId, SqliteState, Stamp, Store, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
 use rusqlite::Connection;
 
@@ -316,7 +316,7 @@ fn a_snapshot_and_the_entries_after_it_give_the_state_of_every_entry(tc: TestCas
     }
 }
 
-mod earlier {
+pub(crate) mod earlier {
     use flotilla_schema::{State, Stored, Unknown};
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Stored)]
@@ -344,7 +344,7 @@ mod earlier {
     }
 }
 
-mod later {
+pub(crate) mod later {
     use flotilla_schema::{State, Stored};
 
     #[derive(Debug, Clone, PartialEq, Stored)]
@@ -410,7 +410,7 @@ fn required_kinds() -> KindRegistry {
 /// A later build's log: tickets with an owner and labels, a note and passes with a gate, then a
 /// spec edit to one ticket's title alone, which an earlier build reads whole.
 pub(crate) fn later_log() -> (Vec<Entry>, usize) {
-    let mut source = Store::open(Connection::open_in_memory().expect("memory"), LOCAL, later_kinds()).expect("later store");
+    let mut source = Store::in_memory(LOCAL, later_kinds()).expect("later store");
     let ticket = |title: &str, owner: Option<&str>, labels: &[&str]| later::Ticket {
         title: title.into(),
         phase: flotilla_schema::State::new(earlier::Phase::Open, flotilla_schema::Timestamp(5)),
@@ -479,7 +479,7 @@ fn a_snapshot_keeps_what_this_build_does_not_declare() {
 // has no default refuses the whole snapshot, and the state is left as it was.
 #[test]
 fn a_missing_column_is_empty_and_a_missing_required_column_refuses_the_snapshot() {
-    let mut source = Store::open(Connection::open_in_memory().expect("memory"), LOCAL, earlier_kinds()).expect("earlier store");
+    let mut source = Store::in_memory(LOCAL, earlier_kinds()).expect("earlier store");
     let mut write = source.write().expect("write");
     write
         .insert(
@@ -563,4 +563,136 @@ fn the_snapshot_document_is_canonical_and_read_additively() {
     assert_eq!(SnapshotDocument::decode(&with_field).expect("decode"), document);
     let newer = SnapshotDocument { v: 2, ..document };
     assert!(SnapshotDocument::decode(&newer.encode().expect("encode")).is_err());
+}
+
+/// A build whose badges are red alone.
+mod red {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Stored)]
+    pub enum Colour {
+        #[store(code = "r")]
+        Red,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Badge", code = "k5", closed)]
+    pub struct Badge {
+        pub holder: String,
+        pub colour: Colour,
+        #[store(child)]
+        pub worn: Vec<Colour>,
+    }
+}
+
+/// A later build, which made them blue too.
+mod blue {
+    use flotilla_schema::Stored;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Stored)]
+    pub enum Colour {
+        #[store(code = "r")]
+        Red,
+        #[store(code = "b")]
+        Blue,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Stored)]
+    #[store(kind = "Badge", code = "k5", closed)]
+    pub struct Badge {
+        pub holder: String,
+        pub colour: Colour,
+        #[store(child)]
+        pub worn: Vec<Colour>,
+    }
+}
+
+fn red_kinds() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<red::Badge>().expect("badge");
+    kinds
+}
+
+fn blue_kinds() -> KindRegistry {
+    let mut kinds = KindRegistry::new();
+    kinds.register::<blue::Badge>().expect("badge");
+    kinds
+}
+
+// Behaviour (#5339, #5081): a value of a form this build does not know, in a column it does, costs
+// only its record. Each backend, playing the build that cannot decode it, keeps the record's rows as
+// they were written, not marked unread though its kind is closed; applies later entries to them,
+// one that leaves the value alone among them; and writes them into its next snapshot unchanged,
+// which either backend starts from into the same state. A build that can decode the value reads the
+// record from that snapshot with no repair, and the record that always read reads throughout.
+#[test]
+fn a_record_that_does_not_decode_costs_only_itself() {
+    use blue::{Badge, Colour::*};
+    let mut source = Store::in_memory(LOCAL, blue_kinds()).expect("the later build's store");
+    let mut write = source.write().expect("write");
+    let badge = |holder: &str, colour, worn: &[_]| Badge { holder: holder.into(), colour, worn: worn.to_vec() };
+    write.insert("made", &badge("ana", Blue, &[Red]), &origin()).expect("made with it");
+    let turned = write.insert("turned", &badge("bo", Red, &[Red]), &origin()).expect("made without it");
+    write.insert("whole", &badge("cy", Red, &[Red]), &origin()).expect("never with it");
+    write.commit().expect("commit");
+    let cuts = [entries_of(&mut source, LOCAL).len()];
+    let edit = |source: &mut Store, id, next: Badge| {
+        let mut write = source.write().expect("write");
+        let current = write.load::<Badge>(id).expect("load").expect("held");
+        write.update(&current, &next, &origin()).expect("edit");
+        write.commit().expect("commit");
+    };
+    edit(&mut source, turned.id, badge("bo", Blue, &[Red, Blue]));
+    let cuts = [cuts[0], entries_of(&mut source, LOCAL).len()];
+    edit(&mut source, turned.id, badge("di", Blue, &[Red, Blue]));
+    let entries = entries_of(&mut source, LOCAL);
+    let changes = changes_of(&entries);
+    let (expected, _) = source_kind(&mut source, LOCAL, Badge::CODE);
+
+    let read = |store: &mut Store, name: &str| {
+        let mut read = store.read().expect("read");
+        let id = read.resolve(Badge::CODE, name, LOCAL).expect("resolve").expect("held");
+        read.load::<red::Badge>(id).map(|badge| badge.expect("held").value)
+    };
+    for (backend, mut whole) in backends(&red_kinds) {
+        apply_all(&mut *whole, &entries, &changes);
+        assert_eq!(whole.records(LOCAL, Badge::CODE).expect("records"), expected, "{backend}: the rows as they were written");
+        assert!(expected.iter().all(|record| !record.unread), "{backend}: a value of an unknown form is no undeclared part");
+        let snapshot = whole.snapshot(LOCAL).expect("snapshot");
+        for cut in cuts {
+            for (onto, mut late) in backends(&red_kinds) {
+                let (_, mut early) = backends(&red_kinds).into_iter().find(|(name, _)| *name == backend).expect("the backend");
+                apply_all(&mut *early, &entries[..cut], &changes);
+                let position = early.position(LOCAL).expect("position");
+                late.restore(LOCAL, position, &early.snapshot(LOCAL).expect("snapshot"), &Documents::default()).expect("restore");
+                apply_all(&mut *late, &entries[cut..], &changes);
+                assert_eq!(late.records(LOCAL, Badge::CODE).expect("records"), expected, "{backend} to {onto}, cut at {cut}");
+                assert_eq!(late.snapshot(LOCAL).expect("snapshot"), snapshot, "{backend} to {onto}, cut at {cut}");
+            }
+        }
+        for (onto, mut can) in backends(&blue_kinds) {
+            can.restore(LOCAL, entries.last().expect("entries").position(), &snapshot, &Documents::default()).expect("restore");
+            assert_eq!(can.records(LOCAL, Badge::CODE).expect("records"), expected, "{backend} to {onto} that can decode it");
+        }
+    }
+
+    // The same through a store: the reads refuse the two alone, from the log and from a snapshot.
+    let mut store = source.restarted(LOCAL, red_kinds(), StoreOptions::default()).expect("the build that cannot decode it");
+    for from in ["the log", "a snapshot"] {
+        assert_eq!(read(&mut store, "whole").expect("reads").holder, "cy", "from {from}");
+        for name in ["made", "turned"] {
+            assert!(read(&mut store, name).is_err(), "{name} from {from}");
+        }
+        store.snapshot_now().expect("a snapshot");
+        store = store.restarted(LOCAL, red_kinds(), StoreOptions::default()).expect("restart");
+        assert!(store.started()[0].snapshot.is_some(), "started from a snapshot");
+    }
+    let mut store = store.restarted(LOCAL, blue_kinds(), StoreOptions::default()).expect("the build that can");
+    let mut read = store.read().expect("read");
+    for (name, badge) in
+        [("made", badge("ana", Blue, &[Red])), ("turned", badge("di", Blue, &[Red, Blue])), ("whole", badge("cy", Red, &[Red]))]
+    {
+        let id = read.resolve(Badge::CODE, name, LOCAL).expect("resolve").expect("held");
+        assert_eq!(read.load::<Badge>(id).expect("reads").expect("held").value, badge, "{name}: with no repair");
+    }
 }
