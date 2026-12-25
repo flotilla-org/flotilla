@@ -13,6 +13,10 @@ fleet-install channel <channel>                     # then the first install
 The host serves only callers on its own machine until its fleet's charter lists it as a home:
 see [Starting a fleet, and adding a home](configuration.md#starting-a-fleet-and-adding-a-home).
 
+That charter is bound by the description's `[manifests]`, on the fleet's home alone. A private
+GitHub repository needs no Git login there: see
+[A private charter on a new fleet](configuration.md#a-private-charter-on-a-new-fleet).
+
 The description's format, with every key, is in `scripts/setup-fleet-host --help`. A
 required key that is missing is refused by name. Tokens and keys are given as paths of
 files with mode 0600; the script never reads them.
@@ -22,8 +26,8 @@ may be ([A host that takes no crews](configuration.md#a-host-that-takes-no-crews
 
 A file it did not write, or wrote for another fleet, is refused by name and left alone,
 unless it already says what is wanted. In a file it wrote, tables it does not manage
-(`[manifests]`, `[[blob_stores]]`, `[drydock.provider.*]`; drydock's `[registries]`) stay;
-comments do not. To see what it would write, or for a second fleet, set `XDG_CONFIG_HOME` to
+(`[[blob_stores]]`, `[drydock.provider.*]`; drydock's `[registries]`) stay, as does a
+`[manifests]` that the description leaves out; comments do not. To see what it would write, or for a second fleet, set `XDG_CONFIG_HOME` to
 another folder: the user's drydockd is reloaded only when its own configuration is the one
 written. The script never drops a drydock instance: remove it from `drydock.toml` first,
 once nothing runs on it.

@@ -46,6 +46,7 @@ use crate::vessel_config::TargetId;
 use crate::vessel_config::TargetKey;
 
 mod github_reads;
+pub use github_reads::CHARTER_CREDENTIAL;
 
 /// Shared, side-effect-free authority check for skill staging and the candidate
 /// pre-roll probe. Returns the repository name used to narrow the App token.

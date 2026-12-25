@@ -210,17 +210,14 @@ impl SkillTrees {
                     .mint(credential, &source.repository)
                     .await
                     .map_err(|error| SkillTreeError::transient(format!("{context}: credential {credential} mint failed: {error}")))?;
-                let directory = tokio::task::spawn_blocking(move || private_token_file(&token))
-                    .await
-                    .map_err(|error| SkillTreeError::transient(format!("{context}: token file task: {error}")))?
-                    .map_err(|error| SkillTreeError::transient(format!("{context}: {error}")))?;
-                Some(Arc::new(directory))
+                let file =
+                    GitCredentialFile::holding(token).await.map_err(|error| SkillTreeError::transient(format!("{context}: {error}")))?;
+                Some(file)
             }
             None => None,
         };
         // A failure is retried whole by vessel delivery, with backoff.
-        let file = credential.map(|directory| GitCredentialFile::new(directory.path().join("token"), directory));
-        self.vcs.fetch_commit(&self.cache, &source.repository, &source.revision, file).await.map_err(|error| match error {
+        self.vcs.fetch_commit(&self.cache, &source.repository, &source.revision, credential).await.map_err(|error| match error {
             CommitFetchError::Transient(error) | CommitFetchError::FallbackFailed(error) => {
                 SkillTreeError::transient(format!("{context}: {error}"))
             }
@@ -326,23 +323,6 @@ fn check_transport(repository: &str) -> Result<(), String> {
         Ok(url) if matches!(url.scheme(), "https" | "file") => Ok(()),
         _ => Err(format!("repository {repository} must be an HTTPS or local repository for host-side fetching")),
     }
-}
-
-/// A `0600` token file in a fresh `0700` directory; dropping the directory
-/// removes it.
-fn private_token_file(token: &str) -> Result<tempfile::TempDir, String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let directory =
-        tempfile::Builder::new().prefix("flotilla-skill-token-").tempdir().map_err(|error| format!("create token directory: {error}"))?;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(directory.path().join("token"))
-        .map_err(|error| format!("write token file: {error}"))?;
-    file.write_all(token.as_bytes()).map_err(|error| format!("write token file: {error}"))?;
-    Ok(directory)
 }
 
 /// The `name:` of SKILL.md's frontmatter, by the catalog producer's rule.

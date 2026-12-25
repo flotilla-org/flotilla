@@ -69,6 +69,7 @@ impl Settings {
 fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig) -> Result<(), String> {
     config.load_hosts()?;
     FleetStore::connect_all(daemon_config)?;
+    daemon_config.charter_token_repository()?;
     Ok(())
 }
 

@@ -520,6 +520,32 @@ class SetupFleetHost(Host):
 
     # What the operator adds beside the script's tables survives a change of description; an
     # instance that would go is refused, since environments may still be on it.
+    def test_a_described_charter_binding_is_written(self):
+        relay = {"endpoint": "https://r.example", "install_id": "i", "consumer_token_file": str(self.token)}
+        manifests = {"dir": f"{self.home}/charter", "source": "https://github.com/acme/fleet", "reconciler_root": "rehearsal-b5",
+                     "git_credential": "flotilla-work",
+                     "binding": {"kind": "repository", "repo": "https://github.com/acme/fleet", "branch": "main", "path": "fleet"}}
+        described = self.host(relay=relay, manifests=manifests)
+        self.accept(described)
+        self.assertEqual(tomllib.loads(self.daemon_toml.read_text())["manifests"], manifests)
+        written = self.files()
+        self.accept(described)
+        self.assertEqual(self.files(), written)
+        # Without the setting, none is written; without the table, what is there stays.
+        own = {key: value for key, value in manifests.items() if key != "git_credential"}
+        own["binding"] = {"kind": "local_directory", "directory": f"{self.home}/fleet"}
+        self.accept(self.host(manifests=own))
+        self.assertEqual(tomllib.loads(self.daemon_toml.read_text())["manifests"], own)
+        self.accept(self.host())
+        self.assertEqual(tomllib.loads(self.daemon_toml.read_text())["manifests"], own)
+        # What flotillad would refuse to start with is refused here, and a password is not repeated.
+        self.refuse(self.host(manifests=manifests), "relay is missing")
+        for repo in ("https://forge.example/acme/fleet", "git@github.com:acme/fleet.git", f"https://me:{SECRET}@github.com/acme/fleet"):
+            self.refuse(self.host(relay=relay, manifests={**manifests, "binding": {**manifests["binding"], "repo": repo}}), "manifests.binding.repo")
+        self.refuse(self.host(relay=relay, manifests={**manifests, "binding": own["binding"]}), "manifests.git_credential")
+        self.refuse(self.host(relay=relay, manifests={**manifests, "git_credential": "app"}), "manifests.git_credential")
+        self.refuse(self.host(relay=relay, manifests={**manifests, "root": "x"}), "manifests.root")
+
     def test_tables_it_does_not_manage_stay(self):
         self.engine()
         description = self.host(relay={"endpoint": "https://r.example", "install_id": "i", "consumer_token_file": str(self.token)},

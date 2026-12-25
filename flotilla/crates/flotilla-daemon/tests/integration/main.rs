@@ -3,6 +3,7 @@
 mod aggregator;
 mod branch_freshness;
 mod branch_lookup;
+mod charter_git_credential;
 mod clone_refusals;
 mod closed_hosts;
 mod composed_vessels;

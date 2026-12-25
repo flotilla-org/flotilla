@@ -27,7 +27,7 @@ pub use codex_central::{
 };
 pub use credential::{
     BuildSecretError, BuildSecretMaterial, CredentialReads, CredentialRefreshError, CredentialStore, GithubAppRefresh,
-    GithubAppRefreshWake, GithubAppScope,
+    GithubAppRefreshWake, GithubAppScope, CHARTER_CREDENTIAL,
 };
 pub use crew_identity::{crew_git_identity_environment, crew_git_identity_fragments};
 pub use skill_archive::{ArchiveFile, SkillArchive};
