@@ -1118,9 +1118,6 @@ impl MessageDelivery {
                     }
                     let told = deferral.and_then(|deferral| deferral.told);
                     self.taking.extend(told.or_else(|| self.seat(&session).map(|(_, seat)| seat)));
-                    if let Some(lost) = self.lost.get_mut(&turn.consumer.id.to_string()) {
-                        lost.retain(|message| !turn.carries(message));
-                    }
                     collected.settled = true;
                 }
             }
