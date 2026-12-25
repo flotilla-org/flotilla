@@ -63,7 +63,7 @@ async fn vessel_in(engine: &EngineFixture, convoys: &EngineConvoysHome, name: &s
 }
 
 // Behaviour: a host's own environment is held by no vessel; each vessel realised in it is found
-// through the crew launches that name it, a terminal's or a feeder's.
+// through the crew launches that name it, a terminal's or a feeder's, and still once they ended.
 #[tokio::test(start_paused = true)]
 async fn each_vessel_in_a_host_direct_environment_is_read() {
     let (_store, engine, convoys) = home();
@@ -73,12 +73,17 @@ async fn each_vessel_in_a_host_direct_environment_is_read() {
     let second = vessel(&engine, &convoys, "convoy-b").await;
     fed(&engine).request(&second, "coder", &shared);
     engine.vessels.ready(&second, &shared);
+    let settled = vessel(&engine, &convoys, "convoy-d").await;
+    let launch = fed(&engine).request(&settled, "coder", &shared);
+    fed(&engine).ready(&launch);
+    fed(&engine).exited(&launch);
+    engine.vessels.ready(&settled, &shared);
     vessel_in(&engine, &convoys, "convoy-c", "env-c").await;
 
     let read = environment_vessels(convoys.reads().as_ref(), Some(&BTreeSet::from([shared.clone()]))).expect("vessels");
-    let names: BTreeSet<_> = read.vessels.iter().map(|vessel| vessel.name.clone()).collect();
-    assert_eq!(names, BTreeSet::from([first, second]), "both vessels in the host's environment: {read:?}");
-    assert!(read.vessels.iter().all(|vessel| vessel.environment == shared && vessel.live), "{read:?}");
+    let live: BTreeMap<_, _> = read.vessels.iter().map(|vessel| (vessel.name.clone(), vessel.live)).collect();
+    assert_eq!(live, BTreeMap::from([(first, true), (second, true), (settled, false)]), "every vessel in the host's environment: {read:?}");
+    assert!(read.vessels.iter().all(|vessel| vessel.environment == shared), "{read:?}");
     assert!(read.without_convoy.is_empty());
 }
 
