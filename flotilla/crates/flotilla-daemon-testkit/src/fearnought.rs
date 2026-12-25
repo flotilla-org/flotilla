@@ -75,6 +75,8 @@ pub struct OnPath {
     pub late: bool,
     /// Claude Code's feeder, where a test runs one.
     pub claude_feeder: Option<PathBuf>,
+    /// The server there, where it is not the built one.
+    pub server: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -82,7 +84,8 @@ impl HostDetector for OnPath {
     async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
         let built = |name: &str| binaries().iter().find(|(built, _)| built == name).map(|(_, path)| path.clone());
         let claude = |name: &str| self.claude_feeder.clone().filter(|_| name == SDK_FEEDER);
-        let stand_in = |name| built(name).or_else(|| claude(name)).unwrap_or_else(test_feeder);
+        let server = |name: &str| self.server.clone().filter(|_| name == FEARNOUGHT);
+        let stand_in = |name| server(name).or_else(|| built(name)).or_else(|| claude(name)).unwrap_or_else(test_feeder);
         Ok(FEARNOUGHT_PROGRAMS
             .into_iter()
             .filter(|name| self.feeders || *name == FEARNOUGHT)
@@ -111,11 +114,7 @@ exec '{}' --thread "$thread"
 "#,
         test_feeder().display()
     );
-    // Written by a child: a process another test starts meanwhile would inherit a file open here,
-    // and a file open for writing cannot be run.
-    let written = Command::new("sh").args(["-c", r#"printf %s "$2" >"$1" && chmod 755 "$1""#, "sh"]).arg(&path).arg(script).status();
-    assert!(written.is_ok_and(|status| status.success()), "write {}", path.display());
-    path
+    write_program(&path, &script)
 }
 
 /// What the host's PATH probe for a program answers.
@@ -235,6 +234,29 @@ async fn carry(mut from: tokio::net::UnixStream, [conversations, control]: [Path
     if to.write_all(&head).await.is_ok() {
         let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
     }
+}
+
+/// Writes in `dir` a stand-in for a `fearnought` older than this flotilla: `serve` takes no
+/// `--control-socket`. Run as anything but its help, it leaves the file `ran` beside it.
+pub fn older_fearnought(dir: &Path) -> PathBuf {
+    let ran = dir.join("ran");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$*" = "serve --help" ]; then echo 'Usage: fearnought serve --socket <PATH>'; exit; fi
+: >'{}'
+exit 2
+"#,
+        ran.display()
+    );
+    write_program(&dir.join(FEARNOUGHT), &script)
+}
+
+/// Writes `script` as the program `path`, by a child: a process another test starts meanwhile
+/// would inherit a file open here, and a file open for writing cannot be run.
+fn write_program(path: &Path, script: &str) -> PathBuf {
+    let written = Command::new("sh").args(["-c", r#"printf %s "$2" >"$1" && chmod 755 "$1""#, "sh"]).arg(path).arg(script).status();
+    assert!(written.is_ok_and(|status| status.success()), "write {}", path.display());
+    path.to_owned()
 }
 
 /// Fearnought's feeders directory: the one Buck gives the test in `FEARNOUGHT_TEST_FEEDERS`, or

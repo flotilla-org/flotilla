@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{control_socket, OneSocket, ProbeAnswer, CLAUDE},
+    fearnought::{control_socket, older_fearnought, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -1476,27 +1476,41 @@ fn names_the_older_build(said: &str, fed: &Fed, role: &str) -> bool {
         && said.contains(&format!("its crew {role} "))
 }
 
+/// Sends each line logged to a test that waits for one.
+struct LogLines(tokio::sync::mpsc::UnboundedSender<String>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.send(String::from_utf8_lossy(bytes).into_owned());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 // Behaviour (#5547): a crew whose server an older build started, with one socket, is neither lost
 // nor harmed. A message to it waits, and says which crew cannot take it and that an older build
 // started it. Once the server's process ends, the crew is relaunched on one of this build's,
 // carries on its thread and takes the message.
 #[tokio::test(start_paused = true)]
 async fn a_message_to_a_crew_of_an_older_build_says_so_and_waits_for_its_server_to_end() {
+    let (lines, mut logged) = tokio::sync::mpsc::unbounded_channel();
+    let writer = move || LogLines(lines.clone());
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_max_level(tracing::Level::WARN).with_writer(writer).finish();
+    let _logs = tracing::dispatcher::set_default(&flotilla_log_testkit::dispatch(subscriber));
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let fed = Fed::start(&daemon, "older", &kind).await;
     let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
 
     tell(&daemon, &fed.convoy, "meanwhile", "Now write the tests.").await;
-    let mut said = (String::new(), String::new());
-    for _ in 0..600 {
-        said = status(&daemon, "meanwhile").await;
-        if names_the_older_build(&said.1, &fed, "coder") {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    assert!(said.0 == "Pending" && names_the_older_build(&said.1, &fed, "coder"), "{said:?}");
+    // Why a message waits is read with it and changes no row: that its crew was refused it is logged.
+    let refused = async { while !names_the_older_build(&logged.recv().await.expect("the daemon logs"), &fed, "coder") {} };
+    tokio::time::timeout(Duration::from_secs(600), refused).await.expect("the crew is refused its message");
+    let (state, reason) = status(&daemon, "meanwhile").await;
+    assert!(state == "Pending" && names_the_older_build(&reason, &fed, "coder"), "{state}: {reason}");
 
     drop(older);
     let relaunched = daemon.wait_row("the coder relaunched", "agent_session", "", |row| {
@@ -1535,8 +1549,8 @@ async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
             text(row, "state") == "GaveUp" && names_the_older_build(text(row, "cause_detail"), &fed, "reviewer")
         })
         .await;
-    let rows = daemon.rows("process", "").await;
-    assert!(rows.iter().any(|row| text(row, "resource.name") == fed.session && text(row, "state") == "Realised"), "{rows:?}");
+    let entries = ask(&fed.socket, reqwest::Method::GET, "/feeders", None).await;
+    assert_eq!(entries[0]["state"], "running", "the coder's feeder is left alone: {entries}");
 
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
     let abandoned = daemon.execute(abandon).await;
@@ -1547,4 +1561,29 @@ async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
     drop(older);
     let released = daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released");
     tokio::join!(released, kill_server(&fed.socket));
+}
+
+// Behaviour (#5547): on a host whose own `fearnought` is older than this flotilla, a feeder's launch
+// is refused once and for good, and its convoy fails saying which program it is and what to do. No
+// server is started with it, and no directory made for one.
+#[tokio::test(start_paused = true)]
+async fn a_host_with_an_older_fearnought_refuses_a_feeder_and_says_why() {
+    let programs = flotilla_test_support::TestDir::new().expect("a directory");
+    let older = older_fearnought(programs.path());
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).fearnought_server(older.clone()).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "older", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let convoy = convoy_named(&daemon, "older").await;
+    let says = |said: &str| {
+        let path = older.display().to_string();
+        [path.as_str(), "the host", "older than this flotilla", "up to date"].iter().all(|part| said.contains(part))
+    };
+    daemon.wait_convoy("failed for its host's fearnought", |read| read.name() == convoy && says(&format!("{read:?}"))).await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let launches = daemon.rows("process", "").await;
+    let feeders: Vec<_> = launches.iter().filter(|row| text(row, "resource.name").starts_with("feeder-")).collect();
+    assert!(matches!(&feeders[..], [row] if text(row, "state") == "GaveUp" && says(text(row, "cause_detail"))), "{feeders:?}");
+    assert!(!programs.path().join("ran").exists(), "no server was started");
+    assert!(!daemon.config_dir().join("fearnought").exists(), "nothing was made for one");
 }

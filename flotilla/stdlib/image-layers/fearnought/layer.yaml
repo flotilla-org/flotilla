@@ -23,5 +23,6 @@ probe: |
   test -z "$(find /opt/flotilla/fearnought/feeders/claude-sdk/node_modules/@anthropic-ai -maxdepth 1 -name 'claude-agent-sdk-*')"
   test -f /opt/flotilla/fearnought/feeders/claude-log/claude-to-events.py
   fearnought --help 2>&1 | grep -q 'fearnought serve --socket PATH'
+  fearnought serve --help | grep -q -e '--control-socket'
 context_files: []
 build_secrets: []

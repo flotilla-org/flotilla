@@ -837,7 +837,9 @@ async fn ask(socket: &Path, method: reqwest::Method, path: &str, body: Option<se
 // conversation and knows no route that controls feeders; the control one is its owner's alone, in
 // the vessel and here, is in no publication, and is what the daemon starts, messages, replaces and
 // ends the feeder by. A server an older build started, with one socket, is never a silent failure:
-// a message and a stop each say which crew it is and that an older build started it.
+// a message and a stop each say which crew it is and that an older build started it. Nor is a
+// `fearnought` in the vessel older than this flotilla: no server is started with it, and the launch
+// is refused for good, saying where it is and what to do, before anything there is touched.
 #[tokio::test(start_paused = true)]
 async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_published() {
     use super::cleat_publications::TestTender;
@@ -847,8 +849,11 @@ async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_pu
         health::RuntimeHealth,
         primitives::Channel,
     };
-    use flotilla_daemon_testkit::fearnought::{binaries, control_socket, stop_server, OneSocket};
-    use flotilla_provisioning::engine::feeder_actuator::{FeederLiveness, FeederProvider as _};
+    use flotilla_daemon_testkit::fearnought::{binaries, control_socket, older_fearnought, stop_server, OneSocket};
+    use flotilla_provisioning::engine::{
+        feeder_actuator::{FeederLiveness, FeederProvider as _},
+        terminal_actuator::AfterFailure,
+    };
     use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
     use reqwest::Method;
     use std::os::unix::fs::PermissionsExt as _;
@@ -973,6 +978,25 @@ async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_pu
 
     held(servers.stop(&second, &feeder)).await.expect("it is stopped");
     assert!(!guest.exists(), "its server went with its last feeder");
+
+    // The vessel turns out to have an older `fearnought`, and holds what an older server left: its
+    // files, and a harness that outlived it.
+    fs::remove_file(programs.path().join("fearnought")).expect("remove the built server");
+    let older = older_fearnought(programs.path());
+    fs::create_dir_all(&guest).expect("the server's directory");
+    ["s", "c", "log"].iter().for_each(|left| fs::write(guest.join(left), left).expect("what it left"));
+    let mut harness = std::process::Command::new("sleep");
+    let mut harness = harness.arg("600").env("FLOTILLA_FEARNOUGHT_SERVER", &guest).spawn().expect("a harness it left");
+    let refused = held(servers.launch(&launch(3))).await;
+    let running = harness.try_wait().expect("the harness is asked").is_none();
+    harness.kill().and_then(|()| harness.wait()).expect("end the harness");
+    let refused = refused.expect_err("no server can be started");
+    assert_eq!(refused.next, AfterFailure::GiveUp, "{refused:?}");
+    for part in [&stand_in.vessel, &older.display().to_string(), "older than this flotilla", "new vessel"] {
+        assert!(refused.message.contains(part), "{refused:?}");
+    }
+    assert!(running && !programs.path().join("ran").exists(), "nothing was ended or started");
+    assert!(["s", "c", "log"].iter().all(|left| guest.join(left).exists()), "nothing was removed");
     tender.stop().await;
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }

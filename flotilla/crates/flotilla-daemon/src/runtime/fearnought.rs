@@ -273,6 +273,15 @@ impl Place {
         self.runner().run("sh", &["-c", script, "fearnought", &dir, &program], Path::new("/"), &ChannelLabel::Default).await
     }
 
+    /// The path of its `fearnought` where that serves no control socket, as one older than this
+    /// flotilla does not. Every build so far gives one version, so it is asked what it takes.
+    async fn older_program(&self) -> Result<Option<String>, String> {
+        let script = r#"path=$(command -v "$2") && help=$("$path" serve --help) || exit 1
+case "$help" in *--control-socket*) ;; *) echo "$path" ;; esac"#;
+        let path = self.sh(script).await?;
+        Ok(Some(path.trim().to_owned()).filter(|path| !path.is_empty()))
+    }
+
     /// Starts the server detached in its directory, recording its process id, and returns once it
     /// listens on both its sockets, or fails if it exits first or does not within 10s. The wait runs
     /// in the script, so the runtime waits on it as on any child.
@@ -430,10 +439,31 @@ impl FearnoughtServers {
             Err(ControlError::Failed(_)) => {}
         }
         place.start().await.map_err(|error| format!("the vessel's Fearnought server did not start: {error}"))?;
-        let answered = place.feeders(record).await.map_err(String::from);
-        answered.map_err(|error| format!("the vessel's Fearnought server did not answer: {error}"))?;
+        let answered = place.feeders(record).await;
+        answered.map_err(|error| format!("the vessel's Fearnought server did not answer: {}", String::from(error)))?;
         info!(vessel = %record.vessel, socket = %place.socket().display(), "started the vessel's Fearnought server");
         Ok(place)
+    }
+
+    /// Why `record`'s launch is refused before anything of it starts: no server of its vessel
+    /// answers, and the `fearnought` there is too old for this flotilla to start one.
+    async fn too_old(&self, record: &FeederRecord) -> Result<Option<String>, String> {
+        let place = self.place(&record.environment, &record.vessel).await?;
+        if !matches!(place.feeders(record).await, Err(ControlError::Failed(_))) {
+            return Ok(None);
+        }
+        let Some(path) = place.older_program().await? else { return Ok(None) };
+        // A vessel on an SSH host has that host's programs, not an image's.
+        let on_host = matches!(place.at, At::Host { .. }) || self.state.ssh_host.contains_key(&record.environment);
+        let (whose, remedy) = match on_host {
+            true => ("the host".to_owned(), "bring the host's `fearnought` up to date with flotilla"),
+            false => (
+                format!("vessel {}", record.vessel),
+                "start the crew again in a new vessel, whose image is built to match, or, if a layer or image of the project's own \
+                 provides `fearnought`, rebuild that first",
+            ),
+        };
+        Ok(Some(format!("the `fearnought` of {whose}, {path}, is older than this flotilla and has no control socket: {remedy}")))
     }
 
     /// The crew's role, from its process's name: `feeder-<vessel>-<role>`.
@@ -896,6 +926,11 @@ impl FeederProvider for FearnoughtServers {
                 if let Some(missing) = self.waits.missing(&record.environment).await {
                     return Err(LaunchFailure::waits(missing));
                 }
+            }
+            // Refused before its start, it leaves nothing to end. What could not be asked, its start
+            // meets and says.
+            if let Ok(Some(why)) = self.too_old(record).await {
+                return Err(LaunchFailure::refused(why));
             }
             let started = self.start_continued(record).await;
             if started.is_ok() {
