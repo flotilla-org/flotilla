@@ -317,6 +317,7 @@ impl ChangeRequestRefresher {
                 let mut convoys_changed = true;
                 let mut changed = BTreeSet::new();
                 let mut checkout_changes = vec![RecordChange::Rescanned];
+                let mut election_due = false;
                 'reconcile: loop {
                     // A convoy whose last checkout was released wants its change requests no more.
                     if !checkout_changes.is_empty() && self.recheck_holding(&mut demands, &checkout_changes).await {
@@ -326,6 +327,8 @@ impl ChangeRequestRefresher {
                         self.reconcile_convoy_demands(namespace, &mut demands).await
                     } else if !changed.is_empty() {
                         self.reconcile_changed_convoys(namespace, &mut demands, &changed).await
+                    } else if election_due {
+                        self.demand_wanted(namespace, &mut demands).await
                     } else {
                         Ok(())
                     };
@@ -337,7 +340,22 @@ impl ChangeRequestRefresher {
                     convoys_changed = false;
                     changed.clear();
                     checkout_changes.clear();
-                    match events.next().await {
+                    election_due = false;
+                    // A host that falls silent writes nothing, so no event says that the sources
+                    // it observed are another's now: while a convoy wants one, the owners are
+                    // elected again at the cadence its state is read at.
+                    let event = if demands.wants.is_empty() {
+                        events.next().await
+                    } else {
+                        match tokio::time::timeout(self.inner.cadence.state, events.next()).await {
+                            Ok(event) => event,
+                            Err(_) => {
+                                election_due = true;
+                                continue;
+                            }
+                        }
+                    };
+                    match event {
                         Some(Ok(event)) => {
                             absorb(event, &demands, &mut convoys_changed, &mut changed, &mut checkout_changes);
                             // Collapse bursts into one re-list without delaying isolated

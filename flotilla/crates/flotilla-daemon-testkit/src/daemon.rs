@@ -15,12 +15,16 @@
 //!   providers behind a test's transports;
 //! - ntfy, when `.http(..)` stands in for the service `[[notify.ntfy]]` pushes are published to;
 //! - the daemon process, through [`TestDaemon::restart`] over the same store,
-//!   while vendor backings and running crews survive;
+//!   while vendor backings and running crews survive, or through [`TestDaemon::crash`], which ends
+//!   it at once, partway through whatever it was doing;
+//! - the network between two hosts, through [`TestDaemon::cut`] and [`TestDaemon::heal`];
 //! - another daemon, through [`TestDaemon::link`], each calling and following the other through
 //!   its front door as a Tender Binding of it serves it;
 //! - the engine's tables, through [`TestDaemon::rows`], as an operator reads
 //!   them over the main socket.
 //!
+//! Every test ends the same way, without asking: as a [`TestDaemon`] goes out of scope, its store is
+//! opened again, and holds the records the daemon did (#5382).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -49,8 +53,10 @@ use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVa
 use tender_types::api::{Instance, PublicationEntry};
 
 use super::{
+    disk::{Disk, Ending, Held},
     dummy_crew::DummyCrewInstalled,
     fearnought::{ClaudeOnPath, LateTestFeeder, OnPath},
+    process::Process,
     tender::TestTender,
 };
 use flotilla_dummy_fleet::{
@@ -139,6 +145,9 @@ pub struct ForgeTransport {
 }
 
 pub struct TestDaemon {
+    /// First, so that the check it ends with runs before anything below it goes.
+    ending: Ending,
+    process: Process,
     daemon: Arc<InProcessDaemon>,
     fleet: Arc<DummyFleet>,
     runtime: Option<DaemonRuntime>,
@@ -212,6 +221,9 @@ impl TestDaemon {
         /// daemon's fleet: it follows the other's front door from its start, so it takes the catalog
         /// from there and applies none of its own, and has started once it holds the designation.
         tender_of: Option<&TestDaemon>,
+        /// Share this daemon's dummy forge, as hosts whose crews push to one repository share its
+        /// forge: either's crews' change requests are observed by both.
+        forge_of: Option<&TestDaemon>,
         /// Ship crews' session logs to an in-memory store, read back with
         /// [`TestDaemon::session_log`], as a host with a `[[blob_stores]]` store ships them.
         #[builder(default)]
@@ -257,11 +269,16 @@ impl TestDaemon {
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
             .expect("dummy fleet state")
             .expect("dummy fleet configured");
+        if let Some(other) = forge_of {
+            fleet.share_forge_of(&other.fleet);
+        }
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
-        let (daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
+        let (process, daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         let operator = Operator::connect(&daemon).await;
         let started = Self {
+            ending: Ending::of(&daemon, dir.path().join("config")),
+            process,
             daemon,
             fleet,
             runtime: Some(runtime),
@@ -407,9 +424,10 @@ fn prefer_fleet_pool(discovery: &mut flotilla_discovery::DiscoveryRuntime, compo
 async fn compose(
     composition: &Composition,
     config: Arc<ConfigStore>,
-    discovery: flotilla_discovery::DiscoveryRuntime,
+    mut discovery: flotilla_discovery::DiscoveryRuntime,
     dir: &HostDir,
-) -> (Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>, MainHttp) {
+) -> (Process, Arc<InProcessDaemon>, DaemonRuntime, watch::Sender<bool>, watch::Sender<bool>, MainHttp) {
+    let process = Process::start(&mut discovery.factories);
     let engine = engine_opener(&config);
     let state_dir = config.state_dir();
     let daemon = InProcessDaemon::new_composed(
@@ -461,7 +479,7 @@ async fn compose(
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
     main_http.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the main socket's blob store");
-    (daemon, runtime, shutdown, unanswering, main_http)
+    (process, daemon, runtime, shutdown, unanswering, main_http)
 }
 
 impl TestDaemon {
@@ -504,6 +522,29 @@ impl TestDaemon {
         b.trust(&a_instance, a_name.as_str()).await;
         a.bound_to_front_door_of(&b_instance).await;
         b.bound_to_front_door_of(&a_instance).await;
+    }
+
+    /// Cut the network between `a` and `b`, which [`trust`](Self::trust) joined: what crosses it
+    /// breaks, until [`heal`](Self::heal). Tender still relays the two through a host both reach,
+    /// so a host is alone only once every way to it is cut. Returns once neither host's Tender
+    /// has a direct route to the other's.
+    pub async fn cut(a: &TestDaemon, b: &TestDaemon) {
+        Self::carry(a, b, false).await;
+    }
+
+    /// Heal the network between `a` and `b`, returning once each host's Tender has a
+    /// direct route to the other's again.
+    pub async fn heal(a: &TestDaemon, b: &TestDaemon) {
+        Self::carry(a, b, true).await;
+    }
+
+    async fn carry(a: &TestDaemon, b: &TestDaemon, up: bool) {
+        let (a, b) = (a.account_tender(), b.account_tender());
+        let (a_instance, b_instance) = (a.identity().await, b.identity().await);
+        a.route(&b_instance, up);
+        b.route(&a_instance, up);
+        a.reaches_directly(&b_instance, up).await;
+        b.reaches_directly(&a_instance, up).await;
     }
 
     /// List `home` among the homes of this daemon's designation, beside those it lists.
@@ -558,7 +599,8 @@ impl TestDaemon {
     /// Stop the daemon, as a process restart's first half does, leaving its store in the
     /// directory for an operator's command to read while no daemon holds it.
     pub async fn stop(self) -> StoppedDaemon {
-        let Self { daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
+        let Self { ending, process, daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
+        ending.not_yet();
         drop(operator);
         let _ = front_door.send(true);
         let node = daemon.node_id().clone();
@@ -566,7 +608,36 @@ impl TestDaemon {
             runtime.shutdown().await;
         }
         drop(daemon);
+        process.end();
         tokio::task::yield_now().await;
+        StoppedDaemon { fleet, composition, dispatched, dir, node }
+    }
+
+    /// End the daemon where it is, as SIGKILL ends its process (#5382): nothing it was doing goes
+    /// on, and nothing is flushed, closed or told. The dummy fleet runs on, as containers, crews'
+    /// sessions and the forge outlive flotillad, so what is missing afterwards the daemon lost.
+    ///
+    /// It is simulated within the test's process. The daemon's files are copied as they are at this
+    /// moment ([`Disk`]), then its tasks are aborted, its sockets closed and its calls to the fleet cut
+    /// off ([`Process`]). What still runs on a blocking thread runs out over the old files, which the
+    /// copy then replaces, so nothing it writes reaches the next daemon. A real kill would show more: files other than the store half
+    /// written, a commit cut short (`engine_crash` in `flotilla-schema-sqlite` does that), and
+    /// locks and process-wide memory that the operating system clears. [`Linked`] daemons cannot
+    /// crash: the link holds them.
+    pub async fn crash(self) -> StoppedDaemon {
+        let config = self.config_dir();
+        let disk = Disk::copy(&self.daemon.decided_store(), &config);
+        let Self { ending, process, daemon, fleet, runtime, front_door, unanswering, main_http, operator, composition, dispatched, dir } =
+            self;
+        process.end();
+        ending.not_yet();
+        let node = daemon.node_id().clone();
+        front_door.send_replace(true);
+        drop((runtime, operator, unanswering, main_http, daemon));
+        // The clock moves only once nothing runs, on a blocking thread either: whatever the daemon
+        // was still doing there has by then run out over the old files.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        disk.put_back(&config);
         StoppedDaemon { fleet, composition, dispatched, dir, node }
     }
 
@@ -608,7 +679,8 @@ impl TestDaemon {
     /// the new process opens restores, from its state file, what outlives a real process: the
     /// vendors' backings, the sessions with their crews, the checkouts and the forge.
     pub async fn restart_process(self) -> Self {
-        let Self { daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
+        let Self { ending, process, daemon, fleet, runtime, front_door, operator, composition, dispatched, dir, .. } = self;
+        ending.not_yet();
         drop(operator);
         let node = daemon.node_id().clone();
         // The fleet stops with the runtime, as flotillad's graceful stop stops it.
@@ -621,6 +693,7 @@ impl TestDaemon {
         let _ = front_door.send(true);
         let ended = fleet.snapshot();
         drop(daemon);
+        process.end();
         drop(fleet);
         tokio::task::yield_now().await;
         let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
@@ -632,10 +705,24 @@ impl TestDaemon {
         assert_eq!(fleet.snapshot(), ended, "a graceful stop leaves every change the fleet recorded in its state file");
         prefer_fleet_pool(&mut discovery, &composition);
         fleet.resume();
-        let (daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
+        let (process, daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
-        Self { daemon, fleet, runtime: Some(runtime), front_door, unanswering, main_http, operator, composition, dispatched, dir }
+        let ending = Ending::of(&daemon, dir.path().join("config"));
+        Self {
+            ending,
+            process,
+            daemon,
+            fleet,
+            runtime: Some(runtime),
+            front_door,
+            unanswering,
+            main_http,
+            operator,
+            composition,
+            dispatched,
+            dir,
+        }
     }
 
     /// Execute `action` as an operator: through the request dispatcher, as the
@@ -729,6 +816,11 @@ impl TestDaemon {
         let created = self.execute(catalog::dispatch(&role, mix.workflow_name(), kind)).await;
         assert!(matches!(created, CommandValue::ConvoyStarted { .. }), "dispatch {role}: {created:?}");
         role
+    }
+
+    /// Every record this daemon holds, of its own home and of each home it follows, retired ones too.
+    pub fn records(&self) -> Held {
+        Held::of(&self.daemon.decided_store())
     }
 
     /// The convoys this daemon holds that have not retired, at every home it follows.
@@ -1178,10 +1270,24 @@ impl StoppedDaemon {
         let mut discovery = discovery(&dir, &composition);
         fleet.install(&mut discovery);
         prefer_fleet_pool(&mut discovery, &composition);
-        let (daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
+        let (process, daemon, runtime, front_door, unanswering, main_http) = compose(&composition, config, discovery, &dir).await;
         assert_eq!(daemon.node_id(), &node, "restart preserves the daemon's identity");
         let operator = Operator::connect(&daemon).await;
-        TestDaemon { daemon, fleet, runtime: Some(runtime), front_door, unanswering, main_http, operator, composition, dispatched, dir }
+        let ending = Ending::of(&daemon, dir.path().join("config"));
+        TestDaemon {
+            ending,
+            process,
+            daemon,
+            fleet,
+            runtime: Some(runtime),
+            front_door,
+            unanswering,
+            main_http,
+            operator,
+            composition,
+            dispatched,
+            dir,
+        }
     }
 }
 
