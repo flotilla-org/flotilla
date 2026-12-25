@@ -44,7 +44,7 @@ pub use drawing::{Drawing, Placed};
 pub use find::{Find, FindOptions, FindStatus, Match, FIND_BUDGET, MATCH_LIMIT};
 pub use log::{CHUNK_BYTES, CHUNK_LINES, LINE_CAP};
 pub use pages::PAGE;
-pub use present::{byte_at_utf16, diff_lines, duration, fixed_rgb, target, utf16_len, DiffLine, Header, Marks, Run, Target};
+pub use present::{byte_at_utf16, diff_lines, fixed_rgb, utf16_len, DiffLine, Header, Marks, Run, Target};
 pub use ring::{Delta, Op, RING_CAPACITY};
 pub use select::{copy_block, rendered, Format, Point, Selection};
 pub use tree::{

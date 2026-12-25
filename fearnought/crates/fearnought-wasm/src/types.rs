@@ -1,8 +1,8 @@
 //! What crosses to the page, as plain objects with generated TypeScript
 //! types. Offsets are UTF-16 code units into a Block's text.
 use rich_text::{
-    byte_at_utf16, diff_lines, fixed_rgb, utf16_len, Alert, Align, Color, Detail, DiffLine, Kind, NodeId, Pending, Placed, Role,
-    SectionKind, SurfaceItem, SurfaceKind, SurfaceVariant, Target, ToolKind, ToolStatus, Tree,
+    diff_lines, fixed_rgb, utf16_len, Alert, Align, Color, Detail, DiffLine, Kind, NodeId, Pending, Placed, Role, SectionKind, SurfaceItem,
+    SurfaceKind, SurfaceVariant, Target, ToolKind, ToolStatus, Tree,
 };
 use serde::Serialize;
 use tsify::Tsify;
@@ -193,7 +193,6 @@ pub struct Match {
 pub struct FindState {
     /// Such as `3 of 12`.
     pub label: String,
-    pub count: u32,
     pub done: bool,
 }
 
@@ -234,10 +233,6 @@ pub fn units_at(text: &str, byte: u32) -> u32 {
         end -= 1;
     }
     utf16_len(&text[..end])
-}
-
-pub fn byte_at(text: &str, units: u32) -> u32 {
-    byte_at_utf16(text, units)
 }
 
 fn color(color: Color) -> String {

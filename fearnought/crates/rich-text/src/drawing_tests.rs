@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use hegel::TestCase;
 
+use super::present::target;
 use super::property_tests::Draws;
 use super::*;
 use crate::testkit::{self as generate, Choose};

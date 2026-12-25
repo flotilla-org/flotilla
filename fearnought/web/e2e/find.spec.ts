@@ -45,10 +45,12 @@ test("find takes case and patterns into account", async ({ page }) => {
   await page.getByRole("button", { name: "Match case" }).click();
   await expect(status).toHaveText("No results");
   await page.getByRole("button", { name: "Regular expression" }).click();
-  await box.fill("L[o]+king (");
-  await expect(status).toHaveText("Not a pattern");
   await box.fill("L[o]+king in");
   await expect.poll(() => marked(page, "fearnought-find")).toEqual(["Looking in"]);
+  // Nothing of the find before it is left.
+  await box.fill("L[o]+king (");
+  await expect(status).toHaveText("Not a pattern");
+  await expect.poll(() => marked(page, "fearnought-find")).toEqual([]);
 });
 
 test("what comes in during a find is found too", async ({ page }) => {
@@ -68,5 +70,29 @@ test("what comes in during a find is found too", async ({ page }) => {
   const status = page.getByRole("search").getByRole("status");
   await expect(status).toHaveText("1");
   await append(3, ", and another buoy");
+  await expect(status).toHaveText("2");
+});
+
+test("a stream that starts over replaces what is drawn, and the find goes on in it", async ({ page }) => {
+  await open(page, "streaming", "&by=hand");
+  const start = (text: string) =>
+    page.evaluate((delta) => {
+      const hello = { type: "Hello", contract: 2, threadId: "t", snapshot: { earlierItems: 0, oldestSeq: 1 } };
+      const message = { threadId: "t", messageId: "m" };
+      window.demo.widget()!.append(
+        window.demo.jsonl([
+          hello,
+          { ...message, type: "TextMessageStart", seq: 1, role: "assistant" },
+          { ...message, type: "TextMessageContent", seq: 2, delta },
+        ]),
+      );
+    }, text);
+  await start("one buoy");
+  await page.getByRole("button", { name: "Find", exact: true }).click();
+  await page.getByRole("searchbox").fill("buoy");
+  const status = page.getByRole("search").getByRole("status");
+  await expect(status).toHaveText("1");
+  await start("a buoy beside a buoy");
+  await expect(page.locator(".fn-paragraph")).toHaveText("a buoy beside a buoy");
   await expect(status).toHaveText("2");
 });

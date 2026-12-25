@@ -98,11 +98,12 @@ export class ConversationWidget {
     this.findBar = new FindBar({
       find: (query, { regex, caseSensitive }) => {
         this.finding = false;
+        // First, as a query that is not a pattern throws, and the marks before it go too.
+        this.schedule();
         if (query) this.conversation.find(query, regex, caseSensitive);
         else this.conversation.findEnd();
         this.finding = query !== "";
         this.findBar.show(undefined);
-        this.schedule();
       },
       next: (forward) => this.found(this.conversation.findNext(forward)),
       close: () => {
