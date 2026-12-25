@@ -1,0 +1,18 @@
+{
+  "scene": "Loom in a cloud",
+  "source": "same revision as engine",
+  "path": "prism/crates/loom",
+  "rights": "Local study only. Redistribution has not been reviewed.",
+  "receiver": "Wheelhouse ambient lease with host-owned Garden fallback",
+  "transport": "Jackstay CPU RGBA8 sRGB or local Metal, one subscriber",
+  "input": ["presentation.visibility"],
+  "renderer": "Metal, prism-world defaults",
+  "usage": "ambient only, held at 4.2 seconds, twelve-second light and dust cycle",
+  "width": 640,
+  "height": 360,
+  "max_fps": 12,
+  "shadow_edge": 2048,
+  "cpu_arena_bytes": 16777216,
+  "arena_slots": 6,
+  "pending_frames": 1
+}

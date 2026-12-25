@@ -1,0 +1,25 @@
+#!/bin/bash
+# Keep the producer outside the product workspace. Source and host share one revision.
+set -euo pipefail
+cd "$(dirname "$0")"
+engine=$(git rev-parse --verify HEAD)
+export PRISM_AMBIENT_ENGINE="$engine" CARGO_TARGET_DIR="$(git rev-parse --show-toplevel)/target/ambient/target"
+case "${1:-build}" in
+  deliver)
+    if [[ $# != 1 || -n $(git status --porcelain -- . ../../crates ../../../jackstay ../../../rigging) ]]; then
+      echo "Deliver from one committed checkout with no modified delivery inputs." >&2
+      exit 1
+    fi ;;
+  check|build) ;;
+  pressure) exec cargo build --offline --locked --release --example pressure ;;
+  *) echo "usage: ./build [check|deliver|pressure]" >&2; exit 2 ;;
+esac
+cargo build --offline --locked --release
+if [[ ${1:-} == check ]]; then
+  # The Jackstay adapter included by path belongs to its own tree.
+  rustfmt --edition 2024 --check --config skip_children=true src/*.rs examples/*.rs
+  cargo clippy --release --offline --locked --all-targets -- -D warnings
+  cargo test --release --offline --locked -- --include-ignored --test-threads=1 --nocapture
+elif [[ ${1:-} == deliver ]]; then
+  python3 delivery.py record "$engine" Cargo.lock
+fi
