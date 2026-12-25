@@ -95,6 +95,10 @@ mod tests {
         fn joins(&self) -> Result<&flotilla_resources::held_joins::HeldJoins, String> {
             Ok(&self.1)
         }
+
+        fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+            Err("no crew runs here".into())
+        }
         fn clones(&self) -> Result<&dyn CloneRecords, String> {
             Ok(self)
         }

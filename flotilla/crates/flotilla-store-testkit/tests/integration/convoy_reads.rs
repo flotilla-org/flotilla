@@ -230,9 +230,13 @@ impl TerminalRecords for Terminals {
         Ok(self.records().into_iter().find(|record| record.name == name && record.home == home))
     }
     fn named(&self, name: &str) -> Result<Vec<TerminalRecord>, String> {
-        let newest = flotilla_resources::terminal_records::newest_launches(
-            self.records().into_iter().filter(|record| record.name == name || record.session_name() == name),
-        );
+        let named = self.records().into_iter().filter(|record| record.name == name || record.session_name() == name);
+        let mut newest = BTreeMap::<String, TerminalRecord>::new();
+        for record in named {
+            if newest.get(&record.home).is_none_or(|held| held.launch_number() < record.launch_number()) {
+                newest.insert(record.home.clone(), record);
+            }
+        }
         Ok(newest.into_values().collect())
     }
     fn at(&self, home: &str) -> Result<Vec<TerminalRecord>, String> {
@@ -331,6 +335,7 @@ pub(crate) struct Reads {
     vessels: Vessels,
     terminals: Terminals,
     joins: HeldJoins,
+    deliveries: flotilla_resources::launch_observations::DeliveryObservations,
 }
 
 impl Reads {
@@ -340,6 +345,7 @@ impl Reads {
             vessels: Vessels { records: Mutex::new(vessels), told: tokio::sync::broadcast::channel(16).0 },
             terminals: Terminals::new(terminals),
             joins: HeldJoins::default(),
+            deliveries: Default::default(),
         })
     }
 }
@@ -351,7 +357,7 @@ impl LifecycleReads for Reads {
     fn try_reading(&self, _kind: ProvisioningKind, _name: &str, _origin: Option<&str>) -> Result<Option<LifecycleReading>, String> {
         Ok(None)
     }
-    fn terminals(&self) -> Result<&dyn TerminalRecords, String> {
+    fn terminals(&self, _why: flotilla_resources::lifecycle_reads::TerminalsOnly) -> Result<&dyn TerminalRecords, String> {
         Ok(&self.terminals)
     }
     fn vessels(&self) -> Result<&dyn VesselRecords, String> {
@@ -362,6 +368,10 @@ impl LifecycleReads for Reads {
     }
     fn joins(&self) -> Result<&HeldJoins, String> {
         Ok(&self.joins)
+    }
+
+    fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+        Ok(&self.deliveries)
     }
 }
 

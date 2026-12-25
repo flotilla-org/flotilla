@@ -168,7 +168,10 @@ async fn an_unreadable_record_leaves_only_its_environment_unknown() {
     fed(&engine).request(&second, "coder", "env-b");
     engine.vessels.ready(&second, "env-b");
     let reads = convoys.reads();
-    let (session, vessel) = (reads.terminals().expect("terminals").codes()[0], reads.vessels().expect("vessels").codes()[0]);
+    let (session, vessel) = (
+        reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("terminals").codes()[0],
+        reads.vessels().expect("vessels").codes()[0],
+    );
     let feeder = reads.feeders().expect("feeders").codes()[0];
     let in_a = [("environment", "env-a")];
     let cases = [

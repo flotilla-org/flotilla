@@ -1,0 +1,250 @@
+//! A crew is one crew whichever way it runs, in a terminal or as a conversation fed to its vessel's
+//! Fearnought server: it is found, addressed, held for, told of and allowed the same. Each
+//! test here runs its one case for a crew run each way.
+use std::{path::PathBuf, time::Duration};
+
+use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
+use flotilla_dummy_fleet::{
+    catalog::{DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND, FLEET_PROJECT},
+    SCRIPT_LINE_PREFIX,
+};
+use flotilla_protocol::{
+    query::{CrewListMember, CrewMessageView, FleetListRow},
+    CommandAction, CommandValue, CrewAttention, CrewCommandContext, PersonInboxItem,
+};
+use flotilla_resources::{delivery_hold::DELIVERY_HOLD_FOR, ConvoyPhase, Project, SupervisionTarget, TASK_WORKFLOW};
+use serde_json::json;
+
+use crate::{
+    crew_away_from_home::{convoy_address, crew_on},
+    fearnought::servers_until,
+    message_delivery::operator_message,
+    text,
+};
+
+/// How a crew runs, by the shape that has it run so.
+const WAYS: [&str; 2] = ["tui", "feeder"];
+
+/// The script of a crew that does nothing of its own while its convoy runs.
+const WAITING: &str = "supervisor";
+
+/// A task's worker run one of [`WAYS`], idle.
+struct Seat {
+    convoy: String,
+    vessel: String,
+    /// Its session, which its crew id names.
+    session: String,
+}
+
+impl Seat {
+    async fn start(daemon: &TestDaemon, name: &str, way: &str) -> Self {
+        let kind = if way == "tui" { DUMMY_FULFILMENT_KIND } else { DUMMY_FEEDER_FULFILMENT_KIND };
+        let mut start = flotilla_dummy_fleet::catalog::dispatch(name, TASK_WORKFLOW, kind);
+        let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+        intent.agent_overrides = vec![format!("code=dummy:{way}").parse().expect("the dummy harness declares it")];
+        intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} {WAITING}"));
+        let started = daemon.execute(start).await;
+        let CommandValue::ConvoyStarted { .. } = &started else { panic!("{way}: {started:?}") };
+        let convoy = daemon.convoys().into_iter().find(|convoy| convoy.role() == name).expect("the convoy").launch.name;
+        let idle = daemon
+            .wait_row("the worker idle after its brief", "agent_session", "", |row| {
+                text(row, "convoy") == convoy && text(row, "activity") == "Idle" && !text(row, "thread_id").is_empty()
+            })
+            .await;
+        let session = text(&idle, "resource.name").to_owned();
+        Self { convoy, vessel: text(&idle, "vessel").to_owned(), session }
+    }
+
+    /// The worker's inbox.
+    fn inbox(&self) -> String {
+        let project = flotilla_address::Address::project(FLEET_PROJECT).expect("the fleet project");
+        flotilla_resources::convoy::engine::seat_address(&project, &self.convoy, "worker").expect("the worker's seat").to_string()
+    }
+
+    /// Sends the worker message `name`, as its operator.
+    async fn tell(&self, daemon: &TestDaemon, name: &str) {
+        let document = operator_message(name, &self.inbox());
+        let applied = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+        assert!(matches!(applied, CommandValue::ResourceObject(_)), "{name} is admitted: {applied:?}");
+    }
+
+    fn context(&self) -> CrewCommandContext {
+        CrewCommandContext {
+            namespace: Some(NAMESPACE.into()),
+            convoy: Some(self.convoy.clone()),
+            vessel_ref: Some(self.vessel.clone()),
+            role: Some("worker".into()),
+            ..Default::default()
+        }
+    }
+
+    /// Itself, as `flotilla crew list` shows it.
+    async fn member(&self, daemon: &TestDaemon) -> CrewListMember {
+        let CommandValue::CrewList(list) = daemon.execute(CommandAction::QueryCrewList { context: self.context() }).await else {
+            panic!("a crew list")
+        };
+        list.members.into_iter().find(|member| member.role == "worker").expect("the worker")
+    }
+
+    fn phase(&self, daemon: &TestDaemon) -> ConvoyPhase {
+        daemon.convoy(&self.convoy).expect("the convoy").phase
+    }
+}
+
+/// What gives turns to a crew run one of [`WAYS`], out of reach until restored: a fed crew's server. A
+/// terminal crew's refusals are its pool's own (`refusal_rate`), so nothing of it is hidden.
+struct Unreachable(Option<(PathBuf, PathBuf)>);
+
+impl Unreachable {
+    async fn hide(daemon: &TestDaemon, way: &str) -> Self {
+        if way == "tui" {
+            return Self(None);
+        }
+        let listed = servers_until(daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+        let socket = listed[0].endpoint.clone().expect("a socket");
+        let hidden = socket.with_extension("hidden");
+        std::fs::rename(&socket, &hidden).expect("hide the socket");
+        Self(Some((socket, hidden)))
+    }
+
+    fn restore(self) {
+        if let Some((socket, hidden)) = self.0 {
+            std::fs::rename(hidden, socket).expect("restore the socket");
+        }
+    }
+}
+
+// Behaviour: a landing convoy is not delivered while a message waits for its crew's live session.
+// It holds until the hold runs out, then lands.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_for_a_live_crew_holds_its_convoys_landing() {
+    let hold = DELIVERY_HOLD_FOR.to_std().expect("a hold");
+    for way in WAYS {
+        let daemon = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
+        let seat = Seat::start(&daemon, "landing", way).await;
+        let hidden = Unreachable::hide(&daemon, way).await;
+        seat.tell(&daemon, "waiting").await;
+        let done = CommandAction::CrewComplete { context: seat.context(), message: None, disposition: None };
+        assert_eq!(daemon.execute(done).await, CommandValue::Ok, "{way}");
+
+        tokio::time::sleep(hold / 2).await;
+        assert_eq!(seat.phase(&daemon), ConvoyPhase::Landing, "{way}: held for the message");
+        tokio::time::sleep(hold).await;
+        assert_eq!(seat.phase(&daemon), ConvoyPhase::Landed, "{way}: the hold has run out");
+        hidden.restore();
+    }
+}
+
+// Behaviour: the crew its project names as its supervisor may use a supervisor's verbs on that
+// project, a crew in any other seat of it may not, and neither reaches another project.
+#[tokio::test(start_paused = true)]
+async fn a_supervising_crew_may_use_its_verbs_and_no_other_crew_may() {
+    let fleet = format!("project:{FLEET_PROJECT}");
+    for way in WAYS {
+        let daemon = TestDaemon::builder().tender(true).start().await;
+        let mut project = daemon.get::<Project>(FLEET_PROJECT).await.expect("the project").spec;
+        let supervisor = SupervisionTarget::ProjectCrew { convoy_role: "ruling".into(), vessel: String::new(), role: "worker".into() };
+        project.supervision = Some(vec![supervisor]);
+        daemon.apply::<Project>(FLEET_PROJECT, project).await;
+        let ruling = Seat::start(&daemon, "ruling", way).await;
+        let other = Seat::start(&daemon, "other", way).await;
+        // A daemon taking up a vessel forwards its own socket there, which the crews call through.
+        let daemon = daemon.restart().await;
+
+        let supervisor = crew_on(&daemon, &ruling.convoy, "worker").await;
+        supervisor.done("project.explain", &fleet, json!({})).await;
+        supervisor.done("convoy.explain", &convoy_address(&other.convoy), json!({})).await;
+        supervisor.refused("project.explain", "project:elsewhere", json!({}), "not this crew's project").await;
+
+        let worker = crew_on(&daemon, &other.convoy, "worker").await;
+        worker.refused("project.explain", &fleet, json!({}), "not the project's current supervisor").await;
+        worker
+            .refused("convoy.abandon", &convoy_address(&ruling.convoy), json!({ "reason": "not mine" }), "not started by this crew")
+            .await;
+    }
+}
+
+// Behaviour: a crew's seat is an address that reaches the session holding it: a message waiting
+// there is shown as one for that crew.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_at_a_crews_address_is_shown_as_that_crews() {
+    for way in WAYS {
+        let daemon = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
+        let seat = Seat::start(&daemon, "addressed", way).await;
+        let hidden = Unreachable::hide(&daemon, way).await;
+        seat.tell(&daemon, "told").await;
+        let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: seat.convoy.clone() };
+        let CommandValue::ConvoyExplanation(explained) = daemon.execute(explain).await else { panic!("{way}: an explanation") };
+        let ours = |message: &&CrewMessageView| message.name.ends_with("told");
+        let told = explained.messages.iter().find(ours).unwrap_or_else(|| panic!("{way}: {:?}", explained.messages));
+        let reaches = told.current_receiver.as_deref().and_then(flotilla_resources::parse_crew_role_address);
+        assert_eq!(reaches.map(|(_, convoy, _, role)| (convoy, role)), Some((seat.convoy.clone(), "worker")), "{way}: {told:?}");
+        hidden.restore();
+    }
+}
+
+/// The waiting person-inbox items that say `convoy`'s crew takes no turn.
+async fn told_of_refusals(daemon: &TestDaemon) -> Vec<PersonInboxItem> {
+    crate::person_push::person_inbox(daemon).await.into_iter().filter(|item| item.body.contains("refused")).collect()
+}
+
+// Behaviour (#5167): a crew that keeps refusing its turns reaches a person. A refusal or two says
+// nothing; a row of them is told once, naming the refusal's reason, and the crew's own listing
+// gives the same reason beside its attention. Once it takes a turn the attention is withdrawn, by a
+// daemon that restarted since it told it too.
+#[tokio::test(start_paused = true)]
+async fn a_crew_that_keeps_refusing_its_turns_is_told_to_a_person_with_the_reason() {
+    for (way, why) in [(WAYS[0], "composer selector did not match"), (WAYS[1], "fearnought")] {
+        let daemon = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
+        let seat = Seat::start(&daemon, "refusing", way).await;
+        let hidden = Unreachable::hide(&daemon, way).await;
+        seat.tell(&daemon, "refused").await;
+
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(told_of_refusals(&daemon).await, [], "{way}: a refusal or two is no person's business");
+        tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+        let told = told_of_refusals(&daemon).await;
+        assert!(matches!(told.as_slice(), [one] if one.body.contains(why)), "{way}: one attention for one row of refusals: {told:?}");
+        let member = seat.member(&daemon).await;
+        assert_eq!(member.attention, Some(CrewAttention::NeedsInput), "{way}: {member:?}");
+        assert!(member.reason.as_deref().is_some_and(|reason| reason.contains(why)), "{way}: {member:?}");
+
+        let settings = daemon.config_dir().join("daemon.toml");
+        let refusing = std::fs::read_to_string(&settings).expect("the daemon's settings");
+        std::fs::write(&settings, refusing.replace("refusal_rate = 1.0", "refusal_rate = 0.0")).expect("settings");
+        hidden.restore();
+        // The dummy terminals read their rate as their process starts, and the dummy Fearnought servers
+        // end with it, as real ones do not.
+        let daemon = if way == "tui" { daemon.restart_process().await } else { daemon.restart().await };
+        tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+        let taken = |row: &flotilla_protocol::table::Row| {
+            text(row, "resource.name").ends_with("/message:refused") && text(row, "receiver_id") == seat.session
+        };
+        assert!(daemon.rows("message", "").await.iter().any(taken), "{way}: the waiting turn is taken");
+        assert_eq!(told_of_refusals(&daemon).await, [], "{way}: nothing is left to tell a person");
+    }
+}
+
+// Behaviour: a crew has its row in the fleet, which names its session, and is found by its crew id.
+#[tokio::test(start_paused = true)]
+async fn a_crew_has_its_fleet_row_and_is_found_by_its_crew_id() {
+    for way in WAYS {
+        let daemon = TestDaemon::builder().tender(true).start().await;
+        let seat = Seat::start(&daemon, "listed", way).await;
+        let listed = async |crew_id: Option<String>| {
+            let listed = daemon.execute(CommandAction::QueryFleetList { project: None, crew_id, convoy: None }).await;
+            let CommandValue::FleetList(listed) = listed else { panic!("{way}: {listed:?}") };
+            let ours = |row: &FleetListRow| row.convoy_ref.as_deref() == Some(&seat.convoy);
+            listed.rows.into_iter().filter(ours).collect::<Vec<_>>()
+        };
+        for rows in [listed(None).await, listed(Some(seat.session.clone())).await] {
+            let [row] = rows.as_slice() else { panic!("{way}: one row for its one crew: {rows:?}") };
+            assert_eq!(
+                (row.crew.as_str(), row.session.is_some(), row.attention),
+                ("work/worker", true, Some(CrewAttention::Idle)),
+                "{way}: {row:?}"
+            );
+            assert_eq!(row.crew_state, "running", "{way}: {row:?}");
+        }
+    }
+}

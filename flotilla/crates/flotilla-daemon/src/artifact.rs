@@ -330,7 +330,7 @@ impl ArtifactService<'_> {
             return Err("crew namespace does not match daemon namespace".into());
         }
         let session = crew_sessions::get(crews, launched(&caller.crew_id))?
-            .filter(|session| session.here() && session.launch() == caller.crew_id && session.agent().is_some())
+            .filter(|session| session.here() && session.launch().name() == caller.crew_id && session.agent().is_some())
             .ok_or_else(|| "calling process has no active crew session".to_string())?;
         if session.role() != caller.role
             || session.holder().is_none_or(|holder| holder.convoy != caller.convoy || holder.name != caller.vessel)

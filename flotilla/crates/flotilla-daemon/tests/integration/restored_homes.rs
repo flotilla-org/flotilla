@@ -79,10 +79,7 @@ async fn a_crew_relaunched_on_another_vendors_vessel_resumes_its_thread() {
 #[tokio::test(start_paused = true)]
 async fn a_memory_file_written_in_the_first_launch_is_in_the_second() {
     let (role, first) = Role::start().await;
-    let added = RepositorySpec::remote(format!("{}/dummy/second.git", role.0.forge.https_url.trim_end_matches('/')))
-        .and_then(|spec| spec.on_forge(&role.0.forge));
-    let added = added.expect("the added repository");
-    role.0.fleet.apply::<flotilla_resources::Repository>(&added.key().to_string(), added.clone()).await;
+    let added = role.0.second_repository().await;
     let second = role.rolled(&[&role.0.repository, &added], &[&first]).await;
     assert_eq!(second.thread, first.thread);
 

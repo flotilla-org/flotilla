@@ -8,7 +8,7 @@ use flotilla_protocol::{
     versions::{Interface, VersionRange},
     CallerCrew, CommandCaller, EnvironmentId, Message, PrincipalRef, Request,
 };
-use flotilla_resources::{crew_sessions, terminal_reads::TerminalState};
+use flotilla_resources::crew_sessions::{self, CrewState};
 use flotilla_transport::message::MessageSession;
 
 use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
@@ -22,7 +22,7 @@ pub(super) async fn environment_crews(daemon: &InProcessDaemon, environment: &En
     let mut crews = Vec::new();
     for session in crew_sessions::of_environment(daemon.lifecycle_reads().as_ref(), environment.as_str())? {
         // A launch that has ended places no crew.
-        if !session.is_agent() || matches!(session.state(), TerminalState::Stopped | TerminalState::Failed | TerminalState::Lost) {
+        if !session.is_agent() || matches!(session.state(), CrewState::Stopped | CrewState::Failed | CrewState::Lost) {
             continue;
         }
         let holder = session.holder().ok_or("EnvironmentIdentityInvalid: a crew session's vessel is not held here")?;
@@ -32,8 +32,8 @@ pub(super) async fn environment_crews(daemon: &InProcessDaemon, environment: &En
                 .convoy(holder.convoy.clone())
                 .vessel(holder.name.clone())
                 .role(session.role().to_owned())
-                .crew_id(session.launch().to_owned())
-                .maybe_terminal_session(session.terminal().map(|session| session.name().to_owned()))
+                .crew_id(session.launch().name().to_owned())
+                .maybe_terminal_session(session.terminal().map(|_| session.name().to_owned()))
                 .build(),
         );
     }

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use flotilla_discovery::generation_turnover::{AdvanceRequest, GenerationTurnovers, RecordedSession, RecordedSessions};
-use flotilla_resources::HostCondition;
+use flotilla_resources::{lifecycle_reads::TerminalsOnly, HostCondition};
 use flotilla_terminal::generation::{persist, RollReport};
 
 use super::InProcessDaemon;
@@ -14,7 +14,7 @@ impl InProcessDaemon {
     /// This home's running terminal launches, from the engine's records (#3108).
     async fn recorded_sessions(&self) -> Result<RecordedSessions, String> {
         let reads = self.lifecycle_reads();
-        let terminals = reads.terminals()?;
+        let terminals = reads.terminals(TerminalsOnly::POOL_ROLL)?;
         let mut recorded = RecordedSessions::default();
         // Ended launches are retained history, not live daemon inventory.
         for record in terminals.live()?.into_iter().filter(|record| record.is_running()) {

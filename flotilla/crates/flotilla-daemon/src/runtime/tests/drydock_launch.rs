@@ -844,6 +844,7 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
         name: format!("feeder-{}-coder#1", stand_in.vessel),
         home: "kiwi".into(),
         environment: stand_in.env_id.as_str().into(),
+        environment_home: "kiwi".into(),
         vessel: stand_in.vessel.clone(),
         cwd: "/workspace".into(),
         agent_session: None,
@@ -851,6 +852,8 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
         model: None,
         shape: "sdk".into(),
         brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+        requested_at: flotilla_resources::clock::now(),
+        since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
         agent: None,
     };
@@ -887,7 +890,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
         vec![("memory".into(), store.clone()), ("outage".into(), outage.clone())];
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), stores, settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
+    held(logs.follow(vec![CrewLaunch::of(&feeder.clone().into()).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert_eq!(shipped[0].bytes, b"{\"type\":\"session_meta\"}\n", "the torn line waits");
@@ -951,7 +954,7 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
+    held(logs.follow(vec![CrewLaunch::of(&feeder.clone().into()).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
     append_to(&rollout, b"{\"type\":\"turn\",\"n\":1}\n");
     // The vessel's agent notices an append by polling the file every 100 ms of virtual time
@@ -987,7 +990,7 @@ async fn a_killed_vessels_session_log_stays_open() {
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
     let mut logs = Shippers::new(Arc::clone(&stand_in.state), vec![("memory".into(), store.clone())], settings);
-    held(logs.follow(vec![CrewLaunch::feeder(&feeder).expect("a crew's feeder")], Vec::new())).await;
+    held(logs.follow(vec![CrewLaunch::of(&feeder.clone().into()).expect("a crew's feeder")], Vec::new())).await;
     logs.turn_ended(&session).await;
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("killed");
@@ -1056,7 +1059,7 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
         facts: Some(TerminalLaunchFacts { agent: Some(launched_agent("claude-code", &home)), ..TerminalLaunchFacts::default() }),
         agent_session: Some(session.clone()),
     };
-    let launch = CrewLaunch::terminal(&terminal).expect("a crew's terminal");
+    let launch = CrewLaunch::of(&terminal.clone().into()).expect("a crew's terminal");
     let transcript = |thread: &str| home.join(format!("projects/-workspace/{thread}.jsonl"));
     fs::create_dir_all(home.join("projects/-workspace")).expect("the project directory");
     let key = |thread: &str| StreamKey::new("claude-code", ThreadId::new(thread).unwrap()).unwrap();
@@ -1143,6 +1146,7 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
         name: session.clone(),
         home: "kiwi".into(),
         environment: stand_in.env_id.as_str().into(),
+        environment_home: "kiwi".into(),
         vessel: stand_in.vessel.clone(),
         cwd: "/workspace".into(),
         agent_session: Some(session.clone()),
@@ -1150,6 +1154,8 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
         model: None,
         shape: "app-server".into(),
         brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+        requested_at: flotilla_resources::clock::now(),
+        since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
         agent: Some(launched_agent("codex", &home)),
     };

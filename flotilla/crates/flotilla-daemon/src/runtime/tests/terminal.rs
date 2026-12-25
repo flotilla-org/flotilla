@@ -382,8 +382,8 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
             ..Default::default()
         };
         let running = TerminalRecord { reading: LifecycleReading::Ready { identity: session_name.into() }, ..launch.clone() };
-        let session = TerminalRead { launch: running, here: true, holder: None, observation: observed, environment_unavailable: None };
-        flotilla_resources::crew_attention(&session, reads.read(record, None).expect("read AgentSession").as_ref())
+        let session = CrewSession::builder().launch(running).here(true).observation(observed).build();
+        session.attention(reads.read(record, None).expect("read AgentSession").as_ref())
     };
 
     let observation = runtime.observe_attention(session_name, &launch).await.expect("observe prompt").expect("attention observation");
@@ -572,7 +572,7 @@ async fn terminal_teardown_lets_a_typed_engine_turn_settle_for_its_receipt() {
             match turn {
                 Turn::Untyped => {
                     cancelled.cancelled().await;
-                    Ok(TerminalDeliveryOutcome::Deferred("teardown stopped the turn before it was typed; no input sent"))
+                    Ok(TerminalDeliveryOutcome::Deferred("teardown stopped the turn before it was typed; no input sent".into()))
                 }
                 Turn::Typed => {
                     tokio::time::sleep(Duration::from_secs(2)).await;

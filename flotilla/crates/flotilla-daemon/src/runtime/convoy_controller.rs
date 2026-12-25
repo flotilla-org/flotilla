@@ -39,6 +39,7 @@ use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trig
 use flotilla_resources::{
     convoy_reads,
     convoy_records::{ConvoyMemory, ConvoyNotes},
+    crew_sessions,
     host_records::HostRecords,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
@@ -70,7 +71,7 @@ type Pass = Result<Option<Option<Duration>>, ResourceError>;
 
 /// The kinds a convoy reads, followed beside the convoys.
 pub(super) struct FollowedKinds {
-    pub terminals: Vec<KindCode>,
+    pub sessions: Vec<KindCode>,
     pub vessels: Vec<KindCode>,
     pub environments: Vec<KindCode>,
     pub checkouts: Vec<KindCode>,
@@ -116,7 +117,7 @@ impl ConvoyPolicy {
         evidence: Vec<(KindCode, &'static str)>,
     ) -> Result<Self, String> {
         let codes = FollowedKinds {
-            terminals: reads.terminals()?.codes(),
+            sessions: crew_sessions::codes(reads.as_ref())?,
             vessels: reads.vessels()?.codes(),
             environments: reads.environments()?.codes(),
             checkouts: reads.checkouts()?.codes(),
@@ -138,15 +139,8 @@ impl ConvoyPolicy {
 
     /// The kinds the runner follows beside the convoys.
     pub(super) fn followed(&self) -> Vec<KindCode> {
-        let FollowedKinds { terminals, vessels, environments, checkouts, evidence } = &self.codes;
-        terminals
-            .iter()
-            .chain(vessels)
-            .chain(environments)
-            .chain(checkouts)
-            .copied()
-            .chain(evidence.iter().map(|(code, _)| *code))
-            .collect()
+        let FollowedKinds { sessions, vessels, environments, checkouts, evidence } = &self.codes;
+        sessions.iter().chain(vessels).chain(environments).chain(checkouts).copied().chain(evidence.iter().map(|(code, _)| *code)).collect()
     }
 
     /// Where why the controller ended is told, once a source of its wakes stopped.
@@ -167,7 +161,7 @@ impl ConvoyPolicy {
             woken.extend(self.memory().reading(kind, &identity.name));
             return Ok(woken);
         }
-        if codes.terminals.contains(&identity.kind) {
+        if codes.sessions.contains(&identity.kind) {
             woken.extend(session_launch_convoy(self.reads.as_ref(), &identity.name, &identity.home, here)?);
             return Ok(woken);
         }

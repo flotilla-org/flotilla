@@ -16,8 +16,8 @@ async fn a_vessels_seats_are_the_newest_launches_it_holds() {
     let reviewer = terminals.request(&TerminalsFixture::agent("vessel-a", "reviewer", "env-a"));
     terminals.request(&TerminalsFixture::agent("vessel-b", "coder", "env-a"));
 
-    let seats = terminal_reads::seats(engine.reads().as_ref(), "vessel-a").expect("seats");
-    let served: BTreeMap<String, String> = seats.into_iter().map(|(role, session)| (role, session.launch.name)).collect();
+    let seats = crew_sessions::seats(engine.reads().as_ref(), "vessel-a").expect("seats");
+    let served: BTreeMap<String, String> = seats.into_iter().map(|(role, session)| (role, session.launch().name().to_owned())).collect();
     assert_ne!(coder, relaunched);
     assert_eq!(served, BTreeMap::from([("coder".to_string(), relaunched), ("reviewer".to_string(), reviewer)]));
 }

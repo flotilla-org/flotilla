@@ -196,7 +196,7 @@ impl TerminalPool for KeyedPool {
 /// this home's observation of its launch, as of now.
 pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerRuntime, name: &str) {
     let reads = runtime.state.daemon.lifecycle_reads();
-    let terminals = reads.terminals().expect("terminal sessions");
+    let terminals = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("terminal sessions");
     let launch = terminals.get(name, None).expect("read launch").expect("attention holder");
     let mut observation = runtime.observe_attention(name, &launch).await.expect("terminal observation").expect("observed attention");
     if let Some(attention) = &mut observation.attention {
@@ -371,9 +371,9 @@ pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
 }
 
 /// The terminal sessions `daemon` holds, as they read.
-pub(super) fn sessions_here(daemon: &InProcessDaemon) -> Vec<TerminalRead> {
-    let sessions = terminal_reads::listed(daemon.lifecycle_reads().as_ref()).expect("terminal sessions");
-    sessions.into_iter().filter(|session| session.here).collect()
+pub(super) fn sessions_here(daemon: &InProcessDaemon) -> Vec<CrewSession> {
+    let sessions = crew_sessions::listed(daemon.lifecycle_reads().as_ref()).expect("terminal sessions");
+    sessions.into_iter().filter(|session| session.here()).collect()
 }
 
 /// The name of session `session`'s first launch: a crew's id is its launch name (#3108).

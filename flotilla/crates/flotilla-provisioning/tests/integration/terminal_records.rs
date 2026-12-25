@@ -13,12 +13,11 @@ use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning_testkit::{EngineFixture, EngineReads, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     crew_changes::{self, CrewChange},
+    crew_sessions::{self, CrewState},
     environment_records::LaunchFacts,
     lifecycle_reads::LifecycleReads,
-    terminal_reads::{self, TerminalState},
     terminal_records::{
-        launched, newest_launches, AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalRecord, TerminalRecords,
-        TerminalRenewal,
+        launched, AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalRecord, TerminalRecords, TerminalRenewal,
     },
     vessel_records::VesselStep,
     EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy,
@@ -101,7 +100,13 @@ async fn a_realised_launch_reads_back_with_its_facts_through_each_index() {
     assert_eq!(names(fixture.terminals.at("home").expect("at")).len(), 3);
     assert_eq!(names(fixture.terminals.every().expect("every")).len(), 3);
     // Served through the engine's readings.
-    assert!(fixture.reads.terminals().expect("served").get(&other, None).expect("read").is_some());
+    assert!(fixture
+        .reads
+        .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
+        .expect("served")
+        .get(&other, None)
+        .expect("read")
+        .is_some());
 }
 
 #[tokio::test]
@@ -124,9 +129,9 @@ async fn a_renewal_starts_the_next_launch_only_once_the_newest_ended() {
     assert_eq!(renewed.vessel.as_deref(), Some("v1"));
     assert_eq!(renewed.facts, None, "facts are each launch's own");
 
-    let newest = newest_launches(fixture.terminals.every().expect("every"));
+    let newest = crew_sessions::newest_launches(fixture.terminals.every().expect("every").into_iter().map(Into::into));
     assert_eq!(newest.len(), 1);
-    assert_eq!(newest.values().next().expect("one").name, second);
+    assert_eq!(newest.values().next().expect("one").name(), second);
 }
 
 #[tokio::test]
@@ -145,32 +150,32 @@ async fn a_session_reads_as_its_newest_launch() {
     let fixture = &engine.terminals;
     let vessel = engine.vessels.request("c1", "v1", "host-a");
     let request = TerminalsFixture::agent(&vessel, "lead", "env-a");
-    let read = || terminal_reads::get(engine.reads().as_ref(), &request.session).expect("read").expect("session");
+    let read = || crew_sessions::get(engine.reads().as_ref(), &request.session).expect("read").expect("session");
 
     let first = fixture.request(&request);
-    assert_eq!(read().state(), TerminalState::Starting);
+    assert_eq!(read().state(), CrewState::Starting);
     fixture.ready(&first, "engine identity", &facts());
     let running = read();
-    assert_eq!((running.state(), running.launch.name.as_str()), (TerminalState::Running, first.as_str()));
-    assert_eq!(running.launch.reading, LifecycleReading::Ready { identity: "engine identity".into() });
+    assert_eq!((running.state(), running.launch().name()), (CrewState::Running, first.as_str()));
+    assert_eq!(*running.launch().reading(), LifecycleReading::Ready { identity: "engine identity".into() });
     assert_eq!((running.convoy(), running.work()), (Some("c1"), Some("v1")), "joined with its holder");
     fixture.exited(&first, "agent exited with code 0");
-    assert_eq!(read().state(), TerminalState::Stopped, "an exited agent waits for its resume");
+    assert_eq!(read().state(), CrewState::Stopped, "an exited agent waits for its resume");
 
     let TerminalRenewal::Started(second) = fixture.terminals.renew(&request.session).expect("renew") else { panic!("next launch") };
-    assert_eq!(read().state(), TerminalState::Starting, "the newest launch is read");
+    assert_eq!(read().state(), CrewState::Starting, "the newest launch is read");
     fixture.ready(&second, "s2", &facts());
     fixture.failed(&second, "engine ending reason");
     let failed = read();
-    assert_eq!(failed.state(), TerminalState::Failed);
-    assert!(failed.launch.reading.reason().expect("reason").contains("engine ending reason"));
-    let listed = || terminal_reads::listed(engine.reads().as_ref()).expect("list").len();
+    assert_eq!(failed.state(), CrewState::Failed);
+    assert!(failed.launch().reading().reason().expect("reason").contains("engine ending reason"));
+    let listed = || crew_sessions::listed(engine.reads().as_ref()).expect("list").len();
     assert_eq!(listed(), 1, "its live vessel holds the ended session");
 
     // The vessel ends: nothing holds the failed launch.
     engine.vessels.step(&vessel, VesselStep::Failed { cause: "no capacity".into(), retryable: false });
     assert_eq!(listed(), 0, "an unheld ended session leaves the listing");
-    assert!(terminal_reads::get(engine.reads().as_ref(), &request.session).expect("read").is_none(), "and reads by name as absent");
+    assert!(crew_sessions::get(engine.reads().as_ref(), &request.session).expect("read").is_none(), "and reads by name as absent");
 }
 
 // Behaviour: a session two homes hold (its vessel placed anew) reads by name as this home's; one only
@@ -183,7 +188,7 @@ async fn a_session_reads_by_name_as_this_homes_where_it_holds_one() {
         engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
         TerminalsFixture::agent(&vessel, "coder", "env").session
     };
-    let read = |session: &str| terminal_reads::get(store.lifecycle().as_ref(), session).expect("read").expect("session");
+    let read = |session: &str| crew_sessions::get(store.lifecycle().as_ref(), session).expect("read").expect("session");
     let mut session = String::new();
     for home in ["b", "a"] {
         let other = store.other_home(home);
@@ -202,8 +207,8 @@ async fn a_session_reads_by_name_as_this_homes_where_it_holds_one() {
 async fn a_session_explains_an_environment_that_cannot_serve_it() {
     let engine = EngineFixture::default();
     let unavailable = || {
-        let session = terminal_reads::get(engine.reads().as_ref(), "terminal-work-coder").expect("read").expect("session");
-        session.environment_unavailable
+        let session = crew_sessions::get(engine.reads().as_ref(), "terminal-work-coder").expect("read").expect("session");
+        session.environment_unavailable().map(str::to_owned)
     };
     engine.environments.request("env", &host_direct(), None);
     let launch = engine.terminals.request(&TerminalsFixture::agent("work", "coder", "env"));
@@ -242,7 +247,7 @@ async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
         engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
     ];
     let mut followed = crew_changes::changes(engine.reads());
-    let session = |request: &TerminalLaunchRequest| terminal_reads::get(engine.reads().as_ref(), &request.session).expect("read");
+    let session = |request: &TerminalLaunchRequest| crew_sessions::get(engine.reads().as_ref(), &request.session).expect("read");
 
     engine.environments.request("env", &host_direct(), None);
     engine.environments.ready("env", "backing", LaunchFacts::default());
@@ -258,14 +263,14 @@ async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
     assert_eq!(told(&mut followed).await, of_session);
     engine.terminals.ready(&first, "sid", &facts());
     assert_eq!(told(&mut followed).await, of_session);
-    assert_eq!(session(&request).expect("session").state(), TerminalState::Running);
+    assert_eq!(session(&request).expect("session").state(), CrewState::Running);
     engine.terminals.terminals.observations().update(&first, |observation| observation.occupancy = TerminalOccupancy::Occupied);
     assert_eq!(told(&mut followed).await, of_session);
-    assert_eq!(session(&request).expect("session").observation.occupancy, TerminalOccupancy::Occupied);
+    assert_eq!(session(&request).expect("session").terminal().expect("a terminal").observation.occupancy, TerminalOccupancy::Occupied);
 
     engine.environments.lose("env", "cgroup_oom");
     assert_eq!(told(&mut followed).await, of_session, "its environment's end");
-    assert_eq!(session(&request).expect("session").environment_unavailable.as_deref(), Some("environment env: cgroup_oom"));
+    assert_eq!(session(&request).expect("session").environment_unavailable(), Some("environment env: cgroup_oom"));
 
     engine.terminals.exited(&first, "agent exited");
     assert_eq!(told(&mut followed).await, of_session);
@@ -273,7 +278,7 @@ async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
         panic!("next launch")
     };
     assert_eq!(told(&mut followed).await, of_session);
-    assert_eq!(session(&request).expect("session").launch.name, second);
+    assert_eq!(session(&request).expect("session").launch().name(), second);
     engine.terminals.release(&second);
     assert_eq!(told(&mut followed).await, of_session);
     assert!(session(&request).is_none(), "a released launch is absent");
@@ -290,7 +295,7 @@ async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
 async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
     type Read = Box<dyn FnOnce() + Send>;
 
-    let state_of = |reads: &dyn LifecycleReads, session: &str| terminal_reads::get(reads, session).expect("read").map(|read| read.state());
+    let state_of = |reads: &dyn LifecycleReads, session: &str| crew_sessions::get(reads, session).expect("read").map(|read| read.state());
     let store = OtherHome::open("home");
     // Listening before the views start: told of each commit before their cursors are.
     let armed: Arc<Mutex<Option<Read>>> = Arc::default();
@@ -312,7 +317,7 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
         let launch = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
         let session = launched(&launch).to_owned();
         let requested = state_of(engine.reads().as_ref(), &session);
-        assert!(requested.is_some_and(|state| state != TerminalState::Running), "requested, not yet realised: {requested:?}");
+        assert!(requested.is_some_and(|state| state != CrewState::Running), "requested, not yet realised: {requested:?}");
 
         let (sent, read) = mpsc::channel();
         let (reads, session) = (engine.reads(), session.clone());
@@ -332,6 +337,6 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
         let state = tokio::task::spawn_blocking(move || read.recv_timeout(Duration::from_secs(30)).expect("the read answers"))
             .await
             .expect("the read");
-        assert_eq!(state, Some(TerminalState::Running), "a read told of the realise reads the session realised");
+        assert_eq!(state, Some(CrewState::Running), "a read told of the realise reads the session realised");
     }
 }

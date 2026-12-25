@@ -19,6 +19,7 @@ use flotilla_dummy_fleet::{
     SCRIPT_LINE_PREFIX,
 };
 use flotilla_protocol::{
+    table::Row,
     verbs::{Invocation, Invoked, Status},
     CommandAction, CommandValue,
 };
@@ -88,21 +89,31 @@ impl Away {
 /// The crew of `role` in convoy `convoy`, once its session runs on `host` and its harness has
 /// named its thread there, as a crew's first hook does before it calls anything.
 pub(crate) async fn crew_on(host: &TestDaemon, convoy: &str, role: &str) -> Crew {
-    let session = crate::crew_terminal(host, convoy, role).await;
+    let session = host
+        .wait_row("the crew's session identified", "agent_session", "", |row| {
+            text(row, "convoy") == convoy && text(row, "role") == role && !text(row, "thread_id").is_empty()
+        })
+        .await;
     let crew_id = text(&session, "resource.name").to_owned();
-    host.wait_row("the crew's session identified", "agent_session", "", |row| {
-        text(row, "resource.name") == crew_id && !text(row, "thread_id").is_empty()
-    })
-    .await;
-    let socket = host.vendor().forward_target(text(&session, "environment")).expect("the crew's vessel runs on the host");
-    let claims = BTreeMap::from([
+    // What runs it is named as its session is; a crew in a terminal is told its terminal's name too.
+    let named = |row: &Row| text(row, "resource.name") == crew_id;
+    let terminal = host.rows("terminal_session", "").await.into_iter().find(named);
+    let runs = match &terminal {
+        Some(terminal) => terminal.clone(),
+        None => host.wait_row("what runs the crew", "process", "", named).await,
+    };
+    let socket =
+        host.vendor().forward_target(text(&runs, "environment")).unwrap_or_else(|| panic!("the crew's vessel runs on the host: {runs:?}"));
+    let mut claims = BTreeMap::from([
         ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
         ("FLOTILLA_CONVOY".to_string(), convoy.to_string()),
         ("FLOTILLA_VESSEL".to_string(), text(&session, "vessel").to_owned()),
         ("FLOTILLA_CREW_ROLE".to_string(), role.to_string()),
         ("FLOTILLA_CREW_ID".to_string(), crew_id),
-        ("FLOTILLA_TERMINAL_SESSION".to_string(), text(&session, "launch_of").to_owned()),
     ]);
+    if let Some(terminal) = terminal {
+        claims.insert("FLOTILLA_TERMINAL_SESSION".to_string(), text(&terminal, "launch_of").to_owned());
+    }
     Crew { socket, claims }
 }
 
@@ -144,7 +155,7 @@ impl Crew {
     }
 
     /// Calls `verb`, which must be refused naming `reason`.
-    async fn refused(&self, verb: &str, subject: &str, params: Value, reason: &str) {
+    pub(crate) async fn refused(&self, verb: &str, subject: &str, params: Value, reason: &str) {
         let refused = self.call(verb, subject, params).await.expect_err(verb);
         assert!(refused.contains("403 unauthorized") && refused.contains(reason), "{verb} on {subject}: {refused}");
     }
