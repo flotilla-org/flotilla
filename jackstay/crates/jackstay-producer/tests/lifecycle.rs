@@ -742,3 +742,134 @@ fn invalid_direct_geometry_and_callback_panic_end_the_pump() {
         assert!(source.stop().is_err());
     }
 }
+
+#[test]
+fn on_demand_source_sleeps_between_connections_and_stops_while_parked() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    #[derive(Default)]
+    struct Counts {
+        frames: AtomicUsize,
+        closed: AtomicUsize,
+    }
+    struct Probe(Arc<Counts>);
+    impl Producer for Probe {
+        fn frame(&mut self) -> Option<Frame> {
+            self.0.frames.fetch_add(1, Relaxed);
+            None
+        }
+        fn execute(&mut self, _: Work) -> Outcome {
+            unreachable!()
+        }
+        fn affordance(&mut self, event: jackstay::affordances::Event) {
+            if matches!(event, jackstay::affordances::Event::Closed) {
+                self.0.closed.fetch_add(1, Relaxed);
+            }
+        }
+    }
+    let counts = Arc::new(Counts::default());
+    let ep = endpoint("park");
+    let builder = || Builder::new(ep.clone(), config(), Config::default(), Probe(counts.clone()));
+    assert!(builder().start_on_demand().is_err());
+    let source = builder().without_input().max_connections(1).start_on_demand().unwrap();
+    let frames = || counts.frames.load(Relaxed);
+    let parked = || {
+        thread::sleep(Duration::from_millis(50));
+        let start = frames();
+        thread::sleep(Duration::from_millis(80));
+        assert_eq!(frames(), start);
+    };
+    wait(|| frames() > 0);
+    parked();
+    for cycle in 1..=2 {
+        let start = frames();
+        let stream = local::connect(&ep).unwrap().into_stream();
+        let c = handshake::connect(stream)
+            .unwrap()
+            .select(
+                &[Selected {
+                    id: AFFORDANCES,
+                    required: true,
+                    write: false,
+                }],
+                Mode::Cooperative,
+            )
+            .unwrap();
+        wait(|| frames() >= start + 3);
+        drop(c);
+        wait(|| counts.closed.load(Relaxed) == cycle);
+        parked();
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || tx.send(source.stop()).unwrap());
+    rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+}
+
+#[test]
+fn on_demand_successor_cannot_erase_a_pending_close() {
+    use jackstay::affordances::{Event, Presentation, Snapshot};
+    use std::sync::mpsc;
+
+    struct Probe {
+        report: mpsc::Sender<Event>,
+        resume: mpsc::Receiver<()>,
+    }
+    impl Producer for Probe {
+        fn frame(&mut self) -> Option<Frame> {
+            None
+        }
+        fn execute(&mut self, _: Work) -> Outcome {
+            unreachable!()
+        }
+        fn affordance(&mut self, event: Event) {
+            let pause = matches!(&event, Event::Snapshot(Snapshot::Presentation(p)) if p.visible);
+            self.report.send(event).unwrap();
+            if pause {
+                self.resume.recv_timeout(HANG).unwrap();
+            }
+        }
+    }
+    let ep = endpoint("handover");
+    let (report, events) = mpsc::channel();
+    let (resume, gate) = mpsc::channel();
+    let source = Builder::new(ep.clone(), config(), Config::default(), Probe { report, resume: gate })
+        .without_input()
+        .max_connections(1)
+        .start_on_demand()
+        .unwrap();
+    let viewer = || {
+        handshake::connect(local::connect(&ep).unwrap().into_stream())?.select(
+            &[Selected {
+                id: AFFORDANCES,
+                required: true,
+                write: false,
+            }],
+            Mode::Cooperative,
+        )
+    };
+    let first = viewer().unwrap();
+    first.affordances.as_ref().unwrap().publish(Presentation::default()).unwrap();
+    assert!(matches!(events.recv_timeout(HANG).unwrap(), Event::Snapshot(_)));
+    drop(first);
+
+    // Admission at a limit of one proves the accept thread reaped the
+    // original peer while the pump was still in its presentation callback.
+    let start = Instant::now();
+    let second = loop {
+        if let Ok(c) = viewer() {
+            break c;
+        }
+        assert!(start.elapsed() < HANG);
+        thread::sleep(Duration::from_millis(2));
+    };
+    let hidden = Presentation {
+        visible: false,
+        ..Default::default()
+    };
+    second.affordances.as_ref().unwrap().publish(hidden.clone()).unwrap();
+    resume.send(()).unwrap();
+    assert_eq!(events.recv_timeout(HANG).unwrap(), Event::Closed);
+    assert_eq!(events.recv_timeout(HANG).unwrap(), Event::Snapshot(Snapshot::Presentation(hidden)));
+    drop(second);
+    assert_eq!(events.recv_timeout(HANG).unwrap(), Event::Closed);
+    source.stop().unwrap();
+}

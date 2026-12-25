@@ -58,6 +58,14 @@ pub unsafe extern "C" fn wh_prism_step(
     layer.submit_flat(slice::from_raw_parts(tiles, count), width, height, texture) as i32
 }
 
+/// Return the worker progress token only while an image is outstanding.
+#[no_mangle]
+pub extern "C" fn wh_prism_pending(layer: &Layer, after: &mut u64) -> bool {
+    let Some(rev) = layer.pending_after() else { return false };
+    *after = rev;
+    true
+}
+
 /// A host lease can outlive its worker and window. Each Metal command
 /// sampling this image holds another reference until completion.
 #[no_mangle]

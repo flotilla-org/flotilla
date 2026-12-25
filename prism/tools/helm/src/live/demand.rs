@@ -1,0 +1,210 @@
+//! Opt-in display receipts for the Swell demand replay. See demand.md.
+use super::*;
+use std::time::Duration;
+use winit::event_loop::ControlFlow;
+
+pub(super) fn enabled() -> bool {
+    std::env::var_os("HELM_DEMAND").is_some()
+        && std::env::args().nth(1).as_deref() == Some("--cadence")
+}
+
+fn due(frame: usize) -> [bool; 2] {
+    [
+        !(120..300).contains(&frame),
+        (frame >= 300 || (60..180).contains(&frame)) && frame.is_multiple_of(6),
+    ]
+}
+
+struct Draw {
+    frame: usize,
+    deadline_ns: u64,
+    sim_ns: u64,
+    tick: u64,
+    preparation: u64,
+    view: usize,
+    serial: u64,
+    sim: Duration,
+    submit: Duration,
+    prepare: u64,
+    bytes: u64,
+    pick: Option<(u64, u64, u64)>,
+    value: f32,
+}
+
+#[derive(Default)]
+pub(super) struct Trial {
+    epoch: Option<(Instant, u64)>,
+    frame: usize,
+    input: display::InputTrial,
+    draws: Vec<Draw>,
+    spans: Vec<(u64, f64, Option<Duration>)>,
+}
+
+impl Trial {
+    pub(super) fn step(&mut self, el: &ActiveEventLoop, stage: &mut Stage, views: &mut [View]) {
+        if el.exiting() {
+            return;
+        }
+        let (epoch, source_ns) = *self.epoch.get_or_insert_with(|| {
+            assert!(stage
+                .renderer
+                .set_budget(&stage.device, &stage.queue, Some(60)));
+            stage.reuse = match std::env::var("HELM_DEMAND").unwrap().as_str() {
+                "shared" => true,
+                "separate" => false,
+                _ => panic!("expected shared or separate"),
+            };
+            assert!(std::env::var_os("HELM_TRACE").is_some(), "set HELM_TRACE=1");
+            (Instant::now(), display::now_ns())
+        });
+        let frame = self.frame;
+        let offset = |n: usize| Duration::from_secs_f64(n as f64 / 60.);
+        let deadline = |n| epoch + offset(n);
+        if Instant::now() < deadline(frame) {
+            el.set_control_flow(ControlFlow::WaitUntil(deadline(frame)));
+            return;
+        }
+        if frame == 368 {
+            for d in &self.draws {
+                let Draw {
+                    frame,
+                    deadline_ns,
+                    sim_ns,
+                    tick,
+                    preparation,
+                    view,
+                    serial,
+                    sim,
+                    submit,
+                    prepare,
+                    bytes,
+                    pick,
+                    value,
+                } = d;
+                let display = &views[*view].display;
+                display.trace(*frame, *view, *serial);
+                if let Some((copied, held, scratch)) = pick {
+                    println!("pick,{frame},{view},{serial},{copied},{held},{scratch}");
+                }
+                println!(
+                    "source,{frame},{view},{serial},{deadline_ns},{sim_ns},{tick},{preparation}"
+                );
+                println!(
+                    "draw,{frame},{view},{serial},{prepare},{bytes},{},{},{value},{}",
+                    sim.as_nanos(),
+                    submit.as_nanos(),
+                    display.stamp(*serial)
+                );
+            }
+            for (origin, ms, age) in &self.spans {
+                if let Some(age) = age {
+                    println!("expired,{origin},{ms},{}", age.as_nanos());
+                } else {
+                    println!("span,{origin},{ms}");
+                }
+            }
+            self.input.report();
+            el.exit();
+            return;
+        }
+        if frame == 300 && std::env::var_os("HELM_DELAY_RESTORE").is_some() {
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        stage.tick = 114 + frame as u64;
+        if frame < 120 {
+            self.input.inject(stage, views, frame);
+        }
+        for (view, v) in views.iter_mut().enumerate() {
+            if !due(frame)[view] {
+                continue;
+            }
+            let expected = [SIZE, [320, 180]][view];
+            assert_eq!(<[u32; 2]>::from(v.window.inner_size()), expected);
+            let sim_ns = display::now_ns();
+            let sim = if stage.sea.last == Some(stage.tick) {
+                Duration::ZERO
+            } else {
+                let start = Instant::now();
+                stage.simulate();
+                start.elapsed()
+            };
+            let renderer = &stage.renderer;
+            let preps = renderer.prepare_count();
+            let writes = renderer.dynamic_mesh_bytes();
+            let proof = stage
+                .proof
+                .as_ref()
+                .filter(|_| matches!(frame, 54 | 90 | 114 | 174 | 300 | 354))
+                .map(|dir| dir.join(format!("{frame}-{view}.rgba")));
+            let start = Instant::now();
+            assert!(stage.draw(v, proof));
+            let submit = start.elapsed();
+            let renderer = &mut stage.renderer;
+            renderer.tag_budget(1 + (frame * 2 + view) as u64);
+            renderer.finish_observers();
+            let fresh = renderer.budget_spans().iter().map(|s| (s, None));
+            let expired = renderer
+                .expired_budget_spans()
+                .iter()
+                .map(|(s, age)| (s, Some(*age)));
+            for (span, age) in fresh.chain(expired) {
+                self.spans.push((
+                    span.origin,
+                    (span.end - span.start) as f64 * span.period_ns as f64 / 1e6,
+                    age,
+                ));
+            }
+            let pick = stage.depth_reader.as_ref().map(|reader| {
+                let (_, pose) = v.poses[v.serial as usize % v.poses.len()]
+                    .as_ref()
+                    .filter(|(id, _)| *id == v.serial)
+                    .unwrap();
+                let copied = pose
+                    .depth
+                    .as_ref()
+                    .map_or(0, depth_map::Image::copied_bytes);
+                let held = v
+                    .poses
+                    .iter()
+                    .flatten()
+                    .filter_map(|(_, pose)| pose.depth.as_ref())
+                    .chain(v.recycled.iter())
+                    .map(depth_map::Image::buffer_bytes)
+                    .sum();
+                (copied, held, reader.scratch_bytes())
+            });
+            self.draws.push(Draw {
+                frame,
+                deadline_ns: source_ns + offset(frame).as_nanos() as u64,
+                sim_ns,
+                tick: v.drawn.0,
+                preparation: v.drawn.1,
+                view,
+                serial: v.serial,
+                sim,
+                submit,
+                prepare: renderer.prepare_count() - preps,
+                bytes: renderer.dynamic_mesh_bytes() - writes,
+                pick,
+                value: stage.panel.observe(stage.tick).faders[1],
+            });
+            if stage.proof.is_some() {
+                stage.read(v)
+            }
+        }
+        self.frame += 1;
+        while !due(self.frame).contains(&true) {
+            self.frame += 1;
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(deadline(self.frame)));
+    }
+}
+
+#[test]
+fn schedule() {
+    let frames: Vec<_> = (0..360).map(due).collect();
+    assert_eq!(frames.iter().filter(|v| v[0]).count(), 180);
+    assert_eq!(frames.iter().filter(|v| v[1]).count(), 30);
+    assert_eq!(frames.iter().filter(|v| v.contains(&true)).count(), 190);
+    assert!(frames[180..300].iter().all(|v| *v == [false, false]));
+}

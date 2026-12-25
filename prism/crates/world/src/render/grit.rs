@@ -174,6 +174,7 @@ fn tile_residency_survives_cuts() -> Result<(), Box<dyn std::error::Error>> {
             &mut LayerEncoder {
                 encoder: &mut e,
                 opening: None,
+                #[cfg(feature = "pass-timing")]
                 secondary: false,
                 #[cfg(feature = "pass-timing")]
                 timing: None,

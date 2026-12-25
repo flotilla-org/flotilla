@@ -11,6 +11,8 @@ struct Tint {
     samples: SampleInputs,
     computes: usize,
     resolves: usize,
+    reversed: bool,
+    extent: [u32; 2],
 }
 
 impl Layer for Tint {
@@ -48,6 +50,8 @@ impl Layer for Tint {
         target: &TextureView,
     ) {
         self.resolves += 1;
+        self.reversed = lens.reversed;
+        self.extent = lens.size;
         assert_eq!(lens.samples.axial.is_some(), self.axial);
         assert_eq!(lens.samples.color.is_some(), self.samples.color && AA > 1);
         assert_eq!(lens.samples.depth.is_some(), self.samples.depth && AA > 1);
@@ -107,7 +111,11 @@ fn check_resolved_image(format: TextureFormat) {
             .request_adapter(&Default::default()),
     )
     .unwrap();
-    let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
+    let (d, q) = crate::block_on(adapter.request_device(&DeviceDescriptor {
+        required_features: crate::meter::features(adapter.features()),
+        ..Default::default()
+    }))
+    .unwrap();
     let target = target_view(&d, 64, 32, format, 1, TextureUsages::COPY_SRC);
     let read = d.create_buffer(&BufferDescriptor {
         label: None,
@@ -123,27 +131,20 @@ fn check_resolved_image(format: TextureFormat) {
         shaft: [0.; 4],
         bend: Default::default(),
     };
-    let mut renderer = Renderer::new(&d, format);
+    let mut renderer = Renderer::with_options(
+        &d,
+        format,
+        crate::RendererOptions {
+            depth: DepthPolicy::Observers,
+            ..Default::default()
+        },
+    );
     let camera = |x| Camera {
         eye: Vec3::new(x, 3., -5.),
         target: Vec3::ZERO,
         fov_y: 0.9,
     };
-    let mut render = |layers: &mut [&mut dyn Layer], layout, prepare: bool, hit: bool| {
-        let before = renderer.resolved_reuses();
-        let mut e = d.create_command_encoder(&Default::default());
-        assert!(renderer.compose_layered(
-            &d,
-            &q,
-            &mut e,
-            &target,
-            [64, 32],
-            prepare.then_some((&mesh, sun)),
-            layout,
-            ViewRole::Primary,
-            layers
-        ));
-        assert_eq!(renderer.resolved_reuses() - before, u64::from(hit));
+    let readback = |mut e: CommandEncoder| {
         let tex = target.texture();
         e.copy_texture_to_buffer(
             tex.as_image_copy(),
@@ -163,6 +164,25 @@ fn check_resolved_image(format: TextureFormat) {
         let pixels = read.slice(..).get_mapped_range().unwrap().to_vec();
         read.unmap();
         pixels
+    };
+    let mut footprints = Vec::new();
+    let mut render = |layers: &mut [&mut dyn Layer], layout, prepare: bool, hit: bool| {
+        let before = renderer.resolved_reuses();
+        let mut e = d.create_command_encoder(&Default::default());
+        assert!(renderer.compose_layered(
+            &d,
+            &q,
+            &mut e,
+            &target,
+            [64, 32],
+            prepare.then_some((&mesh, sun)),
+            layout,
+            ViewRole::Primary,
+            layers
+        ));
+        assert_eq!(renderer.resolved_reuses() - before, u64::from(hit));
+        footprints.push(renderer.observer_targets());
+        readback(e)
     };
     let mut draw = |layers: &mut [&mut dyn Layer], x, prepare, hit| {
         render(
@@ -279,6 +299,108 @@ fn check_resolved_image(format: TextureFormat) {
             contrast(right)
         );
     }
+
+    // Same-size A,A,B,A learns one extra HDR image on the return to A.
+    // The initial layered resolve already needs a second HDR image.
+    assert!(footprints.iter().all(|f| f.second.is_none()));
+    assert_eq!(footprints[0].first.stored_bytes, 64 * 32 * 16);
+    assert_eq!(footprints[0], footprints[2]);
+    let mut learned = footprints[0];
+    learned.first.stored_bytes += 64 * 32 * 8;
+    assert_eq!(footprints[3], learned);
+    assert_eq!(footprints[4], learned);
+
+    // The observer uses reverse depth and the last layer owns display transfer.
+    // Force a resolve so a cached result cannot conceal a missing host pass.
+    let layout = Composition::Single {
+        camera: camera(0.),
+        original: false,
+    };
+    a.ink = true;
+    b.green = true;
+    let mut e = d.create_command_encoder(&Default::default());
+    renderer.prepare(&d, &q, &mut e, &mesh, sun);
+    assert!(!renderer.redraw_native_layered(
+        &d,
+        &q,
+        &mut e,
+        &target,
+        [64, 32],
+        layout,
+        ViewRole::Observer,
+        &mut [&mut b, &mut a],
+    ));
+    assert!(renderer.compose_layered(
+        &d,
+        &q,
+        &mut e,
+        &target,
+        [64, 32],
+        None,
+        layout,
+        ViewRole::Observer,
+        &mut [&mut b, &mut a],
+    ));
+    assert!(readback(e) == ink);
+    // Exercise a real scaled observation on each side of the full-size redraw.
+    let scaled = renderer.set_budget(&d, &q, Some(60));
+    if scaled {
+        renderer.adaptive.as_mut().unwrap().simulate_overload();
+        a.dynamic = true;
+        let mut e = d.create_command_encoder(&Default::default());
+        assert!(renderer.compose_layered(
+            &d,
+            &q,
+            &mut e,
+            &target,
+            [64, 32],
+            None,
+            layout,
+            ViewRole::Observer,
+            &mut [&mut b, &mut a]
+        ));
+        readback(e);
+        assert_eq!(a.extent, [32, 16]);
+    }
+    let prepared = renderer.prepare_count();
+    let before = (a.resolves, b.resolves);
+    let mut e = d.create_command_encoder(&Default::default());
+    assert!(renderer.redraw_native_layered(
+        &d,
+        &q,
+        &mut e,
+        &target,
+        [64, 32],
+        layout,
+        ViewRole::Observer,
+        &mut [&mut b, &mut a],
+    ));
+    assert!(readback(e) == ink);
+    assert_eq!(a.extent, [64, 32]);
+    assert!(a.reversed && b.reversed);
+    assert_eq!((a.resolves, b.resolves), (before.0 + 1, before.1 + 1));
+    assert_eq!(renderer.prepare_count(), prepared);
+    let mut e = d.create_command_encoder(&Default::default());
+    assert!(renderer.redraw_native(&d, &q, &mut e, &target, [64, 32], camera(0.), false));
+    assert!(readback(e) == stock);
+    if scaled {
+        let mut e = d.create_command_encoder(&Default::default());
+        assert!(renderer.compose_layered(
+            &d,
+            &q,
+            &mut e,
+            &target,
+            [64, 32],
+            None,
+            layout,
+            ViewRole::Observer,
+            &mut [&mut b, &mut a]
+        ));
+        readback(e);
+        assert_eq!(a.extent, [32, 16]);
+        assert_eq!(renderer.prepare_count(), prepared);
+        eprintln!("observer budget restored after native redraw ({format:?})");
+    }
 }
 
 #[test]
@@ -350,6 +472,11 @@ fn axial_depth_tracks_the_lens_and_ignores_colour() {
                 ViewRole::Primary,
                 &mut [&mut a, &mut b]
             ));
+            // The axial field needs sampled depth, shared by both effects.
+            // Colour remains transient. The two HDR images alternate.
+            let targets = renderer.observer_targets().first;
+            assert_eq!(targets.stored_bytes, 64 * 32 * (16 + 4 * u64::from(AA) + 4));
+            assert_eq!(targets.transient_bytes, 64 * 32 * 8 * u64::from(AA));
             // Both post effects have replaced every colour channel, including alpha.
             let field = renderer.views.axial.as_ref().unwrap().image.texture();
             e.copy_texture_to_buffer(

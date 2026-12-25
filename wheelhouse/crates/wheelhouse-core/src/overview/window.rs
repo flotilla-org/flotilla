@@ -68,6 +68,7 @@ pub struct OverviewWindow {
     items: OverviewItems,
     facts: BTreeMap<String, Facts>,
     document: Option<Document>,
+    resolved: Option<Tree>,
     captions: Vec<Caption>,
     caption_order: OnceLock<Vec<usize>>,
     metrics: Vec<Metrics>,
@@ -218,6 +219,7 @@ impl OverviewWindow {
             items: OverviewItems::default(),
             facts: Default::default(),
             document: None,
+            resolved: None,
             captions: vec![],
             caption_order: OnceLock::new(),
             metrics: vec![],
@@ -367,6 +369,7 @@ impl OverviewWindow {
 
     fn refresh_items(&mut self) {
         self.subjects_changed = false;
+        self.resolved = None;
         self.items = OverviewItems::from_entries(&self.entries, &self.subjects);
         if !self.facts.is_empty() {
             self.items.enrich(&self.facts);
@@ -406,6 +409,13 @@ impl OverviewWindow {
             self.hold(now_ms);
         }
         let held = (changed && !reshaped).then(|| self.begin_morph(now_ms));
+        // Capture the outgoing camera first, then choose detail for the
+        // destination in the same rebuild that changes current membership.
+        if switched {
+            self.mode = OverviewMode::Workspace;
+            self.pan = None;
+            self.zoom = None;
+        }
         if changed || reshaped || switched {
             self.options.aspect = aspect;
             self.current = current;
@@ -415,9 +425,6 @@ impl OverviewWindow {
             self.track(held);
         }
         if switched {
-            self.mode = OverviewMode::Workspace;
-            self.pan = None;
-            self.zoom = None;
             self.go(now_ms);
         } else {
             self.follow_scene(now_ms, reshaped);
@@ -684,6 +691,7 @@ impl OverviewWindow {
             if self.options.mode == ViewMode::Grid && self.document.is_some() != document.is_some() {
                 self.views.clear();
             }
+            self.resolved = None;
             self.document = document;
             self.content_version += 1;
             self.relayout(now_ms);
@@ -726,18 +734,20 @@ impl OverviewWindow {
     fn rebuild(&mut self) {
         self.caption_order.take();
         self.captions.clear();
+        let prior = self.resolved.as_ref().map(|_| &self.layout);
         let (mut layout, mut tree) = if let Some(doc) = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid) {
-            let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);
+            let tree = self.resolved.take().unwrap_or_else(|| Tree::resolve(doc, &self.items));
+            let layout = tree.layout(&self.items, self.current, &self.collapsed);
             (layout, Some(tree))
         } else {
             (closed_layout(&self.items, self.current, &self.collapsed), None)
         };
-        let metrics = tree.as_mut().map(|t| std::mem::take(&mut t.metrics)).unwrap_or_default();
+        let metrics = tree.as_ref().map(|t| t.metrics.clone()).unwrap_or_default();
         // Opening moves nothing, so the scene with the current cluster open
         // places every cell where it ends up.
         let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
         if let Some((g, c)) = current {
-            layout.open(&self.items, g, c, self.current);
+            layout.open_from(&self.items, g, c, self.current, prior);
         }
         let placed = match &mut tree {
             Some(t) => t.place(&layout, self.options, &mut self.captions),
@@ -745,7 +755,7 @@ impl OverviewWindow {
         };
         let camera = self.aim().camera(&placed);
         for (g, c) in self.choose(&layout, &placed, camera) {
-            layout.open(&self.items, g, c, self.current);
+            layout.open_from(&self.items, g, c, self.current, prior);
         }
         self.choose_views(&mut layout, &placed, camera);
         if layout != self.layout || self.metrics != metrics {
@@ -763,6 +773,7 @@ impl OverviewWindow {
             Some(t) => t.place(&self.layout, self.options, &mut self.captions),
             None => scene(&self.layout, &self.options, &self.slides),
         };
+        self.resolved = tree;
         // Keep each row's slide as the scene clamped it.
         for group in &self.scene.groups {
             if self.slides.contains_key(&group.key) {
@@ -1160,6 +1171,9 @@ impl OverviewWindow {
         let document = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid);
         for cell in &placed.clusters {
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
+            if cluster.tiles.is_empty() {
+                continue;
+            }
             let area = Setting {
                 profile: document.and_then(|d| d.resolution(d.levels.len(), Some(cluster.id.0)).text("itemProfile").map(str::to_owned)),
                 ..Default::default()

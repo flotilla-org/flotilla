@@ -33,15 +33,18 @@ pub struct ContactTraffic {
     pub dense_bytes: u64,
 }
 
-/// Horizontal rectangular emitters extracted with the geometry. Centre and
-/// half extents are in metres. Radiance is linear RGB.
+/// Local emitters extracted with the geometry. The last radiance component
+/// selects vehicle strip (0), general strip (1) or point (2).
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct StripLight {
+pub struct LocalLight {
     center: [f32; 4],
     across: [f32; 4],
     radiance: [f32; 4],
 }
+
+/// Existing rectangular emitter API.
+pub type StripLight = LocalLight;
 
 #[derive(Debug, PartialEq)]
 enum RigidSource {
@@ -181,7 +184,7 @@ pub struct GravelPatch {
 }
 
 pub type Assemblies = prism_core::instances::Instances<Assembly>;
-pub type Emitters = prism_core::instances::Instances<StripLight>;
+pub type Emitters = prism_core::instances::Instances<LocalLight>;
 
 /// World-space sample with radius in metres and signed curvature in inverse metres.
 #[repr(C)]
@@ -262,10 +265,30 @@ pub struct Mesh {
     road_vehicles: Vec<RoadVehicle>,
     pairs: Vec<FacingPair>,
     study: Option<Study>,
-    lights: Vec<StripLight>,
+    lights: Vec<LocalLight>,
 }
-impl StripLight {
-    /// Downward horizontal rectangle. Yaw rotates the long axis about +Y.
+impl LocalLight {
+    /// Omnidirectional source. Linear RGB intensity gives normal incidence
+    /// irradiance at one metre for a small source. Radius in metres bounds
+    /// inverse-square falloff near the centre. Shares the strip fade at 8–12 m.
+    pub fn point(center: Vec3, radius: f32, intensity: Vec3) -> Result<Self, &'static str> {
+        if !center.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.
+            || !intensity.is_finite()
+            || intensity.min_element() < 0.
+        {
+            return Err("invalid point light");
+        }
+        Ok(Self {
+            center: center.extend(0.).to_array(),
+            across: [0., 0., 0., radius],
+            radiance: intensity.extend(2.).to_array(),
+        })
+    }
+
+    /// Downward horizontal rectangle. Centre and size are in metres, radiance
+    /// is linear RGB. Yaw rotates the long axis about +Y.
     pub fn new(
         center: Vec3,
         yaw: f32,
@@ -317,11 +340,18 @@ impl Mesh {
     }
 
     /// Append to the current frame. Rebuilding a world clears transient lights.
-    pub fn add_light(&mut self, light: StripLight) {
+    pub fn add_light(&mut self, light: LocalLight) {
         self.lights.push(light);
     }
 
-    pub fn lights(&self) -> &[StripLight] {
+    /// Replace all local sources on a retained mesh before the next full
+    /// submission. Pass an empty slice to disable them.
+    pub fn set_lights(&mut self, lights: &[LocalLight]) {
+        self.lights.clear();
+        self.lights.extend_from_slice(lights);
+    }
+
+    pub fn lights(&self) -> &[LocalLight] {
         &self.lights
     }
 
@@ -528,8 +558,10 @@ impl Study {
 
 pub mod gpu;
 pub mod meter;
+pub mod motion;
 #[cfg(feature = "soundstage")]
 pub mod observatory;
+pub mod picture;
 #[cfg(test)]
 mod support;
 #[cfg(test)]
@@ -558,8 +590,8 @@ mod render;
 pub mod timing;
 pub use rail::{Course, Matter, RailLayer, ShellAnchor, TILE_BYTES};
 pub use render::{
-    Aperture, AssemblyPool, Composition, Effect, PipelineWarmup, Renderer, SceneUpdate, ViewFinish,
-    ViewRole,
+    Aperture, AssemblyPool, Composition, Effect, LensTargets, ObserverTargets, PipelineWarmup,
+    Renderer, SceneUpdate, ViewFinish, ViewRole,
 };
 pub use render::{
     FacingCapture, GravelLayer, Layer, LayerEncoder, LayerFormats, LayerGeneration, LayerLayouts,

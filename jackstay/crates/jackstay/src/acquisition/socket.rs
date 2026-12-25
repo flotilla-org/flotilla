@@ -327,6 +327,7 @@ pub(crate) fn receive_objects(stream: &mut Stream, count: usize) -> Result<Vec<O
 #[derive(Debug)]
 pub struct CpuSetupClient {
     stream: Stream,
+    resource_budget: Option<u64>,
     identity: Option<(IncarnationId, [u8; 16])>,
     failed: bool,
 }
@@ -347,6 +348,7 @@ impl CpuSetupClient {
     pub unsafe fn from_stream(stream: Stream) -> Self {
         Self {
             stream,
+            resource_budget: None,
             identity: None,
             failed: false,
         }
@@ -404,6 +406,10 @@ impl CpuSetupClient {
     }
 
     pub fn attach(&mut self, holding: u32) -> Result<ArenaConsumer, SocketError> {
+        self.attach_bounded(holding, None)
+    }
+
+    pub(crate) fn attach_bounded(&mut self, holding: u32, max_bytes: Option<u64>) -> Result<ArenaConsumer, SocketError> {
         if self.identity.is_some() {
             return Err(SocketError::Protocol("connection already attached"));
         }
@@ -418,9 +424,21 @@ impl CpuSetupClient {
             let fds = fds
                 .try_into()
                 .map_err(|_| SocketError::Protocol("initial setup requires six FDs"))?;
+            let fixed = (descriptor.control_map_len, descriptor.claim_map_len);
             // SAFETY: from_stream's sole-producer/process contract applies, and
             // the transfer protocol proves the sender relinquished its copies.
             let grant = unsafe { ConsumerGrant::from_parts(descriptor, fds) }?;
+            // Import the claim for retirement, but check the validated layout
+            // before mapping control, resources or pixels. Only the latter two
+            // change across configurations.
+            if let Some(limit) = max_bytes {
+                let remaining = limit
+                    .checked_sub(fixed.0)
+                    .and_then(|n| n.checked_sub(fixed.1))
+                    .ok_or(SocketError::Protocol("CPU arena exceeds consumer budget"))?;
+                self.resource_budget = Some(remaining);
+                self.check_resources(grant.resource_bytes())?;
+            }
             Ok(ArenaConsumer::from_grant(grant)?)
         })();
         match result {
@@ -433,6 +451,13 @@ impl CpuSetupClient {
                 Err(error)
             }
         }
+    }
+
+    fn check_resources(&self, bytes: u64) -> Result<(), SocketError> {
+        if self.resource_budget.is_some_and(|limit| bytes > limit) {
+            return Err(SocketError::Protocol("CPU arena exceeds consumer budget"));
+        }
+        Ok(())
     }
 
     pub fn install_configuration(&mut self, consumer: &mut ArenaConsumer) -> Result<Option<ConfigurationInstall>, SocketError> {
@@ -454,6 +479,7 @@ impl CpuSetupClient {
                     // SAFETY: same sole producer, process and incarnation as
                     // attachment. Sender copies dropped before the transfer finished.
                     let grant = unsafe { ConfigurationGrant::from_parts(consumer, descriptor, fd) }?;
+                    self.check_resources(grant.resource_bytes())?;
                     Ok(Some(consumer.install_configuration(grant)?))
                 }
                 _ => Err(SocketError::Protocol("unexpected configuration reply")),
@@ -500,6 +526,37 @@ mod tests {
             drain_timeout: Duration::from_secs(5),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn consumer_budget_follows_replacements_and_releases_declined_grants() {
+        for replace in [false, true] {
+            let (server, stream) = pair();
+            let producer = Arc::new(Mutex::new(test_producer()));
+            let publisher = Arc::clone(&producer);
+            let task = std::thread::spawn(move || serve_cpu(server, publisher));
+            // SAFETY: both ends belong to this process and serve_cpu owns setup.
+            let mut client = unsafe { CpuSetupClient::from_stream(stream) };
+            let result = if replace {
+                let mut consumer = client.attach_bounded(1, Some(256 * 1024)).unwrap();
+                producer.lock().unwrap().reconfigure_cpu(8).unwrap();
+                consumer.relinquish_configuration();
+                assert!(matches!(
+                    client.install_configuration(&mut consumer),
+                    Ok(Some(ConfigurationInstall::Installed))
+                ));
+                producer.lock().unwrap().reconfigure_cpu(64 * 1024).unwrap();
+                consumer.relinquish_configuration();
+                client.install_configuration(&mut consumer).map(|_| ())
+            } else {
+                client.attach_bounded(1, Some(1)).map(|_| ())
+            };
+            assert!(matches!(result, Err(SocketError::Protocol("CPU arena exceeds consumer budget"))));
+            drop(client);
+            task.join().unwrap().unwrap();
+            producer.lock().unwrap().stop();
+            assert!(producer.lock().unwrap().poll_shutdown_ready().unwrap());
+        }
     }
 
     #[cfg(unix)]

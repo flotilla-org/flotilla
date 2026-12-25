@@ -33,7 +33,10 @@ pub struct WheelhouseSpatialProgress {
 }
 
 /// Submit through the optional macOS Prism worker. The caller retains any
-/// returned Metal texture before the next call. Progress is optional and valid on success. A negative result requests fallback.
+/// returned Metal texture before the next call. A null texture output stages
+/// the desired view without submitting or collecting a worker image. Call
+/// again with an output when admitted. Progress is optional and valid on
+/// success. A negative result requests fallback.
 #[cfg(all(target_os = "macos", feature = "prism"))]
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_spatial_render(
@@ -47,12 +50,12 @@ pub unsafe extern "C" fn wheelhouse_spatial_render(
     use prism_overview::metal::Layer;
     run(h, std::ptr::null_mut(), |h| {
         let layer = layer.cast::<Layer>().as_mut().ok_or("null layer")?;
-        let texture = texture.as_mut().ok_or("null texture")?;
+        let texture = texture.as_mut();
         let revision = h.overview.content_version();
         if !h.navigation.matches_revision(revision) || h.spatial_inputs.revision() != Some(revision) {
             return Ok(-1);
         }
-        let result = layer.submit(&h.spatial_inputs, [width, height], texture, h.navigation.sample(), revision);
+        let result = layer.submit_to(&h.spatial_inputs, [width, height], texture, h.navigation.sample(), revision);
         if !progress.is_null() {
             let (requested, shown, branch) = layer.spatial_progress();
             progress.write(WheelhouseSpatialProgress { requested, shown, branch });

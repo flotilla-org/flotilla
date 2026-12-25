@@ -88,6 +88,55 @@ fn hierarchy() -> Scene {
     scene
 }
 
+// Check the pipelines the GPU path actually touches. If a new material
+// triggers compilation, measure the first affected frame before opting in.
+#[test]
+fn overview_leaves_optional_effects_cold() {
+    use prism_world::Effect::{Facing, Glass, Guide, ReflectedGlass, Study, Water};
+    let (d, q) = Device::noop(&Default::default());
+    let mut renderer = crate::layer::overview_renderer(&d, TextureFormat::Rgba8UnormSrgb);
+    let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
+    let mut scene = hierarchy();
+    let mut mesh = Mesh::default();
+    let target = crate::host::texture(&d, [512, 320], TextureFormat::Rgba8UnormSrgb);
+    let view = target.create_view(&Default::default());
+    for models in [false, true] {
+        for provider in [MotionProvider::Static, MotionProvider::Cpu, MotionProvider::Resident] {
+            let mut stage = Stage::default();
+            if models {
+                stage.enable_models();
+            }
+            stage.set_provider(provider);
+            for mode in [0, 1, 2] {
+                // Flat tiles have neither motion nor placed models.
+                if mode == 0 && (models || provider != MotionProvider::Static) {
+                    continue;
+                }
+                scene.pose.mode = mode;
+                let blends: &[f32] = if mode == 0 { &[0.] } else { &[0., 0.5, 1.] };
+                for &blend in blends {
+                    scene.pose.blend = blend;
+                    let camera = if mode == 0 {
+                        use crate::tiles::{Batch, FlatTile};
+                        let mut flat = Scene::new();
+                        let tile = FlatTile { rect: [0.1, 0.1, 0.9, 0.8], label_bottom: 0.9, ..Default::default() };
+                        flat.publish(Batch::Flat(&[tile]), 512, 320, &mut []);
+                        crate::scene::flat(&mut mesh, &flat)
+                    } else {
+                        stage.draw(&mut mesh, &scene).0.camera
+                    };
+                    let mut e = d.create_command_encoder(&Default::default());
+                    renderer.prepare(&d, &q, &mut e, stage.submission(&mesh), sun);
+                    assert!(renderer.redraw(&d, &q, &mut e, &view, [512, 320], camera, false));
+                    q.submit([e.finish()]);
+                    let pending = [Water, Glass, ReflectedGlass, Facing, Guide, Study].map(|fx| renderer.pending_pipelines(fx).count());
+                    assert_eq!(pending, [2, 2, 2, 1, 1, 1], "mode {mode}, models {models}, provider {provider:?}, blend {blend}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn focus_keeps_the_visible_occurrence_in_frame_between_endpoints() {
     let mut scene = hierarchy();

@@ -5269,7 +5269,10 @@ void *wheelhouse_spatial_open(uint32_t pooled,
 
 #if defined(WH_PRISM)
 // Submit through the optional macOS Prism worker. The caller retains any
-// returned Metal texture before the next call. Progress is optional and valid on success. A negative result requests fallback.
+// returned Metal texture before the next call. A null texture output stages
+// the desired view without submitting or collecting a worker image. Call
+// again with an output when admitted. Progress is optional and valid on
+// success. A negative result requests fallback.
 int32_t wheelhouse_spatial_render(WheelhouseCore *h,
                                   void *layer,
                                   uint32_t width,

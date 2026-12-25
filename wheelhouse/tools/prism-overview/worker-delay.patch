@@ -1,0 +1,51 @@
+diff --git a/wheelhouse/crates/prism-overview/src/layer.rs b/wheelhouse/crates/prism-overview/src/layer.rs
+index 4f9e2464..dde57bbd 100644
+--- a/wheelhouse/crates/prism-overview/src/layer.rs
++++ b/wheelhouse/crates/prism-overview/src/layer.rs
+@@ -175,7 +175,18 @@ fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, o
+     let (d, q) = host.open()?;
+     let format = host.format();
+     let device = d.clone();
+-    let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || overview_renderer(&device, format))?;
++    let fault = std::env::var("WH_FAULT_WORKER").unwrap_or_default();
++    let cold = fault == "compile";
++    let delay = || {
++        eprintln!("Worker gate entered");
++        thread::sleep(std::time::Duration::from_millis(400));
++        eprintln!("Worker gate released");
++    };
++    let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || {
++        if cold { delay(); }
++        overview_renderer(&device, format)
++    })?;
++    let mut gated = false;
+     let mut first = true;
+     let mut mesh = Mesh::default();
+     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
+@@ -206,6 +217,7 @@ fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, o
+     let first_job = jobs.recv().ok();
+     if let Some(s) = first_job.as_ref().filter(|s| s.pose.mode != 0 && !compiling.is_finished()) {
+         let (_, Some(snapshot), _) = project(&mut stage, &mut mesh, s) else { unreachable!() };
++        eprintln!("Worker labels");
+         let _ = out.send(Delivery::Labels(s.rev, snapshot));
+     }
+     let mut renderer = compiling.join().map_err(|_| "pipeline worker failed")?;
+@@ -245,6 +257,10 @@ fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, o
+             break;
+         }
+         // Publish only an immutable, finished image. The UI never waits for the GPU.
++        if !gated && !first && fault == "finish" && s.pose.zoom > 1.1 {
++            gated = true;
++            delay();
++        }
+         host.finish(&d, &q, e, &target)?;
+         first = false;
+         let lease = Arc::new(Lease { image: target, _release: Release(Arc::downgrade(&out.signal)) });
+@@ -290,6 +306,7 @@ impl<H: Host> Layer<H> {
+                 if let Err(e) = worker(host, rx, tx, options) {
+                     eprintln!("Prism unavailable: {e}")
+                 }
++                eprintln!("Worker exit");
+             })
+             .ok()?;
+         Some(layer)
