@@ -155,13 +155,14 @@ pub struct View {
 
 pub(crate) fn estimate(doc: &Tree, entry: Entry, metrics: &Metrics) -> f32 {
     let line = metrics.line_height;
-    // A Section's or Tool Run's header row is guessed at a line, not
-    // nothing: a Window skips rows of no height, and only a row a Window
-    // holds is ever measured. Other Containers' headers are mostly nothing.
-    match entry.part {
-        Part::Header if matches!(doc.kind(entry.node), Kind::Section | Kind::ToolRun) => return line,
-        Part::Header | Part::Footer => return 0.0,
-        Part::Block => {}
+    // A conversation's items have about a line of space above them, half that
+    // between two of one speaker's, as a call's header row mostly is. Other
+    // Containers' headers and all footers are mostly nothing.
+    match (entry.part, doc.kind(entry.node)) {
+        (Part::Header, Kind::Section | Kind::ToolRun) => return 1.5 * line,
+        (Part::Header, Kind::Turn) => return line,
+        (Part::Header | Part::Footer, _) => return 0.0,
+        (Part::Block, _) => {}
     }
     match doc.kind(entry.node) {
         Kind::Rule => line,
@@ -652,8 +653,16 @@ impl View {
         let start = (top - overscan).max(0.0);
         let end = top + self.viewport + overscan;
         out.entries.clear();
-        if let Some((first, _)) = self.heights.entry_at(start) {
+        if let Some((mut first, _)) = self.heights.entry_at(start) {
             let mut at = self.heights.offset_of(first);
+            // The rows just above it that are guessed at nothing: only a row
+            // a Window holds is ever measured, and these may have a height.
+            while first > 0 && {
+                let above = self.heights.get(first - 1);
+                !above.hidden() && !above.is_measured() && above.size() == 0.0
+            } {
+                first -= 1;
+            }
             for i in first..self.heights.len() {
                 if at >= end {
                     break;

@@ -25,6 +25,16 @@ struct UIShell_Look
   F32 radius_pill;
   // The corners of a panel beside others.
   F32 radius_panel;
+  // Between an icon and the icon or words after it.
+  F32 icon_gap;
+  // After a paragraph, a code block and a list, before what follows in its
+  // text; and between the items of a list written close.
+  F32 paragraph_gap;
+  F32 item_gap;
+  // Between two neighbours in a conversation: of one speaker's run, and
+  // where the speaker changes, as well as above the first and below the last.
+  F32 run_gap;
+  F32 speaker_gap;
   // What the window's look adds around a page and a group of rows.
   F32 section_pad;
   F32 control_h;

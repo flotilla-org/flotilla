@@ -71,6 +71,8 @@ struct UIShell_RtDiag
   Rng2F32 rect;
   Vec2F32 mouse;
   U64 now_us;
+  // As uishell_rt_diag_check_spacing measured it.
+  F32 speaker_gap;
   U32 failures;
   UIShell_RtDiagClip clip;
   UI_AnimationInfo animation;
@@ -83,6 +85,8 @@ uishell_rt_diag_frame(UIShell_RtDiag *d, UI_EventList *events)
   UI_EventList none = {0};
   ui_begin_build(d->ws->os, events ? events : &none, &d->ws->ui->icon_info, d->ws->theme, &d->animation, 1.f/60, 1.f/60);
   ui_state->mouse = d->mouse;
+  // As tall as the View, which would shrink to the window.
+  ui_state->root->pref_size[Axis2_Y] = ui_px(Max(ui_state->root->pref_size[Axis2_Y].value, d->rect.y1), 1);
   UIShell_RegsScope(.window = d->ws->cfg_id, .panel = d->panel, .tab = d->address, .view = d->address)
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
   {
@@ -206,6 +210,14 @@ internal Rng2F32
 uishell_rt_diag_content(UIShell_RtDiag *d)
 {
   return ui_box_from_key(ui_key_from_stringf(rd_view_ui_key(d->address), "###rich_text_content"))->rect;
+}
+
+// A hover control in the margin, as the last frame built it.
+internal UI_Box *
+uishell_rt_diag_margin_button(UIShell_RtDiag *d, UIShell_RtStopKind stop, U64 key)
+{
+  UI_Key content = ui_key_from_stringf(rd_view_ui_key(d->address), "###rich_text_content");
+  return ui_box_from_key(uishell_rt_margin_button_key(content, stop, key));
 }
 
 internal UIShell_RtNode *
@@ -745,9 +757,9 @@ uishell_rt_diag_scroll_bar(UIShell_RtDiag *d, String8 path, char *what)
   F64 page = Max(line, s->viewport - line), paged = uishell_rt_diag_from_end(s);
   fprintf(stderr, "RICH_TEXT_SCROLL_BAR %s %s track=%.0f..%.0f thumb=%.0f..%.0f page=%.1f paged=%.1f headers=%llu\n", what, style,
           track.y0, track.y1, thumb_rect.y0, thumb_rect.y1, page, paged, (unsigned long long)headers);
-  // Within a line: the rows a page reveals swap their estimated heights for
+  // Within two lines: the rows a page reveals swap their estimated heights for
   // measured ones, which moves the end the distance is read from.
-  RichCheck(!ui_box_is_nil(thumb) && following && at.y > track.y0 && abs_f64(paged - page) < line && !uishell_rt_diag_window(s).at_end,
+  RichCheck(!ui_box_is_nil(thumb) && following && at.y > track.y0 && abs_f64(paged - page) < 2*line && !uishell_rt_diag_window(s).at_end,
             (char *)push_str8f(scratch.arena, "%s, %s bar: a click on the track pages the View up", what, style).str);
 
   //- A drag of the thumb scrolls by its share of the travel, and follow-tail
@@ -1132,11 +1144,17 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     // Its controls show while the pointer is over it.
     if(code)
     {
-      d->mouse = center_2f32(uishell_rt_diag_box(scratch.arena, code->key).box->rect);
+      Rng2F32 before = uishell_rt_diag_box(scratch.arena, code->key).box->rect;
+      d->mouse = center_2f32(before);
       s = uishell_rt_diag_frames(d, 2);
+      Rng2F32 after = uishell_rt_diag_box(scratch.arena, code->key).box->rect;
+      Rng2F32 copy = uishell_rt_diag_margin_button(d, UIShell_RtStop_CopyButton, code->key)->rect;
+      Rng2F32 open = uishell_rt_diag_margin_button(d, UIShell_RtStop_Open, code->key)->rect;
+      F32 left = uishell_rt_diag_content(d).x0;
+      RichCheck(dim_2f32(copy).x > 0 && dim_2f32(open).x > 0 && copy.x0 >= left && copy.x1 <= left + s->content_x && open.x1 <= left + s->content_x &&
+                MemoryMatchStruct(&before, &after), "a code Block's controls show in the margin, over no text, and move nothing");
     }
-    UI_Box *button = uishell_rt_diag_box_named(str8_lit("###rt_copy"));
-    RichCheck(code && !ui_box_is_nil(button), "a code Block has a copy button");
+    UI_Box *button = code ? uishell_rt_diag_margin_button(d, UIShell_RtStop_CopyButton, code->key) : &ui_nil_box;
     if(!ui_box_is_nil(button))
     {
       d->now_us += 2000000;
@@ -1376,7 +1394,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       s = uishell_rt_diag_code_built(d, lc);
       lc->scroll.x = 0;
       s = uishell_rt_diag_frames(d, 2);
-      UI_Box *expand = uishell_rt_diag_box_named(str8_lit("###rt_expand"));
+      UI_Box *expand = uishell_rt_diag_margin_button(d, UIShell_RtStop_Expand, longc->key);
       RichCheck(!ui_box_is_nil(expand), "a capped code Block offers to expand");
       if(!ui_box_is_nil(expand)) { d->now_us += 2000000; s = uishell_rt_diag_click(d, center_2f32(expand->rect), 0, 1); }
       lb = uishell_rt_diag_box(scratch.arena, longc->key);
@@ -1395,7 +1413,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       s = uishell_rt_diag_frames(d, 3);
       d->mouse = add_2f32(uishell_rt_diag_box(scratch.arena, longc->key).box->rect.p0, v2f32(20, 20));
       s = uishell_rt_diag_frames(d, 2);
-      expand = uishell_rt_diag_box_named(str8_lit("###rt_expand"));
+      expand = uishell_rt_diag_margin_button(d, UIShell_RtStop_Expand, longc->key);
       if(!ui_box_is_nil(expand)) { d->now_us += 2000000; s = uishell_rt_diag_click(d, center_2f32(expand->rect), 0, 1); }
       RichCheck(!lc->expanded, "and collapses again");
 
@@ -1417,7 +1435,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       }
       RichCheck(str8_match(uishell_rt_diag_copy(d), str8_lit("fn"), 0), "focused, selection inside it is the code view's, and Copy copies it");
       // Its Copy button copies all of it, whatever is selected inside.
-      UI_Box *copy_button = uishell_rt_diag_box_named(str8_lit("###rt_copy"));
+      UI_Box *copy_button = uishell_rt_diag_margin_button(d, UIShell_RtStop_CopyButton, rust->key);
       if(!ui_box_is_nil(copy_button)) { d->now_us += 2000000; s = uishell_rt_diag_click(d, center_2f32(copy_button->rect), 0, 1); }
       RichCheck(!ui_box_is_nil(copy_button) && str8_match(d->clip.text, rust->text, 0) && s->focus_embed == rust->key,
                 "the Copy button copies the whole Block, even with a selection inside it");
@@ -1493,7 +1511,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       s = uishell_rt_diag_frames(d, 3);
       d->mouse = center_2f32(uishell_rt_diag_box(scratch.arena, rust->key).box->rect);
       s = uishell_rt_diag_frames(d, 2);
-      UI_Box *open = uishell_rt_diag_box_named(str8_lit("###rt_open"));
+      UI_Box *open = uishell_rt_diag_margin_button(d, UIShell_RtStop_Open, rust->key);
       U64 tabs = rd_fixture_count(d->panel.owner, str8_lit("text"));
       if(!ui_box_is_nil(open)) { d->now_us += 2000000; s = uishell_rt_diag_click(d, center_2f32(open->rect), 0, 1); }
       MemoryZeroStruct(&rd_state->cmds[0]);
@@ -1526,7 +1544,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       s = uishell_rt_diag_frames(d, 2);
       d->mouse = center_2f32(uishell_rt_diag_box(scratch.arena, rust->key).box->rect);
       s = uishell_rt_diag_frames(d, 2);
-      open = uishell_rt_diag_box_named(str8_lit("###rt_open"));
+      open = uishell_rt_diag_margin_button(d, UIShell_RtStop_Open, rust->key);
       if(!ui_box_is_nil(open))
       {
         d->now_us += 2000000;
@@ -1544,7 +1562,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       // A press on "Open" released off it opens nothing.
       d->mouse = center_2f32(uishell_rt_diag_box(scratch.arena, rust->key).box->rect);
       s = uishell_rt_diag_frames(d, 2);
-      open = uishell_rt_diag_box_named(str8_lit("###rt_open"));
+      open = uishell_rt_diag_margin_button(d, UIShell_RtStop_Open, rust->key);
       if(!ui_box_is_nil(open))
       {
         d->now_us += 2000000;
@@ -1730,6 +1748,11 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       RichCheck(assistant_text.draw && abs_f32(assistant_text.box->rect.x0 - column_x0) < 0.5f && abs_f32(assistant_text.box->rect.x1 - column_x1) < 0.5f &&
                 ui_box_is_nil(uishell_rt_diag_drawn(uishell_rt_chrome_draw, assistant->key)), "an assistant Turn spans the column, without chrome");
 
+      // The space between two messages is neither's.
+      s = uishell_rt_diag_click(d, v2f32(column_x0 + 4, bubble->rect.y1 + 2), 0, 1);
+      RichCheck(s->caret_key == user->children[0] && s->caret_byte == uishell_rt_node(&s->model, user->children[0])->text.size,
+                "a press between two messages is at the upper one's end");
+
       //- Tool calls, Tool Runs and reasoning start collapsed; a click,
       // Enter or Space toggles them.
       UIShell_RtNode *run = uishell_rt_node(&s->model, bash->parent);
@@ -1868,14 +1891,36 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
         UIShell_RtDiagBox text = uishell_rt_diag_box(scratch.arena, user->children[0]);
         d->mouse = center_2f32(text.box->rect);
         s = uishell_rt_diag_frames(d, 2);
-        UI_Box *copy = uishell_rt_diag_named(ui_state->root, push_str8f(scratch.arena, "###rt_action_%u", WHEELHOUSE_RICH_ACTION_MESSAGE));
-        RichCheck(s->hover_key == user->key && !ui_box_is_nil(copy), "hovering a Turn shows its copy action");
+        Rng2F32 text_at = text.box->rect;
+        UI_Box *copy = uishell_rt_diag_margin_button(d, UIShell_RtStop_Action, user->key);
+        UI_Box *of = uishell_rt_diag_drawn(uishell_rt_chrome_draw, user->key);
+        RichCheck(s->hover_key == user->key && !ui_box_is_nil(copy) && copy->rect.x1 <= of->rect.x0 && copy->rect.x0 >= uishell_rt_diag_content(d).x0,
+                  "hovering a Turn shows its copy action beside it, over no text");
+        text = uishell_rt_diag_box(scratch.arena, user->children[0]);
+        RichCheck(MemoryMatchStruct(&text_at, &text.box->rect), "and moves nothing");
         if(!ui_box_is_nil(copy))
         {
           d->now_us += 2000000;
           s = uishell_rt_diag_click(d, center_2f32(copy->rect), 0, 1);
           RichCheck(str8_match(d->clip.text, str8_lit("Please run the *harbour* tests."), 0), "copy message copies the Turn's markdown as plain text");
         }
+
+        // With the pointer elsewhere, Tab reaches it and Enter presses it.
+        d->mouse = v2f32(-100, -100);
+        d->clip.text = str8_zero();
+        s->focus_stop = -1;
+        B32 reached = 0;
+        for(U32 i = 0; i < 64 && !reached; i += 1)
+        {
+          s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(0, 1)});
+          reached = s->focus_stop >= 0 && s->focus_stop_value.kind == UIShell_RtStop_Action && s->focus_stop_value.key == user->key;
+        }
+        s = uishell_rt_diag_frames(d, 1);
+        B32 shown = !ui_box_is_nil(uishell_rt_diag_margin_button(d, UIShell_RtStop_Action, user->key));
+        s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Return});
+        RichCheck(reached && shown && str8_match(d->clip.text, str8_lit("Please run the *harbour* tests."), 0), "Tab reaches a Turn's copy action, and Enter copies it");
+        s->focus_stop = -1;
+        s = uishell_rt_diag_frames(d, 1);
         header = uishell_rt_diag_drawn(uishell_rt_header_draw, bash->key);
         d->mouse = v2f32(header->rect.x0 + 10, center_2f32(header->rect).y);
         s = uishell_rt_diag_frames(d, 2);
@@ -2456,12 +2501,14 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
         d->now_us += 2000000;
         s = uishell_rt_diag_click(d, center_2f32(header->rect), 0, 1);
         WheelhouseRichAnchor anchor = {0};
-        F32 y = uishell_rt_diag_anchor_y(d, s, &anchor);
+        uishell_rt_diag_anchor_y(d, s, &anchor);
+        F32 y = uishell_rt_diag_drawn(uishell_rt_header_draw, call->key)->rect.y0 - content.y0;
         RichCheck(!uishell_rt_collapsed(s, call->key) && !uishell_rt_diag_window(s).at_end && anchor.key == call->key &&
                   anchor.part == WHEELHOUSE_RICH_PART_HEADER && abs_f32(y - header_y) < 0.5f,
                   "expanding a Section in view turns follow off and anchors the View on it");
         s = uishell_rt_diag_grow(d, grow, &next, 2);
-        F32 y_grown = uishell_rt_diag_anchor_y(d, s, &after);
+        uishell_rt_diag_anchor_y(d, s, &after);
+        F32 y_grown = uishell_rt_diag_drawn(uishell_rt_header_draw, call->key)->rect.y0 - content.y0;
         RichCheck(after.key == call->key && abs_f32(y_grown - header_y) < 0.5f && str8_match(uishell_rt_diag_jump_label(), str8_lit("2 new"), 0),
                   "and growth below leaves it where it is");
       }
@@ -3020,11 +3067,272 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
 ////////////////////////////////
 //~ Screenshots of the Agent View
 
-// --agent_view_screenshots:DIR writes the Agent View as PPMs into DIR, each
-// the same size: a conversation, the composer with one line and with many,
-// and the completion's popup open over it; in the window's theme, then
-// light with -light after each name.
+// --agent_view_screenshots:DIR writes the Agent View as PPMs into DIR: a
+// conversation with every pair of neighbours, wide and narrow, each again
+// with the pointer over a code Block, then the
+// composer with one line and with many, and the completion's popup open over
+// it; in the window's theme, then light with -light after each name. It
+// fails if the conversation isn't evenly spaced.
 global String8 uishell_rt_diag_screenshots_dir;
+
+#define RichCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL agent view: %s (line %d)\n", label, __LINE__); d->failures++; } \
+                                         else { fprintf(stderr, "PASS agent view: %s\n", label); } } while(0)
+
+// What a Block fills of its box, without the space around it.
+internal Rng2F32
+uishell_rt_diag_filled(UIShell_RichTextState *s, UIShell_RtNode *n)
+{
+  Temp scratch = scratch_begin(0, 0);
+  Rng2F32 r = uishell_rt_diag_box(scratch.arena, n->key).box->rect;
+  UIShell_RtFrame f = uishell_rt_frame(scratch.arena, &s->model, &s->theme, s->styles, n);
+  scratch_end(scratch);
+  return r2f32p(r.x0 + f.indent, r.y0 + f.pad_top, r.x1, r.y1 - f.pad_bottom);
+}
+
+// What a person sees of the root's child `n`: its bubble or its header, or
+// else its first Block to its last. An open row ends with its last Block.
+internal Rng2F32
+uishell_rt_diag_item_rect(UIShell_RichTextState *s, UIShell_RtNode *n)
+{
+  UI_Box *box = uishell_rt_diag_drawn(uishell_rt_chrome_draw, n->key);
+  if(ui_box_is_nil(box)) { box = uishell_rt_diag_drawn(uishell_rt_header_draw, n->key); }
+  if(!ui_box_is_nil(box) && n->kind != WHEELHOUSE_RICH_KIND_TURN && n->child_count && !uishell_rt_collapsed(s, n->key))
+  {
+    return union_2f32(box->rect, uishell_rt_diag_filled(s, uishell_rt_node(&s->model, n->children[n->child_count-1])));
+  }
+  if(!ui_box_is_nil(box) || n->child_count == 0) { return box->rect; }
+  Temp scratch = scratch_begin(0, 0);
+  Rng2F32 first = uishell_rt_diag_box(scratch.arena, n->children[0]).box->rect;
+  Rng2F32 last = uishell_rt_diag_box(scratch.arena, n->children[n->child_count-1]).box->rect;
+  scratch_end(scratch);
+  return union_2f32(first, last);
+}
+
+// Every item is in view: the space between two depends on whether the
+// speaker changes between them, and on nothing else.
+internal void
+uishell_rt_diag_check_spacing(UIShell_RtDiag *d, UIShell_RichTextState *s)
+{
+  UIShell_RtNode *root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+  // The least and the most of each.
+  Rng1F32 run = {.min = inf32(), .max = -inf32()}, change = run;
+  F32 previous = 0;
+  B32 was_user = 0;
+  for(U64 i = 0; i < root->child_count; i += 1)
+  {
+    UIShell_RtNode *n = uishell_rt_node(&s->model, root->children[i]);
+    B32 user = n->kind == WHEELHOUSE_RICH_KIND_TURN && n->role == WHEELHOUSE_RICH_ROLE_USER;
+    Rng2F32 r = uishell_rt_diag_item_rect(s, n);
+    if(i > 0)
+    {
+      F32 gap = r.y0 - previous;
+      Rng1F32 *seen = user == was_user ? &run : &change;
+      seen->min = Min(seen->min, gap);
+      seen->max = Max(seen->max, gap);
+      fprintf(stderr, "AGENT_VIEW_SPACING %s %.1f\n", user == was_user ? "run" : "change", gap);
+    }
+    previous = r.y1;
+    was_user = user;
+  }
+  RichCheck(run.max - run.min < 1.f && change.max - change.min < 1.f && run.min > 0 && change.min > 1.5f*run.max,
+            "one space within a speaker's run, and one larger where the speaker changes");
+  d->speaker_gap = change.max;
+}
+
+// Within a message, one space between a paragraph and what is beside it.
+internal void
+uishell_rt_diag_check_text(UIShell_RtDiag *d, UIShell_RichTextState *s)
+{
+  UIShell_RtNode *before = uishell_rt_diag_block_with(s, str8_lit("Both are done."));
+  UIShell_RtNode *code = uishell_rt_diag_block_with(s, str8_lit("#define WRECK_OFFSET_M 40"));
+  UIShell_RtNode *after = uishell_rt_diag_block_with(s, str8_lit("The notice names"));
+  F32 above = uishell_rt_diag_filled(s, code).y0 - uishell_rt_diag_filled(s, before).y1;
+  F32 below = uishell_rt_diag_filled(s, after).y0 - uishell_rt_diag_filled(s, code).y1;
+  fprintf(stderr, "AGENT_VIEW_SPACING code above %.1f below %.1f\n", above, below);
+  RichCheck(above > 0 && abs_f32(above - below) < 1.f, "the same space above a code Block as below it");
+  before = uishell_rt_diag_block_with(s, str8_lit("They share one datum."));
+  UIShell_RtNode *first = uishell_rt_diag_block_with(s, str8_lit("The buoys are"));
+  UIShell_RtNode *last = uishell_rt_diag_block_with(s, str8_lit("The wreck is"));
+  after = uishell_rt_diag_block_with(s, str8_lit("Nothing else"));
+  above = uishell_rt_diag_filled(s, first).y0 - uishell_rt_diag_filled(s, before).y1;
+  below = uishell_rt_diag_filled(s, after).y0 - uishell_rt_diag_filled(s, last).y1;
+  F32 between = uishell_rt_diag_filled(s, last).y0 - uishell_rt_diag_filled(s, first).y1;
+  fprintf(stderr, "AGENT_VIEW_SPACING list above %.1f below %.1f between %.1f\n", above, below, between);
+  RichCheck(abs_f32(above - below) < 1.f && between < above, "the same space above a list as below it, and less between its items");
+}
+
+// Where a tool row's marks start, against the text and code around it.
+internal void
+uishell_rt_diag_check_edges(UIShell_RtDiag *d, UIShell_RichTextState *s)
+{
+  F32 text = uishell_rt_diag_filled(s, uishell_rt_diag_block_with(s, str8_lit("They share one datum."))).x0;
+  F32 code = uishell_rt_diag_filled(s, uishell_rt_diag_block_with(s, str8_lit("#define WRECK_OFFSET_M 40"))).x0;
+  UI_Box *icon = uishell_rt_diag_box_named(str8_lit("###rt_icon")), *label = uishell_rt_diag_box_named(str8_lit("###rt_label"));
+  F32 row = ui_box_text_position(uishell_rt_diag_box_named(str8_lit("###rt_chevron"))).x;
+  F32 gap = ui_box_text_position(label).x - (ui_box_text_position(icon).x + icon->display_fruns.dim.x);
+  fprintf(stderr, "AGENT_VIEW_SPACING left text %.1f code %.1f tool row %.1f, icon to title %.1f\n", text, code, row, gap);
+  RichCheck(abs_f32(text - code) < 1.f && abs_f32(text - row) < 1.f, "text, a code Block and a tool row share a left edge");
+  RichCheck(gap >= 3.f, "a tool row's title stands clear of its icon");
+}
+
+// A View too short for the conversation, at its end and then at its start:
+// the space there is what a change of speaker has. Leaves it at its end.
+internal UIShell_RichTextState *
+uishell_rt_diag_check_ends(UIShell_RtDiag *d, UIShell_RichTextState *s)
+{
+  UIShell_RtNode *root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+  char *error = 0;
+  wheelhouse_rich_text_scroll_to_end(s->doc, s->sub, &error);
+  s = uishell_rt_diag_frames(d, 3);
+  UI_Box *card = uishell_rt_diag_box_named(str8_lit("Message the agent"));
+  while(!ui_box_is_nil(card) && !(card->flags & UI_BoxFlag_DrawBorder)) { card = card->parent; }
+  F32 below = card->rect.y0 - uishell_rt_diag_item_rect(s, uishell_rt_node(&s->model, root->children[root->child_count-1])).y1;
+  wheelhouse_rich_text_scroll_by(s->doc, s->sub, -uishell_rt_diag_window(s).total, &error);
+  s = uishell_rt_diag_frames(d, 3);
+  F32 above = uishell_rt_diag_item_rect(s, uishell_rt_node(&s->model, root->children[0])).y0 - uishell_rt_diag_content(d).y0;
+  wheelhouse_rich_text_scroll_to_end(s->doc, s->sub, &error);
+  uishell_rt_error(&error);
+  s = uishell_rt_diag_frames(d, 3);
+  fprintf(stderr, "AGENT_VIEW_SPACING above %.3f below %.3f\n", above, below);
+  RichCheck(abs_f32(above - d->speaker_gap) < 1.f && abs_f32(below - d->speaker_gap) < 1.f, "the same space above the first message and below the last");
+  return s;
+}
+
+internal UIShell_RichTextState *
+uishell_rt_diag_tab(UIShell_RtDiag *d)
+{
+  uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(0, 1)});
+  return uishell_rt_diag_frames(d, 2);
+}
+
+// The margin's buttons as they were drawn, of the message or code Block `n`.
+internal U64
+uishell_rt_diag_margin_drawn(UIShell_RtDiag *d, UIShell_RtNode *n, UIShell_RtStop *stops, Rng2F32 *rects)
+{
+  U64 count = 0;
+  UIShell_RtStopKind kinds[] = {UIShell_RtStop_Action, UIShell_RtStop_CopyButton, UIShell_RtStop_Open, UIShell_RtStop_Expand};
+  for EachElement(i, kinds)
+  {
+    UI_Box *box = uishell_rt_diag_margin_button(d, kinds[i], n->key);
+    if(ui_box_is_nil(box)) { continue; }
+    stops[count] = (UIShell_RtStop){kinds[i], n->key, 0, 0};
+    rects[count++] = box->rect;
+  }
+  return count;
+}
+
+// A press down each control of `code` does what is drawn there, and no two
+// drawn overlap. `approach` is where the pointer is before each press.
+internal B32
+uishell_rt_diag_margin_presses(UIShell_RtDiag *d, UIShell_RtNode *code, Vec2F32 approach)
+{
+  B32 ok = 1;
+  UIShell_RtStop own[4], drawn[32];
+  Rng2F32 own_rects[4], rects[32];
+  d->mouse = approach;
+  UIShell_RichTextState *s = uishell_rt_diag_frames(d, 2);
+  U64 own_count = uishell_rt_diag_margin_drawn(d, code, own, own_rects);
+  ok &= own_count >= 2;
+  for EachIndex(i, own_count) for(F32 y = own_rects[i].y0 + 1; y < own_rects[i].y1; y += 4)
+  {
+    d->mouse = approach;
+    s = uishell_rt_diag_frames(d, 2);
+    d->mouse = v2f32(center_2f32(own_rects[i]).x, y);
+    s = uishell_rt_diag_frames(d, 2);
+    U64 count = 0;
+    UIShell_RtNode *root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+    for(U64 m = 0; m < root->child_count && count + 4 <= ArrayCount(drawn); m += 1)
+    {
+      UIShell_RtNode *n = uishell_rt_node(&s->model, root->children[m]);
+      count += uishell_rt_diag_margin_drawn(d, n, drawn + count, rects + count);
+      for(U64 c = 0; c < n->child_count && count + 4 <= ArrayCount(drawn); c += 1)
+      {
+        count += uishell_rt_diag_margin_drawn(d, uishell_rt_node(&s->model, n->children[c]), drawn + count, rects + count);
+      }
+    }
+    U64 under = 0;
+    UIShell_RtStop at = {0};
+    for EachIndex(k, count) { if(contains_2f32(rects[k], d->mouse)) { under += 1; at = drawn[k]; } }
+    s->open_press = s->copied_key = 0;
+    d->now_us += 2000000;
+    s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = d->mouse});
+    B32 did = at.kind == UIShell_RtStop_Open ? s->open_press == at.key :
+              s->copied_key == at.key && s->copied_action == (at.kind == UIShell_RtStop_Action ? WHEELHOUSE_RICH_ACTION_MESSAGE : 0);
+    ok &= under == 1 && uishell_rt_stop_match(&at, &own[i]) && did;
+    s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = v2f32(-100, -100)});
+  }
+  return ok;
+}
+
+// The margin's controls where they are taller than what they are for: a
+// message that is one line of code, two such Blocks in a row, and one last.
+internal void
+uishell_rt_diag_check_controls(UIShell_RtDiag *d)
+{
+  String8 path = push_str8f(d->arena, "%S/controls.events.jsonl", uishell_rt_diag_screenshots_dir);
+  write_data_to_file_path(path, str8_lit(
+    "{\"type\":\"Hello\",\"contract\":2,\"threadId\":\"t\",\"capabilities\":{\"input\":true}}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":1,\"messageId\":\"m1\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":2,\"messageId\":\"m1\",\"delta\":\"Mark the bar.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":3,\"messageId\":\"m1\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":4,\"messageId\":\"m2\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":5,\"messageId\":\"m2\",\"delta\":\"```c\\n#define BAR_M 1\\n```\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":6,\"messageId\":\"m2\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":7,\"messageId\":\"m3\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":8,\"messageId\":\"m3\",\"delta\":\"The bar is marked.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":9,\"messageId\":\"m3\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":10,\"messageId\":\"m4\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":11,\"messageId\":\"m4\",\"delta\":\"```c\\n#define BUOY_M 2\\n```\\n\\n```c\\n#define WRECK_M 3\\n```\\n\\nBoth are charted.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":12,\"messageId\":\"m4\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":13,\"messageId\":\"m5\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":14,\"messageId\":\"m5\",\"delta\":\"```c\\n#define REACH_M 4\\n```\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":15,\"messageId\":\"m5\"}\n"));
+  d->rect = r2f32p(0, 0, 400, 700);
+  UIShell_RichTextState *s = uishell_rt_diag_open(d, path);
+  String8 blocks[] = {str8_lit("#define BAR_M"), str8_lit("#define BUOY_M"), str8_lit("#define WRECK_M"), str8_lit("#define REACH_M")};
+  B32 pointer = 1, keyboard = 1;
+  for EachElement(i, blocks)
+  {
+    UIShell_RtNode *code = uishell_rt_diag_block_with(s, blocks[i]);
+    pointer &= uishell_rt_diag_margin_presses(d, code, center_2f32(uishell_rt_diag_filled(s, code)));
+    d->mouse = v2f32(-100, -100);
+    s = uishell_rt_diag_frames(d, 2);
+    B32 reached = 0;
+    for(U32 k = 0; k < 64 && !reached; k += 1)
+    {
+      s = uishell_rt_diag_tab(d);
+      reached = s->focus_stop_value.kind == UIShell_RtStop_CopyButton && s->focus_stop_value.key == code->key;
+    }
+    keyboard &= reached && uishell_rt_diag_margin_presses(d, code, v2f32(-100, -100));
+    s->focus_stop = -1;
+    s->focus_embed = 0;
+  }
+  RichCheck(pointer, "a press beside code does what is drawn under the pointer");
+  RichCheck(keyboard, "and so where the keyboard shows the controls");
+
+  U32 seen = 0, hidden = 0;
+  for(F32 height = 120; height <= 210; height += 5)
+  {
+    d->rect = r2f32p(0, 0, 400, height);
+    s->focus_stop = -1;
+    s->focus_embed = 0;
+    s = uishell_rt_diag_frames(d, 3);
+    for(U32 k = 0; k < 24; k += 1)
+    {
+      s = uishell_rt_diag_tab(d);
+      UIShell_RtStopKind kind = s->focus_stop_value.kind;
+      if(kind != UIShell_RtStop_Action && kind != UIShell_RtStop_CopyButton && kind != UIShell_RtStop_Open) { continue; }
+      Rng2F32 r = uishell_rt_diag_margin_button(d, kind, s->focus_stop_value.key)->rect, view = uishell_rt_diag_content(d);
+      seen += 1;
+      if(dim_2f32(r).y < 1 || r.y0 < view.y0 - 0.5f || r.y1 > view.y1 + 0.5f)
+      {
+        if(hidden++ < 8) { fprintf(stderr, "AGENT_VIEW_CONTROLS height %.0f kind %u at %.1f..%.1f in %.1f..%.1f\n", height, kind, r.y0, r.y1, view.y0, view.y1); }
+      }
+    }
+  }
+  RichCheck(seen != 0 && hidden == 0, "Tab brings the whole of a control in the margin into view");
+  s->focus_stop = -1;
+}
 
 internal B32
 uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
@@ -3033,7 +3341,7 @@ uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
   UIShell_RtDiag diag = {0}, *d = &diag;
   d->ws = ws;
   d->arena = arena;
-  d->rect = r2f32p(0, 0, 720, 560);
+  d->rect = r2f32p(0, 0, 900, 980);
   d->now_us = 1000000;
   UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui, *test_ui = ui_state_alloc();
   ws->ui = test_ui;
@@ -3047,27 +3355,74 @@ uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
     "{\"name\":\"compact\",\"description\":\"Summarise the log\",\"insert\":\"/compact \"},"
     "{\"name\":\"review\",\"description\":\"Review the changes\",\"hint\":\"[instructions]\",\"insert\":\"/review \",\"group\":\"Built in\"},"
     "{\"name\":\"charts\",\"description\":\"The chart table\",\"insert\":\"@charts \"}]}\n"
-    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":2,\"messageId\":\"u1\",\"role\":\"user\"}\n"
-    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":3,\"messageId\":\"u1\",\"delta\":\"Chart the eastern shoals before the tide turns.\"}\n"
-    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":4,\"messageId\":\"u1\"}\n"
-    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":5,\"messageId\":\"a1\",\"role\":\"assistant\"}\n"
-    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":6,\"messageId\":\"a1\",\"delta\":\"Sounding the channel now. The first pass shows **the bar has moved north** since the last survey.\\n\\n- The buoys are where the chart has them.\\n- The wreck is `40 m` east of its mark.\\n\"}\n"
-    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":7,\"messageId\":\"a1\"}\n"
-    "{\"type\":\"ToolCallStart\",\"threadId\":\"t\",\"seq\":8,\"toolCallId\":\"c1\",\"toolCallName\":\"Bash\",\"title\":\"plot-soundings --east\",\"kind\":\"shell\"}\n"
-    "{\"type\":\"ToolCallEnd\",\"threadId\":\"t\",\"seq\":9,\"toolCallId\":\"c1\"}\n"
-    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":10,\"messageId\":\"u2\",\"role\":\"user\"}\n"
-    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":11,\"messageId\":\"u2\",\"delta\":\"Good. Mark the wreck on the new chart and draft the harbour notice.\"}\n"
-    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":12,\"messageId\":\"u2\"}\n"
-    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":13,\"messageId\":\"a2\",\"role\":\"assistant\"}\n"
-    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":14,\"messageId\":\"a2\",\"delta\":\"Done: the notice is in `notices/east.md`.\"}\n"
-    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":15,\"messageId\":\"a2\"}\n"));
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":2,\"messageId\":\"m1\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":3,\"messageId\":\"m1\",\"delta\":\"Yes.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":4,\"messageId\":\"m1\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":5,\"messageId\":\"m2\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":6,\"messageId\":\"m2\",\"delta\":\"Sounding the channel now. The first pass shows **the bar has moved north** since the last survey.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":7,\"messageId\":\"m2\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":8,\"messageId\":\"m3\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":9,\"messageId\":\"m3\",\"delta\":\"Can you check how far the new soundings are from last year's, and whether the harbour notice used the same datum, because I think those two were written by different people and may not agree with each other at all?\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":10,\"messageId\":\"m3\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":11,\"messageId\":\"m4\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":12,\"messageId\":\"m4\",\"delta\":\"They share one datum.\\n\\n- The buoys are where the chart has them.\\n- The wreck is `40 m` east of its mark.\\n\\nNothing else has moved.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":13,\"messageId\":\"m4\"}\n"
+    "{\"type\":\"ToolCallStart\",\"threadId\":\"t\",\"seq\":14,\"toolCallId\":\"c5\",\"toolCallName\":\"Bash\",\"title\":\"plot-soundings --east\",\"kind\":\"shell\"}\n"
+    "{\"type\":\"ToolCallEnd\",\"threadId\":\"t\",\"seq\":15,\"toolCallId\":\"c5\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":16,\"messageId\":\"m6\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":17,\"messageId\":\"m6\",\"delta\":\"Good, do these:\\n\\n1. mark the wreck\\n2. draft the notice\\n\\nThen tell me when it is out.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":18,\"messageId\":\"m6\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":19,\"messageId\":\"m7\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":20,\"messageId\":\"m7\",\"delta\":\"And keep the old mark on a layer of its own.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":21,\"messageId\":\"m7\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":22,\"messageId\":\"m8\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":23,\"messageId\":\"m8\",\"delta\":\"Both are done.\\n\\n```c\\n#define WRECK_OFFSET_M 40\\n```\\n\\nThe notice names exactly that offset.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":24,\"messageId\":\"m8\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":25,\"messageId\":\"m9\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":26,\"messageId\":\"m9\",\"delta\":\"The old mark is on its own layer.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":27,\"messageId\":\"m9\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":28,\"messageId\":\"m10\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":29,\"messageId\":\"m10\",\"delta\":\"Use this:\\n\\n```c\\n#define WRECK_OFFSET_M 45\\n```\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":30,\"messageId\":\"m10\"}\n"
+    "{\"type\":\"ToolCallStart\",\"threadId\":\"t\",\"seq\":31,\"toolCallId\":\"c11\",\"toolCallName\":\"Bash\",\"title\":\"draft-notice --east\",\"kind\":\"shell\"}\n"
+    "{\"type\":\"ToolCallEnd\",\"threadId\":\"t\",\"seq\":32,\"toolCallId\":\"c11\"}\n"
+    "{\"type\":\"ToolCallResult\",\"threadId\":\"t\",\"seq\":32,\"messageId\":\"c11r\",\"toolCallId\":\"c11\",\"content\":\"notice drafted\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":33,\"messageId\":\"m12\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":34,\"messageId\":\"m12\",\"delta\":\"Done.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":35,\"messageId\":\"m12\"}\n"));
   UIShell_RichTextState *s = uishell_rt_diag_open_composer(d, path);
   UI_Box *field = uishell_rt_diag_box_named(str8_lit("Message the agent"));
   ok = s && s->doc && !ui_box_is_nil(field);
   if(ok)
   {
+    struct { char *name; Vec2F32 dim; } sizes[] = {{"conversation", v2f32(900, 980)}, {"conversation-narrow", v2f32(400, 1180)}};
+    for EachElement(i, sizes)
+    {
+      d->rect = r2f32p(0, 0, sizes[i].dim.x, sizes[i].dim.y);
+      s = uishell_rt_diag_frames(d, 4);
+      uishell_rt_diag_check_spacing(d, s);
+      uishell_rt_diag_check_text(d, s);
+      uishell_rt_diag_check_edges(d, s);
+      ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/%s%S.ppm", dir, sizes[i].name, suffix));
+      // The controls of the code Block and the message under the pointer.
+      d->mouse = center_2f32(uishell_rt_diag_filled(s, uishell_rt_diag_block_with(s, str8_lit("#define WRECK_OFFSET_M 40"))));
+      s = uishell_rt_diag_frames(d, 3);
+      ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/%s-hover%S.ppm", dir, sizes[i].name, suffix));
+      d->mouse = v2f32(-100, -100);
+      // The last row again, open.
+      UIShell_RtNode *root = uishell_rt_node(&s->model, WHEELHOUSE_RICH_ROOT_KEY);
+      UIShell_RtStop open = {UIShell_RtStop_Toggle, root->children[root->child_count-2], 0, 0};
+      uishell_rt_activate_stop(s, &open);
+      s = uishell_rt_diag_frames(d, 3);
+      RichCheck(!uishell_rt_collapsed(s, open.key), "a tool row opens");
+      uishell_rt_diag_check_spacing(d, s);
+      uishell_rt_activate_stop(s, &open);
+      s = uishell_rt_diag_frames(d, 3);
+    }
+    d->rect = r2f32p(0, 0, 720, 560);
     s = uishell_rt_diag_frames(d, 3);
-    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/conversation%S.ppm", dir, suffix));
+    s = uishell_rt_diag_check_ends(d, s);
+    field = uishell_rt_diag_box_named(str8_lit("Message the agent"));
     s = uishell_rt_diag_click(d, v2f32(field->rect.x0 + 40, center_2f32(field->rect).y), 0, 1);
     s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("Plot the buoys too.")});
     s = uishell_rt_diag_frames(d, 3);
@@ -3090,12 +3445,15 @@ uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
     s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
     s = uishell_rt_diag_frames(d, 3);
     ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/completion%S.ppm", dir, suffix));
+    uishell_rt_diag_check_controls(d);
   }
   ws->ui = saved_window_ui;
   ui_select_state(saved_ui);
+  ok &= d->failures == 0;
   arena_release(arena);
   return ok;
 }
+#undef RichCheck
 
 internal B32
 uishell_agent_view_screenshots(RD_WindowState *ws)

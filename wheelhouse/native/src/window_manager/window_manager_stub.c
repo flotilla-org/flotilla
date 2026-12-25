@@ -84,6 +84,8 @@ wm_window_focus(WM_Window window)
 
 // Whether the windows have the keys, for a test that types.
 global B32 wm_stub_focused;
+// How big the windows are.
+global Vec2F32 wm_stub_size = {500, 500};
 // Where the pointer is in a focused one.
 global Vec2F32 wm_stub_mouse;
 
@@ -171,14 +173,14 @@ wm_window_native_title_bar_left_padding(WM_Window window)
 internal Rng2F32
 wm_rect_from_window(WM_Window window)
 {
-  Rng2F32 rect = r2f32(v2f32(0, 0), v2f32(500, 500));
+  Rng2F32 rect = r2f32(v2f32(0, 0), wm_stub_size);
   return rect;
 }
 
 internal Rng2F32
 wm_client_rect_from_window(WM_Window window)
 {
-  Rng2F32 rect = r2f32(v2f32(0, 0), v2f32(500, 500));
+  Rng2F32 rect = r2f32(v2f32(0, 0), wm_stub_size);
   return rect;
 }
 

@@ -3161,7 +3161,8 @@ ui_box_text_position(UI_Box *box)
     case UI_TextAlign_Right:
     {
       Vec2F32 text_dim = box->display_fruns.dim;
-      result.x = round_f32((box->rect.p1.x) - text_dim.x - box->text_padding);
+      // Down, never up: past its place the text's end is over the box's, and cut.
+      result.x = floor_f32((box->rect.p1.x) - text_dim.x - box->text_padding);
       result.x = ClampBot(result.x, box->rect.x0);
     }break;
   }

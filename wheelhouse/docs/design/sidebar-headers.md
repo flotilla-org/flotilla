@@ -150,6 +150,16 @@ be tuned later.
 In a side-by-side split, the row shrinks only once all of its panels are
 collapsed. A size the operator set by hand is kept.
 
+## A section nobody has sized
+
+In a sidebar sized by hand, a section that arrives (a new one the template
+declares, or one put back) is given the others' average share. That is room
+it may have, not a size anyone chose: it takes no more of it than its rows
+need, and the next open section below it (or above) has the rest. Dragging a
+boundary beside it makes the size it is left at its own, as for the others.
+The window's `sidebar_presentation` says which sections these are, by the
+`weight` it keeps for a section sized from its content.
+
 ## Scrollbars
 
 The overlay scrollbar shows while scrolling, while it is dragged, and while

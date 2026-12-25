@@ -193,6 +193,11 @@ prefix = "rich-text-queue"
 args = ['--rich_text_screenshot:"$task_dir/rich-text-queue.ppm"']
 os = ["linux", "macos", "windows"]
 
+# The Agent View's conversation, evenly spaced, as its screenshots show it.
+[[diagnostic]]
+command = '''timeout 120s xvfb-run -a $binary --user:"$task_dir/agent-view-user" --project:"$task_dir/agent-view-project" --agent_view_screenshots:"$task_dir"'''
+os = ["linux"]
+
 # The page parts on a sample page that uses each of them (docs/design/page-parts.md).
 [[diagnostic]]
 flag = "page_parts"
