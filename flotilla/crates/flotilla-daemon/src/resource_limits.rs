@@ -61,6 +61,12 @@ fn current_file_descriptor_usage() -> Option<FileDescriptorUsage> {
 pub(crate) fn open_file_descriptor_count() -> Option<u64> {
     #[cfg(unix)]
     {
+        // Linux since 6.2 gives the count as the directory's size. Listing it makes an entry of
+        // each descriptor, which the heartbeat would pay for again and again.
+        #[cfg(target_os = "linux")]
+        if let Some(open) = std::fs::metadata("/proc/self/fd").ok().map(|directory| directory.len()).filter(|open| *open > 0) {
+            return Some(open);
+        }
         ["/proc/self/fd", "/dev/fd"]
             .into_iter()
             .find_map(|path| std::fs::read_dir(path).ok().map(|entries| entries.filter_map(Result::ok).count() as u64))
@@ -128,5 +134,19 @@ mod tests {
         assert_eq!(condition.condition_type, "FileDescriptors");
         assert_eq!(condition.reason, "FileDescriptorPressure");
         assert!(condition.message.contains("820 of 1024"));
+    }
+
+    // Behaviour: the count is of the descriptors this process holds, so holding more raises it by
+    // as many. Other tests open and close a few meanwhile, far fewer than these.
+    #[cfg(unix)]
+    #[test]
+    fn the_descriptor_count_follows_the_files_held() {
+        const HELD: u64 = 600;
+        raise_file_descriptor_limit();
+        let before = open_file_descriptor_count().expect("a count");
+        let held: Vec<_> = (0..HELD).map(|_| std::fs::File::open("/dev/null").expect("open")).collect();
+        let during = open_file_descriptor_count().expect("a count");
+        drop(held);
+        assert!((HELD / 2..HELD * 2).contains(&during.saturating_sub(before)), "{before} then {during}");
     }
 }

@@ -17,7 +17,7 @@ async fn launch_standing(
     engine(daemon);
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("standing".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    convoy.admission.placement_decision = placement;
+    Arc::make_mut(&mut convoy.admission).placement_decision = placement;
     let launch = admit_convoy(daemon, convoy).await;
     convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("launched convoy").launch
 }
@@ -119,7 +119,8 @@ async fn standing_backing_inspection_accepts_local_absence_only_after_startup_ob
     state.verify_backing_dead(&convoy).await.expect("observed absence on the home host proves backing dead");
 
     let mut remote = convoy;
-    remote.admission.placement_decision.as_mut().expect("placement").target_host.reference = CanonicalHostId::resolved("remote-host");
+    Arc::make_mut(&mut remote.admission).placement_decision.as_mut().expect("placement").target_host.reference =
+        CanonicalHostId::resolved("remote-host");
     assert!(state.verify_backing_dead(&remote).await.is_err(), "the local pass cannot prove absence on a remote host");
 }
 

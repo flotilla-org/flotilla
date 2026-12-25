@@ -108,6 +108,11 @@ rustfmt_check = rule(
     },
 )
 
+def dev_opt_level(level):
+    """The flag for a workspace crate the dev profile optimizes (the root Cargo.toml). None in a
+    release build, whose toolchain flags optimize every crate further and come before a crate's own."""
+    return [] if read_config("flotilla", "release", "") == "true" else ["-Copt-level={}".format(level)]
+
 def sharded_rust_test(name, shards, rustc_flags, run_env, env = {}, target_compatible_with = [], **kwargs):
     """A `rust_test` run as `shards` tests side by side, for one that would
     take too long alone: its binary is built once, as `<name>-binary`, and

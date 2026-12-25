@@ -80,6 +80,7 @@ mod tests {
         convoy_reads::{sample, sample_workflow},
         ConvoyRepositorySpec, DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
     };
+    use std::sync::Arc;
 
     fn lab_forge() -> crate::ForgeSpec {
         crate::ForgeSpec::builder()
@@ -127,7 +128,7 @@ mod tests {
             subpaths: Vec::new(),
         };
         let mut convoy = sample("convoy#1", sample_workflow(&["coder"]));
-        convoy.launch.admission.repositories = vec![repository];
+        Arc::make_mut(&mut convoy.launch.admission).repositories = vec![repository];
         convoy.launch.subjects = vec![DiscoveredSubject {
             subject: flotilla_protocol::Subject {
                 kind: flotilla_protocol::SubjectKind::ChangeRequest,

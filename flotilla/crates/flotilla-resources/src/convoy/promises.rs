@@ -730,6 +730,7 @@ fn discovery_owner(convoy: &ConvoyRead) -> Option<(&str, &str)> {
 mod tests {
     use super::*;
     use crate::convoy_reads::{sample, sample_workflow};
+    use std::sync::Arc;
 
     /// Convoy `demo` whose coder owes `promises` and nothing else.
     fn owing(promises: Vec<Promise>) -> ConvoyRead {
@@ -964,7 +965,7 @@ mod tests {
     #[test]
     fn an_over_convoy_has_no_observation_due() {
         let mut convoy = owing(vec![promise("template/pr", PromiseKind::Pr, None)]);
-        convoy.launch.admission.workflow_snapshot.vessels[0].crew[0].deliverer = true;
+        Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.vessels[0].crew[0].deliverer = true;
         produces(&mut convoy, pr_subject(1));
         let due = |convoy: &ConvoyRead| {
             due_observations(convoy, &BTreeMap::new(), &BTreeMap::new(), &[], crate::clock::fixed(), std::time::Duration::from_secs(180))

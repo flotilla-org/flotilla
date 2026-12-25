@@ -1477,8 +1477,8 @@ mod tests {
             // Named as admission names a standing role's launches.
             let standing = standing_name(&ensure.spec.project_ref, &ensure.spec.role).expect("standing name");
             let mut convoy = flotilla_engine_convoys_testkit::convoy(&standing, spec, workflow);
-            convoy.admission.ensure_admission = Some(ensure.spec.clone());
-            convoy.admission.provenance = annotations;
+            Arc::make_mut(&mut convoy.admission).ensure_admission = Some(ensure.spec.clone());
+            Arc::make_mut(&mut convoy.admission).provenance = annotations;
             let launch = self.home().convoys.launch(convoy).await;
             self.launches.lock().expect("launches").push(launch.clone());
             if self.fails_after_create.load(Ordering::SeqCst) {
@@ -1591,7 +1591,7 @@ mod tests {
                     ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).role(role).build(),
                     flotilla_engine_convoys_testkit::single_agent(ensure),
                 );
-                convoy.admission.provenance = BTreeMap::from([(ENSURED_FROM_ANNOTATION.into(), ensure.into())]);
+                Arc::make_mut(&mut convoy.admission).provenance = BTreeMap::from([(ENSURED_FROM_ANNOTATION.into(), ensure.into())]);
                 let launch = home.convoys.launch(convoy).await;
                 if index < 300 || index == 310 {
                     home.convoys.path().fail(&home.convoy(&launch).launch, "operator", "failed").await.expect("end the generation");

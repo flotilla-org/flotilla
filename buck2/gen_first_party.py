@@ -53,6 +53,11 @@ for _key, _name in (("package", "CONPTY_PACKAGE"), ("version", "CONPTY_VERSION")
     if f'{_name} = "{CONPTY_PIN[_key]}"' not in _conpty_targets:
         sys.exit(f"cleat/targets.bzl: {_name} must be cleat/tools/conpty.toml's {_key}, {CONPTY_PIN[_key]}")
 TEST_ENV = {name: value for name, value in CARGO_ENV.items() if isinstance(value, str) and name != "LIBSQLITE3_FLAGS"}
+# The opt-level Cargo's dev profile gives a member's library. Buck's applies in dev builds only
+# (dev_opt_level in defs.bzl), as a release build optimizes every crate.
+DEV_OPT_LEVELS = {name: settings["opt-level"]
+                  for name, settings in tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))["profile"]["dev"]["package"].items()
+                  if name != "*" and "opt-level" in settings}
 meta = json.load(open(sys.argv[1]))
 renames = json.load(open(sys.argv[2]))
 meta_all = json.load(open(sys.argv[3]))
@@ -816,7 +821,7 @@ buildscript_run(
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""}{f" + dev_opt_level({DEV_OPT_LEVELS[pkg]})" if rule == "rust_library" and pkg in DEV_OPT_LEVELS else ""},
     deps = {fmt_sel_list(deps)},
     named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if is_test else ""}{RUNTIME_SHARED_LIBS if is_test or rule == "rust_binary" else ""}
     visibility = ["PUBLIC"],
@@ -1034,6 +1039,8 @@ for proj, rules in sorted(out.items()):
         header = HEADER
         if any(rule.startswith("sharded_rust_test(") for rule in rules):
             header = header.replace('"rustfmt_check")', '"rustfmt_check", "sharded_rust_test")')
+        if any("dev_opt_level(" in rule for rule in rules):
+            header = header.replace('"compile_fail_diagnostics", ', '"compile_fail_diagnostics", "dev_opt_level", ')
         f.write(header.replace("load(", clippy + "load(", 1) + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
                 + ("\n" + "\n".join(HAND_WRITTEN.splitlines()[1:]) + "\n" if hand else ""))
 print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

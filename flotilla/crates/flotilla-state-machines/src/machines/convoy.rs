@@ -41,7 +41,12 @@
 //! The identifiers placement shares with the convoy ([`ConvoyId`],
 //! [`VesselClass`] and [`Priority`]) are defined here once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    any::Any,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::{Arc, OnceLock},
+};
 
 use flotilla_address::Template;
 use flotilla_schema::{
@@ -329,22 +334,53 @@ pub enum AbandonCause {
 /// stores it and never reads it: `flotilla_resources::AdmissionDocument` owns
 /// the one encoding, and every writer and reader goes through it. Serde sees
 /// a byte string.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdmissionBytes(Vec<u8>);
+#[derive(Clone)]
+pub struct AdmissionBytes {
+    bytes: Vec<u8>,
+    /// What [`Self::decoded`] made of them. The bytes never change, so neither does it.
+    decoded: OnceLock<Arc<dyn Any + Send + Sync>>,
+}
 
 impl AdmissionBytes {
     pub fn new(bytes: Vec<u8>) -> AdmissionBytes {
-        AdmissionBytes(bytes)
+        AdmissionBytes { bytes, decoded: OnceLock::new() }
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
+    }
+
+    /// The document as `decode` reads it from the bytes, decoded once and then shared by every
+    /// reader of this convoy, whatever its version: a convoy is read far more often than admitted.
+    /// A refusal is not kept.
+    pub fn decoded<T: Any + Send + Sync, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E> {
+        if let Some(held) = self.decoded.get().and_then(|held| Arc::clone(held).downcast().ok()) {
+            return Ok(held);
+        }
+        let decoded = Arc::new(decode(&self.bytes)?);
+        // Another reader's may have been kept meanwhile: the same document.
+        let _ = self.decoded.set(Arc::clone(&decoded) as _);
+        Ok(decoded)
+    }
+}
+
+impl PartialEq for AdmissionBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for AdmissionBytes {}
+
+impl fmt::Debug for AdmissionBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AdmissionBytes").field(&self.bytes).finish()
     }
 }
 
 impl Serialize for AdmissionBytes {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(&self.0)
+        serializer.serialize_bytes(&self.bytes)
     }
 }
 
@@ -353,14 +389,14 @@ impl<'de> Deserialize<'de> for AdmissionBytes {
         struct Bytes;
         impl<'de> serde::de::Visitor<'de> for Bytes {
             type Value = AdmissionBytes;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("admission document bytes")
             }
             fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<AdmissionBytes, E> {
-                Ok(AdmissionBytes(bytes.to_vec()))
+                Ok(AdmissionBytes::new(bytes.to_vec()))
             }
             fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<AdmissionBytes, E> {
-                Ok(AdmissionBytes(bytes))
+                Ok(AdmissionBytes::new(bytes))
             }
             // A text format such as JSON writes bytes as a list of numbers.
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<AdmissionBytes, A::Error> {
@@ -368,7 +404,7 @@ impl<'de> Deserialize<'de> for AdmissionBytes {
                 while let Some(byte) = seq.next_element()? {
                     bytes.push(byte);
                 }
-                Ok(AdmissionBytes(bytes))
+                Ok(AdmissionBytes::new(bytes))
             }
         }
         deserializer.deserialize_bytes(Bytes)

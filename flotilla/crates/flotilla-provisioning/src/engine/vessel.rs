@@ -326,7 +326,11 @@ impl VesselRecords for EngineVessels {
                 let mut launches = Vec::new();
                 for found in convoys {
                     self.convoys_read.fetch_add(1, Ordering::Relaxed);
-                    let admission = AdmissionDocument::decode(convoy, found.value.spec().admission.value().bytes())
+                    let admission = found
+                        .value
+                        .spec()
+                        .admission
+                        .decoded(|bytes| AdmissionDocument::decode(convoy, bytes))
                         .map_err(|error| ReadError::new(format!("convoy {convoy}'s admission: {error}")))?;
                     let id = ConvoyId::new(convoy, &*found.home);
                     for work in &admission.workflow_snapshot.vessels {

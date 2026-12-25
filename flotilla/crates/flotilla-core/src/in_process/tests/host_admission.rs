@@ -503,7 +503,7 @@ async fn ssh_host_owner(temp: &tempfile::TempDir) -> Arc<InProcessDaemon> {
 async fn admit_placed(daemon: &InProcessDaemon, name: &str, decision: PlacementDecision) -> String {
     let spec = ConvoySpec::builder().workflow_ref("missing".to_string()).project_ref("flotilla".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-    convoy.admission.placement_decision = Some(decision);
+    Arc::make_mut(&mut convoy.admission).placement_decision = Some(decision);
     super::support::admit_convoy(daemon, convoy).await
 }
 

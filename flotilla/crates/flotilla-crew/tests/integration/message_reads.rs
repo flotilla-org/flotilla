@@ -129,8 +129,8 @@ impl Home {
             .build();
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).role("coder".into()).build();
         let mut generation = convoy("standing", spec, single_agent("coder"));
-        generation.admission.ensure_admission = Some(ensure);
-        generation.admission.provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
+        Arc::make_mut(&mut generation.admission).ensure_admission = Some(ensure);
+        Arc::make_mut(&mut generation.admission).provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
         self.home.convoys.launch(generation).await
     }
 

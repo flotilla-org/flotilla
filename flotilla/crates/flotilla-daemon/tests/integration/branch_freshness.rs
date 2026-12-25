@@ -98,7 +98,7 @@ impl Lab {
     async fn branch_of(&self, name: &str) -> String {
         let convoys = self.daemon.convoys();
         let convoy = convoys.into_iter().find(|convoy| convoy.role() == name).unwrap_or_else(|| panic!("no convoy {name}"));
-        convoy.launch.admission.r#ref.expect("a branch")
+        convoy.launch.admission.r#ref.clone().expect("a branch")
     }
 
     /// A change request from `branch` into `main`, merged.

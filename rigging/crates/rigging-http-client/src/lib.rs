@@ -132,12 +132,16 @@ impl ReqwestHttpClient {
     }
 
     /// A client for one Local Endpoint: every request goes to the Unix socket or, on Windows,
-    /// the named pipe at `endpoint`, whatever its URL's host. It has no proxy, redirects or
-    /// retries, and no request deadline, so streams can run for as long as they last;
-    /// bound a request with `RequestBuilder::timeout` where one is wanted. On Windows it opens
-    /// the pipe without checking which account owns it.
+    /// the named pipe at `endpoint`, whatever its URL's host. It has no proxy, redirects,
+    /// retries or trust roots (its URLs are `http`), and no request deadline, so streams can run
+    /// for as long as they last; bound a request with `RequestBuilder::timeout` where one is
+    /// wanted. On Windows it opens the pipe without checking which account owns it.
     pub fn local(endpoint: &Path) -> Result<Self, String> {
         let builder = client_builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never());
+        // A Local Endpoint speaks plain HTTP. Without this the client reads and parses every trust
+        // root the host has, which costs more than all else a short call does.
+        #[cfg(feature = "tls")]
+        let builder = builder.tls_certs_only([]);
         #[cfg(unix)]
         let builder = builder.unix_socket(endpoint);
         #[cfg(windows)]
