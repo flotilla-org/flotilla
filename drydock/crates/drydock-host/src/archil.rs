@@ -22,6 +22,7 @@ use crate::{
         egress::ipv6,
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
+        image_user::{self, ImageUsers},
     },
     module::*,
 };
@@ -38,6 +39,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 const ARCHIL: Vendor = Vendor("Archil");
+/// The longest label value Archil holds.
+const LABEL_CHARS: usize = 63;
 /// How long a process connection may take to answer `started`: the
 /// connection call, the WebSocket dial and the start together.
 const START_SECONDS: u64 = 60;
@@ -171,7 +174,8 @@ impl Module for ArchilModule {
             label_value(name, "instance name")?;
         }
         let api = Api::new(ARCHIL, &settings.api_url, Auth::Bearer, http)?.classify(classify);
-        Ok(Arc::new(Archil { name: name.to_owned(), ownership: config.ownership, settings, api, dialer: self.dialer.clone() }))
+        let image_users = ImageUsers::new(api.http().clone());
+        Ok(Arc::new(Archil { name: name.to_owned(), ownership: config.ownership, settings, api, image_users, dialer: self.dialer.clone() }))
     }
 }
 
@@ -180,6 +184,7 @@ pub struct Archil {
     ownership: Ownership,
     settings: Settings,
     api: Api,
+    image_users: ImageUsers,
     dialer: Arc<dyn WebSocketDialer>,
 }
 
@@ -230,7 +235,7 @@ fn label_tag(label: &str) -> Result<String> {
     if encoded.is_empty() {
         return Err(refused("Archil keeps the label as a sandbox label value, which is never empty"));
     }
-    if encoded.len() > 63 {
+    if encoded.len() > LABEL_CHARS {
         return Err(refused(format!(
             "Archil keeps the label as a sandbox label value of at most 63 characters, and {label:?} takes {} there: \
              letters, digits, '.' and '-' take one each, any other byte three",
@@ -253,7 +258,7 @@ fn stated(environment: &mut Environment, network: Network) {
 /// A label key or value as Archil holds one: 1 to 63 letters, digits, `.`,
 /// `_` or `-`. Anything else is refused, never cut or rewritten.
 fn label_value<'a>(value: &'a str, what: &str) -> Result<&'a str> {
-    let fits = (1..=63).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    let fits = (1..=LABEL_CHARS).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
     if fits {
         return Ok(value);
     }
@@ -357,6 +362,7 @@ impl Archil {
             "running" => v.running_at,
             _ => v.finished_at,
         };
+        let image_user = image_user::tagged(v.labels.as_ref());
         Environment {
             resources: None,
             id: v.sandbox_id.into(),
@@ -377,7 +383,7 @@ impl Archil {
             timestamp: time.and_then(|t| DateTime::parse_from_rfc3339(&t).ok()).map(|t| t.with_timezone(&chrono::Utc).into()),
             vendor: Some(VendorState { state: v.status.into(), reason: v.exit_reason.filter(|r| !r.is_empty()), tags: v.labels }),
             mounts: None,
-            image_user: None,
+            image_user,
         }
     }
 }
@@ -422,12 +428,14 @@ impl Provider for Archil {
         if r.image_pull.is_some() {
             return Err(refused("Archil takes a private image's registry login through its images API, and drydock sends it none"));
         }
+        let image_user = self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user,
         })
     }
     /// One create. The idle timeout goes off (`idle_ttl_seconds: 0`), so
@@ -445,6 +453,8 @@ impl Provider for Archil {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, self.name.clone());
         }
+        let image_user = r.prepared.image_user.clone();
+        labels.extend(image_user::tag(image_user.as_deref(), LABEL_CHARS).map(|user| (image_user::TAG, user)));
         body["base_image"] = json!(r.prepared.image_digest);
         body["labels"] = json!(labels);
         body["idle_ttl_seconds"] = json!(0);
@@ -455,6 +465,7 @@ impl Provider for Archil {
         let created: Envelope<Sandbox> =
             self.api.call(Method::POST, url, Body::json(&body)?, c).await.map_err(ProvisionFailure::creating)?;
         let mut environment = self.environment(created.data);
+        environment.image_user = image_user;
         // The create's answer states no policy, so the answer is Archil's
         // read of the one it holds, as inspect's is. Archil made the sandbox
         // either way: a failed read leaves its egress unstated, not the
@@ -535,7 +546,7 @@ impl Provider for Archil {
     /// A process running the agent's bridge, its stdin and stdout carried over
     /// Archil's process WebSocket. Archil answers a sandbox that isn't running 409.
     async fn relay(&self, id: &str, c: &Credentials) -> Result<ByteStream> {
-        let start = wire::Start { command: format!("exec {AGENT} --bridge"), ..wire::Start::default() };
+        let start = wire::Start::as_root(format!("exec {AGENT} --bridge"));
         let process = self.start(id, start, c).await?;
         Ok(process.bridge())
     }
@@ -592,7 +603,7 @@ impl Archil {
         within: Duration,
         c: &Credentials,
     ) -> Result<GuestOutput> {
-        let start = wire::Start { command: script.to_owned(), env, timeout_seconds: Some(within.as_secs()), ..wire::Start::default() };
+        let start = wire::Start { env, timeout_seconds: Some(within.as_secs()), ..wire::Start::as_root(script.to_owned()) };
         let process = self.start(id, start, c).await?;
         // The request outlives Archil's own timeout, to hear the exit.
         match tokio::time::timeout(within + Duration::from_secs(30), process.run(stdin)).await {
@@ -602,7 +613,8 @@ impl Archil {
     }
 }
 
-/// Archil's command is a shell string, run as root; it has no user field.
+/// Archil's command is a shell string, run as root: without a user named it
+/// runs as the image's own.
 #[async_trait]
 impl Guest for Archil {
     fn vendor(&self) -> Vendor {
@@ -753,7 +765,9 @@ mod wire {
         pub data: Vec<u8>,
     }
     /// A command: a shell string, with its environment and Archil's own limit
-    /// on how long it runs. No user: it runs as root.
+    /// on how long it runs. Without `user` it runs as the image's `USER`:
+    /// https://docs.archil.com/compute/sandboxes/introduction.md; the field is
+    /// in `@archildata/api-types` from 0.0.115.
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct Start {
         #[prost(string, tag = "1")]
@@ -764,6 +778,13 @@ mod wire {
         pub env: BTreeMap<String, String>,
         #[prost(uint64, optional, tag = "5")]
         pub timeout_seconds: Option<u64>,
+        #[prost(string, optional, tag = "6")]
+        pub user: Option<String>,
+    }
+    impl Start {
+        pub fn as_root(command: String) -> Self {
+            Self { command, user: Some("root".into()), ..Self::default() }
+        }
     }
     #[derive(Clone, PartialEq, prost::Message)]
     pub struct ProcessIdentity {
@@ -1048,6 +1069,14 @@ mod tests {
     }
     fn cidr(c: &str) -> Destination {
         Destination::Cidr { cidr: Cidr::try_from(c.to_owned()).unwrap() }
+    }
+
+    // Archil runs a process that names no user as the image's own, so a start names root, in the
+    // field Archil's own types give it (6, a string).
+    #[test]
+    fn a_process_starts_as_root() {
+        let sent = prost::Message::encode_to_vec(&wire::Start::as_root("id".into()));
+        assert!(sent.ends_with(b"\x32\x04root"), "{sent:?}");
     }
 
     // Archil sizes in whole vCPUs and MiB in its ranges, and takes no disk size.

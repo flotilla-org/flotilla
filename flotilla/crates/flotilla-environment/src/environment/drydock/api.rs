@@ -296,6 +296,10 @@ pub struct Prepared {
     pub platform: Platform,
     pub image_digest: String,
     pub tools_digest: String,
+    /// The user the image declares, which drydock learns at a prepare and reads back at the
+    /// provision; absent where its module did not learn it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_user: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]

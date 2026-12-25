@@ -5962,6 +5962,13 @@
             "type": "string",
             "minLength": 1
           },
+          "image_user": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The user the image declares, as an environment's `image_user`, for a\nprovision to report and keep: a provision has no login to a private\nimage's registry. Absent where the module did not learn it."
+          },
           "platform": {
             "$ref": "#/components/schemas/Platform",
             "description": "The platform this prepared form was built for; part of the module's key."

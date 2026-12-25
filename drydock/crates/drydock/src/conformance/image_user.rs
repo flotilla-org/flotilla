@@ -2,6 +2,8 @@
 //! process started as that user runs as it, unprivileged, with a home it can
 //! write.
 use super::*;
+use crate::agent::{AGENT_SOCKET, AgentReach};
+use std::{path::Path, sync::Mutex};
 
 const NAME: &str = "image_user";
 
@@ -26,7 +28,7 @@ const PROBE: &str = "printf '%s:%s\\n' \"$(id -u)\" \"$(id -g)\"
 while read -r key value; do case $key in CapEff:|CapPrm:) printf '%s ' \"$value\";; esac; done < /proc/self/status; echo
 [ -d \"$HOME\" ] && [ -w \"$HOME\" ] && echo home || echo no-home";
 
-pub(super) async fn image_user(target: &Target<'_>, environment: &Environment, report: &mut Report) {
+pub(super) async fn image_user(target: &Target<'_>, environment: &Environment, reach: &AgentReach, report: &mut Report) {
     let (client, provider) = (target.client, target.provider);
     let declared = match client.inspect(provider, &environment.id).await {
         Ok(row) => row.image_user,
@@ -37,21 +39,25 @@ pub(super) async fn image_user(target: &Target<'_>, environment: &Environment, r
         Some("") => return report.not_applicable(NAME, "not checked: the image declares no user"),
         Some(declared) => declared,
     };
-    match client.reach(provider, &environment.id).await {
-        Ok(Reach::Relay { .. }) if target.caps.agent => {}
-        Ok(_) => return report.not_applicable(NAME, "not checked: the run reaches a vessel's agent only through a relay"),
-        Err(error) => return report.record(NAME, Err(error.category())),
+    if !target.caps.agent {
+        return report.not_applicable(NAME, "not checked: the provider's vessels run no agent");
     }
     let limit = Duration::from_secs(target.options.timeouts.probe_seconds);
-    let checked = tokio::time::timeout(limit, runs_as(client, provider, &environment.id, declared)).await;
+    let checked = tokio::time::timeout(limit, runs_as(target, reach, &environment.id, declared)).await;
     report.record(NAME, checked.unwrap_or_else(|elapsed| Err(elapsed.category())))
 }
 
-async fn runs_as(client: &Client, provider: &str, id: &str, declared: &str) -> Result<()> {
-    let relay = || async { client.relay(provider, id).await.map_err(SafeError::category) };
-    let hello = agent_hello(relay().await?).await?;
+async fn runs_as(target: &Target<'_>, reach: &AgentReach, id: &str, declared: &str) -> Result<()> {
+    // A reach may put its credentials in an error, which the report shows.
+    let masker = Mutex::default();
+    let open = || async {
+        // An SSH reach's minted user is its credential, as Daytona's is, so no key is offered.
+        let opened = reach.open(target.client, target.provider, id, Path::new("/dev/null"), Path::new(AGENT_SOCKET), &masker).await;
+        opened.map(|(stream, _)| stream).map_err(|error| masker.lock().unwrap().text(&error.to_string()))
+    };
+    let hello = agent_hello(open().await?).await?;
     let fingerprint = hello["fingerprint"].as_str().ok_or("the agent's hello has no fingerprint")?.to_owned();
-    let agent = drydock_agent::Client::connect(Box::new(relay().await?), fingerprint).await.map_err(SafeError::category)?;
+    let agent = drydock_agent::Client::connect(open().await?, fingerprint).await.map_err(SafeError::category)?;
     let run = |script: &str, user: Option<User>| {
         let exec = drydock_agent::Exec { user, ..drydock_agent::Exec::new("sh", ["-c", script, "sh", declared]) };
         let agent = &agent;
@@ -60,6 +66,10 @@ async fn runs_as(client: &Client, provider: &str, id: &str, declared: &str) -> R
             Ok::<_, String>((String::from_utf8_lossy(&stdout).into_owned(), status.success()))
         }
     };
+    // Started as the image's user, the agent could still start this one process, but no other
+    // user's. On a host's own filesystem it runs as the host's user.
+    let (agent_uid, _) = run("id -u", None).await?;
+    require(target.caps.host_filesystem || agent_uid.trim() == "0", "the vessel's agent does not run as root")?;
     let (ids, resolved) = run(RESOLVE, None).await?;
     let user = User::try_from(ids).ok().filter(|_| resolved).ok_or("the image declares a user it does not have")?;
     require(user.uid != 0, "the image declares root")?;

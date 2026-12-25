@@ -12,6 +12,12 @@ import { createHash, randomBytes } from "node:crypto";
 import type { Duplex } from "node:stream";
 import type { NetworkPolicy } from "@namespacelabs/sdk/devbox";
 import {
+  IMAGE_USER,
+  ImageUsers,
+  imageUserTag,
+  taggedImageUser,
+} from "../image-user.js";
+import {
   compose,
   copyBlob,
   parseImageRef,
@@ -46,6 +52,8 @@ export const LABEL = "drydock.label";
 export const CALLER = "drydock.caller";
 /** The devbox label naming the instance that made it, on a shared account. */
 export const OWNER = "drydock.provider";
+/** The most bytes a label value holds. */
+const LABEL_BYTES = 255;
 /** The devbox label holding the egress policy identity requested at create. */
 export const POLICY = "drydock.egress";
 export const SERVICE = "drydock-agent";
@@ -108,13 +116,20 @@ const hex = (value: string) => createHash("sha256").update(value).digest("hex");
 const samePlatform = (a: Types["Platform"], b: Types["Platform"]) =>
   a.os === b.os && a.architecture === b.architecture;
 
-/** The registered image's name: its key is both digests and the platform. */
+/** The registered image's name: its key is both digests, the platform, and
+ * that its processes run as root (see `compose`). */
 export function imageName(
   imageDigest: string,
   toolsDigest: string,
   platform: Types["Platform"],
 ) {
-  const key = [imageDigest, toolsDigest, platform.os, platform.architecture];
+  const key = [
+    imageDigest,
+    toolsDigest,
+    platform.os,
+    platform.architecture,
+    "root",
+  ];
   return `drydock-${hex(JSON.stringify(key)).slice(0, 32)}`;
 }
 
@@ -272,6 +287,7 @@ class Namespace implements Provider {
   // its idle or lifetime cap.
   waysIn: Types["WayIn"][];
   rateLimits: Types["RateLimit"][] = [];
+  private imageUsers: ImageUsers;
   /** SDK clients by token, with the calls and relays using each. */
   private clients = new Map<
     string,
@@ -285,6 +301,7 @@ class Namespace implements Provider {
     private connect: (token: string) => Vendor,
     private fetcher: Fetch,
   ) {
+    this.imageUsers = new ImageUsers(fetcher);
     this.waysIn = [
       { way: "poll", interval_ms: settings.poll_interval_ms ?? 30_000 },
     ];
@@ -469,12 +486,18 @@ class Namespace implements Provider {
           provider_error: `${image.ref} for ${ref}`,
         });
     }
+    const imageUser = await this.imageUsers.read(
+      request.image_digest,
+      platform,
+      request.image_pull ?? undefined,
+    );
     return {
       id: image.ref,
       provider: this.name,
       platform,
       image_digest: request.image_digest,
       tools_digest: request.tools_digest,
+      ...(imageUser !== undefined && { image_user: imageUser }),
     };
   }
 
@@ -525,6 +548,9 @@ class Namespace implements Provider {
     };
     if (request.caller != null) labels[CALLER] = request.caller;
     if (this.ownership === "shared_account") labels[OWNER] = this.name;
+    const imageUser = request.prepared.image_user ?? undefined;
+    const imageUserValue = imageUserTag(imageUser, LABEL_BYTES);
+    if (imageUserValue !== undefined) labels[IMAGE_USER] = imageUserValue;
     // Namespace names must be unique, and a label may be provisioned again.
     const name = `drydock-${randomBytes(12).toString("hex")}`;
     const box = await call(
@@ -560,7 +586,9 @@ class Namespace implements Provider {
     } catch (error) {
       throw made(protocolError(error), this.name, box.id);
     }
-    return { created: true, environment: this.row(box) };
+    const environment = this.row(box);
+    if (imageUser !== undefined) environment.image_user = imageUser;
+    return { created: true, environment };
   }
 
   /** The devbox as Namespace states it, without touching the guest. */
@@ -586,6 +614,8 @@ class Namespace implements Provider {
     };
     if (info.labels[LABEL] !== undefined) row.label = info.labels[LABEL];
     if (info.labels[CALLER] !== undefined) row.caller = info.labels[CALLER];
+    const imageUser = taggedImageUser(info.labels[IMAGE_USER]);
+    if (imageUser !== undefined) row.image_user = imageUser;
     if (info.labels[POLICY] !== undefined)
       row.egress_policy = info.labels[POLICY];
     // A size is all three, as Namespace states them, or none.

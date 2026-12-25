@@ -20,6 +20,7 @@ use crate::{
         egress::ipv6,
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
+        image_user::{self, ImageUsers},
     },
     module::*,
 };
@@ -53,6 +54,10 @@ const ALLOWLIST_ENTRIES: usize = 128;
 /// The most characters an `external_id` holds, and a name.
 const EXTERNAL_ID_CHARS: usize = 256;
 const NAME_CHARS: usize = 128;
+/// A Sailbox has no labels, so its environment, which Sail's get and list
+/// state, keeps the image's declared user. Every process in it sees it.
+const IMAGE_USER_ENV: &str = "DRYDOCK_IMAGE_USER";
+const ENV_VALUE_CHARS: usize = 4096;
 
 /// Sail's statuses. `pausing` is a pause or a sleep in progress; `resuming`
 /// is a wake, or Sail moving the Sailbox to another machine. Who stopped or
@@ -90,6 +95,8 @@ struct Sailbox {
     state_disk_size_gib: Option<u64>,
     error_message: Option<String>,
     egress_policy: Option<Policy>,
+    /// The Sailbox's environment, on a get and a list.
+    env: Option<BTreeMap<String, String>>,
 }
 #[derive(Deserialize)]
 struct Policy {
@@ -240,6 +247,7 @@ impl Module for SailModule {
             .timeout(Duration::from_secs(30))
             .connect_lazy();
         Ok(Arc::new(Sail {
+            image_users: ImageUsers::new(api.http().clone()),
             name: name.to_owned(),
             ownership: config.ownership,
             app,
@@ -261,6 +269,7 @@ pub struct Sail {
     settings: Settings,
     api: Api,
     apps: Api,
+    image_users: ImageUsers,
     /// Sail's image builder, connected on first use.
     builder: tonic::transport::Channel,
     refusals: Refusals,
@@ -520,7 +529,7 @@ impl Sail {
                 .map(|t| t.with_timezone(&chrono::Utc).into()),
             vendor: Some(VendorState { state: v.status.into(), reason: v.error_message.or(v.reason), tags }),
             mounts: None,
-            image_user: None,
+            image_user: v.env.as_ref().and_then(|env| image_user::untag(env.get(IMAGE_USER_ENV)?)),
         })
     }
 }
@@ -633,12 +642,14 @@ impl Provider for Sail {
             return Err(refused("Sail takes a private image's login with each build, and drydock sends it none"));
         }
         self.build(oci_ref(&r.image_digest), architecture(&platform)?, c).await?;
+        let image_user = self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user,
         })
     }
     /// The instance's app, found or made, then one create in it, the label as
@@ -660,6 +671,10 @@ impl Provider for Sail {
             "auto_sleep": {"automatic": self.settings.auto_sleep},
         });
         body.as_object_mut().expect("an object").extend(limits.as_object().expect("an object").clone());
+        let image_user = r.prepared.image_user.clone();
+        if let Some(user) = image_user::tag(image_user.as_deref(), ENV_VALUE_CHARS) {
+            body["env"] = json!({IMAGE_USER_ENV: user});
+        }
         if let Some(egress) = egress {
             body["egress_policy"] = egress;
         }
@@ -678,7 +693,7 @@ impl Provider for Sail {
         }
         // The answer names neither the app nor the label: they are what was asked.
         let row = Sailbox { app_name: Some(self.app.clone()), external_id: Some(label.to_owned()), ..row };
-        Ok(Provisioned::new(true, self.environment(row)?))
+        Ok(Provisioned::new(true, Environment { image_user, ..self.environment(row)? }))
     }
     /// Every Sailbox in the organization that is not yet terminated, every
     /// page: drydockd applies ownership to the tags.

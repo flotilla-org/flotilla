@@ -773,6 +773,7 @@ impl Provider for DockerEngine {
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user: None,
         })
     }
     /// Create and start, the size as limits the engine states it enforces,

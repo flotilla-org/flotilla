@@ -202,6 +202,7 @@ async fn python_report_selection(
                 platform: Platform::new("linux", "amd64"),
                 image_digest: "image".into(),
                 tools_digest: "tools".into(),
+                image_user: None,
             },
             size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
             egress: EgressRequest::Open,

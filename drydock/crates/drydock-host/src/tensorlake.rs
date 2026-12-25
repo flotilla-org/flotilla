@@ -13,6 +13,7 @@ use crate::{
         egress::{ipv6, normal_cidr, normal_host, private_host},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared, content_name, platform_dockerfile},
+        image_user::ImageUsers,
     },
     module::*,
     oci::ImageRef,
@@ -109,6 +110,8 @@ impl Default for Settings {
 struct Sandbox {
     id: Text,
     name: Option<String>,
+    /// The registered image's name, as the create gave it.
+    image: Option<String>,
     status: Text,
     outcome: Option<String>,
     termination_reason: Option<String>,
@@ -235,7 +238,8 @@ impl Module for TensorlakeModule {
                  max_cpus, max_memory, poll_interval_ms, build_poll_seconds, build_polls and upload_seconds",
             ));
         }
-        Ok(Arc::new(Tensorlake { name: name.to_owned(), settings, api, dialer: self.dialer.clone() }))
+        let image_users = ImageUsers::new(api.http().clone());
+        Ok(Arc::new(Tensorlake { name: name.to_owned(), settings, api, image_users, dialer: self.dialer.clone() }))
     }
 }
 
@@ -243,6 +247,7 @@ pub struct Tensorlake {
     name: String,
     settings: Settings,
     api: Api,
+    image_users: ImageUsers,
     dialer: Arc<dyn WebSocketDialer>,
 }
 
@@ -311,6 +316,7 @@ impl Tensorlake {
             MIB,
         )?;
         let tags = self.tags(v.name.as_deref());
+        let image_user = v.image.as_deref().and_then(image_user);
         Ok(Environment {
             resources: None,
             label: tags.as_ref().and_then(|t| t.get(LABEL_TAG).cloned()),
@@ -330,7 +336,7 @@ impl Tensorlake {
             timestamp: None,
             vendor: Some(VendorState { state: v.status.into(), reason: reason(v.outcome, v.termination_reason), tags }),
             mounts: None,
-            image_user: None,
+            image_user,
         })
     }
     // The SDK reads a 400 from the name lookup as "not registered", as it does a 404.
@@ -597,8 +603,20 @@ fn base32() -> &'static data_encoding::Encoding {
     });
     &BASE32
 }
-fn image_name(image: &str, platform: &Platform) -> String {
-    content_name("dd-", 40, &[image, &platform.to_string()])
+/// The registered image's name. The user the image declares goes in it, after
+/// `-u` in base32: a sandbox keeps nothing else of drydock's but its own name,
+/// and its row states its image's. One not known, or too long for the name,
+/// leaves the `-u` out.
+fn image_name(image: &str, platform: &Platform, user: Option<&str>) -> String {
+    let parts = [image, &platform.to_string()];
+    let named = user.map(|user| format!("{}-u{}", content_name("dd-", 24, &parts), base32().encode(user.as_bytes())));
+    named.filter(|name| name.len() <= 63).unwrap_or_else(|| content_name("dd-", 40, &parts))
+}
+/// The declared user in a name [`image_name`] made.
+fn image_user(name: &str) -> Option<String> {
+    let (digest, user) = name.strip_prefix("dd-")?.split_once("-u")?;
+    let made = digest.len() == 24 && digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    String::from_utf8(base32().decode(user.as_bytes()).ok().filter(|_| made)?).ok()
 }
 
 fn egress_model() -> EgressModel {
@@ -678,18 +696,28 @@ impl Provider for Tensorlake {
             )));
         }
         self.resources(&r.size)?;
-        let name = image_name(&r.image_digest, &platform);
+        let user = self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
+        let name = image_name(&r.image_digest, &platform, user.as_deref());
         if !self.image_exists(&name, c).await? {
             self.build(&r, &base, &name, c).await?;
         }
-        Ok(Prepared { provider: self.name.clone(), id: name, platform, image_digest: r.image_digest, tools_digest: r.tools_digest })
+        Ok(Prepared {
+            provider: self.name.clone(),
+            id: name,
+            platform,
+            image_digest: r.image_digest,
+            tools_digest: r.tools_digest,
+            image_user: user,
+        })
     }
     /// The live sandbox the label's name already names, or one create,
     /// answered with what Tensorlake's answer states. The name is found by
     /// the label's translation, since a long label cannot be read back from
     /// a listed name: drydockd's own lookup by label misses it.
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {
-        check_prepared(TENSORLAKE, &self.name, &r.prepared, &image_name(&r.prepared.image_digest, &r.prepared.platform))?;
+        let user = image_user(&r.prepared.id);
+        let image = image_name(&r.prepared.image_digest, &r.prepared.platform, user.as_deref());
+        check_prepared(TENSORLAKE, &self.name, &r.prepared, &image)?;
         let policy = Policy::request(&r.egress)?;
         kit::unrecorded(TENSORLAKE, &r)?;
         let name = sandbox_name(&self.name, &r.label);
@@ -728,7 +756,7 @@ impl Provider for Tensorlake {
             timestamp: None,
             vendor: Some(VendorState { state: v.status.into(), reason: None, tags: self.tags(Some(&name)) }),
             mounts: None,
-            image_user: None,
+            image_user: user,
         }))
     }
     /// Every sandbox Tensorlake lists, in whatever state it reports.
@@ -1002,10 +1030,11 @@ mod tests {
         let provider = configure(serde_json::json!({}), script.clone()).await.unwrap();
         let prepared = Prepared {
             provider: "lab".into(),
-            id: image_name("image@sha256:aa", &platform()),
+            id: image_name("image@sha256:aa", &platform(), Some("crew")),
             platform: platform(),
             image_digest: "image@sha256:aa".into(),
             tools_digest: "tools".into(),
+            image_user: None,
         };
         let request = ProvisionRequest {
             caller: None,
@@ -1019,6 +1048,7 @@ mod tests {
         let made = provider.provision(request.clone(), &credentials()).await.unwrap();
         let Provisioned::Created(made) = made else { panic!("{made:?}") };
         assert_eq!((made.id.as_str(), made.label.as_deref(), &made.state), ("sbx1", Some(label.as_str()), &kit::starting()));
+        assert_eq!(made.image_user.as_deref(), Some("crew"));
         let vendor = made.vendor.unwrap();
         assert_eq!((vendor.state.as_str(), vendor.tags), ("pending", tags("lab", &sandbox_name("lab", &label))));
         let again = provider.provision(request, &credentials()).await.unwrap();
@@ -1069,6 +1099,27 @@ mod tests {
         assert_eq!(tagged("lab", &"x".repeat(80)), expect(None));
         assert_eq!(tags("lab", &sandbox_name("other", "crew-1")), None);
         assert_eq!(tags("lab", "build-runner"), None);
+    }
+    // The image's name keeps the user the image declares, "declares none"
+    // included. One too long for the name, or not known, is not in it, nor is
+    // it read from a name made before (as Tensorlake's recorded deliveries
+    // give one) or by another.
+    #[test]
+    fn an_image_name_keeps_its_declared_user() {
+        let named = |user| image_name("image@sha256:aa", &platform(), user);
+        for user in ["", "crew", "1000:1000", "Crew_1:wheel"] {
+            let name = named(Some(user));
+            assert_eq!(image_user(&name).as_deref(), Some(user), "{name}");
+            assert!(name_valid(&name), "{name}");
+        }
+        let long = "u".repeat(30);
+        assert_eq!(image_user(&named(Some(&long))), None);
+        assert_eq!(image_user(&named(None)), None);
+        // As in drydock/tests/fixtures/tensorlake-frames-2026-11-06.json.
+        let recorded = "dd-32dbf7c4f457a8826f22aaf4ced7f0f19babd37d";
+        for other in [recorded, "tensorlake/ubuntu-minimal", "dd-app-u", "my-dd-image-u2"] {
+            assert_eq!(image_user(other), None, "{other}");
+        }
     }
     // A policy leaving allow_internet_access out is not the one stating it,
     // and none at all is open.
