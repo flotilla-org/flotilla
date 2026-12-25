@@ -768,12 +768,12 @@ impl Scene {
     /// a second camera see the same ones.
     fn sparks(ride: &Ride, p: &Pose, course: &Course, dusk: f32, sun: Vec3) -> Vec<Streak> {
         let mut out = Vec::new();
-        for (n, b) in ride.bursts.iter().enumerate().rev() {
+        for b in ride.bursts.iter().rev() {
             let age = p.seconds - b.seconds;
             if age < 0. {
                 continue;
             }
-            let key = (b.seconds * 1e4) as u32 ^ (n as u32 & 7) << 20;
+            let key = b.seed;
             let count = if b.sparks {
                 (b.power * 15.).ceil() as u32
             } else {
@@ -1025,3 +1025,26 @@ impl Rolled for Camera {
 
 #[cfg(test)]
 mod stability;
+
+#[cfg(test)]
+mod particle_tests {
+    use super::*;
+
+    #[test]
+    fn retiring_old_bursts_preserves_every_live_piece() {
+        let mut ride = Ride::new(std::sync::Arc::new(Course::new()));
+        for _ in 0..(crate::ride::HZ * 2) {
+            ride.step(Default::default());
+        }
+        let draw = |r: &Ride| {
+            let pieces = Scene::sparks(r, &r.now, &r.course, 0., Vec3::ONE);
+            assert!(!pieces.is_empty());
+            bytemuck::cast_slice::<_, u8>(&pieces).to_vec()
+        };
+        let before = draw(&ride);
+        let count = ride.bursts.len();
+        ride.bursts.retain(|b| ride.now.seconds - b.seconds <= 0.95);
+        assert!(ride.bursts.len() < count);
+        assert_eq!(before, draw(&ride));
+    }
+}

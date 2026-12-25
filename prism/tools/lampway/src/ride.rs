@@ -169,6 +169,7 @@ impl Pose {
 /// A burst of sparks or water thrown at one tick.
 #[derive(Clone, Copy, Debug)]
 pub struct Burst {
+    pub(crate) seed: u32,
     pub seconds: f32,
     pub position: Vec3,
     pub velocity: Vec3,
@@ -217,6 +218,7 @@ pub struct Ride {
     /// Time each lamp was lit, negative while dark.
     pub lit: Vec<f32>,
     pub bursts: Vec<Burst>,
+    next_burst: u32,
     pub traces: Vec<Trace>,
     pub events: Vec<(f32, Event)>,
     pub finished: Option<f32>,
@@ -288,6 +290,7 @@ impl Ride {
             now: zero,
             before: zero,
             bursts: Vec::new(),
+            next_burst: 0,
             traces: Vec::new(),
             events: Vec::new(),
             finished: None,
@@ -707,8 +710,14 @@ impl Ride {
         }
     }
 
+    fn emit(&mut self, burst: Burst) {
+        self.bursts.push(burst);
+        self.next_burst = self.next_burst.wrapping_add(1);
+    }
+
     fn throw(&mut self, seconds: f32, power: f32, velocity: Vec3, sparks: bool) {
-        self.bursts.push(Burst {
+        self.emit(Burst {
+            seed: self.next_burst,
             seconds,
             position: self.now.position,
             velocity: self.now.velocity * 0.55 + velocity,
@@ -730,7 +739,8 @@ impl Ride {
             let outward = side * -p.drift.signum();
             if speed > 1. && (self.slip > 0.16 || self.brake > 0.5) {
                 let power = (self.slip + 0.35 * self.brake) * (speed / 18.).min(1.4);
-                self.bursts.push(Burst {
+                self.emit(Burst {
+                    seed: self.next_burst,
                     seconds: time,
                     position: heel(-p.drift.signum()),
                     velocity: p.velocity * 0.72 + outward * 1.6 * self.slip,
@@ -738,7 +748,8 @@ impl Ride {
                     sparks: true,
                 });
             }
-            self.bursts.push(Burst {
+            self.emit(Burst {
+                seed: self.next_burst,
                 seconds: time,
                 position: heel(if self.tick.is_multiple_of(4) { 1. } else { -1. }),
                 velocity: p.velocity * 0.42 + outward * 2.4 * self.slip,
