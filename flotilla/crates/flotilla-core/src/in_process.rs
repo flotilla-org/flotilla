@@ -6449,6 +6449,8 @@ impl flotilla_crew::leaf_engine::ResourceIntentPublisher for HomeMessages {
         let daemon = self.0.upgrade().ok_or("the daemon is shutting down")?;
         let role = context.role.clone().unwrap_or_default();
         let host = daemon.home_named(home).await;
+        // Shim `hosts-without-crew-start`: an older build refuses the command as unreadable, so it is
+        // not asked, and the refusal says what to do.
         let versions = daemon.home_hosts_versions(home).await;
         if versions.is_some_and(|theirs| theirs.current < flotilla_protocol::versions::HOSTS_START_CREW) {
             return Err(format!(
