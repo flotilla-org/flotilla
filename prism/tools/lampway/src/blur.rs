@@ -114,7 +114,8 @@ impl Layer for Blur {
         // reconstructs static surfaces and sky from the same shutter.
         let body = || motion::reprojection(lens.view_projection, self.before * self.carried);
         let (mode, before, carried, enabled) = match self.source {
-            Source::Original => (0., self.before, self.carried, 1.),
+            // Resetting the camera alone still leaves the rider moving across a cut.
+            Source::Original => (0., self.before, self.carried, f32::from(!self.cut)),
             Source::Separate(_) => (1., self.before, body(), 1.),
             Source::Fused => (
                 2.,
