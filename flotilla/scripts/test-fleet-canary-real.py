@@ -73,12 +73,12 @@ exit 1
         shutil.copyfile(source / 'scripts/fleet-canary-agent.sh', release / 'fleet-canary-agent.sh')
         # Fixture for the generation's frozen skill bundle; no downloads or credentials.
         skills = release / 'share/flotilla/skills'
-        (skills / 'skills/testing').mkdir(parents=True)
-        (skills / 'skills/testing/SKILL.md').write_text('# Testing\n')
+        (skills / 'skills/consistency-review').mkdir(parents=True)
+        (skills / 'skills/consistency-review/SKILL.md').write_text('# Consistency review\n')
         revision = '1' * 40
         (skills / '.flotilla-skill-catalog.json').write_text(json.dumps([
             {'source': 'rjw-skills', 'repository': 'rjwittams/rjw-skills', 'revision': revision,
-             'name': 'testing', 'path': 'skills/testing'}]))
+             'name': 'consistency-review', 'path': 'skills/consistency-review'}]))
         (skills / '.flotilla-sources.json').write_text(json.dumps({'schema_version': 5, 'sources': [
             {'name': 'rjw-skills', 'repository': 'https://github.com/rjwittams/rjw-skills.git',
              'revision': revision}]}))

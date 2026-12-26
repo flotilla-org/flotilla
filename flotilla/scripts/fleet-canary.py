@@ -171,7 +171,7 @@ def verify_baseline(report):
             raise CanaryFailure(f'baseline git identity {key} missing or incorrect')
     if report['git'].get('push.default') != 'current':
         raise CanaryFailure('baseline git config push.default missing or incorrect')
-    if 'testing/SKILL.md' not in report['skills']:
+    if 'consistency-review/SKILL.md' not in report['skills']:
         raise CanaryFailure('baseline crew skills missing')
     for key, value in env.items():
         if value and key.endswith(('_TOKEN', '_API_KEY', '_TOKEN_FILE')):
@@ -470,7 +470,7 @@ class Canary:
         self.cli('convoy', 'start', '--project', 'fleet-canary', '--name', 'probe',
                  '--branch', 'fleet-canary', '--workflow', 'fleet-canary', '--fulfilment', 'fleet-canary',
                  '--escalation-reason', 'fleet generation canary', '--agent', 'fleet-canary',
-                 '--skill', 'rjwittams/rjw-skills@testing', '--no-attach')
+                 '--skill', 'rjwittams/rjw-skills@consistency-review', '--no-attach')
 
     def run_convoy(self):
         launch = self.wait('convoy admitted', self.convoy)['resource.name']
