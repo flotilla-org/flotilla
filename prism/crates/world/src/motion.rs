@@ -42,6 +42,12 @@ pub struct MotionField {
 }
 
 impl MotionField {
+    /// Retain scratch only for this internal lens size. Returns the number
+    /// of discarded extent slots, regardless of textures per slot.
+    pub fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        self.image.retain_extent(size)
+    }
+
     pub fn new(d: &Device) -> Self {
         let layout = gpu::layout(
             d,
@@ -139,6 +145,16 @@ pub struct MotionBlur {
 }
 
 impl MotionBlur {
+    fn tile_extent(size: [u32; 2]) -> [u32; 2] {
+        size.map(|n| n.div_ceil(16))
+    }
+
+    /// Retain scratch only for this internal lens size. Returns the number
+    /// of discarded extent slots, regardless of textures per slot.
+    pub fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        self.tiles.retain_extent(Self::tile_extent(size))
+    }
+
     pub fn new(d: &Device) -> Self {
         let layout = gpu::layout(
             d,
@@ -188,7 +204,7 @@ impl MotionBlur {
         field: &TextureView,
         target: &TextureView,
     ) {
-        let size = lens.size.map(|n| n.div_ceil(16));
+        let size = Self::tile_extent(lens.size);
         let [longest, around] = self.tiles.get(lens.first, size, || {
             std::array::from_fn(|_| {
                 gpu::image(

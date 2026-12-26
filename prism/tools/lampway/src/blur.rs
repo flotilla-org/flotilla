@@ -49,6 +49,14 @@ fn image(d: &Device, size: [u32; 2]) -> TextureView {
 }
 
 impl Blur {
+    pub(crate) fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        let mut dropped = self.images.retain_extent(size) + self.filter.retain_extent(size);
+        if let Source::Separate(field) = &mut self.source {
+            dropped += field.retain_extent(size);
+        }
+        dropped
+    }
+
     pub fn new(
         d: &Device,
         scene_layout: &BindGroupLayout,

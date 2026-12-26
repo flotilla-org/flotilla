@@ -362,6 +362,14 @@ impl SurfaceOptions {
 }
 
 impl Scene {
+    /// End a multi-lens run after submission, before the next preparation.
+    /// Pass the surviving internal size. Returns the number of effect
+    /// scratch slots released, excluding World targets and host outputs.
+    pub fn retain_observer(&mut self, renderer: &mut Renderer, extent: [u32; 2]) -> usize {
+        renderer.retain_observer(extent);
+        self.blur.retain_extent(extent) + self.optics.retain_extent(extent)
+    }
+
     pub fn set_motion(&mut self, device: &Device, mode: Motion) {
         self.blur.source = match mode {
             Motion::Original => Source::Original,

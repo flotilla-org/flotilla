@@ -185,3 +185,71 @@ fn moving_shadows() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires GPU"]
+fn retire_mixed_lenses_before_another_draw() {
+    let adapter = block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let (d, q) = block_on(adapter.request_device(&Default::default())).unwrap();
+    let course = Arc::new(Course::new());
+    let take = Take::parse(include_str!("../../takes/lamps.txt")).unwrap();
+    let mut ride = Ride::new(course.clone());
+    for i in 0..3019 {
+        ride.step(take.at(i));
+    }
+    let (mut renderer, mut scene) = Scene::setup(
+        &d,
+        &q,
+        &course,
+        prism_capture::FORMAT,
+        Scene::depth("forward").unwrap(),
+    );
+    // Keep one lens, change its size, then draw it last. Exercise a cut,
+    // hiding every other lens and restoring it with another motion source.
+    for (mode, order, slots) in [
+        (Motion::Original, [0, 1], 3),
+        (Motion::Fused, [1, 0], 3),
+        (Motion::Field, [0, 1], 4),
+        (Motion::Field, [1, 0], 4),
+    ] {
+        let sizes = [[768 - (ride.tick as u32 - 3019) * 32, 432], [384, 256]];
+        scene.set_motion(&d, mode);
+        let captures = sizes.map(|[w, h]| prism_capture::Capture::new(&d, w, h));
+        let draw = |renderer: &mut Renderer, scene: &mut Scene, i: usize, prepare: bool| {
+            let mut desk = Desk {
+                renderer,
+                device: &d,
+                queue: &q,
+                target: &captures[i].view(),
+                size: sizes[i],
+            };
+            let mut e = d.create_command_encoder(&Default::default());
+            if prepare {
+                scene.prepare(&mut desk, &mut e, &ride, 1.);
+            }
+            assert!(scene.draw(
+                &mut desk,
+                &mut e,
+                &course,
+                [View::Trackside, View::Contact][i]
+            ));
+            q.submit([e.finish()]);
+        };
+        for (pos, i) in order.into_iter().enumerate() {
+            draw(&mut renderer, &mut scene, i, pos == 0);
+        }
+        let mut before = Vec::new();
+        captures[0].collect(&d, &q, &mut before).unwrap();
+        assert!(renderer.observer_targets().second.is_some());
+        assert_eq!(scene.retain_observer(&mut renderer, sizes[0]), slots);
+        assert_eq!(scene.retain_observer(&mut renderer, sizes[0]), 0);
+        let remaining = renderer.observer_targets();
+        assert_eq!(remaining.first.extent, sizes[0]);
+        assert!(remaining.second.is_none());
+        draw(&mut renderer, &mut scene, 0, true);
+        let mut after = Vec::new();
+        captures[0].collect(&d, &q, &mut after).unwrap();
+        assert!(before == after);
+        ride.step(take.at(ride.tick as usize));
+    }
+}
