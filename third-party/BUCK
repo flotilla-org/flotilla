@@ -3101,6 +3101,53 @@ third_party.rust_library(
     visibility = [],
 )
 
+alias(
+    name = "box3d-rust",
+    actual = ":box3d-rust-0.5",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "box3d-rust-0.5.0.crate",
+    sha256 = "5009acebe611b1a58d6e8e71f505101d65d7b1a9707939815078f32a5bbfd5cf",
+    size_bytes = 690570,
+    strip_prefix = "box3d-rust-0.5.0",
+    urls = ["https://static.crates.io/crates/box3d-rust/0.5.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "box3d-rust-0.5",
+    srcs = [":box3d-rust-0.5.0.crate"],
+    crate = "box3d_rust",
+    crate_root = "box3d-rust-0.5.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "box3d_rust",
+        "CARGO_CRATE_NAME": "box3d_rust",
+        "CARGO_MANIFEST_DIR": "box3d-rust-0.5.0.crate",
+        "CARGO_PKG_AUTHORS": "Lars Brubaker <larsbrubaker@matterhackers.com>",
+        "CARGO_PKG_DESCRIPTION": "Pure Rust port of the Box3D 3D physics engine",
+        "CARGO_PKG_HOMEPAGE": "https://larsbrubaker.github.io/box3d-rust/",
+        "CARGO_PKG_NAME": "box3d-rust",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/larsbrubaker/box3d-rust",
+        "CARGO_PKG_RUST_VERSION": "1.77",
+        "CARGO_PKG_VERSION": "0.5.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "5",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
 http_archive(
     name = "bumpalo-3.20.4.crate",
     sha256 = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db",
