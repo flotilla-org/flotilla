@@ -99,6 +99,8 @@ fn a_bridge_attributes_load_to_each_moving_support() {
             assert!(j > 0. && (j - pair.normal_impulse).abs() < 1e-5);
             let reverse = sim.contacts(s).find(|c| c.other == bridge).unwrap();
             assert_eq!(pair.normal_impulse, reverse.normal_impulse);
+            assert_eq!(pair.impulse, -reverse.impulse);
+            assert!((pair.impulse.y - j).abs() < 1e-5);
         }
     }
     sim.impulse(bridge, sim.pose(bridge).position, Vec3::Y * 40.);
@@ -116,4 +118,17 @@ fn touching_does_not_imply_load() {
     sim.step();
     let touching = sim.contacts(lower).find(|c| c.other == upper).unwrap();
     assert_eq!(touching.normal_impulse, 0.);
+}
+
+#[test]
+fn sliding_impact_reports_the_tangential_transfer_too() {
+    let mut sim = Simulation::new(120, Vec3::ZERO);
+    let base = sim.cuboid(Vec3::ZERO, Vec3::ONE, 3.);
+    let case = sim.cuboid(Vec3::Y, Vec3::ONE, 1.);
+    sim.impulse(case, Vec3::Y, Vec3::X - Vec3::Y);
+    sim.step();
+    let hit = sim.contacts(base).find(|c| c.other == case).unwrap();
+    let momentum = sim.point(base, Vec3::ZERO).1 * 3.;
+    assert!(momentum.x > 0. && momentum.y < 0.);
+    assert!(momentum.distance(hit.impulse) < 1e-5);
 }

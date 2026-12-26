@@ -141,10 +141,14 @@ impl Simulation {
                     a
                 };
                 let mut normal_impulse = 0.;
+                let mut impulse = Vec3::ZERO;
                 for m in pair.manifolds {
-                    for p in &m.points[..m.point_count as usize] {
-                        normal_impulse += p.total_normal_impulse;
-                    }
+                    let j: f32 = m.points[..m.point_count as usize]
+                        .iter()
+                        .map(|p| p.total_normal_impulse)
+                        .sum();
+                    normal_impulse += j;
+                    impulse += unpack(m.normal) * j + unpack(m.friction_impulse);
                 }
                 Contact {
                     other: Body {
@@ -152,15 +156,19 @@ impl Simulation {
                         id: other,
                     },
                     normal_impulse,
+                    impulse: if a == id { -impulse } else { impulse },
                 }
             })
     }
 }
 
-/// Scalar compressive response over the last fixed step. This does not
+/// Pair response over the last fixed step. This does not
 /// imply a new impact or identify a geometric anchor for placement.
 #[derive(Clone, Copy)]
 pub struct Contact {
     pub other: Body,
+    /// Scalar compression, summed before projection.
     pub normal_impulse: f32,
+    /// World-space impulse applied to the queried body, including friction.
+    pub impulse: Vec3,
 }

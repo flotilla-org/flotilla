@@ -55,3 +55,9 @@ with consumers. Rendering a second view should do no additional queries.
 The bridge test checks attribution against the independent momentum
 changes of two moving supports. A separate zero-gravity case checks
 touch without load. These checks exercise a single solver substep.
+
+Use `normal_impulse` for scalar compression. For weight on a deck, project
+`impulse` on the deck up axis. This vector includes friction and acts on
+the queried body. The opposite observer gets the opposite sign. Helm's
+[suspension study](../../tools/helm/README.md#panel-suspension) checks
+both bearers against the panel's change in vertical momentum.
