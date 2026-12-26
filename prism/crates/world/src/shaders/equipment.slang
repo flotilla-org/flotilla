@@ -57,7 +57,7 @@ float bankContact(uint receiver,float2 p) {
 
 // Some parts pack local millimetres or UVs in paint. Return the decoded
 // linear diffuse response and reflection blur for world-space lighting.
-float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
+float3 equipment(Surface s,float3 r,float shadow,out float4 response,float pixelHeight) {
     response=float4(0.,0.,0.,.12);
     let tag=s.point.w;
     let light=.8+.2*shadow;
@@ -79,7 +79,7 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
         }
         let grain=float(cellHash(int2(int(floor(p.z*4.)),0))>>8)/16777216.;
         // Fade subpixel brushing at distance, including the wide stage camera.
-        let detail=smoothstep(.08,.35,s.clip.w*.001/frame.motion.w);
+        let detail=smoothstep(.08,.35,s.clip.w*.001/pixelHeight);
         let weights=frame.equipmentFinish.xy;
         let strength=max(weights.x,weights.y);
         let paint=finishId>.5 ? float3(.042,.046,.049) : float3(.021,.024,.027);
