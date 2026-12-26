@@ -285,12 +285,21 @@ Run the display build from above. Give each command a fresh output directory.
 ```sh
 HELM_PAIR=1 "$bin" --live
 HELM_PAIR=1 python3 verify-window.py "$bin" "$out/reference" "$out/paired"
+for close in primary observer; do
+  HELM_PAIR=1 HELM_RETIRE=$close python3 verify-window.py "$bin" "$out/reference" "$out/drop-$close"
+done
 python3 measure-display.py --pair "$out/pair-trials" --binary "$bin"
 python3 measure-display.py --pair "$out/pair-trials"
 ```
 
 C changes the focused camera. Space, M, O and R affect the performance
 in both windows. Closing either live window leaves the other running.
+The close handler retains the remaining surface size in World and HDR
+optics before requesting another draw. The retirement rehearsals pair
+1280×720 with 320×180, check World's retained targets before redraw and
+compare the surviving drawable at the same tick with optics enabled.
+This tests ownership, not the time at which Metal reclaims physical memory.
+
 Each view has its own surface, camera, cursor and displayed-pose ring.
 A grip belongs to the window that took it. Releasing a grip leaves the
 control value in place until reset or dismount.

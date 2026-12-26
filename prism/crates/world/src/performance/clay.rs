@@ -26,13 +26,12 @@ fn shaft_radius(dx: f32, dz: f32) -> f32 {
 
 /// Each cut gives two normalized shaft positions and pressure.
 pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
-    // Replayed strokes normally share one pressure. A touch during
-    // emergence can add a full-depth stroke to the partial ones.
-    if cuts.windows(2).all(|pair| pair[0][2] == pair[1][2]) {
-        return nearest(mesh, state, cuts);
-    }
+    let start = mesh.vertices.len();
+    let mut rim = Vec::with_capacity(4 * N);
+    let glow = state[5].clamp(0., 1.);
     let mut envelope = Vec::with_capacity(cuts.len().min(16));
-    surface(mesh, state[5], |_, z| {
+    for j in 0..=N {
+        let z = coordinate(j, 1.7);
         // A nearer, equally strong sweep wins at every x. Keep the other
         // candidates because the deepest cut and nearest ridge can differ.
         envelope.clear();
@@ -51,9 +50,9 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
             envelope.retain(|&(d, p)| d < gap || p > w);
             envelope.push((gap, w));
         }
-        let samples: [_; STRIDE] = std::array::from_fn(|i| {
+        for i in 0..=N {
             let x = coordinate(i, 1.65);
-            let mut depth = 0f32;
+            let mut gouge = 0f32;
             let mut radius = f32::INFINITY;
             let mut bank = 0f32;
             if x.abs() < 0.67 {
@@ -63,58 +62,13 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
                         continue;
                     }
                     let (cut, lip) = profile(r, w);
-                    depth = depth.max(cut);
+                    gouge = gouge.max(cut);
                     if r < radius || (r == radius && lip > bank) {
                         radius = r;
                         bank = lip;
                     }
                 }
             }
-            (depth, bank)
-        });
-        move |i, _| samples[i]
-    });
-}
-
-fn nearest(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
-    surface(mesh, state[5], |_, z| {
-        // Shaft travel is one-dimensional. Only the nearest end matters
-        // for a full-pressure sweep. Preserve reduced strength at release.
-        let mut closest = None::<(f32, f32)>;
-        for &[a, b, w] in cuts {
-            let lo = 2. * a.min(b) - 1.;
-            let hi = 2. * a.max(b) - 1.;
-            let dz = (lo - z).max(z - hi);
-            if closest.is_none_or(|(prev, weight)| dz < prev || (dz == prev && w > weight)) {
-                closest = Some((dz, w.clamp(0., 1.)));
-            }
-        }
-        move |_, x: f32| {
-            if let Some((dz, w)) = closest {
-                if x.abs() < 0.82 && dz < 0.61 {
-                    let (cut, bank) = profile(shaft_radius(x.abs(), dz), w);
-                    return (cut.max(0.), bank.max(0.));
-                }
-            }
-            (0., 0.)
-        }
-    })
-}
-
-fn surface<Row: Fn(usize, f32) -> (f32, f32)>(
-    mesh: &mut Mesh,
-    glow: f32,
-    mut row: impl FnMut(usize, f32) -> Row,
-) {
-    let start = mesh.vertices.len();
-    let mut rim = Vec::with_capacity(4 * N);
-    let glow = glow.clamp(0., 1.);
-    for j in 0..=N {
-        let z = coordinate(j, 1.7);
-        let sample = row(j, z);
-        for i in 0..=N {
-            let x = coordinate(i, 1.65);
-            let (gouge, bank) = sample(i, x);
             let lip = bank * (1. - gouge);
             let vein = (8. * z + 1.5 * (x * 4.).sin()).sin();
             let grain = (47. * x + 2. * vein + 3. * lip).cos();

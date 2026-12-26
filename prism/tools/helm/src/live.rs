@@ -447,7 +447,7 @@ impl Stage {
         };
         let readback = capture.map(|path| {
             let [width, height] = pose.size;
-            assert!(pose.size == SIZE || (self.proof.is_some() && pose.size == [320, 180]));
+            assert!(pose.size == SIZE || pose.size == [320, 180]);
             assert_eq!((width * 4) % COPY_BYTES_PER_ROW_ALIGNMENT, 0);
             let buffer = self.device.create_buffer(&BufferDescriptor {
                 label: None,
@@ -557,6 +557,9 @@ impl ApplicationHandler<String> for App {
         let mut windows = vec![Arc::new(window())];
         if std::env::var("HELM_PAIR").as_deref() == Ok("1") {
             let second = window();
+            if self.out.is_some() && std::env::var_os("HELM_RETIRE").is_some() {
+                let _ = second.request_inner_size(PhysicalSize::new(320, 180));
+            }
             #[cfg(all(feature = "display", target_os = "macos"))]
             if demand::enabled() {
                 let _ = second.request_inner_size(PhysicalSize::new(320, 180));
@@ -614,6 +617,16 @@ impl ApplicationHandler<String> for App {
             return;
         }
         let v = &mut self.views[i];
+        if cmd == "targets" {
+            let targets = stage.renderer.observer_targets();
+            println!(
+                "targets {} {}",
+                targets.first.extent[0],
+                targets.second.map_or(0, |t| t.extent[0])
+            );
+            io::stdout().flush().unwrap();
+            return;
+        }
         if cmd == "stats" {
             println!(
                 "stats {} {} {}",
@@ -679,6 +692,15 @@ impl ApplicationHandler<String> for App {
             if self.trial.is_some() {
                 el.exit();
                 return;
+            }
+            if let [remaining] = self.views.as_slice() {
+                // Helm draws at the configured surface size. Keep its last
+                // submitted extent even if a resize is waiting for redraw.
+                let extent = [remaining.config.width, remaining.config.height];
+                s.renderer.retain_observer(extent);
+                if let Some(optics) = &mut s.optics {
+                    optics.layer.retain_extent(extent);
+                }
             }
             if let Some(v) = self.views.iter().find(|v| !v.covered) {
                 v.window.request_redraw()
