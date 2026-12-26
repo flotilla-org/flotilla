@@ -77,3 +77,43 @@ fn independent_supports_read_one_velocity_before_the_step() {
         }
     }
 }
+
+#[test]
+fn a_bridge_attributes_load_to_each_moving_support() {
+    let mut sim = Simulation::new(120, Vec3::ZERO);
+    let left = sim.cuboid(-Vec3::X, Vec3::ONE, 2.);
+    let bridge = sim.cuboid(Vec3::Y, Vec3::new(4., 1., 1.), 4.);
+    let right = sim.cuboid(Vec3::X, Vec3::ONE, 6.);
+    assert_eq!(sim.contacts(bridge).count(), 0);
+    for _ in 0..8 {
+        let before = [left, right].map(|s| sim.point(s, Vec3::ZERO).1.y);
+        sim.force(bridge, sim.pose(bridge).position, -Vec3::Y * 120.);
+        sim.step();
+        let pairs: Vec<_> = sim.contacts(bridge).collect();
+        assert_eq!(pairs.len(), 2);
+        for ((s, m), v) in [(left, 2.), (right, 6.)].into_iter().zip(before) {
+            // No gravity or applied forces on either support. For this short
+            // level crossing their vertical momentum isolates each reaction.
+            let j = m * (v - sim.point(s, Vec3::ZERO).1.y);
+            let pair = pairs.iter().find(|p| p.other == s).unwrap();
+            assert!(j > 0. && (j - pair.normal_impulse).abs() < 1e-5);
+            let reverse = sim.contacts(s).find(|c| c.other == bridge).unwrap();
+            assert_eq!(pair.normal_impulse, reverse.normal_impulse);
+        }
+    }
+    sim.impulse(bridge, sim.pose(bridge).position, Vec3::Y * 40.);
+    sim.step();
+    assert!(sim.contacts(bridge).all(|p| p.normal_impulse == 0.));
+    sim.step();
+    assert_eq!(sim.contacts(bridge).count(), 0);
+}
+
+#[test]
+fn touching_does_not_imply_load() {
+    let mut sim = Simulation::new(120, Vec3::ZERO);
+    let lower = sim.cuboid(Vec3::ZERO, Vec3::ONE, 1.);
+    let upper = sim.cuboid(Vec3::Y, Vec3::ONE, 1.);
+    sim.step();
+    let touching = sim.contacts(lower).find(|c| c.other == upper).unwrap();
+    assert_eq!(touching.normal_impulse, 0.);
+}

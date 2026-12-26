@@ -36,3 +36,22 @@ portable solver checkpoint.
 Run `cargo test --locked -p prism-dynamics` from the repository root.
 The tests cover collision momentum, additional observers, independent
 loads, and handle isolation across live and replaced worlds.
+
+## Reading support reactions
+
+After stepping, iterate `sim.contacts(body)` once for each body of interest.
+Each item identifies the other body and the summed normal impulse in N·s
+for one touching shape pair. A pair can touch with zero impulse. Count a
+pair only once when sampling both bodies. For an average compressive force
+sum the impulses over the measurement interval and divide by elapsed
+seconds, including steps with no contact.
+
+A contact is evidence from one interval. It does not identify a new
+impact, provide a point to place a boot or measure tangential slip.
+Keep those observations separate. Box3D copies manifolds for queried
+bodies, so sample at the simulation boundary and share the observations
+with consumers. Rendering a second view should do no additional queries.
+
+The bridge test checks attribution against the independent momentum
+changes of two moving supports. A separate zero-gravity case checks
+touch without load. These checks exercise a single solver substep.

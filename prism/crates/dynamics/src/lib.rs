@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 // Keep an independent identity across moves and simulation replacement.
 static NEXT_OWNER: AtomicUsize = AtomicUsize::new(1);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Body {
     owner: usize,
     id: box3d_rust::id::BodyId,
@@ -124,4 +124,43 @@ impl Simulation {
     pub fn step(&mut self) {
         self.world.step(self.dt, 1);
     }
+    /// Visit touching shape pairs after a step. Impulses are summed over
+    /// manifold points, in N·s, and may be zero even with points present.
+    /// Sample once per simulation step if accumulating over time.
+    pub fn contacts(&self, body: Body) -> impl Iterator<Item = Contact> + '_ {
+        use box3d_rust::shape::shape_get_body;
+        let id = self.checked(body);
+        let capacity = body_get_contact_capacity(&self.world, id) as usize;
+        body_get_contact_data(&self.world, id, capacity)
+            .into_iter()
+            .map(move |pair| {
+                let a = shape_get_body(&self.world, pair.shape_id_a);
+                let other = if a == id {
+                    shape_get_body(&self.world, pair.shape_id_b)
+                } else {
+                    a
+                };
+                let mut normal_impulse = 0.;
+                for m in pair.manifolds {
+                    for p in &m.points[..m.point_count as usize] {
+                        normal_impulse += p.total_normal_impulse;
+                    }
+                }
+                Contact {
+                    other: Body {
+                        owner: self.owner,
+                        id: other,
+                    },
+                    normal_impulse,
+                }
+            })
+    }
+}
+
+/// Scalar compressive response over the last fixed step. This does not
+/// imply a new impact or identify a geometric anchor for placement.
+#[derive(Clone, Copy)]
+pub struct Contact {
+    pub other: Body,
+    pub normal_impulse: f32,
 }
