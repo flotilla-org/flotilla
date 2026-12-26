@@ -1,9 +1,12 @@
 #ifndef PRISM_DISPLAY
 #define PRISM_DISPLAY 0
 #endif
+// Each facing lane has its own 640-row projection, independent of the first observer.
+static const float FacingPixelHeight=1./640.;
+
 // Keep the two captures independently clamped at their shared seam.
 float4 captured(float2 uv,float offset) {
-    uv.y=clamp(uv.y,.5/640.,1.-.5/640.)*.5+offset;
+    uv.y=clamp(uv.y,.5*FacingPixelHeight,1.-.5*FacingPixelHeight)*.5+offset;
     return facingMap.SampleLevel(facingFilter,uv,0.);
 }
 // One orthographic view per lane. Each half of the atlas spans 5 m by
@@ -39,7 +42,7 @@ float4 captureFacing(Surface s):SV_Target {
     uint lane=laneAt(p);
     if(frame.lateral.w<0. && water(s.point.w)) return float4(normalize(s.normal.xyz).xz,p.y,s.paint.w);
     float3 toward=frame.lateral.xyz*(lane==0u ? 1. : -1.);
-    return float4(shadeMaterial(s,p+toward*4.,float4(0.)),2.+dot(toward,p-frame.centers[lane].xyz));
+    return float4(shadeMaterial(s,p+toward*4.,float4(0.),FacingPixelHeight),2.+dot(toward,p-frame.centers[lane].xyz));
 }
 
 float4 otherVehicle(float3 p,float3 ray,float rough) {
