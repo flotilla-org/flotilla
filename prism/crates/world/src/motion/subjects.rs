@@ -28,6 +28,12 @@ pub struct SubjectPass {
 }
 
 impl SubjectPass {
+    /// Retain scratch only for this internal lens size. Returns the number
+    /// of discarded extent slots, regardless of textures per slot.
+    pub fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        self.images.retain_extent(size)
+    }
+
     pub fn new(d: &Device) -> Self {
         let layout = gpu::layout(
             d,

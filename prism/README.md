@@ -188,8 +188,17 @@ Use `gpu::LensScratch<T>` for transient images that a pass fully overwrites.
 Key each access by `lens.first` and the exact extent. A single view that
 resizes keeps one allocation. A second size in the same frame gets another
 slot. Once the pass observes a full primary-only frame, the next first
-access releases its spare. Drop the owner to release inactive effects.
-Use distinct storage for history or any result consumed by a later lens.
+access releases its spare. Use distinct storage for history or any result
+consumed by a later lens.
+
+When a host knows only one size will remain, it can release the rest
+immediately after submission, before preparing the next frame. Pass the
+surviving internal size to `Renderer::retain_observer` and to
+`retain_extent` on each effect owner, including skipped passes. This also
+works when the survivor drew last. Lampway bundles both steps in
+`Scene::retain_observer`. The host still owns output and readback buffers.
+Drop the owners if all views close. Run the ignored Lampway test
+`retire_mixed_lenses_before_another_draw` to check the surviving size.
 
 ## Optional motion
 
