@@ -93,6 +93,8 @@ def run(binary, reference, output):
             if ready not in ("ready", "ready display"):
                 raise RuntimeError("no window")
             index = 0
+            retire = os.getenv("HELM_RETIRE")
+            small_survivor = False
 
             def step(command, match=None):
                 nonlocal index
@@ -113,14 +115,29 @@ def run(binary, reference, output):
                 path = output / f"{index}.rgba"
                 index += 1
                 image = path.read_bytes()
-                if len(image) != 1280 * 720 * 4:
+                small = small_survivor or (retire and command.startswith("other "))
+                if len(image) != (320 * 180 if small else 1280 * 720) * 4:
                     raise RuntimeError("incomplete capture")
                 if match and image != (reference / f"{match}.rgba").read_bytes():
                     raise RuntimeError(f"{path.name} differs from {match}")
                 print(path.name, command, row[1:7], match or "", flush=True)
                 return row, image
 
-            if os.getenv("HELM_TEST_COVER") == "1":
+            if retire:
+                assert retire in ("primary", "observer") and os.getenv("HELM_PAIR") == "1"
+                _, primary = step("optics")
+                _, observer = step("other show")
+                print("targets", file=child.stdin, flush=True)
+                assert receive() == "targets 1280 320"
+                small_survivor = retire == "primary"
+                print("close" if small_survivor else "other close", file=child.stdin, flush=True)
+                assert receive() == "closed 1"
+                # Inspect before a redraw can evict or recreate the second target.
+                print("targets", file=child.stdin, flush=True)
+                assert receive() == ("targets 320 0" if small_survivor else "targets 1280 0")
+                _, after = step("show")
+                assert after == (observer if small_survivor else primary)
+            elif os.getenv("HELM_TEST_COVER") == "1":
                 if ready != "ready display" or os.getenv("HELM_PAIR") != "1":
                     raise RuntimeError("cover checks require two displayed windows")
                 cover_rehearsal(step, os.getenv("HELM_PICK_DEPTH") == "1")
