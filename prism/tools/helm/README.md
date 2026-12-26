@@ -701,3 +701,39 @@ existing single and paired window scripts across those two settings
 matched the pre-change references. The separate offscreen depth check
 accepted seven exposed contacts out of ten and matched all 20 mixed-role
 frames to their respective uniform-depth references.
+
+## Panel suspension
+
+Enable the optional `suspension` feature to replay a shock on the Swell
+console. This is a test of picking an independently moving instrument.
+Grab the second strip at tick 114 while the right foot is clear, carry
+the grip through landing, change cameras and rewind. The rail and the
+hit test use the same solved mount as the visible panel.
+
+The 2 kg case rests on two 1 kg sprung shoes. Each amber end light shows
+its share of the upward reaction, saturating at the full panel weight.
+Four 240 Hz steps contribute to each 60 Hz reading. At tick 108 an
+off-centre upward impulse lifts the case. Both lights go out, then the
+left and right shoes catch it in sequence. The test compares the sum
+against the panel momentum change and gravity over every interval.
+Scalar normal impulses alone missed about 0.28 N after settling because
+the solver's contact normals tilt and friction contributes vertically.
+
+Run from this directory on a Metal Mac with an isolated output directory.
+
+```sh
+export CARGO_TARGET_DIR="$(mktemp -d)"
+out="$CARGO_TARGET_DIR"
+cargo test --locked --features display,suspension
+cargo build --locked --features display,suspension
+bin="$out/debug/prism-helm"
+"$bin" "$out/reference"
+python3 verify-window.py "$bin" "$out/reference" "$out/single"
+HELM_PAIR=1 python3 verify-window.py "$bin" "$out/reference" "$out/pair"
+```
+
+The simulation produces one fixed four-second deck-local recording with
+a one-second preroll. Both windows sample it and hold its final pose.
+The boat carries the recording. Waves do not feed back into the springs.
+The mount command hides the instrument for comparison while the recorded
+loads continue. This does not simulate lifting a case off a live deck.

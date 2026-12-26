@@ -6,6 +6,8 @@ mod live;
 mod publication;
 #[cfg(feature = "window")]
 mod stack;
+#[cfg(feature = "suspension")]
+mod suspension;
 mod take;
 
 use glam::{vec3, Mat3, Vec3};
@@ -27,20 +29,29 @@ const MM: f32 = 0.0016;
 const LO: Vec3 = Vec3::new(-165., 0., -108.);
 const HI: Vec3 = Vec3::new(165., 25., -102.);
 
-fn rail(mesh: &mut Mesh, lit: f32) {
-    let center = (LO + HI) * 0.5;
-    let half = (HI - LO) * 0.5;
+fn block(mesh: &mut Mesh, center: Vec3, half: Vec3, scale: f32, color: Vec3, emission: f32) {
     for (n, u) in [(Vec3::X, Vec3::Y), (Vec3::Y, Vec3::Z), (Vec3::Z, Vec3::X)] {
         for normal in [n, -n] {
             let v = normal.cross(u);
             let start = mesh.vertices.len() as u32;
             for delta in [-u - v, u - v, u + v, -u + v] {
                 let pos = center + half * (normal + delta);
-                mesh.vertex(pos * MM, normal, vec3(0.009, 0.015, 0.019), 0.24, 0., 0.);
+                mesh.vertex(pos * scale, normal, color, 0.24, emission, 0.);
             }
             mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| start + i));
         }
     }
+}
+
+fn rail(mesh: &mut Mesh, lit: f32) {
+    block(
+        mesh,
+        (LO + HI) * 0.5,
+        (HI - LO) * 0.5,
+        MM,
+        vec3(0.009, 0.015, 0.019),
+        0.,
+    );
     for i in 0..32 {
         let x = (i as f32 - 15.5) * 10.;
         let color = if i < 24 {
@@ -197,10 +208,13 @@ impl Sea {
             self.world.extract(&swell::COURSE, &input);
             let mesh = &mut self.world.output.mesh;
             let boat = swell::fleet(self.world.pool.as_ref().unwrap(), mesh, state)[1];
-            return Mount {
+            let base = Mount {
                 at: boat.cabin + boat.axes * vec3(0., 0.19, 0.06),
                 axes: boat.axes,
             };
+            #[cfg(feature = "suspension")]
+            let base = suspension::sample(mesh, base, tick);
+            return base;
         }
         unreachable!()
     }
