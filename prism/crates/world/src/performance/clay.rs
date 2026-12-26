@@ -7,21 +7,80 @@ fn smooth(x: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
+const N: usize = 112;
+const STRIDE: usize = N + 1;
+fn coordinate(i: usize, extent: f32) -> f32 {
+    (2. * i as f32 / N as f32 - 1.) * extent
+}
+
+fn profile(r: f32, w: f32) -> (f32, f32) {
+    (
+        w * smooth((1.19 - r) / 0.56),
+        w * smooth(1. - (r - 1.44).abs() / 0.83),
+    )
+}
+
+fn shaft_radius(dx: f32, dz: f32) -> f32 {
+    (((dx - 0.26).max(0.) / 0.18).powi(2) + (dz.max(0.) / 0.23).powi(2)).sqrt()
+}
+
 /// Each cut gives two normalized shaft positions and pressure.
 pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
-    let glow = state[5];
-    const N: usize = 112;
-    const STRIDE: usize = N + 1;
-    let start = mesh.vertices.len();
-    let mut rim = Vec::with_capacity(4 * N);
-    let glow = glow.clamp(0., 1.);
-    for j in 0..=N {
-        let z = (2. * j as f32 / N as f32 - 1.) * 1.7;
+    // Replayed strokes normally share one pressure. A touch during
+    // emergence can add a full-depth stroke to the partial ones.
+    if cuts.windows(2).all(|pair| pair[0][2] == pair[1][2]) {
+        return nearest(mesh, state, cuts);
+    }
+    let mut envelope = Vec::with_capacity(cuts.len().min(16));
+    surface(mesh, state[5], |_, z| {
+        // A nearer, equally strong sweep wins at every x. Keep the other
+        // candidates because the deepest cut and nearest ridge can differ.
+        envelope.clear();
+        for &[a, b, w] in cuts {
+            let w = w.clamp(0., 1.);
+            if w <= 0. {
+                continue;
+            }
+            let gap = (2. * a.min(b) - 1. - z)
+                .max(z - (2. * a.max(b) - 1.))
+                .max(0.);
+            // The bank ends at radius 2.27, or 0.523 along z and 0.669 along x.
+            if gap >= 0.53 || envelope.iter().any(|&(d, p)| d <= gap && p >= w) {
+                continue;
+            }
+            envelope.retain(|&(d, p)| d < gap || p > w);
+            envelope.push((gap, w));
+        }
+        let samples: [_; STRIDE] = std::array::from_fn(|i| {
+            let x = coordinate(i, 1.65);
+            let mut depth = 0f32;
+            let mut radius = f32::INFINITY;
+            let mut bank = 0f32;
+            if x.abs() < 0.67 {
+                for &(gap, w) in &envelope {
+                    let r = shaft_radius(x.abs(), gap);
+                    if r >= 2.27 {
+                        continue;
+                    }
+                    let (cut, lip) = profile(r, w);
+                    depth = depth.max(cut);
+                    if r < radius || (r == radius && lip > bank) {
+                        radius = r;
+                        bank = lip;
+                    }
+                }
+            }
+            (depth, bank)
+        });
+        move |i, _| samples[i]
+    });
+}
+
+fn nearest(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
+    surface(mesh, state[5], |_, z| {
         // Shaft travel is one-dimensional. Only the nearest end matters
         // for a full-pressure sweep. Preserve reduced strength at release.
         let mut closest = None::<(f32, f32)>;
-        // Keep excavation separate from displacement so a later crossing
-        // cuts down the end ridge of an earlier stroke.
         for &[a, b, w] in cuts {
             let lo = 2. * a.min(b) - 1.;
             let hi = 2. * a.max(b) - 1.;
@@ -30,19 +89,32 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
                 closest = Some((dz, w.clamp(0., 1.)));
             }
         }
-        for i in 0..=N {
-            let x = (2. * i as f32 / N as f32 - 1.) * 1.65;
-            let dx = x.abs();
-            let mut gouge = 0f32;
-            let mut bank = 0f32;
+        move |_, x: f32| {
             if let Some((dz, w)) = closest {
-                if dx < 0.82 && dz < 0.61 {
-                    let r =
-                        (((dx - 0.26).max(0.) / 0.18).powi(2) + (dz.max(0.) / 0.23).powi(2)).sqrt();
-                    gouge = gouge.max(w * smooth((1.19 - r) / 0.56));
-                    bank = bank.max(w * smooth(1. - (r - 1.44).abs() / 0.83));
+                if x.abs() < 0.82 && dz < 0.61 {
+                    let (cut, bank) = profile(shaft_radius(x.abs(), dz), w);
+                    return (cut.max(0.), bank.max(0.));
                 }
             }
+            (0., 0.)
+        }
+    })
+}
+
+fn surface<Row: Fn(usize, f32) -> (f32, f32)>(
+    mesh: &mut Mesh,
+    glow: f32,
+    mut row: impl FnMut(usize, f32) -> Row,
+) {
+    let start = mesh.vertices.len();
+    let mut rim = Vec::with_capacity(4 * N);
+    let glow = glow.clamp(0., 1.);
+    for j in 0..=N {
+        let z = coordinate(j, 1.7);
+        let sample = row(j, z);
+        for i in 0..=N {
+            let x = coordinate(i, 1.65);
+            let (gouge, bank) = sample(i, x);
             let lip = bank * (1. - gouge);
             let vein = (8. * z + 1.5 * (x * 4.).sin()).sin();
             let grain = (47. * x + 2. * vein + 3. * lip).cos();
@@ -406,6 +478,33 @@ mod tests {
             study(&mut mesh, state, lattice);
             assert_eq!(mesh.study.unwrap().controls, [8.875, 1., 0.375, 0.625]);
         }
+    }
+
+    #[test]
+    fn touch_during_emergence_preserves_each_deeper_cut() {
+        let partial = [0.1, 0.9, 0.10896197];
+        let touch = [0.9, 0.51, 1.];
+        let render = |cuts: &[[f32; 3]]| {
+            let mut mesh = Mesh::default();
+            press(&mut mesh, [0.; 8], cuts);
+            mesh
+        };
+        let shallow = render(&[partial]);
+        let deep = render(&[touch]);
+        let mixed = render(&[partial, touch]);
+        let centre = |mesh: &Mesh| {
+            mesh.vertices
+                .iter()
+                .find(|v| v.position[0] == 0. && v.position[2] == 0.)
+                .unwrap()
+                .position[1]
+        };
+        assert!(centre(&deep) < centre(&shallow));
+        assert_eq!(centre(&mixed), centre(&deep));
+        assert!(mixed == render(&[touch, partial]));
+        assert!(mixed == render(&[partial, touch, touch]));
+        assert!(deep == render(&[touch, [0.51, 0.9, 1.]]));
+        check(&mixed);
     }
 
     #[test]

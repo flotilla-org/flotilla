@@ -170,7 +170,7 @@ fn submergedField_0( ray_1 : vec3<f32>) -> vec3<f32>
     return mix(vec3<f32>(0.0099999997764825821f, 0.061999998986721039f, 0.11500000208616257f), vec3<f32>(0.30000001192092896f, 0.86000001430511475f, 1.0499999523162842f), vec3<f32>((up_1 * up_1 * up_1)));
 }
 
-fn environment_0( ray_2 : vec3<f32>,  roughness_1 : f32) -> vec3<f32>
+fn environment_0( ray_2 : vec3<f32>,  roughness_1 : f32,  pixelHeight_0 : f32) -> vec3<f32>
 {
     var _S15 : vec3<f32> = environmentClear_0(ray_2, roughness_1);
     var _S16 : vec3<f32>;
@@ -185,7 +185,7 @@ fn environment_0( ray_2 : vec3<f32>,  roughness_1 : f32) -> vec3<f32>
     return _S16;
 }
 
-fn shadeMaterial_0( s_1 : Surface_0,  eye_1 : vec3<f32>,  bounce_0 : vec4<f32>) -> vec3<f32>
+fn shadeMaterial_0( s_1 : Surface_0,  eye_1 : vec3<f32>,  bounce_0 : vec4<f32>,  pixelHeight_1 : f32) -> vec3<f32>
 {
     var _S17 : vec3<f32> = s_1.point_0.xyz;
     var _S18 : vec3<f32> = normalize(eye_1 - _S17);
@@ -301,7 +301,7 @@ fn shadeMaterial_0( s_1 : Surface_0,  eye_1 : vec3<f32>,  bounce_0 : vec4<f32>) 
         _S27 = 1.0f;
     }
     var _S45 : vec3<f32> = reflect(- _S18, n_2);
-    var color_1 : vec3<f32> = color_0 + frame_0.directLight_0.xyz * vec3<f32>(_S21) * vec3<f32>(_S30) * vec3<f32>(_S27) * ((vec3<f32>(1.0f) - _S41) * _S40.diffuse_0 + _S41 * vec3<f32>(min(_S39, 80.0f))) + _S43 * mix(environment_0(_S45, rough_0) + frame_0.rimLight_0.xyz * vec3<f32>(pow(saturate(dot(_S45, normalize(vec3<f32>(1.0f, 0.5f, -0.20000000298023224f)))), 10.0f)), bounce_0.xyz, vec3<f32>(bounce_0.w)) * reflectedRay_0(_S40, _S31) * vec3<f32>((1.0f - 0.87999999523162842f * rough_0));
+    var color_1 : vec3<f32> = color_0 + frame_0.directLight_0.xyz * vec3<f32>(_S21) * vec3<f32>(_S30) * vec3<f32>(_S27) * ((vec3<f32>(1.0f) - _S41) * _S40.diffuse_0 + _S41 * vec3<f32>(min(_S39, 80.0f))) + _S43 * mix(environment_0(_S45, rough_0, pixelHeight_1) + frame_0.rimLight_0.xyz * vec3<f32>(pow(saturate(dot(_S45, normalize(vec3<f32>(1.0f, 0.5f, -0.20000000298023224f)))), 10.0f)), bounce_0.xyz, vec3<f32>(bounce_0.w)) * reflectedRay_0(_S40, _S31) * vec3<f32>((1.0f - 0.87999999523162842f * rough_0));
     var color_2 : vec3<f32>;
     if(_S28)
     {
@@ -335,7 +335,7 @@ fn downwelling_1( y_1 : f32,  profile_0 : vec4<f32>) -> vec3<f32>
 
 fn atmosphere_0( ray_3 : vec3<f32>) -> vec3<f32>
 {
-    return environment_0(ray_3, 0.0f);
+    return environment_0(ray_3, 0.0f, frame_0.motion_0.w);
 }
 
 fn mist_0( color_3 : vec3<f32>,  delta_0 : vec3<f32>) -> vec3<f32>
@@ -370,7 +370,7 @@ fn shadeRigid( _S47 : pixelInput_0, @builtin(position) clip_1 : vec4<f32>) -> pi
     {
         discard;
     }
-    var _S50 : vec3<f32> = shadeMaterial_0(_S48, frame_0.eye_0.xyz, vec4<f32>(0.0f));
+    var _S50 : vec3<f32> = shadeMaterial_0(_S48, frame_0.eye_0.xyz, vec4<f32>(0.0f), frame_0.motion_0.w);
     var _S51 : f32;
     if(publishesDepth_0())
     {

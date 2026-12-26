@@ -175,10 +175,10 @@ float aggregateNoise(float2 q) {
 // Stationary wind-stretched cloud deck at optical infinity. A single
 // angular field for the lens, lacquer, glass and water. Bound the horizon
 // stretch and filter the high octaves before the reflection lobe widens.
-float3 seaSky(float3 ray,float rough,float3 clear) {
+float3 seaSky(float3 ray,float rough,float3 clear,float pixelHeight=frame.motion.w) {
     if(ray.y<=.01) return clear;
     float2 p=ray.xz*float2(2.7,6.)/(ray.y+.14);
-    float footprint=max(rough*.022,frame.motion.w)/(ray.y+.14);
+    float footprint=max(rough*.022,pixelHeight)/(ray.y+.14);
     float2 warp=float2(aggregateNoise(p*.36),aggregateNoise(p*.41+39.));
     p+=1.3*warp;
     // A rough cone spans most of a billow. Only the broad field
@@ -219,7 +219,7 @@ float3 environmentClear(float3 ray,float roughness) {
     let d=length(ray-frame.sun.xyz);
     return horizon+float3(1.,.35,.095)*(.063/(d*d+.036)+5.*(1.-smoothstep(.043,.046+roughness*.38,d))/(1.+roughness*roughness*95.));
 }
-float3 environment(float3 ray,float roughness) {
+float3 environment(float3 ray,float roughness,float pixelHeight=frame.motion.w) {
     let clear=environmentClear(ray,roughness);
     if(PRISM_RIGID) return frame.lighting.sky==SUBMERGED_SKY ? submergedField(ray) : clear;
     if(frame.lighting.sky==ALPINE_SKY) {
@@ -228,18 +228,18 @@ float3 environment(float3 ray,float roughness) {
         let daylight=lerp(float3(.045,.17,.44),float3(.69,.86,1.04),haze);
         return daylight+float3(1.35,1.02,.62)*glow+float3(.14,.1,.06)*clear;
     }
-    if(frame.lighting.sky==SEA_SKY) return seaSky(ray,roughness,clear);
+    if(frame.lighting.sky==SEA_SKY) return seaSky(ray,roughness,clear,pixelHeight);
     if(frame.lighting.sky==SUBMERGED_SKY) return submergedField(ray);
     return clear;
 }
 // Far field at optical infinity. Sample the same angular profile from
 // every lens and from reflected rays. Integer frequencies wrap at +/- pi.
-float3 skyline(float3 ray, float blur) {
-    float3 color=environment(ray,blur);
+float3 skyline(float3 ray, float blur,float pixelHeight=frame.motion.w) {
+    float3 color=environment(ray,blur,pixelHeight);
     if(frame.lighting.sky!=CANYON_SKY || frame.motion.y<=0. || ray.y>.32 || ray.y<-.09) return color;
     let az=atan2(ray.x,ray.z);
     let haze=exp(-4.*length(ray-frame.sun.xyz));
-    let aa=frame.motion.w+.18*blur;
+    let aa=pixelHeight+.18*blur;
     [ForceUnroll] for(int i=0;i<2;i++) {
         let a=az+float(i)*1.736;
         let spine=.056*abs(sin(5.*a+.65*sin(8.*a)))+.028*abs(sin(17.*a));
@@ -339,7 +339,7 @@ float3 mist(float3 color,float3 delta) {
 
 // Matter runs along course Z. Project the longitudinal axis onto the
 // local tangent plane for the anisotropic lobe, including reflected views.
-float3 matter(Surface s,float3 n,float3 v,float3 l,float shadow) {
+float3 matter(Surface s,float3 n,float3 v,float3 l,float shadow,float pixelHeight) {
     let strand=s.point.w>MatRibbed+.5 ? saturate(s.point.w-MatFibreBase) : 0.;
     let ribs=s.point.w>MatRibbed+.5 ? 0. : saturate(s.point.w-MatFoam);
     let polish=saturate(s.paint.w);
@@ -367,7 +367,7 @@ float3 matter(Surface s,float3 n,float3 v,float3 l,float shadow) {
     let grazing=1.-nv;
     let sheen=max(strand,ribs)*grazing*grazing*(1.-abs(dot(h,t)));
     let scatter=sqrt(base)*(.06+.34*strand+.48*sheen+.16*foam*(1.-nl))*(.45+.55*shadow);
-    let env=environment(reflect(-v,n),rough)*(.04+.96*pow(grazing,5.))*(.22+.78*polish);
+    let env=environment(reflect(-v,n),rough,pixelHeight)*(.04+.96*pow(grazing,5.))*(.22+.78*polish);
     return direct+env+scatter+base*(.16+.24*saturate(n.y));
 }
 
@@ -457,7 +457,7 @@ float3 ringLight(float3 p,float3 n) {
 
 #include "shaders/mineral.slang"
 
-float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
+float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.motion.w) {
     let p=s.point.xyz;
     let v=normalize(eye-p);
     let l=frame.sun.xyz;
@@ -469,7 +469,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     float access=1.-s.transfer.a;
 #ifndef PRISM_BASE_MATERIALS
     if(abs(tag-MineralMidpoint)<.75) {
-        let footprint=frame.motion.w/max(.00001,s.clip.w*max(.15,dot(n,v)));
+        let footprint=pixelHeight/max(.00001,s.clip.w*max(.15,dot(n,v)));
         mineralSurface(p,footprint,tag>MineralMidpoint,paint,n,rough);
     }
     if(abs(tag+RoadMidpointOffset)<.75 && abs(s.station.x)<4.5) {
@@ -522,11 +522,11 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
 #endif // base materials
     let shadow=visibility(p,n);
 #ifndef PRISM_BASE_MATERIALS
-    if(tag>MatFoam-.5 && tag<MatStrand+.5) return matter(s,n,v,l,shadow);
+    if(tag>MatFoam-.5 && tag<MatStrand+.5) return matter(s,n,v,l,shadow,pixelHeight);
 #if PRISM_EQUIPMENT
     if(tag>MatPanel-.5 && tag<MatPlate+.5) {
         float4 response;
-        float3 base=equipment(s,reflect(-v,n),shadow,response);
+        float3 base=equipment(s,reflect(-v,n),shadow,response,pixelHeight);
         if(frame.lighting.fill!=0u) base+=localLighting(p,n,reflect(-v,n),response.rgb,.04,response.w,true);
         if(frame.rings[0].w>0.) return base+ringLight(p,n);
         return base;
@@ -557,7 +557,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
         rough=max(rough,.32);
         // Fade the aggregate to its mean before its footprint falls
         // below a pixel. Grazing angles compress the available footprint.
-        let footprint=nv*s.clip.w/max(frame.motion.w,.00001);
+        let footprint=nv*s.clip.w/max(pixelHeight,.00001);
         let detail=smoothstep(470.,1800.,footprint);
         if(custom) rough=layers.x;
         if(layers.w>0.) {
@@ -597,7 +597,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     let beam=floorLight ? clamp(1.+4.*s.paint.w,.15,4.) : 1.;
     color+=frame.directLight.rgb*shadow*nl*beam*((1.-f)*diffuse+f*min(spec,80.));
     let r=reflect(-v,n);
-    let env=environment(r,rough)+frame.rimLight.rgb*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
+    let env=environment(r,rough,pixelHeight)+frame.rimLight.rgb*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
     color+=access*lerp(env,bounce.rgb,bounce.a)*reflectedRay(material,nv)*(1.-.88*rough);
 #ifndef PRISM_BASE_MATERIALS
     // Clear lacquer over metallic base coat. The track's horizon and two
@@ -605,7 +605,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     if((enamel && layers.z>0.) || window) {
         let edge=pow(1.-nv,5.);
         let coat=.045+.955*edge;
-        let reflected=lerp(skyline(r,.12),bounce.rgb,bounce.a);
+        let reflected=lerp(skyline(r,.12,pixelHeight),bounce.rgb,bounce.a);
         let fresnel=window ? .19+.81*edge : coat;
         let lamps=localLighting(p,n,r,window ? float3(0.) : diffuse,fresnel,window ? .023 : .047,false);
         let flash=.00016/max(.000002,pow(1.-nh*nh*.99984,2.));
