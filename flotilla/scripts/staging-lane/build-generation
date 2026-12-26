@@ -34,7 +34,7 @@ commit="" work="" run="" event_logs=""
 # The lab runner's `debian-12` label (cheddar's runner configuration).
 image="docker.io/library/debian@sha256:9344f8b8992482f80cba753f323adeaf17690076c095ccff6cc9536be98185dc"
 mattpocock=823f27d38d82c6a1da91c6c8936d6edf6b6116f7
-rjw=7bdbf5a24b17d04526ba7cf3027019f6143032cd
+rjw=d381c7d515af017e4888ce0476cd958391e59e14
 while (($#)); do
   case "$1" in
     --commit) commit=${2:?}; shift 2 ;;
