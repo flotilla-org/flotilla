@@ -207,7 +207,7 @@ impl Shoal {
                 d,
                 &module,
                 "choose",
-                &[Some(&lens.frame), None, Some(&state_layout)],
+                &[Some(&lens.frame), Some(&shared.layout), Some(&state_layout)],
             ),
             view: gpu::WorldPass::new(
                 d,
@@ -225,7 +225,7 @@ impl Shoal {
                 None,
                 Stage::Sun(gpu::SUN_BIAS),
                 Some(gpu::VERTICES),
-                &[Some(&lens.frame), None, Some(&draw_layout)],
+                &[Some(&lens.frame), Some(&shared.layout), Some(&draw_layout)],
             ),
             casters: batch([0., 1.35, CASTERS as f32, 0.]),
             blank: gpu::filled(
@@ -392,6 +392,7 @@ impl Layer for Shoal {
             .copy_buffer_to_buffer(&self.blank, 0, &self.draws, 0, self.blank.size());
         let mut pass = e.compute("Fathom shoal choose");
         pass.set_pipeline(&self.choose);
+        pass.set_bind_group(1, &self.shared.group, &[]);
         pass.set_bind_group(0, lens.frame, &[]);
         pass.set_bind_group(2, &self.state, &[]);
         pass.dispatch_workgroups(self.count.div_ceil(64), 1, 1);
@@ -413,6 +414,7 @@ impl Layer for Shoal {
         }
         let body = &self.levels[LEVELS - 1];
         pass.set_pipeline(&self.shadow);
+        pass.set_bind_group(1, &self.shared.group, &[]);
         pass.set_bind_group(0, lens.frame, &[]);
         pass.set_bind_group(2, &self.casters, &[]);
         pass.set_vertex_buffer(0, body.vertices.slice(..));

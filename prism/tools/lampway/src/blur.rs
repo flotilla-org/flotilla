@@ -49,6 +49,14 @@ fn image(d: &Device, size: [u32; 2]) -> TextureView {
 }
 
 impl Blur {
+    pub(crate) fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        let mut dropped = self.images.retain_extent(size) + self.filter.retain_extent(size);
+        if let Source::Separate(field) = &mut self.source {
+            dropped += field.retain_extent(size);
+        }
+        dropped
+    }
+
     pub fn new(
         d: &Device,
         scene_layout: &BindGroupLayout,
@@ -114,7 +122,8 @@ impl Layer for Blur {
         // reconstructs static surfaces and sky from the same shutter.
         let body = || motion::reprojection(lens.view_projection, self.before * self.carried);
         let (mode, before, carried, enabled) = match self.source {
-            Source::Original => (0., self.before, self.carried, 1.),
+            // Resetting the camera alone still leaves the rider moving across a cut.
+            Source::Original => (0., self.before, self.carried, f32::from(!self.cut)),
             Source::Separate(_) => (1., self.before, body(), 1.),
             Source::Fused => (
                 2.,

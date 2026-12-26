@@ -88,6 +88,16 @@ mod gpu;
 #[test]
 #[ignore = "offscreen comparison requires a graphics adapter"]
 fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
+    check_views(false)
+}
+
+#[test]
+#[ignore = "offscreen comparison requires a graphics adapter"]
+fn five_views_share_one_wake_in_both_orders() -> gpu::Check<()> {
+    check_views(true)
+}
+
+fn check_views(five: bool) -> gpu::Check<()> {
     use prism_world::{Composition, Renderer, Sun, ViewRole};
     use wgpu::*;
     let (d, q) = gpu::open()?;
@@ -97,7 +107,12 @@ fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
     let targets = [
         (512, 288, 0, ViewRole::Primary),
         (128, 72, 2, ViewRole::Observer),
+        (512, 288, 1, ViewRole::Observer),
+        (128, 72, 3, ViewRole::Observer),
+        (512, 288, 2, ViewRole::Observer),
     ]
+    .into_iter()
+    .take(if five { 5 } else { 2 })
     .map(|(width, height, camera, role)| {
         let size = Extent3d {
             width,
@@ -123,7 +138,8 @@ fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
         });
         let view = texture.create_view(&Default::default());
         (texture, view, buffer, swell::camera(camera), role)
-    });
+    })
+    .collect::<Vec<_>>();
     // Swell keeps three HDR images per size (lit, reflection, refraction).
     // Native MSAA colour/depth and single-sample water depth are transient.
     let wet = |w, h| prism_world::LensTargets {
@@ -133,7 +149,8 @@ fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
     };
     let full = wet(512, 288);
     let small = wet(128, 72);
-    let mut views = [0; 2];
+    let mut views = [0; 5];
+
     replay(|tick, due, mesh, baseline| {
         let sun = Sun {
             direction: glam::vec3(-0.4, 0.2, 1.).normalize(),
@@ -178,13 +195,29 @@ fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
             pixels
         };
         let mut update = Some(mesh);
-        for (i, active) in due.into_iter().enumerate() {
-            if !active {
+        let group = five && due == [true, true];
+        // Alternate the first extent as well as the camera. A shared facing
+        // capture must not inherit the first window's pixel footprint.
+        let order = if group {
+            match (tick / 6) % 4 {
+                0 => [3, 4, 2, 1, 0],
+                1 => [4, 3, 2, 1, 0],
+                2 => [1, 0, 2, 3, 4],
+                _ => [0, 1, 2, 3, 4],
+            }
+        } else {
+            [0, 1, 2, 3, 4]
+        };
+        for i in order {
+            if !due.get(i).copied().unwrap_or(group) {
                 continue;
             }
             let actual = draw(&mut shared, i, update.take());
             let expected = draw(&mut separate, i, Some(baseline));
-            assert!(actual == expected, "view {i} at tick {tick}");
+            assert!(
+                actual == expected,
+                "view {i} at tick {tick}, order {order:?}"
+            );
             let (pixels, _) = actual.as_chunks::<4>();
             assert!(pixels.iter().any(|pixel| pixel != &pixels[0]));
             views[i] += 1;
@@ -195,6 +228,7 @@ fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
         let expected = match tick {
             0..60 => (full, None),
             120..180 => (small, Some(full)),
+            _ if group && matches!(order[0], 1 | 3) => (small, Some(full)),
             _ => (full, Some(small)),
         };
         assert_eq!((targets.first, targets.second), expected, "tick {tick}");
@@ -214,9 +248,12 @@ fn demand_shares_preparation_and_matches_independent_draws() -> gpu::Check<()> {
             println!("hidden {hidden:?}");
         }
     });
-    assert_eq!(views, [180, 30]);
+
+    let extra = if five { 20 } else { 0 };
+    assert_eq!(views, [180, 30, extra, extra, extra]);
     assert_eq!(shared.prepare_count(), 190);
-    assert_eq!(separate.prepare_count(), 210);
+    assert_eq!(separate.prepare_count(), if five { 270 } else { 210 });
+    assert_eq!(shared.shadow_passes(), 190);
     for (name, renderer) in [("shared", shared), ("separate", separate)] {
         println!(
             "{name} prepares={} shadows={} dynamic_bytes={}",

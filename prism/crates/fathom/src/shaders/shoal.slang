@@ -157,7 +157,8 @@ float bodyLength(uint i) { return lerp(.17,.255,hash3(i+104729u).y); }
 uint detailLevel(uint3 id) {
     uint count=uint(swim.step.z);
     if(id.x>=count) return 3u;
-    float3 p=fish[id.x].at.xyz;
+    // Classify the same displayed centre that swimming() uses between school ticks.
+    float3 p=fish[id.x].at.xyz+fish[id.x].going.xyz*water.shoal.w;
     float4 c=frame.camera.apply(float4(p,1.));
     float margin=.3*max(frame.camera.x.x,1.)+.6;
     if(c.w<-.3||any(abs(c.xy)>float2(c.w+margin))) return 3u;
@@ -278,7 +279,7 @@ Scale fishView(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,uint k:SV_Instance
 // Every second fish casts, slightly larger, into the camera-independent map.
 [shader("vertex")]
 float4 fishShadow(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,uint k:SV_InstanceID):SV_Position {
-    Pose o=swimming(k*uint(batch.z),point.xyz,normal.xyz,batch.y,0.);
+    Pose o=swimming(k*uint(batch.z),point.xyz,normal.xyz,batch.y,water.shoal.w);
     return frame.light.apply(float4(o.p,1.));
 }
 [shader("fragment")]
