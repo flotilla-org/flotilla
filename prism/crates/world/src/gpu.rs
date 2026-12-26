@@ -551,6 +551,20 @@ impl<T> Default for LensScratch<T> {
 }
 
 impl<T> LensScratch<T> {
+    /// Immediately drop slots for all sizes except the surviving extent,
+    /// even when that lens was drawn second. Returns the number dropped.
+    pub fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        let count = usize::from(self.primary.is_some()) + usize::from(self.other.is_some());
+        self.primary = self
+            .primary
+            .take()
+            .filter(|v| v.0 == size)
+            .or_else(|| self.other.take().filter(|v| v.0 == size));
+        self.other = None;
+        self.used_other = false;
+        count - usize::from(self.primary.is_some())
+    }
+
     /// Pass Lens::first and the actual attachment extent. Use a separate
     /// cache per device and format. Drop the cache to release both slots.
     pub fn get(&mut self, first: bool, size: [u32; 2], create: impl FnOnce() -> T) -> &T {
@@ -599,4 +613,23 @@ fn mixed_extents_keep_two_slots_then_release_the_unused_one() {
     assert!(scratch.other.is_none());
     scratch.get(true, b, || b);
     assert!(scratch.other.is_none());
+}
+
+#[test]
+fn retiring_scratch_follows_the_surviving_extent() {
+    let mut scratch = LensScratch::default();
+    let a = [768, 432];
+    let b = [384, 256];
+    scratch.get(true, a, || 1);
+    scratch.get(false, b, || 2);
+    assert_eq!(scratch.retain_extent(b), 1);
+    assert!(scratch.other.is_none());
+    assert!(!scratch.used_other);
+    assert_eq!(*scratch.get(true, b, || panic!()), 2);
+    assert_eq!(scratch.retain_extent(b), 0);
+    // Neither slot matches the resized output. Drop both while idle.
+    scratch.get(false, a, || 3);
+    assert_eq!(scratch.retain_extent([640, 360]), 2);
+    assert!(scratch.primary.is_none() && scratch.other.is_none());
+    assert_eq!(scratch.retain_extent(a), 0);
 }

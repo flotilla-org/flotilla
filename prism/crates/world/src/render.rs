@@ -1860,6 +1860,21 @@ impl Renderer {
         self.first_lens_pending = true;
     }
 
+    /// End a mixed-size group keeping the named internal size, even if it
+    /// was drawn second. If no slot matches, keep the first until resize.
+    /// Call after submission. Effect owners should retain the same extent.
+    pub fn retain_observer(&mut self, extent: [u32; 2]) {
+        if let Some(other) = self.audience.as_mut() {
+            let image = other.image.lit.texture();
+            if [image.width(), image.height()] == extent {
+                std::mem::swap(&mut self.views, other);
+            }
+        }
+        self.release_audience();
+    }
+
+    /// Release alternate World targets, keeping the first size. For
+    /// changing draw order use [Self::retain_observer] with the survivor.
     pub fn release_audience(&mut self) {
         self.shadows.release();
         // Each facing pair also binds the alternate sun map.

@@ -65,6 +65,12 @@ fn image(d: &Device, [width, height]: [u32; 2]) -> TextureView {
 }
 
 impl HdrOptics {
+    /// Retain scratch only for this internal lens size. Returns the number
+    /// of discarded extent slots, regardless of textures per slot.
+    pub fn retain_extent(&mut self, size: [u32; 2]) -> usize {
+        self.pyramid.retain_extent(size)
+    }
+
     pub fn new(d: &Device, settings: &HdrSettings) -> Self {
         let module = d.create_shader_module(include_wgsl!("hdr.wgsl"));
         let lens = LayerLayouts::new(d);
