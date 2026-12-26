@@ -32,7 +32,7 @@ REPORT = {'environment': {
     'git': {'user.name': '', 'user.email': '', 'push.default': 'current',
             'GIT_AUTHOR_IDENT': f'{CREW_NAME} <{CREW_EMAIL}> 1791345600 +0000',
             'GIT_COMMITTER_IDENT': f'{CREW_NAME} <{CREW_EMAIL}> 1791345601 +0000'},
-    'skills': ['testing/SKILL.md'],
+    'skills': ['consistency-review/SKILL.md'],
     'toolchain': {'cargo': 'cargo 1.99.0 (5f94df478 2026-08-27)', 'rustc': 'rustc 1.99.0 (b940084d7 2026-09-28)'}}
 
 
@@ -637,8 +637,8 @@ class Contract(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             home = root / 'crew-home'
-            (home / 'skills/testing').mkdir(parents=True)
-            (home / 'skills/testing/SKILL.md').write_text('# Testing\n')
+            (home / 'skills/consistency-review').mkdir(parents=True)
+            (home / 'skills/consistency-review/SKILL.md').write_text('# Consistency review\n')
             bin_dir = root / 'bin'
             bin_dir.mkdir()
             # Stand-in for the CLI subprocess, not a Flotilla/model implementation.
