@@ -171,6 +171,17 @@ cargo build --release --locked --manifest-path prism/tools/lampway/Cargo.toml --
     pad=off trial=6 from=20 size=1920x1080 view=trackside motion=fused
 ```
 
+### Tripod cuts
+
+At tick 3021 of `lamps.txt`, Trackside switches tripods during the shutter.
+The original blur path now discards rider motion across the cut, as the
+field and fused paths already do. The GPU test compares Trackside with
+the fused path and checks that Contact still shows motion on the same tick.
+
+```sh
+cargo test --release --locked --manifest-path prism/tools/lampway/Cargo.toml --test lenses -- tripod_cut --ignored
+```
+
 ### Mac replay observations
 
 At 1280×720 all 60 default frames matched the rebuilt creator at 2687fff2.

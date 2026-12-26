@@ -1095,3 +1095,57 @@ fn image_error(image: &[u8], old: Vec<u8>) -> usize {
         .map(|(a, b)| usize::from(a.abs_diff(b)))
         .sum()
 }
+
+/// Fish positions in the visible pass include a fractional prediction between
+/// school ticks. Applying it to the input positions instead must yield the
+/// same image, including caster positions and geometry chosen for this lens.
+#[test]
+#[ignore = "GPU comparison at the school crossing"]
+fn visible_school_pose() {
+    use prism_fathom::scene::SchoolRate;
+    let (d, q) = gpu();
+    let mut renderer = Renderer::with_options(&d, FORMAT, Fathom::options());
+    let size = [1280, 720];
+    for rate in [SchoolRate::Hz60, SchoolRate::Hz30] {
+        let mut scene = Fathom::with_school(&d, &q, 120_000, rate);
+        for instant in [7079, 7248, 7531, 7923] {
+            let t = instant as f32 / 240.;
+            scene.advance(&d, &q, t);
+            let fish = school(&d, &q, &scene);
+            let lead = scene.ocean.water.shoal[3];
+            assert_eq!(lead == 0., instant == 7248);
+            // Match the fused vertex prediction. Rounding the product separately
+            // can move tiny triangles across a pixel or a shadow sample.
+            let mut displayed = fish.clone();
+            for row in displayed.as_chunks_mut::<8>().0 {
+                for axis in 0..3 {
+                    row[axis] = row[4 + axis].mul_add(lead, row[axis]);
+                }
+            }
+            let cameras = [
+                scene.camera,
+                Camera {
+                    eye: Vec3::new(-6., -8., -3.),
+                    target: Vec3::new(0., -9.5, 9.),
+                    fov_y: 1.,
+                },
+            ];
+            for (i, camera) in cameras.into_iter().enumerate() {
+                scene.camera = camera;
+                let mut draw = |scene: &mut Fathom| {
+                    pixels_at(&d, &q, size, |e, target| {
+                        assert!(scene.compose(&mut renderer, &d, &q, e, target, size));
+                    })
+                };
+                let actual = draw(&mut scene);
+                q.write_buffer(scene.shoal.buffer(), 0, bytemuck::cast_slice(&displayed));
+                scene.ocean.water.shoal[3] = 0.;
+                let reference = draw(&mut scene);
+                q.write_buffer(scene.shoal.buffer(), 0, bytemuck::cast_slice(&fish));
+                scene.ocean.water.shoal[3] = lead;
+                check_view(t, i, &reference, &actual);
+            }
+            assert!(fish == school(&d, &q, &scene));
+        }
+    }
+}
