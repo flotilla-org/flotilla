@@ -6,6 +6,9 @@ input and presentation targets.
 
 * `prism-core` owns handles, transforms and signals. It builds for wasm
   without wgpu. Enable `resident` for GPU buffers.
+* [`prism-dynamics`](crates/dynamics/README.md) is an optional CPU physics
+  adapter. The simulation owner steps it independently of rendering.
+  Core, World and the panels do not depend on it.
 * `prism-world` enables residency. It provides meshes, lights and rendering.
   The default feature set is empty. Orbit enables `performance` to add
   equipment, racing, boats, bells, soundstage and clay. Keep feature checks
