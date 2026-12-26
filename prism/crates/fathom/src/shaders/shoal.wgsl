@@ -20,36 +20,6 @@ struct Fish_std430_0
 
 @binding(1) @group(2) var<storage, read_write> fish_0 : array<Fish_std430_0>;
 
-struct Transform_std140_0
-{
-    @align(16) x_0 : vec4<f32>,
-    @align(16) y_0 : vec4<f32>,
-    @align(16) z_0 : vec4<f32>,
-    @align(16) w_0 : vec4<f32>,
-};
-
-struct Frame_std140_0
-{
-    @align(16) camera_0 : Transform_std140_0,
-    @align(16) inverseCamera_0 : Transform_std140_0,
-    @align(16) light_0 : Transform_std140_0,
-    @align(16) eye_0 : vec4<f32>,
-    @align(16) sun_0 : vec4<f32>,
-    @align(16) motion_0 : vec4<f32>,
-    @align(16) directLight_0 : vec4<f32>,
-    @align(16) groundLight_0 : vec4<f32>,
-    @align(16) skyLight_0 : vec4<f32>,
-    @align(16) rimLight_0 : vec4<f32>,
-};
-
-@binding(0) @group(0) var<uniform> frame_0 : Frame_std140_0;
-@binding(4) @group(2) var<storage, read_write> chosen_0 : array<u32>;
-
-@binding(3) @group(2) var<storage, read_write> draws_0 : array<atomic<u32>>;
-
-@binding(7) @group(2) var<uniform> batch_0 : vec4<f32>;
-@binding(6) @group(2) var<storage, read> visible_0 : array<u32>;
-
 struct Lamp_std140_0
 {
     @align(16) at_1 : vec4<f32>,
@@ -81,6 +51,36 @@ struct Water_std140_0
 };
 
 @binding(0) @group(1) var<uniform> water_0 : Water_std140_0;
+struct Transform_std140_0
+{
+    @align(16) x_0 : vec4<f32>,
+    @align(16) y_0 : vec4<f32>,
+    @align(16) z_0 : vec4<f32>,
+    @align(16) w_0 : vec4<f32>,
+};
+
+struct Frame_std140_0
+{
+    @align(16) camera_0 : Transform_std140_0,
+    @align(16) inverseCamera_0 : Transform_std140_0,
+    @align(16) light_0 : Transform_std140_0,
+    @align(16) eye_0 : vec4<f32>,
+    @align(16) sun_0 : vec4<f32>,
+    @align(16) motion_0 : vec4<f32>,
+    @align(16) directLight_0 : vec4<f32>,
+    @align(16) groundLight_0 : vec4<f32>,
+    @align(16) skyLight_0 : vec4<f32>,
+    @align(16) rimLight_0 : vec4<f32>,
+};
+
+@binding(0) @group(0) var<uniform> frame_0 : Frame_std140_0;
+@binding(4) @group(2) var<storage, read_write> chosen_0 : array<u32>;
+
+@binding(3) @group(2) var<storage, read_write> draws_0 : array<atomic<u32>>;
+
+@binding(7) @group(2) var<uniform> batch_0 : vec4<f32>;
+@binding(6) @group(2) var<storage, read> visible_0 : array<u32>;
+
 @binding(5) @group(2) var<storage, read> school_0 : array<Fish_std430_0>;
 
 @binding(1) @group(0) var depthMap_0 : texture_depth_2d;
@@ -402,7 +402,7 @@ fn detailLevel_0( id_4 : vec3<u32>) -> u32
     {
         return u32(3);
     }
-    var p_6 : vec3<f32> = fish_0[_S54].at_0.xyz;
+    var p_6 : vec3<f32> = fish_0[_S54].at_0.xyz + fish_0[_S54].going_0.xyz * vec3<f32>(water_0.shoal_0.w);
     var _S55 : Transform_std140_0 = frame_0.camera_0;
     var _S56 : vec4<f32> = Transform_apply_0(&(_S55), vec4<f32>(p_6, 1.0f));
     var margin_0 : f32 = 0.30000001192092896f * max(frame_0.camera_0.x_0.x, 1.0f) + 0.60000002384185791f;
@@ -676,7 +676,7 @@ struct vertexInput_1
 @vertex
 fn fishShadow( _S80 : vertexInput_1, @builtin(instance_index) k_1 : u32) -> vertexOutput_0
 {
-    var o_3 : Pose_0 = swimming_0(k_1 * u32(batch_0.z), _S80.point_1.xyz, _S80.normal_1.xyz, batch_0.y, 0.0f);
+    var o_3 : Pose_0 = swimming_0(k_1 * u32(batch_0.z), _S80.point_1.xyz, _S80.normal_1.xyz, batch_0.y, water_0.shoal_0.w);
     var _S81 : Transform_std140_0 = frame_0.light_0;
     var _S82 : vec4<f32> = Transform_apply_0(&(_S81), vec4<f32>(o_3.p_7, 1.0f));
     var _S83 : vertexOutput_0 = vertexOutput_0( _S82 );
