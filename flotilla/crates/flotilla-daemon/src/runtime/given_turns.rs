@@ -30,9 +30,7 @@ pub(super) struct Prompt {
 #[derive(Debug, Deserialize)]
 pub(super) struct Unshown {
     /// The server gives a message offered again once.
-    #[serde(default)]
     repeats: bool,
-    #[serde(default)]
     messages: Vec<Prompt>,
 }
 
