@@ -92,6 +92,10 @@ for another quiet interval before letting the programs exit, checks that
 all exits reach Wheelhouse, then requests Quit for that PID. The terminal
 buffer is expected to survive program exit. The first run avoids readbacks. The driver compares the terminal generations
 with those sampled by the atlas before and after producer exit.
+The pooled run also checks that Quit returns the last retired Metal
+wrapper's read when there is no next frame to drain the retirement ring.
+Metal submissions own separate references until their completion handlers
+run. The check observes host ownership only.
 Screenshot runs check all 16 colours in the final composed image as well as
 the terminal caches. Keep the existing 50 ms active-frame check separate
 from the evidence for final delivery in `native/summary.json`.

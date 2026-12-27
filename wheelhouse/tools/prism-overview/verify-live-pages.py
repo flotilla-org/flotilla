@@ -97,6 +97,9 @@ if not summary['exit_frame'] or int(frames[-1]['live_exited']) != 16:
     raise ValueError(f'Expected producer exit after delivery: {summary["failures"]}')
 for frame in (summary['exit_frame'] - 1, last):
     check_final(log, frame, 16)
+retired = re.findall(r'^Quit retired reads=(\d+)$', log, re.M)
+if len(retired) != 1 or bool(int(retired[0])) != args.pool:
+    raise ValueError(f'Expected pooled reads only with --pool at Quit, got {retired}')
 if not summary['render_budget'] or summary['final_terminals'] != 16 or summary['failures']:
     raise ValueError(f'Invalid live wake run: {summary["failures"]}')
 print(f'Idle at {wake - 1}, final frame {last}, 16 final markers')
