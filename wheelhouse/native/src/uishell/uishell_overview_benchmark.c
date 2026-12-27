@@ -181,7 +181,6 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     }
   }
   if(b->interactive) { return; }
-#if WH_PRISM
   // Optional input replay in the isolated benchmark only. Frame, kind, x, y, scroll.
   char *events=getenv(peer ? "WH_PEER_INPUT" : "WH_SPATIAL_INPUT");
   rd_state->frame_replay.inject_input=0;
@@ -219,7 +218,6 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       if(events) {events++;}
     }
   }
-#endif
   if(b->interrupt)
   {
     if(b->frame == 32 || b->frame == 36)
@@ -367,7 +365,6 @@ uishell_overview_benchmark_end(void)
     if(b->interactive) { fclose(b->metrics); b->metrics = 0; b->enabled = 0; return; }
     fprintf(stderr, "benchmark window lost\n"); abort_self(2);
   }
-#if WH_PRISM
   if(getenv("WH_BENCH_PLACEMENT"))
   {
     U64 count=0;
@@ -449,7 +446,6 @@ uishell_overview_benchmark_end(void)
 #endif
     fprintf(stderr,"Placement frame=%u visible=%u selected=%u focused=%u\n",b->frame,visible,selected,focused);
   }
-#endif
   B32 pending[111] = {0};
   for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
   {

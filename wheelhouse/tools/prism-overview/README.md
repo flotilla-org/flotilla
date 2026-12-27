@@ -3,6 +3,19 @@
 Scripts that drive the signed Mac client. The renderer's adapter they check is
 the crate [prism-overview](../../crates/prism-overview/README.md).
 
+## Check presentations without Prism
+
+From the Wheelhouse directory on a Mac, run the signed client with the
+standard renderer and temporary settings. This exercises bundled profiles,
+nested edits, save, restart, update and revert.
+
+```sh
+unset WHEELHOUSE_PRISM_BUILD WHEELHOUSE_PRISM WHEELHOUSE_PRISM_SURFACE
+bash native/build.sh wheelhouse release
+python3 -B tools/prism-overview/verify-persistence.py "$(mktemp -d)" --without-prism
+python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release --without-prism
+```
+
 ## Verify the native host
 
 From the Wheelhouse directory on an Apple Silicon Mac with the native build
@@ -14,7 +27,7 @@ target directory differs.
 
 ```sh
 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh wheelhouse release
-python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release/deps
+python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release
 ```
 
 Use the same executable for reproducible interaction and image checks.
