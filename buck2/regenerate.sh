@@ -29,16 +29,9 @@ python3 buck2/gen_third_party.py "$work/meta.json" "$work/renames.json" "$work/m
 # only Buck turns on, brings some) keeps the version third-party/Cargo.lock
 # already has; unpinned, it would take whatever was released last. To move one:
 # `cargo update --manifest-path third-party/Cargo.toml -p <crate>`, then run this.
+# After a merge conflict in that file, check out either side of it first.
 python3 - Cargo.lock third-party/Cargo.lock > "$work/Cargo.lock" <<'PY'
 import sys, tomllib
-
-def read(path):
-    text = open(path, encoding="utf-8").read()
-    try:
-        packages = tomllib.loads(text)["package"]
-    except (tomllib.TOMLDecodeError, KeyError) as error:
-        sys.exit(f"{path} is not a lockfile ({error}); after a merge conflict, check out either side of it and run this again.")
-    return text, packages
 
 def slot(package):
     """Cargo locks one version of a crate per compatible range: 1.x, 0.6.x, 0.0.3."""
@@ -46,13 +39,14 @@ def slot(package):
     leading = next((i for i, n in enumerate(numbers) if n != "0"), 2)
     return package["name"], package["source"], tuple(numbers[:leading + 1])
 
-seed, root = read(sys.argv[1])
-_, committed = read(sys.argv[2])
+seed, committed = (open(path, encoding="utf-8").read() for path in sys.argv[1:])
+root, committed = tomllib.loads(seed)["package"], tomllib.loads(committed)["package"]
 taken = {slot(p) for p in root if "source" in p}
 kept = [p for p in committed if "source" in p and slot(p) not in taken]
 for name in {p["name"] for p in kept}:
     # The root lock names a crate it has one version of without the version.
-    # A kept second version would make that ambiguous, so say which it meant.
+    # A kept second version would make that ambiguous, and Cargo then takes the
+    # lower one that fits, so say which it meant.
     for package in root:
         if package["name"] == name:
             seed = seed.replace(f'\n "{name}",\n', f'\n "{name} {package["version"]}",\n')
