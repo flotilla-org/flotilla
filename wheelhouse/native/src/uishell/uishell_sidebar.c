@@ -400,6 +400,14 @@ struct UIShell_SidebarState
   void *prism;
   void *chart;
   U64 chart_revision;
+#if WH_PRISM_PAGES
+  void *page_trial;
+  R_Handle page_loan,page_image;
+  U32 page_source,page_draw_frame,page_dirty_frame;
+  Rng2F32 page_draw_rect;
+  B32 page_press_blocked;
+  U64 page_generation,page_revision,page_content;
+#endif
   R_Handle chart_vertices,chart_indices;
   U64 prism_timeout_us, prism_deadline_us, prism_after;
   R_Handle prism_image, lens_atlas;
@@ -760,6 +768,18 @@ wh_chart_retire(UIShell_SidebarState *s)
 internal void
 wh_chart_close(UIShell_SidebarState *s)
 {
+#if WH_PRISM_PAGES
+  extern void wh_pages_free(void *);
+  wh_pages_free(s->page_trial);
+  s->page_trial=0;
+  s->page_draw_frame=s->page_dirty_frame=0;
+  s->page_press_blocked=0;
+  s->page_generation=s->page_revision=s->page_content=0;
+  if(!r_handle_match(s->page_loan,r_handle_zero())) {r_tex2d_release(s->page_loan);}
+  s->page_loan=r_handle_zero();
+  if(!r_handle_match(s->page_image,r_handle_zero())) {r_tex2d_release(s->page_image);}
+  s->page_image=r_handle_zero();
+#endif
   wh_chart_retire(s);
   wheelhouse_chart_free(s->chart);
   s->chart=0;

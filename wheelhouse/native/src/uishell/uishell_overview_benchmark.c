@@ -202,7 +202,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     {
       unsigned frame; char kind; float x,y,dy;
       if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
-      if(b->frame==frame)
+      if(b->frame==frame && kind=='v') {b->viewport_offsets[peer]=v2f32(x,y);}
+      else if(b->frame==frame)
       {
         rd_state->frame_replay.mouse=b->pointers[peer]=v2f32(x,y);
         UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
@@ -604,6 +605,16 @@ uishell_overview_benchmark_end(void)
   if(!b->interactive && b->frame==8*b->phase_frames)
   {
     fclose(b->metrics); b->metrics=0;
+#if WH_PRISM_PAGES
+    // The last loan can still be crossing the GPU when the scripted
+    // interval ends. This wait is outside all frame measurements.
+    extern U32 wh_pages_finish_captures(void);
+    if(!wh_pages_finish_captures())
+    {
+      fprintf(stderr,"unwritten Prism capture at replay shutdown\n");
+      abort_self(2);
+    }
+#endif
     // All terminal data is in-process fixture storage; there are no child sessions.
     abort_self(0);
   }

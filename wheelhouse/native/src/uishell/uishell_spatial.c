@@ -1,4 +1,11 @@
-// Native projective overview. See crates/prism-overview/README.md.
+// Native projective overview. See tools/prism-overview/README.md.
+#if WH_PRISM_PAGES
+internal U32
+wh_page_frame(void)
+{
+  return uishell_overview_benchmark.enabled ? uishell_overview_benchmark.frame : (U32)rd_state->frame_index;
+}
+#endif
 typedef struct
 {
   Rng2F32 rect, label;
@@ -11,6 +18,16 @@ typedef struct
 typedef struct
 {
   R_Handle atlas, base;
+#if WH_PRISM_PAGES
+  R_Handle page_image;
+  U32 mount_page;
+  U32 *draw_frame;
+  Rng2F32 *draw_rect;
+  B32 trace;
+  F32 mount_point[2];
+  U32 source;
+  U64 revision;
+#endif
   B32 globe;
   void *chart;
   R_Handle chart_vertices,chart_indices;
@@ -177,13 +194,7 @@ wh_globe_draw(Mat4x4F32 transform)
 
 // A faceted pin in local units. The tip sits on the focused triangle.
 // Focus changes only the transform, leaving the atlas and chart intact.
-internal void
-wh_focus_draw(Mat4x4F32 transform)
-{
-  local_persist R_Handle vertices,indices;
-  if(r_handle_match(vertices,r_handle_zero()))
-  {
-    F32 v[][11]={
+static F32 wh_pin_vertices[][11]={
       {0,0,0, 0,1,0, 0,0, 1,.98f,.84f},
       {-.024f,.056f,0, 0,1,0, 0,0, 1,.74f,.15f},
       {0,.056f,.024f, 0,1,0, 0,0, 1,.39f,.05f},
@@ -191,9 +202,16 @@ wh_focus_draw(Mat4x4F32 transform)
       {0,.056f,-.024f, 0,1,0, 0,0, 1,.88f,.4f},
       {0,.085f,0, 0,1,0, 0,0, 1,1,.88f},
     };
-    U32 idx[]={0,1,2,0,2,3,0,3,4,0,4,1,5,2,1,5,3,2,5,4,3,5,1,4};
-    vertices=r_buffer_alloc(R_ResourceKind_Static,sizeof(v),v);
-    indices=r_buffer_alloc(R_ResourceKind_Static,sizeof(idx),idx);
+static U32 wh_pin_indices[]={0,1,2,0,2,3,0,3,4,0,4,1,5,2,1,5,3,2,5,4,3,5,1,4};
+
+internal void
+wh_focus_draw(Mat4x4F32 transform)
+{
+  local_persist R_Handle vertices,indices;
+  if(r_handle_match(vertices,r_handle_zero()))
+  {
+    vertices=r_buffer_alloc(R_ResourceKind_Static,sizeof(wh_pin_vertices),wh_pin_vertices);
+    indices=r_buffer_alloc(R_ResourceKind_Static,sizeof(wh_pin_indices),wh_pin_indices);
   }
   dr_mesh(vertices,indices,R_GeoTopologyKind_Triangles,R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_RGB,r_handle_zero(),0,transform);
 }
@@ -249,6 +267,22 @@ internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
     }
   }
   dr_surface_end();
+#if WH_PRISM_PAGES
+  if(!r_handle_match(d->page_image,r_handle_zero()))
+  {
+    Vec2S32 src=r_size_from_tex2d(d->page_image);
+    DR_Tex2DSampleKindScope(R_Tex2DSampleKind_Linear)
+    {
+      dr_img(box->rect,r2f32p(0,0,src.x,src.y),d->page_image,v4f32(1,1,1,1),0,0,0);
+    }
+    *d->draw_frame=wh_page_frame();
+    *d->draw_rect=box->rect;
+    if(d->trace)
+      fprintf(stderr,"World page shown frame=%u source=%u revision=%llu extent=%dx%d\n",
+              *d->draw_frame,d->source,(unsigned long long)d->revision,src.x,src.y);
+    return;
+  }
+#endif
   R_Handle card, reflection, indices;
   rd_coverflow_meshes(&card,&reflection,&indices);
   R_PassParams_Geo3D *pass = dr_geo3d_begin(box->rect,mat_4x4f32(1),mat_4x4f32(1));
@@ -378,6 +412,10 @@ wh_probe_preview(WH_Spatial *d, U64 index, U64 tile, WheelhouseOverviewRect rect
           uishell_overview_benchmark.frame,index,tile,requested,front,covered,outside,miss);
 }
 
+#if WH_PRISM_PAGES
+#include "uishell_page_trial.c"
+#endif
+
 internal void
 wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_OverviewMove *move)
 {
@@ -439,7 +477,34 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count+captions);
   Vec2F32 cursor=sub_2f32(ui_mouse(),o->region.p0);
   F32 hit[2]={0};
-  U64 picked=wh_surface_pick(d,2*cursor.x/dim.x-1,1-2*cursor.y/dim.y,hit);
+  F32 px=2*cursor.x/dim.x-1,py=1-2*cursor.y/dim.y;
+  U64 picked;
+#if WH_PRISM_PAGES
+  // Resolve pointer input before this frame can replace the previous
+  // image. Native draws and keyboard navigation retain the host chart.
+  U32 blocked=0;
+  U32 input_frame=wh_page_frame();
+  if(d->chart && s->page_trial && s->page_draw_frame && s->page_draw_frame+1==input_frame)
+  {
+    WH_PageView view=wh_page_view(o,d);
+    // Input sees the preceding draw. The next layout may already have
+    // translated the scene within the window while keeping the same lens.
+    Rng2F32 drawn=s->page_draw_rect;
+    Vec2F32 span=dim_2f32(drawn);
+    Vec2F32 local=sub_2f32(ui_mouse(),drawn.p0);
+    px=2*local.x/Max(1.f,span.x)-1;
+    py=1-2*local.y/Max(1.f,span.y);
+    picked=contains_2f32(drawn,ui_mouse()) ? wh_pages_pick(s->page_trial,s->page_source,&view,px,py,hit,&blocked) : max_U64;
+    if(blocked && s->prism_trace)
+      fprintf(stderr,"World blocked frame=%u source=%u\n",input_frame,s->page_source);
+    if(picked>=d->count) {picked=max_U64;}
+    if(s->prism_trace)
+      fprintf(stderr,"World pick frame=%u source=%u page=%llu at=%.5f,%.5f hit=%.3f,%.3f\n",
+              input_frame,s->page_source,(unsigned long long)picked,px,py,hit[0],hit[1]);
+  }
+  else
+#endif
+  {picked=wh_surface_pick(d,px,py,hit);}
   Vec2F32 point=v2f32(hit[0],hit[1]);
   // The page owns its gestures. Placement marks only describe the
   // projected occurrences and never create a second hit-test path.
@@ -501,7 +566,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   B32 probe=uishell_overview_benchmark.enabled && !uishell_overview_benchmark.live &&
             !uishell_overview_benchmark.interactive && getenv("WH_BENCH_PANEL_PROBES")!=0;
   B32 has_item=0;
-  U64 item=0;
+  U64 item_index=0;
   for(U64 i=0;i<f->tile_count;i++)
   {
     const WheelhouseOverviewTile *t=f->tiles+i;
@@ -509,7 +574,7 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     U64 index=single ? t->cluster : t->group;
     if(index>=d->count || !d->patches[index].visible) {continue;}
     if(index==picked && (contains_2f32(wh_patch_rect(t->rect),point) || contains_2f32(wh_patch_rect(t->label),point)))
-    { has_item=1; item=t->item_id; }
+    { has_item=1; item_index=i; }
     WH_Cell *cell=d->cells+d->used++;
     cell->rect=wh_page_rect(d,t->rect);
     cell->label=wh_page_rect(d,t->label);
@@ -520,7 +585,15 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
       F32 x=(t->rect.x0+t->rect.x1)*.5f, y=(t->rect.y0+t->rect.y1)*.5f;
       F32 mount[16]={0};
       d->show_focus=wheelhouse_chart_mount(d->chart,index,x,y,mount);
-      if(d->show_focus) {MemoryCopy(&d->focus_mount,mount,sizeof(mount));}
+      if(d->show_focus)
+      {
+        MemoryCopy(&d->focus_mount,mount,sizeof(mount));
+#if WH_PRISM_PAGES
+        d->mount_page=(U32)index+1;
+        d->mount_point[0]=x;
+        d->mount_point[1]=y;
+#endif
+      }
       if(probe)
       {
         fprintf(stderr,"Mount frame=%u tile=%llu page=%llu visible=%d clip=%f,%f,%f\n",
@@ -580,6 +653,15 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     fprintf(stderr,"Panel frame=%u eligible=%llu requested=%llu built=%llu filtered=%d\n",
             uishell_overview_benchmark.frame,eligible,requested,ws->workspace_surface_entry_count,!!o->panel_previews);
   }
+#if WH_PRISM_PAGES
+    UIShell_OverviewBenchmark *bench=&uishell_overview_benchmark;
+    // Capture paths belong exclusively to scripted replay. Ordinary
+    // windows explicitly opt in to the on-device observer.
+    const char *pages=getenv("WHEELHOUSE_PRISM_WORLD_PAGES");
+    B32 observe=bench->enabled ? (bench->interactive ? getenv("WH_BENCH_LIVE_PAGES")!=0 :
+                                 getenv("WH_BENCH_WORLD_PAGES")!=0) : (pages && !strcmp(pages,"1"));
+    if(d->chart && observe) { wh_page_trial(ws,o,d,size); }
+#endif
   ui_box_equip_custom_draw(scene,wh_spatial_draw,d);
   for(UI_Event *evt=0;ui_next_event(&evt);)
   {
@@ -619,13 +701,35 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   }
   F32 vertical=s->lens_mode==1 ? .55f/s->lens_zoom : 1.57f;
   s->lens_pitch=Clamp(-vertical,s->lens_pitch,vertical);
+#if WH_PRISM_PAGES
+  // Pressing can clear focus and remove the marker before release.
+  if(ui_pressed(sig)){s->page_press_blocked=blocked;}
+  if(s->page_press_blocked && ui_clicked(sig))
+  {
+    picked=max_U64;
+    has_item=0;
+    if(s->prism_trace){fprintf(stderr,"World blocked release frame=%u\n",input_frame);}
+  }
+  if(ui_released(sig)){s->page_press_blocked=0;}
+#endif
+  U64 item=has_item ? f->tiles[item_index].item_id : 0;
   if(s->prism_trace && (ui_released(sig) || scroll!=0 || ui_pressed(sig)))
     fprintf(stderr,"Spatial mode=%u yaw=%.4f pitch=%.4f zoom=%.4f drag=%d hit=%d click=%d item=%llu\n",
             s->lens_mode,s->lens_yaw,s->lens_pitch,s->lens_zoom,(int)s->overview_dragged,(int)has_item,
             (int)ui_clicked(sig),(unsigned long long)item);
   if(ui_clicked(sig) && !s->overview_dragged && picked!=max_U64)
   {
-    if(has_item){move->activates=1;move->activate_item=item;}
+    if(has_item)
+    {
+      move->activates=1;
+      move->activate_item=item;
+#if WH_PRISM_PAGES
+      if(s->prism_trace && uishell_overview_benchmark.enabled)
+      {
+        move->pointer_workspace=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[item_index].workspace_id));
+      }
+#endif
+    }
     else if(o->catalog && o->inspector)
     {
       U64 id=single ? f->clusters[start+picked].cluster_id : f->groups[picked].group_id;

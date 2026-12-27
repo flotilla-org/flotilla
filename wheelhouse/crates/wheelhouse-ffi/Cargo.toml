@@ -9,6 +9,7 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 prism = ["dep:prism-overview"]
+world-pages = ["prism", "prism-overview/world-pages"]
 default = ["json"]
 json = ["dep:serde_json"]
 

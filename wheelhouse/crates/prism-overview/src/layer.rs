@@ -19,6 +19,9 @@ use std::{
 };
 use wheelhouse_core::overview::{navigation::Departure, spatial::SpatialInputs};
 
+#[cfg(all(feature = "world-pages", target_os = "macos"))]
+mod pages;
+
 pub type Wake = extern "C" fn();
 
 /// The host callback is process-wide and never captures a window pointer.
