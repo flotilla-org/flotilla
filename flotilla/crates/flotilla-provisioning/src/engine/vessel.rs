@@ -5,8 +5,8 @@
 //! admitted with no placement is leased on the host of the home that admitted it.
 //! [`PlacementLifecycles`] is the Vessel kind's home behind the engine's [`Lifecycles`] port. A
 //! request queues the lease at the [`Placements`] ledger and places it on its pinned host at once,
-//! which the ledger admits: the host joins with no capacity dimensions, the lease has no shape,
-//! and its convoy is uncapped for the one class every pinned lease takes. The vessel resource is
+//! which the ledger admits: the host joins with room for whatever units the lease holds, and
+//! its convoy is uncapped for the one class every pinned lease takes. The vessel resource is
 //! created with the lease as its spec, and Gone frees the lease, as `vessel.qnt` composes them.
 //!
 //! [`EngineVessels`] is the [`VesselRecords`] port over it: a home's vessel requester requests
@@ -47,7 +47,7 @@ use flotilla_state_machines::{
         lifecycle::{BeginRelease, Lifecycle, LifecycleEdge, Realise, Release, Vanish, VanishCause},
         vessel::{live_leases, Vessel, VesselKind, VesselSpec},
     },
-    placement::{Host, LedgerError, PlacementError, Placements, Units, VesselId},
+    placement::{Dimension, Host, LedgerError, PlacementError, Placements, Units, VesselId},
     Cause, CauseCategory, Home, Log, Outcome, Ref, Resource, WriteError,
 };
 
@@ -135,16 +135,17 @@ where
         let id = VesselId::new(name);
         let lease = spec.lease();
         self.with_placements(|placements| {
-            // The ledger admits the pinned lease: its host joins with no dimensions.
+            // The ledger admits the pinned lease, whatever units it holds: its host's home decides
+            // those as it takes the create.
             match placements.add_host(lease.host.clone(), Units::new()) {
                 Ok(()) | Err(PlacementError::Ledger(LedgerError::DuplicateHost(_))) => {}
                 Err(error) => return Err(error.into()),
             }
-            // A request a failed write left waiting is placed again, not queued twice.
-            match placements.request(id.clone(), lease.request) {
-                Ok(()) | Err(PlacementError::Ledger(LedgerError::DuplicateRequest(_))) => {}
-                Err(error) => return Err(error.into()),
-            }
+            placements.make_room(&lease.host, &lease.request.shape)?;
+            // One left waiting under this name, by a hold or a failed write, asked for what the work
+            // needed then: this request takes its place.
+            placements.withdraw(&id);
+            placements.request(id.clone(), lease.request)?;
             Ok(placements.place_as(&id, lease.host, spec.realisation, at)?)
         })
     }
@@ -415,7 +416,7 @@ impl VesselRecords for EngineVessels {
             launch: 0,
             convoy: ConvoyId::new(request.convoy.clone(), request.convoy_home.clone()),
             class: VesselClass::new(PINNED_CLASS),
-            shape: BTreeMap::new(),
+            units: request.units.iter().map(|(unit, count)| (Dimension::new(unit), *count)).collect(),
             priority: Priority(0),
             host: Host::new(request.host.clone()),
             realisation: request.realisation.map(realisation),
@@ -530,6 +531,7 @@ fn record(view: View<VesselKind>) -> VesselRecord {
         since: time(view.since),
         reading: view.judgement.reading(),
         realisation: request.realisation.map(super::leasing::leased),
+        units: request.units.into_iter().map(|(unit, count)| (unit.0.into(), count)).collect(),
         name: view.name,
         home: view.home,
     }

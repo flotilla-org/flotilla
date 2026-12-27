@@ -836,6 +836,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     if let Some(message) = explanation.message.as_deref() {
         let _ = writeln!(output, "Message: {message}");
     }
+    for (vessel, reason) in &explanation.waiting_vessels {
+        let _ = writeln!(output, "Vessel {vessel} waits for its host: {reason}");
+    }
     for (role, needs) in &explanation.role_needs {
         let _ = writeln!(output, "Needs for {role}: {}", if needs.is_empty() { "(none)".to_string() } else { needs.join(", ") });
     }

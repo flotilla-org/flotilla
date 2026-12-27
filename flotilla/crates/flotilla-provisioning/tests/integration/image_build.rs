@@ -356,6 +356,7 @@ async fn a_build_demanded_at_another_home_is_built_and_read_at_its_builder() {
             pull_policy: Default::default(),
             mounts: vec![],
             env: Default::default(),
+            devices: Vec::new(),
         }),
         ..Default::default()
     };

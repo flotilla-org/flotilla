@@ -668,6 +668,7 @@ impl EnvironmentProvider for CapturingFailingEnvironmentProvider {
             cpu_limit: opts.cpu_limit,
             image_pull_policy: Default::default(),
             prepared_auth: self.prepared_auth.lock().await.take().expect("prepared auth captured"),
+            devices: opts.devices,
         });
         Err("stop after capturing create options".into())
     }
@@ -917,6 +918,7 @@ pub(super) fn docker_environment_spec(host_ref: &str, declared_agent_adapters: B
             pull_policy: Default::default(),
             mounts: Vec::new(),
             env: BTreeMap::new(),
+            devices: Vec::new(),
         }),
         ..Default::default()
     }
