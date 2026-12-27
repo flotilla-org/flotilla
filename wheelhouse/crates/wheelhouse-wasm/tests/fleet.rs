@@ -60,6 +60,8 @@ fn wire(json: &Json) -> Wire {
 #[derive(Default)]
 struct Server {
     admits: bool,
+    /// The browser signs in just as its next socket opens.
+    signing_in: bool,
     sockets: Vec<u64>,
     /// The subscribe message of each table's last watch.
     subscribed: BTreeMap<String, Json>,
@@ -144,6 +146,7 @@ impl Page {
             let mut asked = false;
             while let Some(socket) = self.fleet.hub.surface.poll_socket() {
                 asked = true;
+                self.server.admits |= self.server.signing_in && matches!(socket, Socket::Open(_));
                 match socket {
                     Socket::Open(socket) if self.server.admits => {
                         self.server.sockets.push(socket);
@@ -254,9 +257,11 @@ fn a_browser_flotillad_does_not_know_is_told_to_sign_in() {
 
     // One that has long been refused is live as soon as its socket opens.
     let mut page = Page::open(false);
+    let mut shown = Shown::open(&mut page, "boats");
     page.wait(5 * MINUTE);
-    page.server.admits = true;
+    page.server.signing_in = true;
     page.reconnect();
+    shown.turn(&mut page);
     assert_eq!(page.fleet.standing().reading, Reading::Live);
 }
 
