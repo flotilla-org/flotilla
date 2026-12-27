@@ -1816,7 +1816,8 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             );
             // It is the current generation of the standing role.
-            target.admission.provenance = BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
+            Arc::make_mut(&mut target.admission).provenance =
+                BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
             let launch = fixture.home.convoys.launch(target).await;
             let primitives = fixture.home.messages.primitives();
             let admit = |name: String, receiver: String| {

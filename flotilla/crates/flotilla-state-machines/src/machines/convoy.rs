@@ -41,7 +41,12 @@
 //! The identifiers placement shares with the convoy ([`ConvoyId`],
 //! [`VesselClass`] and [`Priority`]) are defined here once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    any::Any,
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use flotilla_address::Template;
 use flotilla_schema::{
@@ -329,22 +334,68 @@ pub enum AbandonCause {
 /// stores it and never reads it: `flotilla_resources::AdmissionDocument` owns
 /// the one encoding, and every writer and reader goes through it. Serde sees
 /// a byte string.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AdmissionBytes(Vec<u8>);
+pub struct AdmissionBytes {
+    bytes: Vec<u8>,
+    /// What [`Resource::admission`] made of them, kept until the convoy retires.
+    decoded: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
+}
 
 impl AdmissionBytes {
     pub fn new(bytes: Vec<u8>) -> AdmissionBytes {
-        AdmissionBytes(bytes)
+        AdmissionBytes { bytes, decoded: Mutex::new(None) }
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
+    }
+
+    fn kept(&self) -> MutexGuard<'_, Option<Arc<dyn Any + Send + Sync>>> {
+        self.decoded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of the kept document. Every copy of these bytes shares it, so none keeps it.
+    fn let_go(&self) {
+        *self.kept() = None;
+    }
+}
+
+impl Resource<Convoy> {
+    /// The admission document as `decode` reads it from its bytes. Until the convoy retires it is
+    /// decoded once and shared by every reader, for a running convoy is read again and again.
+    /// Retired launches far outnumber the others and are seldom read, so none of theirs is kept:
+    /// each read decodes its own. A refusal is not kept.
+    pub fn admission<T: Any + Send + Sync, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E> {
+        let admission = self.spec().admission.value();
+        if self.label() == ConvoyLabel::Retired {
+            admission.let_go();
+            return decode(admission.bytes()).map(Arc::new);
+        }
+        if let Some(kept) = admission.kept().clone().and_then(|kept| kept.downcast().ok()) {
+            return Ok(kept);
+        }
+        let decoded = Arc::new(decode(admission.bytes())?);
+        *admission.kept() = Some(Arc::clone(&decoded) as _);
+        Ok(decoded)
+    }
+}
+
+impl PartialEq for AdmissionBytes {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes == other.bytes
+    }
+}
+
+impl Eq for AdmissionBytes {}
+
+impl fmt::Debug for AdmissionBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AdmissionBytes").field(&self.bytes).finish()
     }
 }
 
 impl Serialize for AdmissionBytes {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(&self.0)
+        serializer.serialize_bytes(&self.bytes)
     }
 }
 
@@ -353,14 +404,14 @@ impl<'de> Deserialize<'de> for AdmissionBytes {
         struct Bytes;
         impl<'de> serde::de::Visitor<'de> for Bytes {
             type Value = AdmissionBytes;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str("admission document bytes")
             }
             fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<AdmissionBytes, E> {
-                Ok(AdmissionBytes(bytes.to_vec()))
+                Ok(AdmissionBytes::new(bytes.to_vec()))
             }
             fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<AdmissionBytes, E> {
-                Ok(AdmissionBytes(bytes))
+                Ok(AdmissionBytes::new(bytes))
             }
             // A text format such as JSON writes bytes as a list of numbers.
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<AdmissionBytes, A::Error> {
@@ -368,7 +419,7 @@ impl<'de> Deserialize<'de> for AdmissionBytes {
                 while let Some(byte) = seq.next_element()? {
                     bytes.push(byte);
                 }
-                Ok(AdmissionBytes(bytes))
+                Ok(AdmissionBytes::new(bytes))
             }
         }
         deserializer.deserialize_bytes(Bytes)
@@ -1493,7 +1544,11 @@ impl Machine for Convoy {
                     .from([Delivered, Abandoned])
                     .to([Retired])
                     .gate("ended, and nothing holds it", gate_retire)
-                    .effect(|_, _, _| ConvoyState::Retired),
+                    .effect(|h, _, _| {
+                        // The retired version shares its bytes with this one.
+                        h.spec().admission.value().let_go();
+                        ConvoyState::Retired
+                    }),
             )
             .end(Retired, "the convoy ended and nothing holds it")
     }

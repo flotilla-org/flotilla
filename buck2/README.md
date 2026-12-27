@@ -149,7 +149,8 @@ It runs `cargo metadata --locked`, writes `third-party/Cargo.toml` (every member
 third-party dependencies, renaming a second version of a name) seeded with the root lock,
 runs `reindeer buckify`, writes `third-party/opt_levels.bzl` (the dev profile's per-package
 `opt-level`s, and opt-level 1 for hegel's engine, which Cargo builds that way in a nested
-build), then `buck2/gen_first_party.py`. Features a member forwards to a dependency
+build), then `buck2/gen_first_party.py`, which gives a workspace crate's `opt-level` to its
+library's rule (`dev_opt_level` in `buck2/defs.bzl`: dev builds only). Features a member forwards to a dependency
 (`complex-scripts = ["parley/complex-scripts"]`) are carried into `third-party/Cargo.toml`.
 A crate whose new build script
 Reindeer cannot place stops it, naming the fixup to add under
