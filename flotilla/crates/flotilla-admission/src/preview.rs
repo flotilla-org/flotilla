@@ -364,7 +364,8 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
     title.value = intent.title.clone().map_or(Value::Null, Value::String);
     title.source = match &intent.title {
         Some(_) => source(SourceKind::Request),
-        None => computed("the first message, cut short".to_owned()),
+        None if intent.issues.is_empty() => computed("the first message, cut short".to_owned()),
+        None => computed("the issue's title and number".to_owned()),
     };
     preview.fields.push(title);
     if let Some(workflow) = workflow {
