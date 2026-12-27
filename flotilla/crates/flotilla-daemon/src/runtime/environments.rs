@@ -8,8 +8,6 @@ use std::{
 
 use flotilla_environment::environment::EnvironmentHandle;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
-use flotilla_provider_runtime::ChannelLabel;
-use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::controller::Backing;
 use flotilla_resources::{environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};

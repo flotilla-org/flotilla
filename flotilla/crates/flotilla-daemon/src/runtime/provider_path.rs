@@ -15,7 +15,6 @@ use std::{
     sync::Arc,
 };
 
-use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts,
@@ -170,7 +169,7 @@ async fn connect(
     handle: &EnvironmentHandle,
 ) -> Result<(), String> {
     if provider.receives_host_tools() {
-        deliver_vessel_layer(state, id, spec, handle).await?;
+        deliver_vessel_layer(state, id, handle).await?;
     }
     // A vessel without it keeps its crew socket.
     if spec.cloud_sandbox.is_some() && state.environment_sockets.is_some() {
@@ -248,7 +247,6 @@ async fn environment_convoy(state: &ControllerRuntimeState, environment: &str) -
 async fn deliver_vessel_layer(
     state: &ControllerRuntimeState,
     id: &EnvironmentId,
-    spec: &EnvironmentSpec,
     handle: &EnvironmentHandle,
 ) -> Result<(), String> {
     let sockets = state.environment_sockets.as_ref().ok_or("EnvironmentSocketUnavailable: a vessel layer requires a crew socket server")?;

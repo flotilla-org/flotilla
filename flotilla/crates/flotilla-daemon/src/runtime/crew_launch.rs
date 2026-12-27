@@ -7,7 +7,6 @@ use std::{collections::BTreeSet, path::Path, sync::Arc};
 use flotilla_agent::adapter::{AgentAdapter, AgentAdapterRegistry, CAPABILITIES_HEADING, FLOTILLA_ENVIRONMENT_ID_ENV};
 use flotilla_capability_contract::SessionCapabilitySource as _;
 use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
-use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::{vessel_records::VesselRecord, TerminalBrief};
 use tracing::warn;
 

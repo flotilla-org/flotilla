@@ -574,7 +574,6 @@ impl CleatTool {
 pub(crate) mod tests {
     use std::{
         fs,
-        process::Command as ProcessCommand,
         sync::{
             atomic::{AtomicUsize, Ordering},
             LazyLock,

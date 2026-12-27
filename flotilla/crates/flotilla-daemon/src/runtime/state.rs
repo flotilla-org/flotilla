@@ -20,12 +20,11 @@ use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_environment::environment::{host_direct::HostVesselAgent, vessel_ops::RunnerVesselAgent, EnvironmentHandle, VesselAgent};
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
-use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::controller::BackingEvent;
 use flotilla_provisioning::reconcilers::clone::runtime::CloneFlights;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_resources::environment_records::EnvironmentRecord;
-use flotilla_resources::{convoy_records::ConvoyRecord, vessel_reads, Host, HostSpec, ResourceError};
+use flotilla_resources::{convoy_records::ConvoyRecord, vessel_reads};
 use flotilla_store::load_metrics::ControllerMetricsRegistry;
 use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::{Mutex, Semaphore};
@@ -604,12 +603,6 @@ impl ControllerRuntimeState {
     pub(super) fn with_namespace(mut self, namespace: String) -> Self {
         self.namespace = namespace;
         self
-    }
-
-    /// Profiles are keyed by their environment ID; this finds one by the Host
-    /// it drives.
-    pub(super) fn ssh_host_profile(&self, host_ref: &str) -> Option<&SshHostProfile> {
-        self.ssh_host.values().find(|profile| profile.provisioning.host_id == host_ref)
     }
 
     pub(super) fn ssh_host_refs(&self) -> Vec<CanonicalHostId> {

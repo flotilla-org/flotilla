@@ -50,7 +50,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         Arc::clone(&provider) as Arc<dyn EnvironmentProvider>,
     );
     engine_environments(&daemon);
-    let mut state = ControllerRuntimeState::new(
+    let state = ControllerRuntimeState::new(
         daemon,
         Arc::clone(&config),
         Arc::new(local_registry),

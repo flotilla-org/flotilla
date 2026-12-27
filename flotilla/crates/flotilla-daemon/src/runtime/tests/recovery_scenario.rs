@@ -52,7 +52,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
 
     let provisioning = engine_startup(&daemon, NAMESPACE, &profile).await.expect("startup resources");
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("host heartbeat");
-    let mut state = ControllerRuntimeState::new(
+    let state = ControllerRuntimeState::new(
         Arc::clone(&daemon),
         Arc::clone(&config),
         local_registry,
