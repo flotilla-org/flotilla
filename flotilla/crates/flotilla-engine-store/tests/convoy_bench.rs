@@ -252,9 +252,9 @@ const PROMISE_BY_LABEL: &str = "SELECT p.id, p.progress FROM convoy_promises p \
 // Behaviour (#3587 layer 4): the 10,000-convoy load, mostly replicas: the per-event cost of the
 // engine's records edges through the store, and the reads of a project's open convoys and of the
 // change-request read path, which the `by_address` index keeps to a few steps per query.
-#[test]
+#[tokio::test]
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
-fn convoy_load() {
+async fn convoy_load() {
     let convoys = convoys();
     let world = world(convoys);
     let (_remote_db, remote_conn) = connection("remote");
