@@ -201,7 +201,7 @@ pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_l
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
 pub use host::{
     acting_daemon_ref, canonical_host_id, drydock_driver, remote_condition_type, CachedModelProbe, CredentialExpiry, FreeSpace,
-    FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch, ModelFact,
+    CapabilityFinding, FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch, ModelFact,
     ModelFactSource, ModelProbeState, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
     CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE, DRYDOCKD_CONDITION_PREFIX,
     ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY,

@@ -274,6 +274,10 @@ pub struct FulfilmentFacts {
     pub harnesses: BTreeMap<String, HarnessFacts>,
     #[serde(default)]
     pub toolchains: BTreeMap<String, String>,
+    /// What was found of each capability looked for in the kind's crew environment; one absent was
+    /// not looked for, so nothing is known of it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capabilities: BTreeMap<String, CapabilityFinding>,
     pub gui_session_logged_in: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_vessel_slots: Option<u32>,
@@ -286,6 +290,16 @@ pub struct FulfilmentFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_present: Option<bool>,
     pub observed_at: DateTime<Utc>,
+}
+
+/// What a host found of one capability in one kind's crew environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityFinding {
+    pub value: ConditionValue,
+    /// A stable word for why, such as `NotFound`.
+    pub reason: String,
+    /// What was found, or what stood in its way, for a person.
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -479,6 +493,7 @@ impl FulfilmentFacts {
         let Self {
             harnesses,
             toolchains,
+            capabilities,
             gui_session_logged_in,
             free_vessel_slots,
             crew_pool_missing,
@@ -488,6 +503,7 @@ impl FulfilmentFacts {
         } = self;
         *harnesses == other.harnesses
             && *toolchains == other.toolchains
+            && *capabilities == other.capabilities
             && *gui_session_logged_in == other.gui_session_logged_in
             && *free_vessel_slots == other.free_vessel_slots
             && *crew_pool_missing == other.crew_pool_missing

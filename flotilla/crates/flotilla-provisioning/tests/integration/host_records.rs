@@ -22,7 +22,7 @@ use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, WriteError},
-    Clock, ConditionValue, FulfilmentFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, InputMeta, ResourceError,
+    Clock, CapabilityFinding, ConditionValue, FulfilmentFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, InputMeta, ResourceError,
     ResourceObject, IMAGE_DIGESTS_CAPABILITY,
 };
 use flotilla_schema::{Kind, KindCode};
@@ -80,10 +80,19 @@ fn observed(time: DateTime<Utc>, free_space: &str) -> HostStatus {
         ]),
         fulfilment_facts: BTreeMap::from([(
             "docker-on-kiwi".to_owned(),
-            FulfilmentFacts { gui_session_logged_in: true, observed_at: time, ..FulfilmentFacts::default() },
+            FulfilmentFacts {
+                gui_session_logged_in: true,
+                observed_at: time,
+                capabilities: BTreeMap::from([("test:loom".to_owned(), found("Jacquard"))]),
+                ..FulfilmentFacts::default()
+            },
         )]),
         ..HostStatus::default()
     }
+}
+
+fn found(what: &str) -> CapabilityFinding {
+    CapabilityFinding { value: ConditionValue::True, reason: "Found".into(), message: what.into() }
 }
 
 fn engine(directory: &std::path::Path) -> (Arc<Service>, ResourceReads) {
@@ -110,7 +119,7 @@ fn last_writer(service: &Service, code: flotilla_schema::KindCode, name: &str) -
 // Behaviour (#3824 layer 4d): an observation is written only when a value changes, never for the
 // time alone. The observers' heartbeat, a figure that changes every pass and a diagnostic condition
 // write nothing; a condition whose value stands keeps the reason and message it took that value
-// with; a changed value is one write.
+// with; a changed value is one write, and so is a different thing found of a capability.
 #[tokio::test(start_paused = true)]
 async fn an_observation_is_written_only_when_a_value_changes() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -139,6 +148,12 @@ async fn an_observation_is_written_only_when_a_value_changes() {
     let free = status.conditions.iter().find(|condition| condition.condition_type == "Capacity/FreeSpace").expect("kept");
     assert_eq!((free.value, free.message.as_str()), (ConditionValue::False, "0 GB free"));
     assert!(!status.ready, "a blocking condition holds readiness");
+
+    // What was found is a value of its own: another loom in its place is a change.
+    let mut swapped = flipped.clone();
+    swapped.fulfilment_facts.get_mut("docker-on-kiwi").expect("facts").capabilities.insert("test:loom".into(), found("Dobby"));
+    let written = hosts.set_status(NS, "kiwi", &written.metadata.resource_version, &swapped).await.expect("swapped");
+    assert_eq!(written.status.expect("status").fulfilment_facts["docker-on-kiwi"].capabilities["test:loom"], found("Dobby"));
 }
 
 // Behaviour (#3824 layer 4d): a Host reads back as the old object. Its heartbeat is when its home
@@ -156,7 +171,9 @@ async fn a_host_reads_back_with_its_judgements() {
     let status = written.status.expect("status");
     assert!(status.heartbeat_at.is_some_and(|heard| heard >= before), "this home is heard now");
     assert!(status.ready);
-    assert!(status.fulfilment_facts["docker-on-kiwi"].observed_at >= before);
+    let facts = &status.fulfilment_facts["docker-on-kiwi"];
+    assert!(facts.observed_at >= before);
+    assert_eq!(facts.capabilities, BTreeMap::from([("test:loom".to_owned(), found("Jacquard"))]));
     assert_eq!(status.daemon_generation.as_deref(), Some("g7"));
     assert_eq!(status.description.and_then(|summary| summary.system.arch).as_deref(), Some("arm64"));
     // The judgement, with no figures invented for it.

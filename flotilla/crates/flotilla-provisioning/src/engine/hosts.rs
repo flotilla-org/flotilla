@@ -33,7 +33,7 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     ownership::Ownership,
     unreadable::UnreadableRecord,
-    CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
+    CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
     AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
     HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
     TRANSPORT_CAPABILITY,
@@ -214,6 +214,14 @@ fn judged(
                         })
                         .collect(),
                     toolchains: facts.toolchains.iter().map(|(name, version)| (name.to_string(), version.to_string())).collect(),
+                    capabilities: facts
+                        .capabilities
+                        .iter()
+                        .map(|(name, finding)| {
+                            let (reason, message) = (finding.reason.to_string(), finding.message.to_string());
+                            (name.to_string(), CapabilityFinding { value: finding.value.into(), reason, message })
+                        })
+                        .collect(),
                     gui_session_logged_in: facts.gui_session_logged_in,
                     free_vessel_slots: (facts.crew_pool_missing == Some(true)).then_some(0),
                     crew_pool_missing: facts.crew_pool_missing,
