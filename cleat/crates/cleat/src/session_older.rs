@@ -34,7 +34,7 @@ use super::{PacketClient, PendingHttpRequest, WaitingOpen};
 use crate::{
     http_uds::{self, StayedSession, UpdateReport},
     numbered_layout::{self, NumberedProcess},
-    platform::ipc::{set_stream_write_timeout, shutdown_stream, try_connect_session_stream, SessionStream},
+    platform::ipc::{set_stream_write_timeout, shutdown_stream, try_connect_session_stream, PeerProcess, SessionStream},
     runtime::RuntimeLayout,
 };
 
@@ -486,7 +486,7 @@ impl OlderProcesses {
             for (process, socket) in processes {
                 match list_sessions(&socket) {
                     Ok(listed) => sessions.extend(listed),
-                    Err(_) if try_connect_session_stream(&socket).is_err() => {
+                    Err(_) if running(&socket).is_none() => {
                         let _ = tx.send(Event::Exited { process });
                     }
                     Err(err) => {
@@ -532,9 +532,9 @@ fn list_sessions(socket: &Path) -> Result<Vec<InspectResult>, String> {
         .map_err(|err| format!("read the older process's sessions: {err}"))
 }
 
-/// Follow one process until its connection ends, which is when it exits. It
-/// also closes the connection when a newer process takes over from both, and
-/// that one follows it from then on; so a lost connection is not opened again.
+/// Follow one process until it exits. Its connection ends then, but also when a
+/// newer process takes over from both, and that one follows it from then on; so
+/// a lost connection is not opened again.
 fn follow(process: u64, socket: PathBuf, numbered: bool, tx: Sender<Event>) {
     let _ = thread::Builder::new().name("cleat-follow".into()).spawn(move || {
         // Both make the process refuse new sessions.
@@ -550,15 +550,31 @@ fn follow(process: u64, socket: PathBuf, numbered: bool, tx: Sender<Event>) {
             }
         }
         let ended = follow_directory(process, &socket, &tx);
-        let event = if try_connect_session_stream(&socket).is_err() {
-            Event::Exited { process }
-        } else {
+        if let Some(peer) = running(&socket) {
             let reason = ended.err().unwrap_or_else(|| "it closed the connection".into());
             let sessions = list_sessions(&socket).unwrap_or_default().iter().map(entry_from_inspect).collect();
-            Event::Unfollowed { process, sessions, reason }
-        };
-        let _ = tx.send(event);
+            let _ = tx.send(Event::Unfollowed { process, sessions, reason });
+            if !peer.is_some_and(|peer| peer.exits_within(Duration::MAX)) {
+                return;
+            }
+        }
+        let _ = tx.send(Event::Exited { process });
     });
+}
+
+/// How long a process that has closed a connection gets to be gone.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// The process behind `socket`, or `None` when there is none any more. One that
+/// is exiting closes its connections before its listener, so to connect is not
+/// enough: this waits for the exit. The inner `None` is a process that runs but
+/// cannot be watched.
+fn running(socket: &Path) -> Option<Option<PeerProcess>> {
+    let stream = try_connect_session_stream(socket).ok()?;
+    match PeerProcess::of(&stream) {
+        Ok(peer) => (!peer.exits_within(EXIT_GRACE)).then_some(Some(peer)),
+        Err(_) => try_connect_session_stream(socket).is_ok().then_some(None),
+    }
 }
 
 fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
@@ -667,7 +683,7 @@ fn relay_request(process: u64, socket: &Path, mut request: PendingHttpRequest, t
             let _ = tx.send(Event::Again(request));
         }
         // Said here too, so that the request does not find it again.
-        Err(_) if try_connect_session_stream(socket).is_err() => {
+        Err(_) if running(socket).is_none() => {
             let _ = tx.send(Event::Exited { process });
             let _ = tx.send(Event::Again(request));
         }

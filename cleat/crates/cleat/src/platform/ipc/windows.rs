@@ -20,10 +20,10 @@ use windows_sys::Win32::{
     Storage::FileSystem::{CreateFileW, ReadFile, WriteFile, FILE_FLAG_OVERLAPPED, OPEN_EXISTING, PIPE_ACCESS_DUPLEX},
     System::{
         Pipes::{
-            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PeekNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
-            PIPE_WAIT,
+            ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PeekNamedPipe, WaitNamedPipeW,
+            PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
         },
-        Threading::{CreateEventW, GetCurrentProcess, ResetEvent, SetEvent, WaitForSingleObject},
+        Threading::{CreateEventW, GetCurrentProcess, OpenProcess, ResetEvent, SetEvent, WaitForSingleObject, PROCESS_SYNCHRONIZE},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
 };
@@ -68,6 +68,42 @@ impl Drop for SessionListener {
                 drop(handle);
             }
         }
+    }
+}
+
+/// The process at the other end of a connection this one opened.
+pub(crate) struct PeerProcess(HANDLE);
+
+// As for the other handles here.
+unsafe impl Send for PeerProcess {}
+
+impl PeerProcess {
+    pub fn of(stream: &SessionStream) -> io::Result<Self> {
+        let mut pid = 0;
+        // SAFETY: the stream owns a live pipe handle, and `pid` is live.
+        if unsafe { GetNamedPipeServerProcessId(stream.handle, &mut pid) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: this takes no pointers; the handle is checked and then owned.
+        let process = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(process))
+    }
+
+    pub fn exits_within(&self, timeout: Duration) -> bool {
+        // The largest value means for ever.
+        let timeout = timeout.as_millis().min(u32::MAX.into()) as u32;
+        // SAFETY: this owns the live process handle.
+        unsafe { WaitForSingleObject(self.0, timeout) == WAIT_OBJECT_0 }
+    }
+}
+
+impl Drop for PeerProcess {
+    fn drop(&mut self) {
+        // SAFETY: this owns the handle and closes it once.
+        unsafe { CloseHandle(self.0) };
     }
 }
 

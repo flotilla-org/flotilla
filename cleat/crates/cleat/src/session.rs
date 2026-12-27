@@ -2713,6 +2713,8 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
         }
     }
 
+    // First, so that whoever sees a connection close finds nothing listening.
+    drop(listener);
     // The public socket stays where it points: at a newer process, or at this
     // one's, which clients then find closed.
     let _ = fs::remove_file(&socket_path);

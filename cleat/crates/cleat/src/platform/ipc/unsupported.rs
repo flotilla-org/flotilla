@@ -69,3 +69,15 @@ pub fn shutdown_stream(_stream: &SessionStream) {}
 fn unsupported_io() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "session IPC is only supported on Unix")
 }
+
+pub(crate) struct PeerProcess;
+
+impl PeerProcess {
+    pub fn of(_stream: &SessionStream) -> io::Result<Self> {
+        Err(unsupported_io())
+    }
+
+    pub fn exits_within(&self, _timeout: Duration) -> bool {
+        false
+    }
+}

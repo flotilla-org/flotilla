@@ -127,6 +127,19 @@ impl ChildObserver {
         Ok(poll.revents & (event | libc::POLLHUP) != 0)
     }
 
+    /// Whether the process ends within `timeout`, reaped or not.
+    pub(crate) fn exits_within(&self, timeout: Duration) -> bool {
+        #[cfg(target_os = "linux")]
+        return loop {
+            match self.poll(libc::POLLIN, timeout) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                ended => break ended.unwrap_or(false),
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        self.wait(timeout.min(Duration::from_secs(u32::MAX.into()))).is_ok()
+    }
+
     /// Wait for the exit. `None` means the program ended but its status cannot
     /// be read; a timeout is a distinct error.
     ///
