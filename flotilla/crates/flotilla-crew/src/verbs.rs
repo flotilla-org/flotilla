@@ -39,7 +39,7 @@ mod message;
 mod session;
 mod wait;
 
-pub use message::{answered, sent, MessageCall, MessageSend};
+pub use message::{answered, relaunched, sent, MessageCall, MessageSend};
 pub use session::SessionSend;
 pub use wait::WaitReads;
 

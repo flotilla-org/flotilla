@@ -138,6 +138,17 @@ pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address
         .ok_or_else(|| "it is about no seat, so no crew hears its answer; acknowledge it instead".to_owned())
 }
 
+/// The standing convoy the message `spec` says runs with settings its role's declaration no longer
+/// gives; none when it says something else.
+pub fn drifted_convoy<'a>(roles: &FleetRoles, spec: &'a MessageSpec) -> Option<&'a Address> {
+    let about_role = |role: &Address| role.kind() == Kind::Role && convoy_of(role).is_none();
+    if roles.role_of(&spec.sender) != Some(STANDING.name) || !spec.subject().is_some_and(|subject| about_role(&subject.address)) {
+        return None;
+    }
+    // A refused admission is about its role too, and has no convoy.
+    spec.references.iter().map(|reference| &reference.address).find(|address| address.kind() == Kind::Convoy)
+}
+
 #[cfg(test)]
 mod tests {
     use flotilla_state_machines::machines::message::Expectation;

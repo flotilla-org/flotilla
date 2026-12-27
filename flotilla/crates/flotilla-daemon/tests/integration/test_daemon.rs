@@ -680,6 +680,53 @@ async fn a_removal_that_failed_partway_ends_only_once_nothing_it_started_is_left
     assert_told_once_and_withdrawn(&fleet).await;
 }
 
+// Behaviour: a person told by an earlier run of the daemon that a vessel or a checkout could not be
+// removed, which has gone since, is no longer told once the daemon starts; what is told of another
+// host's checkout stays, as this one cannot say.
+#[tokio::test(start_paused = true)]
+async fn what_was_told_of_things_long_gone_is_withdrawn_as_the_daemon_starts() {
+    let fleet = TestDaemon::builder().start().await;
+    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_logged("convoy", &name, "Retired").await;
+    let home = text(&fleet.rows("checkout", "").await[0], "resource.home").to_owned();
+    let vessel = flotilla_address::Address::project(flotilla_dummy_fleet::catalog::FLEET_PROJECT)
+        .and_then(|project| project.child(flotilla_address::Kind::Convoy, &name))
+        .and_then(|convoy| convoy.child(flotilla_address::Kind::Vessel, "coder"))
+        .expect("the vessel");
+    for (told, subject) in [
+        ("vessel", vessel.to_string()),
+        ("checkout", format!("host:{home}/checkout:long-gone")),
+        ("elsewhere", "host:another/checkout:long-gone".to_owned()),
+    ] {
+        let document = serde_json::json!({
+            "apiVersion": "flotilla.work/v1",
+            "kind": "Message",
+            "metadata": { "name": told, "namespace": flotilla_daemon_testkit::daemon::NAMESPACE },
+            "spec": {
+                "sender": "fleet:lab/role:teardown",
+                "inbox": "fleet:lab/role:operator",
+                "relation": "supervisor",
+                "body": format!("{told} could not be removed, and is tried again"),
+                "references": [{ "address": subject, "revision": "1", "subject": true }],
+            },
+        });
+        let applied =
+            fleet.execute(CommandAction::ResourceApply { namespace: flotilla_daemon_testkit::daemon::NAMESPACE.into(), document }).await;
+        assert!(!matches!(applied, CommandValue::Error { .. }), "{told}: {applied:?}");
+    }
+    let waiting = r#"to == "operator" && state == "waiting""#;
+    assert_eq!(fleet.rows("inbox", waiting).await.len(), 3);
+
+    let fleet = fleet.restart().await;
+    for told in ["vessel", "checkout"] {
+        let over = |row: &Row| text(row, "body").starts_with(told) && text(row, "state") == "over";
+        fleet.wait_row("it is withdrawn", "inbox", r#"to == "operator""#, over).await;
+    }
+    let left = fleet.rows("inbox", waiting).await;
+    assert!(left.len() == 1 && text(&left[0], "body").starts_with("elsewhere"), "{left:?}");
+}
+
 // A checkout removed at its first try takes its convoy's directory with it.
 #[tokio::test(start_paused = true)]
 async fn a_checkout_removed_at_once_takes_its_convoys_directory() {

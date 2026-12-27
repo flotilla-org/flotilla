@@ -90,6 +90,7 @@ pub use runner::{homed_here, DoorChanges, DoorListener, Policy, Runner, Trigger}
 
 use super::{
     reads::{judge, Judgement, ReadError, Reading, StoreReads},
+    reclaims::withdraw_ended,
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 
@@ -937,6 +938,7 @@ where
             actuator: Arc::clone(&self.actuator),
             told: self.told.clone(),
             reads: self.reads.clone(),
+            record: Identity { kind: self.records.code(), name: name.to_owned(), home: self.records.home().to_owned() },
             name: name.to_owned(),
             request,
             identity,
@@ -1279,6 +1281,7 @@ struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     wake: Arc<tokio::sync::Notify>,
     told: Option<Told>,
     reads: StoreReads,
+    record: Identity,
     name: String,
     request: K::Request,
     identity: Option<String>,
@@ -1325,7 +1328,8 @@ where
     }
 
     /// Tells a person that the release keeps failing for a cause, as it has since a time, or,
-    /// with none, that it no longer does.
+    /// with none, that it no longer does. What it was about may be read no longer by then: what was
+    /// told of it is withdrawn all the same ([`withdraw_ended`]).
     ///
     /// Other releases may be about the same subject, as a vessel's resources are, so one that
     /// succeeds withdraws what another still failing told; that one tells it again at its next
@@ -1336,6 +1340,13 @@ where
         let about = self.reads.read(|read| self.actuator.told_about(read, &self.name, &self.request));
         let (convoy, what) = match about {
             Ok(Some(about)) => about,
+            Ok(None) | Err(_) if failing.is_none() => {
+                let withdrawn = withdraw_ended(&*told.attentions, &told.namespace, &self.reads, &self.record.home, Some(&self.record));
+                if let Err(error) = withdrawn.await {
+                    warn!(kind = K::NAME, name = self.name, %error, "what a person was told of a release could not be withdrawn");
+                }
+                return;
+            }
             Ok(None) => return,
             Err(error) => {
                 warn!(kind = K::NAME, name = self.name, %error, "what a failing release is about could not be read");

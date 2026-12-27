@@ -102,7 +102,7 @@ pub fn admission_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEn
     let worked = branch.unwrap_or_default();
     let branch = standing_branch(&declared.project_ref, &declared.role);
     if worked != branch {
-        changes.push(format!("branch: {worked} -> {branch}"));
+        changes.push(was_now("branch", Some(worked).filter(|worked| !worked.is_empty()), Some(&branch)));
     }
     changes
 }
@@ -119,7 +119,7 @@ fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpe
     let Some(old) = admitted else {
         // Never infer a previous generation's admission baseline from the
         // latest observed declaration: it may already have silently drifted.
-        return vec!["admission configuration unknown; explicitly roll to establish a baseline".into()];
+        return vec!["the settings it was started with were not recorded".into()];
     };
     let mut changes = Vec::new();
     for repo in declared.repositories.iter().filter(|repo| !old.repositories.contains(repo)) {
@@ -132,27 +132,90 @@ fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpe
         changes.push("repository order changed".into());
     }
     if old.workflow_ref != declared.workflow_ref {
-        changes.push(format!("workflow: {} -> {}", old.workflow_ref, declared.workflow_ref));
+        // An empty one is the workflow the role's parent chain gives.
+        let named = |workflow| Some(if workflow == "" { "the role's own" } else { workflow });
+        changes.push(was_now("workflow", named(&old.workflow_ref), named(&declared.workflow_ref)));
     }
     if old.placement_policy != declared.placement_policy {
-        changes.push(format!("placement: {:?} -> {:?}", old.placement_policy, declared.placement_policy));
+        changes.push(was_now("placement", old.placement_policy.as_deref(), declared.placement_policy.as_deref()));
     }
     if old.agent_overrides != declared.agent_overrides {
-        changes.push(format!("agents: {:?} -> {:?}", old.agent_overrides, declared.agent_overrides));
+        changes.extend(agent_changes(&old.agent_overrides, &declared.agent_overrides));
     }
     if old.presents_as != declared.presents_as {
-        changes.push(format!("presentation: {:?} -> {:?}", old.presents_as, declared.presents_as));
+        changes.push(was_now("presentation", old.presents_as.as_deref(), declared.presents_as.as_deref()));
     }
     if old.escalation_reason != declared.escalation_reason {
         changes.push("placement escalation reason changed".into());
     }
     if old.project_ref != declared.project_ref {
-        changes.push(format!("project: {} -> {}", old.project_ref, declared.project_ref));
+        changes.push(was_now("project", Some(&old.project_ref), Some(&declared.project_ref)));
     }
     if old.role != declared.role {
-        changes.push(format!("role: {} -> {}", old.role, declared.role));
+        changes.push(was_now("role", Some(&old.role), Some(&declared.role)));
     }
     changes
+}
+
+/// One changed setting, before and after, as a person reads it.
+fn was_now(setting: &str, was: Option<&str>, now: Option<&str>) -> String {
+    format!("{setting}: was {}, now {}", was.unwrap_or("not set"), now.unwrap_or("not set"))
+}
+
+/// What a role's crew is run by, before and after, a line for each capability it changed for.
+fn agent_changes(old: &[AgentOverride], declared: &[AgentOverride]) -> Vec<String> {
+    let run_by = |overrides: &[AgentOverride], capability: &str| {
+        let chosen = overrides.iter().filter(|agent| agent.capability == capability).map(chosen).collect::<Vec<_>>();
+        if chosen.is_empty() {
+            DRAWN.to_owned()
+        } else {
+            chosen.join(" or ")
+        }
+    };
+    let capabilities = old.iter().chain(declared).map(|agent| agent.capability.as_str()).collect::<std::collections::BTreeSet<_>>();
+    let changes = capabilities
+        .into_iter()
+        .map(|capability| (capability, run_by(old, capability), run_by(declared, capability)))
+        .filter(|(_, was, now)| was != now)
+        .map(|(capability, was, now)| was_now(&format!("agent for {capability}"), Some(&was), Some(&now)))
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return vec!["the order of its agents changed".into()];
+    }
+    changes
+}
+
+/// What an agent choice leaves out, or a capability with none, is drawn from.
+const DRAWN: &str = "picked by the fleet's dispatch weights";
+
+/// The harness, model and shape `agent` names, such as `claude-code with model claude-opus-5-5`.
+fn chosen(agent: &AgentOverride) -> String {
+    let with = [("model", &agent.model), ("shape", &agent.shape)];
+    let with = with.iter().filter_map(|(name, value)| Some(format!("{name} {}", value.as_ref()?))).collect::<Vec<_>>().join(" and ");
+    match (agent.adapter.as_deref(), with.is_empty()) {
+        (Some(adapter), true) => adapter.to_owned(),
+        (Some(adapter), false) => format!("{adapter} with {with}"),
+        (None, true) => DRAWN.to_owned(),
+        (None, false) => format!("any harness with {with}"),
+    }
+}
+
+/// What a person is told of standing role `declared` running with settings changed since, as
+/// `changes` lists: what is running in the first line, then each change.
+pub fn drift_message(declared: &ConvoyEnsureSpec, ensure: &str, changes: &[String]) -> String {
+    let capitalized = |line: &String| {
+        let mut chars = line.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    };
+    let changes = changes.iter().map(|change| format!("- {}", capitalized(change))).collect::<Vec<_>>().join("\n");
+    format!(
+        "The {} {} is running with old settings\n\nWhat changed since it started:\n\n{changes}\n\n\
+         Relaunch it to use the new settings, or acknowledge this to leave it as it is. \
+         `{}` relaunches it from a terminal.",
+        declared.project_ref,
+        declared.role,
+        ensure_roll_command(ensure)
+    )
 }
 
 /// A ConvoyEnsure holds no status: a standing role's state is derived from its generations

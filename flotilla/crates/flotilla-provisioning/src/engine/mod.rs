@@ -33,6 +33,7 @@ pub mod projects;
 pub(crate) mod provenance;
 pub mod reached;
 pub mod reads;
+pub mod reclaims;
 pub mod record_feed;
 pub mod repositories;
 pub mod standing_roles;

@@ -6,6 +6,7 @@
 use std::{fmt, sync::Arc};
 
 use flotilla_address::Kind;
+use flotilla_schema::Table;
 
 use crate::{Handler, NativeVerb, Presentation, SubjectTable};
 
@@ -44,6 +45,8 @@ pub struct Verbs {
     pub verbs: Vec<Registered>,
     /// Entries naming no registered verb.
     pub unmatched: Vec<Presentation>,
+    /// The other tables of subjects ([`VerbRegistry::register_listing`]).
+    pub listings: Vec<Table>,
 }
 
 /// Native verbs by registration order, each name once; their presentation entries, each verb
@@ -53,6 +56,7 @@ pub struct VerbRegistry {
     verbs: Vec<Arc<dyn Handler>>,
     presentations: Vec<Presentation>,
     subjects: Vec<SubjectTable>,
+    listings: Vec<Table>,
 }
 
 impl VerbRegistry {
@@ -92,6 +96,12 @@ impl VerbRegistry {
         Ok(())
     }
 
+    /// Registers a table that lists subjects of a kind another table serves, as its own declaration
+    /// says. Clients offer the kind's verbs on its rows, so a confirm may name its columns.
+    pub fn register_listing(&mut self, listing: Table) {
+        self.listings.push(listing);
+    }
+
     /// The registered subject tables, in registration order.
     pub fn subjects(&self) -> &[SubjectTable] {
         &self.subjects
@@ -112,7 +122,7 @@ impl VerbRegistry {
                 Registered { handler, presentation }
             })
             .collect();
-        Verbs { verbs, unmatched: presentations }
+        Verbs { verbs, unmatched: presentations, listings: self.listings }
     }
 }
 

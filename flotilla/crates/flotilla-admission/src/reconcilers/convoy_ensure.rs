@@ -29,9 +29,9 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
 };
 use flotilla_resources::{
-    ensure_roll_command, generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, ConvoyEnsure, ConvoyEnsureSpec,
-    ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, Repository, ResourceError, ResourceObject, ResourceProvenance,
-    WorkflowTemplate, LOCAL_RETRY_LIMIT,
+    drift_message, ensure_roll_command, generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, ConvoyEnsure,
+    ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, Repository, ResourceError, ResourceObject,
+    ResourceProvenance, WorkflowTemplate, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindQueried},
@@ -1111,7 +1111,7 @@ impl EnsurePass<'_> {
             role: ensure.spec.role.clone(),
             convoy: convoy.name.clone(),
         };
-        let reason = format!("ConfigDrift: {}; run {}", changes.join("; "), ensure_roll_command(&ensure.metadata.name));
+        let reason = drift_message(&ensure.spec, &ensure.metadata.name, &changes);
         // A convoy's drift is one episode from its admission: a person who acknowledged it
         // answered every change to its declaration since.
         self.attentions.raise(namespace, &Attention::new(fact, reason, convoy.admitted_at)).await

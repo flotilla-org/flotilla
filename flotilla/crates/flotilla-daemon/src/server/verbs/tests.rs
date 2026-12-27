@@ -8,7 +8,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Status},
     CommandCaller, PrincipalRef,
 };
-use flotilla_schema::Table;
+use flotilla_schema::{ColumnDef, ColumnType, Table, TableRole};
 use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -95,7 +95,7 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
         .present([
             Presentation { when, picks: Picks::Set, default: true, ..Presentation::new("convoy.wipe") },
             Presentation {
-                confirm: Some("Retry {metadata.name} after {status.nothing}?".into()),
+                confirm: Some("Retry {metadata.name} of {elsewhere} after {status.nothing}?".into()),
                 params: [("_after", "nothing == row.subject"), ("_times", "metadata.name == row.subject")]
                     .map(|(name, pick)| (name.to_owned(), ParamPresentation { pick_where: Some(pick.into()), pick_view: None }))
                     .into(),
@@ -105,6 +105,14 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
             Presentation::new("convoy.gone"),
         ])
         .unwrap();
+    // A column of another table that lists convoys may be named; one of a table of other subjects may not.
+    for (kind, column) in [(Kind::Convoy, "elsewhere"), (Kind::Vessel, "status.nothing")] {
+        let mut listing = Table::new("listing", TableRole::Object);
+        listing.columns = vec![ColumnDef::new(column, ColumnType::Text, false), ColumnDef::new("address", ColumnType::Text, false)];
+        listing.columns[1].address = true;
+        listing.declare_subject(Some(kind), "address");
+        registry.register_listing(listing);
+    }
     let (catalog, unmatched) = Catalog::checked(registry, &Convoys);
     let wipe = broken(&catalog, "convoy.wipe").expect("broken");
     assert_eq!(
