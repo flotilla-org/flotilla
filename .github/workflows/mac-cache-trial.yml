@@ -1,0 +1,44 @@
+# Temporary (#5004): a Mac candidate's kept action cache, on two fresh machines.
+name: 'trial: Mac candidate cache'
+on:
+  push:
+    branches: ['buck2-candidate-cache-trial']
+permissions:
+  contents: read
+jobs:
+  first:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps: &steps
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: github.job == 'second'
+        with: {name: mac-buck-cache, path: buck-cache/cas}
+      - name: Build the candidate's programs
+        run: |
+          rustc --version
+          buck2/fetch-tools.sh
+          export PATH="$PWD/.tools/bin:$PATH"
+          cat > "$RUNNER_TEMP/build.sh" <<'SH'
+          set -eu
+          commit=$(git rev-parse HEAD); [ "$GITHUB_JOB" = first ] || commit=1111111111111111111111111111111111111111
+          t=$SECONDS
+          buck2 build -c flotilla.release=true -c flotilla.tree_dirty=false -c flotilla.incremental=false -c flotilla.tree_commit=$commit \
+            //flotilla:flotilla-bin-flotilla //flotilla:flotillad-bin-flotillad //drydock:drydock-bin-drydockd //drydock:drydock-host-bin-drydock-host \
+            //rigging:tender-bin-tender //fearnought:fearnought-bin-fearnought //cleat:cleat-bin-cleat //cleat/ghostty:terminfo \
+            //flotilla:flotilla-table-bin-flotilla-table //flotilla:flotilla-tui-bin-flotilla-tui 2>&1 | grep -v Waiting | tail -30
+          echo "RESULT $GITHUB_JOB: $((SECONDS - t)) s"
+          "$(buck2 build -c flotilla.release=true -c flotilla.tree_dirty=false -c flotilla.incremental=false -c flotilla.tree_commit=$commit --show-full-simple-output //flotilla:flotillad-bin-flotillad)" --version
+          buck2 kill
+          SH
+          flotilla/ci/fleet-candidates/with-buck-cache.sh run buck-cache . bash "$RUNNER_TEMP/build.sh"
+          du -sh buck-cache/cas buck-out
+          flotilla/ci/fleet-candidates/with-buck-cache.sh salt .
+      - uses: actions/upload-artifact@v4
+        if: github.job == 'first'
+        with: {name: mac-buck-cache, path: buck-cache/cas, retention-days: 1, compression-level: 0}
+  second:
+    needs: first
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps: *steps
