@@ -2433,7 +2433,8 @@ fn convoy_subject(name: &str) -> Address {
 // Supervision authority is where supervision is routed (here a current role holder's
 // subscription), not a caller's role spelling: a verb a crew reaches as its project's
 // supervisor reaches that project's convoys and the project, and nothing else, and the binding
-// ends when the project no longer routes supervision to the role (#4967).
+// ends when its session is launched again, or the project no longer routes supervision to the role
+// (#4967).
 #[tokio::test]
 async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
     use flotilla_address::Kind;
@@ -2480,6 +2481,23 @@ async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
     let mut elsewhere = crew.clone();
     elsewhere.namespace = "other".into();
     assert_eq!(crew_may(&daemon, &elsewhere, &convoy_verbs[0], &target).await.unwrap_err(), "foreign namespace");
+    // Once its session has been launched again, the crew id it had holds no authority, and the new one
+    // holds what it did (#5561).
+    let lifecycles = daemon.lifecycle_reads();
+    let terminals = &install_engine(&daemon).terminals;
+    terminals.exited(&crew.crew_id, "agent exited with code 0");
+    let ended = flotilla_resources::crew_sessions::launch(lifecycles.as_ref(), &crew.crew_id, None).unwrap().expect("its launch");
+    flotilla_resources::crew_sessions::renew(lifecycles.as_ref(), &ended).unwrap();
+    let next = flotilla_resources::crew_sessions::launch(lifecycles.as_ref(), ended.session(), None).unwrap().expect("its next launch");
+    terminals.ready(next.name(), "supervisor-session-again", &codex_crew_facts());
+    let project = Address::project("project-a").unwrap();
+    let refused = crew_may(&daemon, &crew, &project_verbs[1], &project).await.unwrap_err();
+    assert_eq!(refused, "not the project's current supervisor");
+    assert!(crew_may(&daemon, &crew, &convoy_verbs[0], &target).await.is_err());
+    let mut crew = crew;
+    crew.crew_id = next.name().to_owned();
+    assert!(crew_may(&daemon, &crew, &project_verbs[1], &project).await.is_ok());
+    assert!(crew_may(&daemon, &crew, &convoy_verbs[0], &target).await.is_ok());
     // Authority follows supervision routing: once the Project no longer routes supervision to
     // the role, its holder is no longer the Project's supervisor.
     let projects = reads.keyed::<flotilla_resources::Project>();

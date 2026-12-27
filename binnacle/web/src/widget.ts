@@ -9,7 +9,7 @@ import type { Editor } from "./editing";
 import { createCanvasPainter, type CanvasPainter } from "./canvas/painter";
 import { PAD } from "./canvas/context";
 import { gatherCopy, writeClipboard, type Copied } from "./copy";
-import type { Effect, Run } from "./effects";
+import type { Effect, FacetOpening, FacetSubject, Run } from "./effects";
 import { disclosureRect, filterButtonRect, hasFilterButton, rowFilterRoom } from "./canvas/bands";
 import { cornerLevelAt, layOutCorner, type CornerText } from "./canvas/corner";
 import { spanMarkRect } from "./canvas/spans";
@@ -174,6 +174,11 @@ export interface GridOptions<RowId, ColId, V = unknown> {
   /** Called when the user runs a Row Action, the Table Source's or the host's, with the row it runs on. */
   onAction?(invoked: ActionInvoked<NoInfer<RowId>>): void;
   /**
+   * Called to open a subject: the row's, or one related to it, by the Open
+   * action the user ran, or one that a source's verb named (no `opening`).
+   */
+  onOpen?(opened: Opened): void;
+  /**
    * Runs the Subject Picker for a subject field of the parameter form (its
    * "Pick…" button, or Alt+ArrowDown in it): resolves with the picked row's
    * address, which fills the field, or `null` to leave it as it was.
@@ -215,6 +220,12 @@ export interface GridOptions<RowId, ColId, V = unknown> {
    * select by default; a column-major table swaps them.
    */
   headerClick?: { rows?: HeaderClick; cols?: HeaderClick };
+}
+
+/** What `GridOptions.onOpen` is asked to open, and how where a Facet says. */
+export interface Opened {
+  subject: FacetSubject | null;
+  opening: FacetOpening | null;
 }
 
 /** An activated cell, as `GridOptions.onActivate` gets it. */
@@ -509,6 +520,13 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     }
     this.setTiers();
     this.actionsChanged();
+    const detach = this.options.source.gridActions?.attach((act) => {
+      if (this.destroyed) return;
+      act(this.grid);
+      drainEffects(this.parts);
+      this.schedule();
+    });
+    if (detach) this.cleanup.push(detach);
     this.sizes = this.createSizes();
     this.selectionEvents = createSelectionEvents(this.feed, (change) => this.options.onSelectionChange?.(change));
     this.feed.connect(this.grid);
@@ -2094,6 +2112,8 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
     if (effect.type === "ActionInvoked") return this.invoked(effect.action, effect.rows, effect.values);
     if (effect.type === "ActionMarkDismissed") return this.markDismissed(effect.row);
     if (effect.type === "PickSubject") return this.pickSubject(effect);
+    if (effect.type === "Opened") return this.options.onOpen?.({ subject: { kind: "address", address: effect.subject }, opening: null });
+    if (effect.type === "FacetOpened") return this.options.onOpen?.({ subject: effect.subject, opening: effect.opening });
     if (effect.type === "Locate") this.aria.locate(effect.axis, effect.key);
     if (effect.type === "CopyRequested") return this.copy(effect.rows, effect.cols, effect.rowLabels);
     if (effect.type === "Activated" && this.activated(effect.row, effect.col, effect.drillDown)) return;
@@ -2116,7 +2136,10 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
    * Grid again, after either changed; an open row menu shows the new ones.
    */
   actionsChanged(): void {
+    const native = this.options.source.gridActions;
+    native?.declare(this.grid);
     for (const [origin, provider] of this.actionProviders()) {
+      if (origin === "source" && native) continue;
       this.grid.set_row_actions(ORIGIN_CODE[origin], provider?.catalogue() ?? []);
     }
     this.invalidate();
@@ -2124,6 +2147,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
 
   /** Asks each provider for the availability of its actions on `rows`, and answers the Grid. */
   private answerRowActions(rows: bigint[]): void {
+    this.options.source.gridActions?.answer(this.grid, rows);
     for (const [origin, provider] of this.actionProviders()) {
       if (!provider) continue;
       for (const row of rows) {
@@ -2155,6 +2179,7 @@ export class GridWidget<RowId = unknown, ColId = unknown, V = unknown> {
 
   /** Tells the app of a Row Action run on `rows`. */
   private invoked(action: string, rows: bigint[], values: ActionInvoked["values"]): void {
+    if (this.options.source.gridActions?.invoke(this.grid, action, rows, values)) return this.schedule();
     const rowIds = rows.flatMap((row) => {
       const id = this.feed.rowId(row);
       return id === undefined ? [] : [id];

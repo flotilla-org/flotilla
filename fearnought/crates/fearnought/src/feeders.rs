@@ -261,6 +261,10 @@ impl Feeder {
         self.declared.send_replace(true);
     }
 
+    pub fn has_declared(&self, thread_id: &str) -> bool {
+        self.threads.lock().unwrap().iter().any(|thread| thread.thread_id == thread_id)
+    }
+
     /// Returns once the feeder has declared a thread, or has exited and its
     /// threads are settled.
     pub async fn until_declared(&self) {

@@ -24,7 +24,7 @@ use tokio::time::timeout;
 use crate::command;
 use crate::feeder::{ControlKind, OutputPart, RefusalKind, Reply};
 use crate::feeders::Feeder;
-use crate::server::{Refused, Server};
+use crate::server::{Refused, Run, Server, Taken, Unanswered};
 
 /// How long a control waits for its feeder's first reply.
 const REPLY_WITHIN: Duration = Duration::from_secs(30);
@@ -38,6 +38,7 @@ pub fn conversations(server: Arc<Server>) -> Router {
         .route("/threads", get(threads))
         .route("/threads/{id}/events", get(events))
         .route("/threads/{id}/run", post(run))
+        .route("/threads/{id}/given", get(given))
         .route("/threads/{id}/stop", post(stop))
         .route("/threads/{id}/withdraw", post(withdraw))
         .route("/threads/{id}/files", get(files))
@@ -77,31 +78,42 @@ fn status_of(kind: RefusalKind) -> StatusCode {
     }
 }
 
-/// Why a control has no result.
-struct Unanswered(StatusCode, String);
-
 impl IntoResponse for Unanswered {
     fn into_response(self) -> Response {
         refuse(self.0, self.1)
     }
 }
 
+fn late() -> Unanswered {
+    Unanswered(StatusCode::GATEWAY_TIMEOUT, "the feeder didn't answer".into())
+}
+
+type Replies = mpsc::UnboundedReceiver<Reply>;
+
+fn put(feeder: &Feeder, kind: ControlKind) -> Result<(String, Replies), Unanswered> {
+    feeder.ask(kind).map_err(|why| Unanswered(StatusCode::SERVICE_UNAVAILABLE, format!("the feeder can't be asked: {why}")))
+}
+
+/// The first of `replies`, however long it takes.
+async fn first(replies: &mut Replies) -> Result<Reply, Unanswered> {
+    let Some(reply) = replies.recv().await else {
+        return Err(Unanswered(StatusCode::SERVICE_UNAVAILABLE, "the feeder exited before it answered".into()));
+    };
+    match &reply.error {
+        Some(error) => Err(Unanswered(status_of(error.kind), error.reason.clone())),
+        None => Ok(reply),
+    }
+}
+
 /// Asks `feeder` and waits for its first reply: its result, the reply and
 /// the replies that may follow.
-async fn ask(feeder: &Feeder, kind: ControlKind) -> Result<(Value, Reply, mpsc::UnboundedReceiver<Reply>), Unanswered> {
-    let (id, mut replies) =
-        feeder.ask(kind).map_err(|why| Unanswered(StatusCode::SERVICE_UNAVAILABLE, format!("the feeder can't be asked: {why}")))?;
-    let reply = match timeout(REPLY_WITHIN, replies.recv()).await {
-        Ok(Some(reply)) => reply,
-        Ok(None) => return Err(Unanswered(StatusCode::SERVICE_UNAVAILABLE, "the feeder exited before it answered".into())),
-        Err(_) => {
-            feeder.forget(&id);
-            return Err(Unanswered(StatusCode::GATEWAY_TIMEOUT, "the feeder didn't answer".into()));
-        }
+async fn ask(feeder: &Feeder, kind: ControlKind) -> Result<(Value, Reply, Replies), Unanswered> {
+    let (id, mut replies) = put(feeder, kind)?;
+    let Ok(reply) = timeout(REPLY_WITHIN, first(&mut replies)).await else {
+        feeder.forget(&id);
+        return Err(late());
     };
-    if let Some(error) = &reply.error {
-        return Err(Unanswered(status_of(error.kind), error.reason.clone()));
-    }
+    let reply = reply?;
     Ok((reply.result.clone().unwrap_or(Value::Null), reply, replies))
 }
 
@@ -150,12 +162,10 @@ async fn events(
 }
 
 async fn run(State(server): State<Arc<Server>>, Path(id): Path<String>, Wire(input): Wire<Value, RUN_LIMIT>) -> Response {
-    let message = input
-        .get("messages")
-        .and_then(Value::as_array)
-        .is_some_and(|m| m.iter().any(|m| m.get("role").and_then(Value::as_str) == Some("user")));
+    // The one a feeder reads, as the harness keeps the history.
+    let message = input.get("messages").and_then(Value::as_array).into_iter().flatten().rfind(|m| m["role"] == "user").cloned();
     let resume = input.get("resume").and_then(Value::as_array).cloned().unwrap_or_default();
-    if !message && resume.is_empty() {
+    if message.is_none() && resume.is_empty() {
         return refuse(StatusCode::BAD_REQUEST, "no user message");
     }
     let mut interrupts: Vec<&str> = resume.iter().map(|e| e.get("interruptId").and_then(Value::as_str).unwrap_or_default()).collect();
@@ -163,21 +173,56 @@ async fn run(State(server): State<Arc<Server>>, Path(id): Path<String>, Wire(inp
     if interrupts.windows(2).any(|pair| pair[0] == pair[1]) {
         return refuse(StatusCode::BAD_REQUEST, "an interrupt answered twice");
     }
-    let feeder = match server.begin_run(&id, message, &resume) {
-        Ok(feeder) => feeder,
+    let mut answer = match server.begin_run(&id, message.as_ref(), &resume) {
         Err(refusal) => return refused(&id, refusal),
+        Ok(Run::Shown) => return accepted(),
+        Ok(Run::Again(answer)) => answer,
+        Ok(Run::New(feeder, answered)) => {
+            let answer = answered.subscribe();
+            // Settled apart from this request, so a run whose sender lets go
+            // still settles as the feeder takes it, rather than staying held.
+            tokio::spawn(async move {
+                let kind = ControlKind::Run { thread_id: id.clone(), input };
+                let taken = give(&feeder, kind, message.is_some()).await;
+                // The answer first: an accepted prompt the server forgets as
+                // the thread goes idle is one it can read the answer to.
+                answered.send_replace(Some(taken.clone()));
+                server.settle(&id, message.as_ref(), &resume, taken.is_ok());
+            });
+            answer
+        }
     };
-    // Settled apart from this request, so an answer whose sender lets go
-    // still settles as the feeder takes it, rather than staying held.
-    let settling = tokio::spawn(async move {
-        let asked = ask(&feeder, ControlKind::Run { thread_id: id.clone(), input }).await;
-        server.settle(&id, &resume, asked.is_ok());
-        asked.map(|_| ())
-    });
-    match settling.await {
-        Ok(Ok(())) => (StatusCode::ACCEPTED, Json(json!({"accepted": true}))).into_response(),
-        Ok(Err(unanswered)) => unanswered.into_response(),
-        Err(error) => refuse(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()),
+    let answered = match timeout(REPLY_WITHIN, answer.wait_for(Option::is_some)).await {
+        Ok(Ok(taken)) => taken.clone(),
+        Ok(Err(_)) => return refuse(StatusCode::SERVICE_UNAVAILABLE, "the run was given up on"),
+        Err(_) => Some(Err(late())),
+    };
+    match answered {
+        Some(Err(unanswered)) => unanswered.into_response(),
+        _ => accepted(),
+    }
+}
+
+/// A prompt's answer is waited for however long it takes: until it comes, the
+/// prompt may be the agent's. An interrupt's may be given again after the wait.
+async fn give(feeder: &Feeder, kind: ControlKind, prompt: bool) -> Taken {
+    if !prompt {
+        return ask(feeder, kind).await.map(drop);
+    }
+    let (_, mut replies) = put(feeder, kind)?;
+    first(&mut replies).await.map(drop)
+}
+
+fn accepted() -> Response {
+    (StatusCode::ACCEPTED, Json(json!({"accepted": true}))).into_response()
+}
+
+/// `repeats` tells a caller that this server gives a message offered again
+/// once; one that doesn't answers this route as any it doesn't know.
+async fn given(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Response {
+    match server.given(&id) {
+        Some(messages) => Json(json!({"repeats": true, "messages": messages})).into_response(),
+        None => refuse(StatusCode::NOT_FOUND, format!("no thread {id}")),
     }
 }
 
@@ -196,8 +241,13 @@ async fn withdraw(State(server): State<Arc<Server>>, Path(id): Path<String>, Wir
         Ok(feeder) => feeder,
         Err(refusal) => return refused(&id, refusal),
     };
-    match ask(&feeder, ControlKind::Withdraw { thread_id: id, message_id: asked.message_id }).await {
-        Ok((result, _, _)) => Json(result).into_response(),
+    match ask(&feeder, ControlKind::Withdraw { thread_id: id.clone(), message_id: asked.message_id.clone() }).await {
+        Ok((result, _, _)) => {
+            if result["withdrawn"] == true {
+                server.withdrawn(&id, &asked.message_id);
+            }
+            Json(result).into_response()
+        }
         Err(unanswered) => unanswered.into_response(),
     }
 }

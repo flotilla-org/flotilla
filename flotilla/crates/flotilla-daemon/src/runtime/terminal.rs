@@ -61,6 +61,8 @@ pub enum TerminalDeliveryOutcome {
     /// The pool took it; whether the agent does is for its transcript to say.
     Typed,
     Unconfirmed(TerminalDeliveryFailure),
+    /// Its feeder's server did not say, for this reason: the agent may have been given it.
+    Unanswered(String),
     /// The pool had already accepted the turn's key, at `at_unix_ms` as it reports it, and wrote
     /// nothing: the turn was typed then.
     AlreadyTyped {

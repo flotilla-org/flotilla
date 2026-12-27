@@ -105,10 +105,9 @@ impl Judged {
     /// Each usable candidate's weight in the draw, in [`RequesterAlternatives::usable`]'s order:
     /// an account with no reading is on pace.
     fn weights(&self, usable: &[&CredentialName]) -> Vec<f64> {
-        usable
-            .iter()
-            .map(|credential| self.paces.get(*credential).map_or(account_pace::weight(&AccountPace::default()), account_pace::weight))
-            .collect()
+        let on_pace = AccountPace::default();
+        let paces: Vec<&AccountPace> = usable.iter().map(|credential| self.paces.get(*credential).unwrap_or(&on_pace)).collect();
+        account_pace::weights(&paces)
     }
 
     /// The judgements of `credentials`, for a draw's working.
@@ -631,9 +630,9 @@ fn limited(item: &str, limit: &UsageLimitEntry) -> String {
 }
 
 /// Select one credential (#3882 as amended by #3884 and #5046): an authorized, usable pin wins; an
-/// unauthorized or unusable pin refuses; otherwise a draw over the usable candidates by pace
-/// ([`account_pace::weight`]), which is the uniform draw it always was while every candidate is on
-/// pace, as with no readings. The draw's working is logged on the `dispatch.account` span, refused
+/// unauthorized or unusable pin refuses; otherwise the usable candidate furthest behind its pace
+/// ([`account_pace::weights`]), drawn evenly among those tied for it: every candidate, with no
+/// readings. The draw's working is logged on the `dispatch.account` span, refused
 /// or not, and the selection carries it for the launch's decision document (#5047).
 pub fn select(
     alternatives: &RequesterAlternatives,
@@ -678,7 +677,9 @@ pub fn weigh_accounts(
         }
         Ok(AccountChoice::Draw { usable, weights }) => {
             let total: f64 = weights.iter().sum();
-            working.odds = usable.iter().zip(weights).map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
+            // An account the rule gives no chance is not an option; its pace, kept above, says why.
+            let chances = usable.iter().zip(weights).filter(|(_, weight)| **weight > 0.0);
+            working.odds = chances.map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
         }
         Err(refusal) => working.refusal = Some(refusal.clone()),
     }
