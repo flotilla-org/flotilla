@@ -10,7 +10,6 @@ use binnacle_described::{decode_json_line, Event, HostRequest, Message, VerbRequ
 use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
-use tender_types::PublicationId;
 use wheelhouse_core::Sidebar;
 use wheelhouse_tables::{Acting, Ask, Came, Link, Metrics, Provider, Reads, Slot, Subject, Table, Ticket};
 
@@ -131,10 +130,9 @@ fn a_table_draws_its_dates_at_the_time_it_is_given_and_runs_its_rows_verbs() {
     table.press(&mut grid, press, "").expect("it can be tried again");
 }
 
-// A host is told of what the provider can't read, which it has nowhere else
-// to say, until it can.
+// A listing that is none is said, where the page would else wait for ever.
 #[test]
-fn a_provider_says_what_it_cannot_read() {
+fn a_provider_says_its_listing_cannot_be_read() {
     let mut provider = Provider::new(random);
     let (listing, _) = asks(&mut provider)[0];
     provider.receive(listing, Came::Read(b"<html>".to_vec()));
@@ -143,14 +141,6 @@ fn a_provider_says_what_it_cannot_read() {
     provider.receive(listing, Came::Read(br#"{"kinds": []}"#.to_vec()));
     provider.poll();
     assert_eq!(provider.status(), None);
-
-    let mut provider = Provider::new(random).through(PublicationId::new("tender/ab12", "flotilla/http"));
-    let feed = asks(&mut provider).iter().find(|(_, ask)| matches!(ask, Ask::Follow(_))).expect("Tender's feed").0;
-    let waiting = provider.status().expect("it waits for its Binding");
-    provider.receive(feed, Came::Line(b"{}".to_vec()));
-    provider.poll();
-    let says = provider.status().unwrap();
-    assert!(says.starts_with(&waiting) && says != waiting, "{says}");
 }
 
 #[test]

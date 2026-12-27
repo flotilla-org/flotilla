@@ -15,6 +15,8 @@ pub struct ServedProvider {
     provider: Provider,
     endpoint: Endpoint,
     watcher: Watcher,
+    /// It was said that an event of Tender's feed was skipped.
+    said: bool,
 }
 
 impl ServedProvider {
@@ -50,7 +52,7 @@ impl ServedProvider {
     fn serve(mut provider: Provider, endpoint: Endpoint, feed: Option<Endpoint>, wake: Wake) -> std::io::Result<ServedProvider> {
         let watcher = Watcher::start(Options::new(endpoint.clone()), feed, wake)?;
         watcher.send(&mut provider);
-        Ok(ServedProvider { provider, endpoint, watcher })
+        Ok(ServedProvider { provider, endpoint, watcher, said: false })
     }
 
     /// The table a `flotilla:` link names, read here: `None` for any other
@@ -63,6 +65,10 @@ impl ServedProvider {
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         self.watcher.give(&mut self.provider);
         let patches = self.provider.poll();
+        if let (false, Some(why)) = (self.said, self.provider.skipped()) {
+            eprintln!("Tender's feed sent an event this Wheelhouse doesn't read ({why}); it is skipped, as others will be");
+            self.said = true;
+        }
         self.watcher.send(&mut self.provider);
         patches
     }

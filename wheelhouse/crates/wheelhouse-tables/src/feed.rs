@@ -31,6 +31,7 @@ enum Connection {
 }
 
 /// What came for the rows, for their source.
+#[allow(clippy::large_enum_variant)]
 pub enum Fed {
     Message(Message),
     Ended,

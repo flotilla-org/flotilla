@@ -84,15 +84,12 @@ struct Following {
     /// and how it stands as a member of this machine's Trusted Group.
     publisher: Option<Fingerprint>,
     peer: Option<PeerState>,
-    /// Why an event of the feed couldn't be read, and was skipped: how the
-    /// Binding stands may be what it said.
-    unread: Option<String>,
 }
 
 impl Following {
     fn new(publication: PublicationId) -> Following {
         let publisher = publication.scope.owner();
-        Following { publication, lost: None, current: false, state: None, publisher, peer: None, unread: None }
+        Following { publication, lost: None, current: false, state: None, publisher, peer: None }
     }
 
     fn following(&self) -> bool {
@@ -102,14 +99,6 @@ impl Following {
     /// While the Binding isn't following, how it stands and what the
     /// subscription shows.
     fn status(&self) -> Option<(Standing, String)> {
-        let (standing, says) = self.stands()?;
-        Some(match &self.unread {
-            Some(why) => (standing, format!("{says}; an event of Tender's feed couldn't be read ({why})")),
-            None => (standing, says),
-        })
-    }
-
-    fn stands(&self) -> Option<(Standing, String)> {
         if let Some(why) = &self.lost {
             return Some((Standing::Waiting, format!("waiting: Tender isn't answering here ({why})")));
         }
@@ -163,7 +152,6 @@ impl Following {
                 self.current = false;
                 self.state = None;
                 self.peer = None;
-                self.unread = None;
             }
             // Tender tries an unreachable member again every few seconds; why
             // it failed still stands until a try succeeds.
@@ -197,6 +185,8 @@ pub struct Provider {
     unlisted: Option<Refused>,
     /// Why the listing last served couldn't be read.
     unread: Option<String>,
+    /// Why the first line of Tender's feed that couldn't be read was skipped.
+    skipped: Option<String>,
     runs: Runs,
 }
 
@@ -217,6 +207,7 @@ impl Provider {
             binding: None,
             unlisted: None,
             unread: None,
+            skipped: None,
             runs: Runs::new(random),
         }
     }
@@ -359,7 +350,7 @@ impl Provider {
             // One Tender added since, or a line gone wrong; the rest of the
             // feed still counts.
             Err(error) => {
-                binding.unread = Some(error.to_string());
+                self.skipped.get_or_insert_with(|| error.to_string());
                 return;
             }
         };
@@ -415,6 +406,12 @@ impl Provider {
             && self.listing.is_some()
             && self.watches.len() == self.subjects.tables().count()
             && self.watches.values().all(|w| *w == Watch::Open)
+    }
+
+    /// Why the first event of Tender's feed that couldn't be read wasn't: it
+    /// was skipped, as a Tender newer than this may send others.
+    pub fn skipped(&self) -> Option<&str> {
+        self.skipped.as_deref()
     }
 
     /// What the subscription shows, if anything needs saying: how its
