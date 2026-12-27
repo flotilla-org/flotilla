@@ -96,7 +96,9 @@ impl Occluders {
     pub(crate) fn project(mesh: &Mesh, camera: Mat4) -> Self {
         Self(
             mesh.indices
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .map(|indices| {
                     std::array::from_fn(|i| {
                         let [x, y, z, _] = mesh.vertices[indices[i] as usize].position;
