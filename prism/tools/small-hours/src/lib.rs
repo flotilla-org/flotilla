@@ -246,9 +246,6 @@ impl Hours {
         }
     }
 
-    pub fn new(d: &Device) -> Self {
-        Self::with_pen(d, Pen::Normal)
-    }
     pub fn with_pen(d: &Device, pen: Pen) -> Self {
         Self {
             camera: seat(),

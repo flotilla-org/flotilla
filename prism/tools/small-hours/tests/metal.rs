@@ -41,22 +41,14 @@ impl Stage {
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut stage = Self {
+        Self {
             renderer: Renderer::with_options(&d, format, Hours::options()),
             scene: Hours::with_pen(&d, pen),
             d,
             q,
             target,
             read,
-        };
-        // New pipelines can settle for a few hundred milliseconds on Metal.
-        for _ in 0..3 {
-            for t in [3., 20.] {
-                stage.shoot(t, None);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        stage
     }
 
     fn with(&mut self, work: impl FnOnce(&mut Hours, &mut Desk<'_>)) {
