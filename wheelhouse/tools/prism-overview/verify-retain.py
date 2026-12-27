@@ -38,7 +38,6 @@ def run(pool, fault):
     return b"".join(pixels[(y*1540+405)*3:(y*1540+1530)*3] for y in range(125, 905))
 
 
-# --without-prism skips presentation loading and opens the workspace grid.
 # Compare the native grouped fallback between independent lease modes.
 reference = None
 for pool in (0, 1):

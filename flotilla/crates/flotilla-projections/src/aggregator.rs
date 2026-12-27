@@ -2843,13 +2843,10 @@ mod tests {
             now,
         )
         .await;
-        let endpoint = flotilla_protocol::result_set::CleatEndpoint {
-            runtime_root: "/var/lib/flotilla/cleat".to_owned(),
-            daemon: "work@3".to_owned(),
-            session: "terminal-convoy-a-implement-coder".to_owned(),
-        };
+        let endpoint =
+            flotilla_protocol::result_set::CleatEndpoint::new("/var/lib/flotilla/cleat", "work@3", "terminal-convoy-a-implement-coder");
         session.launch.facts = Some(TerminalLaunchFacts {
-            endpoint: Some((endpoint.runtime_root.clone(), endpoint.daemon.clone())),
+            endpoint: Some((endpoint.runtime_root.clone(), "work@3".to_owned())),
             agent: None,
             build_jobs: None,
         });

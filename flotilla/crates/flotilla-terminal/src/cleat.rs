@@ -121,7 +121,7 @@ impl CleatTerminalPool {
         }
     }
 
-    /// The physical daemon hosting `session_id`.
+    /// The daemon hosting `session_id`, found by asking each generation.
     async fn hosting(&self, session_id: &str) -> Result<Option<CleatEndpoint>, String> {
         // Share one physical-daemon inventory across sessions reconciled in the
         // same burst. Expire it quickly so daemon turnover retracts stale facts.
@@ -140,8 +140,7 @@ impl CleatTerminalPool {
             let sessions = Self::parse_list_output(&output)?;
             for session in sessions {
                 let name = session.id.clone();
-                let endpoint =
-                    CleatEndpoint { runtime_root: daemon.runtime_root.clone(), daemon: daemon.name.clone(), session: session.id };
+                let endpoint = CleatEndpoint::new(daemon.runtime_root.as_str(), &daemon.name, session.id);
                 // A duplicate session id is ambiguous even if more daemons
                 // report it later in the inventory.
                 endpoints.entry(name).and_modify(|existing| *existing = None).or_insert(Some(endpoint));
@@ -635,7 +634,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_endpoint_uses_physical_daemon_that_contains_session() {
+    async fn the_endpoint_names_the_daemon_and_not_the_generation_that_holds_the_session() {
         let inventory = r#"[
             {"name":"work@2","runtime_root":"/state/cleat","alive":true},
             {"name":"work@3","runtime_root":"/state/cleat","alive":true}
@@ -646,9 +645,9 @@ mod tests {
             Ok(r#"[{"id":"session-42","cwd":null,"cmd":null,"status":"Detached"}]"#.into()),
         ]));
         let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
-        let endpoint = pool.cleat_endpoint("session-42").await.expect("endpoint").expect("physical daemon");
+        let endpoint = pool.cleat_endpoint("session-42").await.expect("endpoint").expect("a daemon holds it");
         assert_eq!(endpoint.runtime_root, "/state/cleat");
-        assert_eq!(endpoint.daemon, "work@3");
+        assert_eq!(endpoint.daemon, "work");
         assert_eq!(endpoint.session, "session-42");
         assert_eq!(logical_calls(&runner)[2].1, vec!["--runtime-root", "/state/cleat", "--server", "work@3", "list", "--json"]);
     }
