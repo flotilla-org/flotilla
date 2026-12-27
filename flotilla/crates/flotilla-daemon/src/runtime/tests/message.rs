@@ -59,6 +59,7 @@ async fn redelivery_refreshes_live_codex_crews_and_ignores_externally_managed_ho
                     pull_policy: Default::default(),
                     mounts: Vec::new(),
                     env,
+                    devices: Vec::new(),
                 }),
                 ..Default::default()
             };

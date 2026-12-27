@@ -18775,7 +18775,7 @@ export_file(
 
 rust_binary(
     name = "flotilla-resources-build-script-build",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**", "crates/flotilla-resources/tests/**", "crates/flotilla-resources/benches/**"]) + glob(["stdlib/image-layers/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**", "crates/flotilla-resources/tests/**", "crates/flotilla-resources/benches/**"]) + glob(["stdlib/image-layers/**"]),
     crate = "build_script_build",
     crate_root = "crates/flotilla-resources/build.rs",
     edition = "2021",
@@ -18850,7 +18850,7 @@ buildscript_run(
 
 rust_library(
     name = "flotilla-resources",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**", "crates/flotilla-resources/tests/**", "crates/flotilla-resources/benches/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**", "crates/flotilla-resources/tests/**", "crates/flotilla-resources/benches/**"]),
     crate = "flotilla_resources",
     crate_root = "crates/flotilla-resources/src/lib.rs",
     edition = "2021",
@@ -18916,7 +18916,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-resources-unittest",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
     crate = "flotilla_resources",
     crate_root = "crates/flotilla-resources/src/lib.rs",
     edition = "2021",
@@ -18994,7 +18994,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-resources-test-head_watch",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
     crate = "head_watch",
     crate_root = "crates/flotilla-resources/tests/head_watch.rs",
     edition = "2021",
@@ -19074,7 +19074,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-resources-test-tree_commit",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
     crate = "tree_commit",
     crate_root = "crates/flotilla-resources/tests/tree_commit.rs",
     edition = "2021",
@@ -19154,7 +19154,7 @@ rust_test(
 
 rust_binary(
     name = "flotilla-resources-example-check_crew_skills",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
     crate = "check_crew_skills",
     crate_root = "crates/flotilla-resources/examples/check_crew_skills.rs",
     edition = "2021",
@@ -19226,7 +19226,7 @@ rust_binary(
 
 rust_binary(
     name = "flotilla-resources-example-validate_workflow",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
     crate = "validate_workflow",
     crate_root = "crates/flotilla-resources/examples/validate_workflow.rs",
     edition = "2021",
@@ -19298,7 +19298,7 @@ rust_binary(
 
 rustfmt_check(
     name = "flotilla-resources-rustfmt",
-    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/capabilities.yaml", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-resources/build.rs", "crates/flotilla-resources/examples/check_crew_skills.rs", "crates/flotilla-resources/examples/validate_workflow.rs", "crates/flotilla-resources/src/lib.rs", "crates/flotilla-resources/tests/head_watch.rs", "crates/flotilla-resources/tests/tree_commit.rs"],
     },

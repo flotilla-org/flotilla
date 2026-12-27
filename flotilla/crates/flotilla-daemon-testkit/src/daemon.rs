@@ -71,6 +71,7 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
 use flotilla_resources::{
+    capabilities::CapabilityDeclarations,
     convoy_reads::{self, ConvoyRead},
     crew_changes::{self, CrewChange},
     Clock, FleetDesignation, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject, SystemClock,
@@ -120,6 +121,7 @@ impl Drop for HostDir {
 
 /// What a restart rebuilds the daemon from.
 struct Composition {
+    capabilities: Arc<CapabilityDeclarations>,
     host: HostName,
     clock: Arc<dyn Clock>,
     resync: Duration,
@@ -193,6 +195,9 @@ impl TestDaemon {
         /// scenarios observe seeded kinds and changes within a virtual second.
         #[builder(default = HARNESS_RESYNC)]
         resync: Duration,
+        /// What is declared of the capabilities work can need, as `stdlib/capabilities.yaml` says
+        /// it; the release's own unless given.
+        capabilities: Option<&str>,
         /// Install the GitHub and Forgejo providers behind these transports,
         /// as on a host with `gh` and forge credentials. The dummy fleet makes
         /// them read-only, as it does on such a host.
@@ -252,6 +257,10 @@ impl TestDaemon {
             // The wall clock as the runtime measures it: the test's virtual time.
             clock: Arc::new(SystemClock),
             resync,
+            capabilities: match capabilities {
+                Some(document) => Arc::new(CapabilityDeclarations::parse(document).expect("capability declarations")),
+                None => CapabilityDeclarations::shipped(),
+            },
             forges,
             http,
             host_direct,
@@ -372,6 +381,7 @@ fn skill_supply(dir: &HostDir) -> std::path::PathBuf {
 /// when it runs crews host-direct, and the real forge providers behind its forges.
 fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
     let mut discovery = fake_discovery_with_host_directories(dir.path());
+    discovery.capabilities = Arc::clone(&composition.capabilities);
     if composition.fearnought {
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         let late = composition.test_feeder_probe.clone();

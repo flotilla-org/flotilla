@@ -9,10 +9,10 @@ use std::{
 };
 
 use flotilla_resources::{
-    canonical_host_id, image_build_name, image_build_records::ImageBuildRecords, lifecycle_reads::LifecycleReads, CapabilityNeed,
-    CrewSource, FleetDesignation, Host, ImageBuildCapacity, ImageBuildReservation, ImageBuildSpec, ImageCatalogue, ImageDelivery,
-    ImageLayer, ImageRequest, ImageSelection, ResolvedImage, ResourceError, ResourceObject, ResourceProvenance, VesselRequirement,
-    FLEET_DESIGNATION_NAME,
+    canonical_host_id, capabilities::CapabilityDeclarations, image_build_name, image_build_records::ImageBuildRecords,
+    lifecycle_reads::LifecycleReads, CapabilityNeed, CrewSource, FleetDesignation, Host, ImageBuildCapacity, ImageBuildReservation,
+    ImageBuildSpec, ImageCatalogue, ImageDelivery, ImageLayer, ImageRequest, ImageSelection, ResolvedImage, ResourceError, ResourceObject,
+    ResourceProvenance, VesselRequirement, FLEET_DESIGNATION_NAME,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
@@ -31,14 +31,10 @@ pub fn vessel_image_request(
     selection: Option<&ImageSelection>,
     defaults: Option<&ImageSelection>,
     vessel: &VesselRequirement,
+    declared: &CapabilityDeclarations,
 ) -> Result<ImageRequest, String> {
-    let needs = vessel
-        .needs
-        .iter()
-        .chain(vessel.crew.iter().flat_map(|crew| &crew.needs))
-        .filter(|need| need.is_image_need())
-        .map(CapabilityNeed::capability_string)
-        .collect::<BTreeSet<_>>();
+    let needs =
+        vessel.every_need().filter(|need| declared.image_gives(need)).map(CapabilityNeed::capability_string).collect::<BTreeSet<_>>();
     let harness_adapters = flotilla_agent::adapter::required_agent_adapters(
         vessel.crew.iter().filter(|crew| matches!(crew.source, CrewSource::Agent { .. })),
     )?;
@@ -485,7 +481,8 @@ mod tests {
             .needs(BTreeSet::from(["display:x11".parse().expect("need")]))
             .build();
         let selection = ImageSelection { base: None, layers: vec!["rust".into()] };
-        let request = vessel_image_request("flotilla", Some(&selection), None, &vessel).expect("request");
+        let request =
+            vessel_image_request("flotilla", Some(&selection), None, &vessel, &CapabilityDeclarations::shipped()).expect("request");
         assert_eq!(request.project, "flotilla");
         assert_eq!(request.selection, Some(selection));
         assert_eq!(request.needs, BTreeSet::from(["display:x11".to_string(), "toolchain:zig".to_string()]));

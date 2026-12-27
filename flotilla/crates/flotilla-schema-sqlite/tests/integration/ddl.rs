@@ -107,7 +107,7 @@ fn every_table_is_strict_and_foreign_keys_hold() {
             "ticket_assignees",
             "ticket_notes",
             "vessel",
-            "vessel_shape",
+            "vessel_units",
         ]
     );
     for (name, strict) in &tables {

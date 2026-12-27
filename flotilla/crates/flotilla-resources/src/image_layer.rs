@@ -211,9 +211,14 @@ pub fn capability_satisfies(provided: &str, need: &str) -> bool {
     provided_name == need
 }
 
-pub fn validate_capability(value: &str) -> Result<(), String> {
+/// `value` without the version it provides or needs.
+pub fn unversioned_capability(value: &str) -> &str {
     let unversioned = value.split_once(">=").map_or(value, |(name, _)| name);
-    let name = unversioned.split_once('@').map_or(unversioned, |(name, _)| name);
+    unversioned.split_once('@').map_or(unversioned, |(name, _)| name)
+}
+
+pub fn validate_capability(value: &str) -> Result<(), String> {
+    let name = unversioned_capability(value);
     if !name.contains(':') || value.chars().any(char::is_whitespace) || name.split(':').any(str::is_empty) {
         return Err(format!("invalid namespaced capability `{value}`"));
     }

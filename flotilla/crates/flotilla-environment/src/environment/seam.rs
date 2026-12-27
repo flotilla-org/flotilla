@@ -67,12 +67,14 @@ impl ProviderObservation {
 /// Providers isolate HOME, XDG configuration/cache/state and each family's
 /// account home, clear ambient authentication, and clean observation state
 /// after cancellation. `scratch` identifies the caller workspace, never the
-/// harness home or CWD.
+/// harness home or CWD. `devices` are the host's, by CDI name, that an
+/// environment with none of its own is given; a host-direct one already has them.
 #[async_trait]
 pub trait EnvironmentDetection: Send + Sync {
     async fn detect(
         &self,
         image: Option<&str>,
+        devices: &[String],
         context: &flotilla_provider_runtime::execution_context::ObservationContext,
         binary: &str,
         args: &[&str],

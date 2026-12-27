@@ -111,6 +111,7 @@ impl Home {
             host: "third".into(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         });
         placed.vessels.ready(&vessel, "env-third");
         let session = placed.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env-third"));

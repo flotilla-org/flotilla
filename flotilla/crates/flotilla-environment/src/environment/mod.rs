@@ -59,6 +59,8 @@ pub struct CreateOpts {
     pub prepared_auth: PreparedEnvironmentAuth,
     /// CPU quota for this vessel. None leaves the provider's default.
     pub cpu_limit: Option<usize>,
+    /// The host's devices this vessel is given, by CDI name. Every other vessel sees none.
+    pub devices: Vec<String>,
 }
 
 /// Inputs shared by environment provisioning, without image concepts.
@@ -69,6 +71,8 @@ pub struct ProvisionOpts {
     pub provisioned_mounts: Vec<ProvisionedMount>,
     pub tools: Vec<EnvironmentTool>,
     pub cpu_limit: Option<usize>,
+    /// The host's devices this vessel is given, by CDI name. Every other vessel sees none.
+    pub devices: Vec<String>,
 }
 
 /// Admitted operation credentials; callers never select an image through these options.
@@ -88,6 +92,7 @@ impl From<CreateOpts> for ProvisionOpts {
             provisioned_mounts: opts.provisioned_mounts,
             tools: opts.tools,
             cpu_limit: opts.cpu_limit,
+            devices: opts.devices,
         }
     }
 }
@@ -724,6 +729,7 @@ pub fn legacy_environment_spec(spec: &flotilla_protocol::EnvironmentSpec) -> Res
             pull_policy: Default::default(),
             mounts: Vec::new(),
             env: Default::default(),
+            devices: Vec::new(),
         }),
     })
 }

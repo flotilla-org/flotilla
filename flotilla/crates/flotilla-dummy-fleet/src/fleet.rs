@@ -382,6 +382,7 @@ impl DummyFleet {
         let environments = self.vendor.counts();
         DummyFleetSnapshot {
             environments_provisioned: environments.provisioned,
+            devices_given: environments.devices_given,
             environments_destroyed: environments.destroyed,
             environments_vanished: environments.vanished,
             live_environments: environments.live,
@@ -461,6 +462,8 @@ pub struct DummyFleetSnapshot {
     pub live_sessions: u64,
     /// Backings the environment vendors realised.
     pub environments_provisioned: u64,
+    /// Devices of the host given to environments.
+    pub devices_given: u64,
     /// Backings destroyed on the daemon's request.
     pub environments_destroyed: u64,
     /// Backings a vendor deleted of its own accord.
@@ -552,6 +555,7 @@ impl DummyVendor {
             destroyed: sum.destroyed + counts.destroyed,
             vanished: sum.vanished + counts.vanished,
             live: sum.live + counts.live,
+            devices_given: sum.devices_given + counts.devices_given,
         })
     }
 }
