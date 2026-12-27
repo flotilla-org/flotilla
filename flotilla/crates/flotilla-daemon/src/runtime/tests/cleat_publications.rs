@@ -577,8 +577,8 @@ async fn a_publication_to_the_whole_trusted_group_is_narrowed_in_place() {
     let dir = TestSocketDir::new();
     let mut tender = TestTender::start(&dir.path().join("t")).await;
     let root = dir.path().join("cleat");
-    let socket = root.join("default@1").join("socket");
-    let _daemon = cleat_daemon(&socket, b"cleat");
+    let _daemon = cleat_daemon(&root.join("default@1").join("socket"), b"cleat");
+    let socket = default_socket(&root, "default@1");
     let request = tender_types::api::PublishEndpoint {
         id: publication(),
         label: tender_types::Label("cleat".into()),
