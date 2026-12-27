@@ -168,6 +168,10 @@ pub trait AgentClient: Send + Sync {
     async fn remove_outward_forward(&self, id: &str) -> io::Result<()>;
     async fn put_inward_forward(&self, forward: InwardForward) -> io::Result<()>;
     async fn open_inward(&self, id: &str) -> io::Result<ByteStream>;
+    /// Give up the host endpoints this connection claimed, for the one that
+    /// replaces it: they can be registered again as soon as this returns, even
+    /// while a call on this connection goes on, and no more can be registered here.
+    fn retire(&self);
     /// The agent's latest sample of process activity.
     async fn activity(&self) -> io::Result<Activity> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "this agent reports no process activity"))
