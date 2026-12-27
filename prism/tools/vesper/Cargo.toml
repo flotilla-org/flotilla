@@ -1,0 +1,25 @@
+# A workspace of its own: winit stays out of the shared Cargo.lock.
+[workspace]
+
+[package]
+name = "vesper"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["viewer"]
+viewer = ["prism-shot-viewer/window"]
+
+[[bin]]
+name = "vesper"
+required-features = ["viewer"]
+
+[dependencies]
+prism-shot-viewer = { path = "../shot-viewer" }
+prism-world = { path = "../../crates/world" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+glam = "0.33"
+
+[dev-dependencies]
+prism-shot-viewer = { path = "../shot-viewer", features = ["offline"] }

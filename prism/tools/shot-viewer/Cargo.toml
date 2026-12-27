@@ -8,9 +8,11 @@ edition = "2021"
 publish = false
 
 [features]
+offline = ["dep:prism-capture"]
 window = ["dep:prism-native-surface", "dep:winit", "dep:glam"]
 
 [dependencies]
+prism-capture = {path="../../crates/capture", optional=true}
 prism-native-surface = { path = "../native-surface", optional = true }
 prism-world = { path = "../../crates/world" }
 wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
