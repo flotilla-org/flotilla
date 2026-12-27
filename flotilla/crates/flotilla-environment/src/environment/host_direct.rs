@@ -64,8 +64,13 @@ impl EnvironmentProvider for HostDirectEnvironmentProvider {
         opts: ProvisionOpts,
     ) -> Result<EnvironmentHandle, super::EnvironmentProvisionError> {
         prepared.get::<()>(&self.owner)?;
-        if !opts.tokens.is_empty() || !opts.provisioned_mounts.is_empty() || !opts.tools.is_empty() || opts.cpu_limit.is_some() {
-            return Err("host-direct adoption cannot install tokens, mounts, tools, or resource limits".into());
+        if !opts.tokens.is_empty()
+            || !opts.provisioned_mounts.is_empty()
+            || !opts.tools.is_empty()
+            || opts.cpu_limit.is_some()
+            || !opts.devices.is_empty()
+        {
+            return Err("host-direct adoption cannot install tokens, mounts, tools, devices, or resource limits".into());
         }
         let mut handles = self.handles.lock().expect("host adoption lock");
         handles.retain(|_, handle| !handle.detached.load(Ordering::Acquire));
@@ -167,6 +172,7 @@ impl super::EnvironmentDetection for HostDirectEnvironmentProvider {
     async fn detect(
         &self,
         image: Option<&str>,
+        _devices: &[String],
         context: &flotilla_provider_runtime::execution_context::ObservationContext,
         binary: &str,
         args: &[&str],

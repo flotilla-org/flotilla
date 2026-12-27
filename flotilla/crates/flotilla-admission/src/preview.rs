@@ -342,9 +342,8 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
     needs.source = source(if intent.needs.is_empty() { SourceKind::Computed } else { SourceKind::Request });
     needs.value = match prepared {
         Some(prepared) => {
-            let crew_needs = |vessel: &'_ flotilla_resources::VesselRequirement| {
-                vessel.needs.iter().chain(vessel.crew.iter().flat_map(|crew| &crew.needs)).map(ToString::to_string).collect::<Vec<_>>()
-            };
+            let crew_needs =
+                |vessel: &'_ flotilla_resources::VesselRequirement| vessel.every_need().map(ToString::to_string).collect::<Vec<_>>();
             let union: BTreeSet<String> = prepared.workflow.vessels.iter().flat_map(crew_needs).collect();
             union.into_iter().map(Value::String).collect()
         }

@@ -951,6 +951,7 @@ mod tests {
             since: crate::clock::fixed(),
             reading: LifecycleReading::InProgress,
             realisation: None,
+            units: Default::default(),
         });
         session
     }

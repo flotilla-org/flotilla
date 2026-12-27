@@ -1032,11 +1032,11 @@ fn convoy_deliver(trace: &Trace, tally: &mut Tally) {
 // admission_placement: admitted convoys, the placement ledger and vessel lifecycles
 
 fn units(v: &Value) -> Units {
-    pairs(v).iter().map(|pair| (Dimension(small(&pair[0])), small(&pair[1]))).collect()
+    pairs(v).iter().map(|pair| (Dimension::new(small(&pair[0]).to_string()), small(&pair[1]))).collect()
 }
 
 fn units_value(units: &Units) -> Value {
-    map_of(units.iter().map(|(dimension, count)| (int(dimension.0.into()), int((*count).into()))))
+    map_of(units.iter().map(|(dimension, count)| (int(dimension.0.parse().expect("model dimension")), int((*count).into()))))
 }
 
 fn placement_request(v: &Value) -> placement::Request {
@@ -1089,8 +1089,8 @@ impl Fleet {
     /// The scenario's hosts: two dimensions, so shapes cannot pool across hosts.
     fn new() -> Self {
         let mut ledger = Ledger::new();
-        ledger.add_host(Host::new("1"), BTreeMap::from([(Dimension(0), 2), (Dimension(1), 1)])).expect("host 1");
-        ledger.add_host(Host::new("2"), BTreeMap::from([(Dimension(0), 1), (Dimension(1), 2)])).expect("host 2");
+        ledger.add_host(Host::new("1"), BTreeMap::from([(Dimension::new("0"), 2), (Dimension::new("1"), 1)])).expect("host 1");
+        ledger.add_host(Host::new("2"), BTreeMap::from([(Dimension::new("0"), 1), (Dimension::new("1"), 2)])).expect("host 2");
         Fleet {
             admitted: BTreeSet::new(),
             ledger,

@@ -644,7 +644,7 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &stand_in.convoy).expect("convoy");
     daemon.convoy_engine_path().abandon(&convoy.launch, "operator", "abandoned").await.expect("abandoned");
     let requests = VesselRequests::new(
-        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads())),
+        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads(), Default::default())),
         daemon.lifecycle_reads(),
         flotilla_protocol::CanonicalHostId::resolved(daemon.local_host_id().expect("this host").as_str()),
         [],

@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Operator-only live acceptance of graphics cards for crews (#5563). Run on the host with the card.
+
+  scripts/accept-graphics-card card  EVIDENCE_DIR [--base IMAGE]
+      Needs Docker, a card and this checkout; no daemon. Builds the `gpu-vulkan`
+      layer on a crew image, then runs the shipped look and probe in containers
+      with the card and without it.
+
+  scripts/accept-graphics-card fleet EVIDENCE_DIR --issue N --cardless KIND
+      Needs this host's flotillad to run a build of this branch, and an issue
+      labelled `needs:gpu:vulkan`. Starts three convoys: one from the issue,
+      which draws; one that needs no card; one that must wait for the first.
+      KIND is a fulfilment kind of a host with no card. The convoys started
+      here are abandoned at the end, the drawing one once its film is stored.
+
+Each check prints PASS or FAIL with what it saw, and EVIDENCE_DIR (new) keeps
+every command's output. It exits 1 if any check failed. It removes only the
+containers, image and convoys it made.
+"""
+
+import argparse
+import json
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("this needs PyYAML (python-yaml, or python3-yaml on Debian and Ubuntu)")
+
+TREE = pathlib.Path(__file__).resolve().parents[1]
+LAYER = TREE / "stdlib/image-layers/gpu-vulkan"
+CARD = "nvidia.com/gpu=0"
+NO_CARD = "ls /dev/nvidia* /dev/dri 2>/dev/null; true"
+PROJECT = "flotilla"
+
+INSTRUCTION = """This convoy only proves that a crew can draw with the host's card. Change no code and open no pull request.
+In the prism checkout run, with their output going to draw.log as well as the terminal:
+  cargo run --release --locked -p prism-fathom --example fathom-film -- stills at=5,21,46,95 size=1920x1080
+  cargo run --release --locked -p prism-fathom --example fathom-film -- fathom.mp4 size=1280x720 fps=30 from=40 to=50
+Then store the film and the log: `flotilla artifact put --kind recording --about fathom-film fathom.mp4` and
+`flotilla artifact put --kind raw-test-output --about fathom-film draw.log`.
+Then stop and wait; the operator ends the convoy."""
+
+
+class Acceptance:
+    def __init__(self, evidence):
+        self.evidence, self.failed, self.step = evidence, [], 0
+        evidence.mkdir()
+
+    def run(self, *command, timeout=120, stdin=None):
+        """The command's exit status and its output, both streams, kept in the evidence."""
+        self.step += 1
+        try:
+            done = subprocess.run(command, input=stdin, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+            status, output = done.returncode, done.stdout
+        except subprocess.TimeoutExpired as late:
+            status, output = 124, f"{late.output or ''}\ntimed out after {timeout} s"
+        name = re.sub(r"[^a-z0-9]+", "-", " ".join(command[:3]).lower()).strip("-")
+        (self.evidence / f"{self.step:03}-{name}.txt").write_text(f"$ {' '.join(command)}\n[{status}]\n{output}")
+        return status, output.strip()
+
+    def check(self, what, passed, saw):
+        print(f"{'PASS' if passed else 'FAIL'}  {what}\n      {str(saw).strip().replace(chr(10), chr(10) + '      ')[:1200]}", flush=True)
+        if not passed:
+            self.failed.append(what)
+        return passed
+
+    def until(self, look, timeout, every=10):
+        """The first truthy answer of `look`, or its last."""
+        end = time.monotonic() + timeout
+        while not (answer := look()) and time.monotonic() < end:
+            time.sleep(every)
+        return answer
+
+
+def declared(name, key):
+    """The command `stdlib/capabilities.yaml` declares, read as the daemon reads it."""
+    return yaml.safe_load((TREE / "stdlib/capabilities.yaml").read_text())[name][key]
+
+
+def card(acceptance, base):
+    run, check = acceptance.run, acceptance.check
+    if base is None:
+        _, running = run("docker", "ps", "--filter", "label=flotilla.environment", "--format", '{{.Label "flotilla.source_image"}}')
+        images = [image for image in running.splitlines() if image]
+        if not images:
+            sys.exit("no crew container is running here to take a base image from; name one with --base")
+        base = images[0]
+    image = f"flotilla-accept-gpu-vulkan:{int(time.time())}"
+    # As the daemon's generator does: the base in the fragment's FROM, and root to build as.
+    fragment = (LAYER / "Dockerfile.fragment").read_text()
+    dockerfile = re.sub(r"^FROM \$\{BASE\}$", f"FROM {base}\nUSER root", fragment, flags=re.M)
+    status, output = run(
+        "docker", "buildx", "build", "--load", "--tag", image, "--build-context", f"gpu-vulkan={LAYER}", "-", timeout=1200, stdin=dockerfile
+    )
+    if not check(f"the layer builds on {base}", status == 0, output[-600:]):
+        return
+    try:
+        status, output = run(*declared("gpu:vulkan", "look"))
+        check("the look finds a card on this host", status == 0, output or "exit 0")
+
+        def inside(*devices, command):
+            given = [part for device in devices for part in ("--device", device)]
+            return run("docker", "run", "--rm", "--pull=never", "--network=none", *given, "--entrypoint", command[0], image, *command[1:])
+
+        probe = declared("gpu:vulkan", "probe")
+        status, output = inside(CARD, command=probe)
+        check("the probe names the card from inside a crew's image", status == 0 and "llvmpipe" not in output, output)
+        status, output = inside(command=probe)
+        check("without the card the probe finds none, though Mesa's software device is there", status != 0, output)
+        _, output = inside(command=["sh", "-c", NO_CARD])
+        check("a container not given the card sees no /dev/nvidia* or /dev/dri", output == "", output or "nothing listed")
+        status, output = inside(CARD, command=["sh", "-c", "vulkaninfo --summary; ffmpeg -version | head -1"])
+        check("ffmpeg is there", status == 0 and "ffmpeg version" in output, output[-900:])
+    finally:
+        run("docker", "image", "rm", image)
+
+
+def fleet(acceptance, issue, cardless):
+    run, check, until = acceptance.run, acceptance.check, acceptance.until
+    stamp = int(time.time()) % 100000
+    draws, plain, waits = (f"{role}-{stamp}@{PROJECT}" for role in ("card-draws", "card-plain", "card-waits"))
+    started = []
+
+    def table(name, where, columns):
+        _, output = run("flotilla", "table", name, "--where", where, "--columns", columns)
+        return output
+
+    def start(convoy, *options):
+        role = convoy.split("@")[0]
+        status, output = run("flotilla", "convoy", "start", "--project", PROJECT, "--name", role, "--no-attach", *options, timeout=300)
+        if status == 0:
+            started.append(convoy)
+        return status, output
+
+    def record(convoy):
+        """The name the convoy's records, its containers among them, go by."""
+        _, output = run("flotilla", "convoy", "explain", convoy, "--json")
+        found = re.search(r'"convoy":\s*"(convoy-[0-9a-f]{32})', output)
+        return found and found.group(1)
+
+    def container(convoy):
+        name = record(convoy)
+        _, output = run("docker", "ps", "--filter", "label=flotilla.environment", "--format", '{{.ID}} {{.Label "flotilla.environment"}}')
+        return next((line.split()[0] for line in output.splitlines() if name and name in line), None)
+
+    try:
+        # The daemon builds the layer's image by itself, once, before any work asks.
+        found = lambda: (lambda rows: rows if "True" in rows else "")(
+            table("host_observation_facts_capabilities", "key==gpu:vulkan", "facts_key,key,value,reason,message")
+        )
+        rows = until(found, 1800, every=20)
+        if not check("the daemon found the card by itself", rows, rows or found() or "no True finding in 30 minutes; see the evidence"):
+            return
+
+        status, output = run(
+            "flotilla", "convoy", "preview", "--project", PROJECT, "--need", "gpu:vulkan", "--fulfilment", cardless, timeout=300
+        )
+        check(f"a start on {cardless}, which has no card, is refused, saying why", "gpu:vulkan" in output and "(" in output, output)
+        status, output = run("flotilla", "convoy", "start", "--project", PROJECT, "--name", f"card-refused-{stamp}", "--no-attach",
+                             "--need", "gpu:vulkan", "--fulfilment", cardless, timeout=300)
+        if not check("and the start itself is refused", status != 0 and "gpu:vulkan" in output, output) and status == 0:
+            started.append(f"card-refused-{stamp}@{PROJECT}")
+
+        status, output = start(draws, "--issue", str(issue), "--instruction", INSTRUCTION)
+        if not check(f"a convoy starts from issue {issue}", status == 0, output):
+            return
+        drawing = until(lambda: container(draws), 1800)
+        if not check("its container runs here", drawing, drawing):
+            return
+        _, output = run("docker", "exec", drawing, "sh", "-c", NO_CARD)
+        check("its container has the card", "/dev/nvidia0" in output, output)
+
+        status, output = start(plain, "--instruction", "Do nothing: this convoy only shows what a crew without a card sees.")
+        check("a convoy that needs no card starts beside it", status == 0, output)
+        beside = until(lambda: container(plain), 1200)
+        if check("its container runs here", beside, beside or "it may have been placed on another host; run this again"):
+            _, output = run("docker", "exec", beside, "sh", "-c", NO_CARD)
+            check("a crew without the need sees no /dev/nvidia* or /dev/dri", output == "", output or "nothing listed")
+
+        status, output = start(waits, "--need", "gpu:vulkan", "--instruction", "Do nothing: this convoy only shows the wait for a card.")
+        check("a second convoy that needs the card is admitted", status == 0, output)
+        reason = until(
+            lambda: next((line for line in run("flotilla", "convoy", "explain", waits)[1].splitlines() if "waits for its host" in line), None),
+            300,
+        )
+        check("it waits, and explain says for what", reason and "hardware:gpu" in reason, reason)
+        check("no container of its runs meanwhile", not container(waits), "none")
+
+        def stored(kind):
+            _, output = run("flotilla", "artifact", "list", "--convoy", record(draws) or draws, "--kind", kind, "--json")
+            try:
+                return "fathom-film" in json.dumps(json.loads(output)) and output
+            except ValueError:
+                return None
+
+        film = until(lambda: stored("recording"), 5400, every=30)
+        check("the film is stored as an artifact", film, film or "none in 90 minutes")
+        log = until(lambda: stored("raw-test-output"), 300)
+        check("its log is stored as an artifact", log, log)
+        _, output = run("docker", "exec", drawing, "sh", "-c", "find / -name draw.log -not -path '/proc/*' 2>/dev/null | xargs -r grep -h '^adapter:'")
+        check("the crew's log names the adapter, and it is a card", "adapter: " in output and "llvmpipe" not in output, output)
+
+        status, output = run("flotilla", "convoy", "abandon", draws, "--reason", "graphics card acceptance: the drawing is done")
+        if check("the first convoy ends", status == 0, output):
+            started.remove(draws)
+            took = until(lambda: container(waits), 1800)
+            check("the second then starts", took, took)
+    finally:
+        for convoy in started:
+            run("flotilla", "convoy", "abandon", convoy, "--reason", "graphics card acceptance is over")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parts = parser.add_subparsers(dest="part", required=True)
+    one = parts.add_parser("card")
+    one.add_argument("evidence", type=pathlib.Path)
+    one.add_argument("--base", help="the crew image to build on (default: a running crew's)")
+    two = parts.add_parser("fleet")
+    two.add_argument("evidence", type=pathlib.Path)
+    two.add_argument("--issue", required=True, help="an open issue labelled needs:gpu:vulkan")
+    two.add_argument("--cardless", required=True, help="a fulfilment kind of a host without a card")
+    options = parser.parse_args()
+    acceptance = Acceptance(options.evidence)
+    if options.part == "card":
+        card(acceptance, options.base)
+    else:
+        fleet(acceptance, options.issue, options.cardless)
+    print(f"\n{len(acceptance.failed)} failed; every command's output is in {options.evidence}")
+    sys.exit(bool(acceptance.failed))
+
+
+if __name__ == "__main__":
+    main()

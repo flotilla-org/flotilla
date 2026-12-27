@@ -211,6 +211,10 @@ pub struct DockerEnvironmentSpec {
     pub mounts: Vec<EnvironmentMount>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// The host's devices its vessel's lease holds, by CDI name: filled in at launch, from the
+    /// lease, and never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
