@@ -466,3 +466,29 @@ async fn crew_restart_starts_the_next_launch_once() {
         assert!(launch(ended.session()).is_running());
     }
 }
+
+// Behaviour (#5561): a resume goes to the crew member's session on the work's newest vessel launch,
+// however it runs, though an older launch's session is still running.
+#[tokio::test(start_paused = true)]
+async fn a_resume_goes_to_the_newest_vessels_session() {
+    use flotilla_provisioning_testkit::TerminalsFixture;
+    use flotilla_resources::vessel_records::VesselStep;
+    let (mut crew, _reads, _, _config) = fixture(CrewWorkPhase::Working).await;
+    let home = flotilla_provisioning_testkit::EngineReads::open("home");
+    let engine = &home.engine;
+    let feeders = engine.feeders.as_ref().expect("feeders");
+    Arc::get_mut(&mut crew).expect("unique service").lifecycle_reads = home.lifecycle();
+    for aboard in ["first-env", "second-env"] {
+        let vessel = engine.vessels.request("convoy", "work", "host");
+        engine.vessels.ready(&vessel, aboard);
+        let typed = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", aboard));
+        engine.terminals.ready(&typed, aboard, &Default::default());
+        let fed = feeders.request(&vessel, "reviewer", aboard);
+        feeders.ready(&fed);
+        for (role, launch) in [("coder", typed), ("reviewer", fed)] {
+            let resumed = crew.resumed_seat("convoy", "work", role).expect("read").expect("a session");
+            assert_eq!(resumed.launch().name(), launch, "{role} aboard {aboard}");
+        }
+        engine.vessels.step(&vessel, VesselStep::Lost { reason: "its host went".into() });
+    }
+}

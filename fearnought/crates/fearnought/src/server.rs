@@ -3,12 +3,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::http::StatusCode;
 use conversation_events::{Hello, Snapshot, CONTRACT, STATUS, STATUS_IDLE};
 use serde_json::{from_value, json, Map, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::feeders::Feeder;
-use crate::history::{History, Page};
+use crate::history::{prompt_id, History, Page};
 
 /// How many events a watcher may fall behind by before its stream is cut;
 /// it resumes from what the history still keeps, or a snapshot.
@@ -58,6 +59,34 @@ struct Thread {
     waiting: bool,
     interrupts: HashMap<String, Answer>,
     status: Option<String>,
+    /// The prompts its feeder was given that it doesn't show yet. The history
+    /// knows every other, so one leaves here as it shows.
+    given: Vec<Given>,
+}
+
+struct Given {
+    /// The run's user message, whose `id` names it.
+    message: Value,
+    feeder: u64,
+    /// None until the feeder answers.
+    answer: watch::Receiver<Option<Taken>>,
+}
+
+/// How a feeder answered a run: why not, if it didn't take it.
+pub type Taken = Result<(), Unanswered>;
+
+/// Why a control has no result.
+#[derive(Clone, Debug)]
+pub struct Unanswered(pub StatusCode, pub String);
+
+/// What a run comes to once it is checked.
+pub enum Run {
+    /// Its prompt is in the thread already.
+    Shown,
+    /// Its prompt was given before, and this is or will be the feeder's answer.
+    Again(watch::Receiver<Option<Taken>>),
+    /// The feeder is to be asked, and its answer sent here.
+    New(Arc<Feeder>, watch::Sender<Option<Taken>>),
 }
 
 /// Where one of a thread's interrupts stands. The first answer wins: one
@@ -124,6 +153,7 @@ impl Server {
                 waiting: false,
                 interrupts: HashMap::new(),
                 status: None,
+                given: vec![],
             }
         });
         thread.feeder = feeder.clone();
@@ -144,6 +174,9 @@ impl Server {
     /// one it left waiting on an interrupt ends too, so none stops silently.
     pub fn feeder_exited(&self, feeder: &Arc<Feeder>, why: &str) {
         let mut state = self.state.lock().unwrap();
+        for thread in state.threads.values_mut() {
+            thread.given.retain(|given| given.feeder != feeder.id);
+        }
         for thread in state.threads.values_mut().filter(|t| Arc::ptr_eq(&t.feeder, feeder)) {
             if thread.run_open || thread.waiting {
                 thread.write(
@@ -222,13 +255,23 @@ impl Server {
     }
 
     /// Checks a run's `message` and `resume` answers against the thread, and
-    /// holds those answers as given until [`Server::settle`] says how the
-    /// feeder took them.
-    pub fn begin_run(&self, id: &str, message: bool, resume: &[Value]) -> Result<Arc<Feeder>, Refused> {
+    /// holds both as given until [`Server::settle`] says how the feeder took
+    /// them. A message the thread was given before is not given again: its run
+    /// comes to what the first one does.
+    pub fn begin_run(&self, id: &str, message: Option<&Value>, resume: &[Value]) -> Result<Run, Refused> {
         let mut state = self.state.lock().unwrap();
         let thread = state.threads.get_mut(id).ok_or(Refused::NoThread)?;
+        if let Some(name) = message.and_then(message_id) {
+            if let Some(given) = thread.given.iter().find(|given| message_id(&given.message) == Some(name)) {
+                return Ok(Run::Again(given.answer.clone()));
+            }
+            if thread.history.shows_prompt(name) {
+                return Ok(Run::Shown);
+            }
+        }
         let feeder = thread.controller()?;
-        if message && !thread.capability("input").as_bool().unwrap_or(false) {
+        // One its feeder has yet to declare may have this message in the history still being told.
+        if message.is_some() && !(feeder.has_declared(id) && thread.capability("input").as_bool().unwrap_or(false)) {
             return Err(Refused::NoInput);
         }
         for entry in resume {
@@ -242,10 +285,15 @@ impl Server {
         for entry in resume {
             thread.interrupts.insert(interrupt_id(entry).to_owned(), Answer::Passing(entry.clone()));
         }
-        Ok(feeder)
+        let (answered, answer) = watch::channel(None);
+        if let Some(message) = message.filter(|message| message_id(message).is_some()) {
+            thread.given.push(Given { message: message.clone(), feeder: feeder.id, answer });
+        }
+        Ok(Run::New(feeder, answered))
     }
 
-    pub fn settle(&self, id: &str, resume: &[Value], taken: bool) {
+    /// The feeder answered the run of `message` and `resume`, or can't any more.
+    pub fn settle(&self, id: &str, message: Option<&Value>, resume: &[Value], taken: bool) {
         let mut state = self.state.lock().unwrap();
         let Some(thread) = state.threads.get_mut(id) else { return };
         for entry in resume {
@@ -253,6 +301,23 @@ impl Server {
                 *answer = if taken { Answer::Given(entry.clone()) } else { Answer::Open };
             }
         }
+        if let Some(message) = message.and_then(message_id).filter(|_| !taken) {
+            thread.forget_given(message);
+        }
+    }
+
+    /// The prompt `message` was taken back from its feeder's queue.
+    pub fn withdrawn(&self, id: &str, message: &str) {
+        if let Some(thread) = self.state.lock().unwrap().threads.get_mut(id) {
+            thread.forget_given(message);
+        }
+    }
+
+    /// The prompts `id`'s feeder was given that the thread doesn't show yet.
+    pub fn given(&self, id: &str) -> Option<Vec<Value>> {
+        let state = self.state.lock().unwrap();
+        let given = state.threads.get(id)?.given.iter();
+        Some(given.map(|given| json!({"id": given.message["id"], "content": given.message["content"]})).collect())
     }
 }
 
@@ -265,8 +330,15 @@ impl Thread {
         self.publish(Value::Object(event), false);
     }
 
-    /// Follows the thread's runs and interrupts; whether `event` starts a turn.
+    fn forget_given(&mut self, message: &str) {
+        self.given.retain(|given| message_id(&given.message) != Some(message));
+    }
+
+    /// Follows the thread's runs, prompts and interrupts; whether `event` starts a turn.
     fn track(&mut self, event: &Map<String, Value>) -> bool {
+        if let Some(prompt) = prompt_id(event) {
+            self.forget_given(prompt);
+        }
         match event.get("type").and_then(Value::as_str).unwrap_or_default() {
             "RunStarted" => {
                 let resume = event.get("input").and_then(|input| input.get("resume")).and_then(Value::as_array);
@@ -301,6 +373,11 @@ impl Thread {
             "StateSnapshot" => {
                 if event.get("key").and_then(Value::as_str) == Some(STATUS) {
                     self.status = event.get("snapshot").and_then(Value::as_str).map(str::to_owned);
+                    // An idle feeder holds nothing: a prompt it took and never showed was
+                    // dropped, as by a stop. One it has yet to answer may still come.
+                    if self.status.as_deref() == Some(STATUS_IDLE) {
+                        self.given.retain(|given| given.answer.borrow().is_none());
+                    }
                 }
                 false
             }
@@ -364,6 +441,10 @@ impl Thread {
         }
         Hello { contract: CONTRACT, thread_id: id.to_owned(), capabilities: from_value(capabilities).ok(), snapshot }
     }
+}
+
+fn message_id(message: &Value) -> Option<&str> {
+    message.get("id").and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
 fn interrupt_id(entry: &Value) -> &str {
