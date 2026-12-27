@@ -1,4 +1,4 @@
-"""The web sidebar (web/) under Buck2, offline (#5004); targets.bzl calls `web()`.
+"""The web page (web/) under Buck2, offline (#5004); targets.bzl calls `web()`.
 
 wheelhouse-core.yml's web job, which ran wasm-pack, `pnpm build` and
 Playwright:
@@ -6,6 +6,7 @@ Playwright:
     //wheelhouse:web-core   crates/wheelhouse-wasm built for wasm32 and bound by
                             wasm-bindgen, as `pnpm core` wrote src/core
     //wheelhouse:web-dist   tsc and `vite build` over the page, with that core
+                            and binnacle/web as `pnpm grid` wrote binnacle/
     //wheelhouse:web-test   tests/ in Playwright's Chromium against
                             `vite preview` of web-dist
 
@@ -26,15 +27,23 @@ def web():
     # The page and the daily driver's templates and fixture it imports.
     srcs = native.glob(
         ["web/**"],
-        exclude = ["web/node_modules/**", "web/dist/**", "web/src/core/**", "web/test-results/**", "web/playwright-report/**", "web/pnpm-lock.bzl"],
+        exclude = ["web/node_modules/**", "web/dist/**", "web/src/core/**", "web/binnacle/**", "web/test-results/**", "web/playwright-report/**", "web/pnpm-lock.bzl"],
     ) + ["data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl"]
 
-    # package.json's `build` after `pnpm core`.
+    # The grid's package, which runs on the page's own core: of its wasm only
+    # the types are read.
+    core = {
+        "web/binnacle/dist": "//binnacle:web-dist[dist]",
+        "web/binnacle/wasm": "//binnacle:web-wasm",
+        "web/src/core": ":web-core",
+    }
+
+    # package.json's `build` after `pnpm core` and `pnpm grid`.
     pnpm_build(
         name = "web-dist",
         project = project,
         srcs = srcs,
-        overlays = {"web/src/core": ":web-core"},
+        overlays = core,
         cwd = "web",
         cmd = ["sh", "-c", "tsc && vite build"],
         outs = {"web/dist/": "dist"},
@@ -44,7 +53,7 @@ def web():
         name = "web-test",
         project = project,
         srcs = srcs,
-        overlays = {"web/src/core": ":web-core", "web/dist": ":web-dist"},
+        overlays = core | {"web/dist": ":web-dist"},
         cwd = "web",
         cmd = ["playwright", "test"],
         env = {"WHEELHOUSE_WEB_BUILT": "1"},
