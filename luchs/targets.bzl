@@ -171,8 +171,8 @@ def _cef():
         env = crate_env,
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS,
-        incremental_enabled = incremental(),
-        use_content_based_paths = not incremental(),
+        incremental_enabled = incremental("luchs"),
+        use_content_based_paths = not incremental("luchs"),
         target_compatible_with = CEF,
     )
 
@@ -186,8 +186,8 @@ def _cef():
         env = crate_env | {"CARGO_BIN_NAME": "luchs"},
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS + [":luchs-cef"],
-        incremental_enabled = incremental(),
-        use_content_based_paths = not incremental(),
+        incremental_enabled = incremental("luchs"),
+        use_content_based_paths = not incremental("luchs"),
         target_compatible_with = CEF,
     )
 

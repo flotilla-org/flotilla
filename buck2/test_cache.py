@@ -172,6 +172,31 @@ class Remote(unittest.TestCase):
         self.assertEqual(build(), (4, 4))
         self.assertEqual(build(), (0, 0))
 
+    # A vessel turns the cache on only once main has filled it for a host like its own: before,
+    # every crate would miss and lose its incremental compiles. Its edits then stay incremental.
+    def test_a_vessel_uses_the_cache_once_it_is_filled_for_its_salt(self):
+        self.serve("--allow_unauthenticated_reads")
+        address = ["--address", f"grpcs://localhost:{self.port}"]
+        config = self.here / "home" / ".buckconfig.d" / "flotilla-action-cache"
+
+        def cache(*arguments):
+            done = subprocess.run([BUCK2 / "cache.sh", *arguments], env=self.environment, capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+        writer = ["--authorization-env", "BUCK2_CACHE_AUTHORIZATION"]
+        self.assertIn("holds no build for this host", cache("crew", *address))
+        self.assertFalse(config.exists())
+        self.assertIn("reads and writes", cache("crew", *address, *writer))
+        cache("mark", *address, *writer)
+        cache("stop")
+        self.assertIn("reads only", cache("crew", *address))
+        self.assertIn("cache_uploads = false", config.read_text())
+        for crates in [["flotilla-daemon", "flotilla-crew"], ["cleat"], []]:
+            cache("editing", *crates)
+            self.assertEqual([line for line in config.read_text().splitlines() if line.startswith("incremental_crates")],
+                             [f"incremental_crates = {' '.join(crates)}"])
+        self.assertIn("holds no build for this host", cache("crew", *address, "--salt", "another host"))
+
     def test_a_server_that_is_slow_to_take_a_write_is_only_read(self):
         self.serve("--allow_unauthenticated_reads", secret=COSTLY_HASH)
         code, said, config, _ = self.remote()

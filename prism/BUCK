@@ -40,8 +40,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-capture"),
+    use_content_based_paths = not incremental("prism-capture"),
     visibility = ["PUBLIC"],
 )
 
@@ -76,8 +76,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-capture"),
+    use_content_based_paths = not incremental("prism-capture"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/capture",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -141,8 +141,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-core"),
+    use_content_based_paths = not incremental("prism-core"),
     visibility = ["PUBLIC"],
 )
 
@@ -183,8 +183,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-core"),
+    use_content_based_paths = not incremental("prism-core"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/core",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -243,8 +243,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-dynamics"),
+    use_content_based_paths = not incremental("prism-dynamics"),
     visibility = ["PUBLIC"],
 )
 
@@ -280,8 +280,8 @@ rust_test(
         "//third-party:glam",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-dynamics"),
+    use_content_based_paths = not incremental("prism-dynamics"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/dynamics",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -326,8 +326,8 @@ rust_test(
         ":prism-dynamics",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-dynamics"),
+    use_content_based_paths = not incremental("prism-dynamics"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/dynamics",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -390,8 +390,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     visibility = ["PUBLIC"],
 )
 
@@ -432,8 +432,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/fathom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -483,8 +483,8 @@ rust_test(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/fathom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -533,8 +533,8 @@ rust_binary(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -577,8 +577,8 @@ rust_binary(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -621,8 +621,8 @@ rust_binary(
         ":prism-fathom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-fathom"),
+    use_content_based_paths = not incremental("prism-fathom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -677,8 +677,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     visibility = ["PUBLIC"],
 )
 
@@ -717,8 +717,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/loom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -766,8 +766,8 @@ rust_test(
         ":prism-loom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/loom",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -814,8 +814,8 @@ rust_binary(
         ":prism-loom",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-loom"),
+    use_content_based_paths = not incremental("prism-loom"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -868,8 +868,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
     visibility = ["PUBLIC"],
 )
 
@@ -905,8 +905,8 @@ rust_test(
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/panels",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -950,8 +950,8 @@ rust_binary(
         ":prism-panels",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-panels"),
+    use_content_based_paths = not incremental("prism-panels"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1008,8 +1008,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     visibility = ["PUBLIC"],
 )
 
@@ -1051,8 +1051,8 @@ rust_test(
         "//third-party:wgpu",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1103,8 +1103,8 @@ rust_test(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1155,8 +1155,8 @@ rust_test(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1206,8 +1206,8 @@ rust_binary(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1251,8 +1251,8 @@ rust_binary(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1296,8 +1296,8 @@ rust_binary(
         ":prism-world",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1363,8 +1363,8 @@ rust_library(
         "prelude//os:windows",
     ],
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     visibility = ["PUBLIC"],
 )
 
@@ -1421,8 +1421,8 @@ rust_test(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1487,8 +1487,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1547,8 +1547,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1607,8 +1607,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1667,8 +1667,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1727,8 +1727,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1787,8 +1787,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1847,8 +1847,8 @@ rust_binary(
     compatible_with = [
         "prelude//os:windows",
     ],
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1899,8 +1899,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     visibility = ["PUBLIC"],
 )
 
@@ -1953,8 +1953,8 @@ rust_test(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2014,8 +2014,8 @@ rust_test(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2075,8 +2075,8 @@ rust_test(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     run_env = {
         "CARGO_MANIFEST_DIR": "prism/crates/world",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2135,8 +2135,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2189,8 +2189,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2243,8 +2243,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2297,8 +2297,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2351,8 +2351,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2405,8 +2405,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2459,8 +2459,8 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )

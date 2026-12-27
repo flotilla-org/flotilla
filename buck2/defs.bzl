@@ -4,20 +4,19 @@ load("@prelude//rust:cargo_buildscript.bzl", _prelude_buildscript_run = "buildsc
 load("@prelude//rust:outputs.bzl", "RustcExtraOutputsInfo")
 load("//buck2/script_test:defs.bzl", "script_test")
 
-def incremental():
-    """rustc's own incremental cache for first-party crates, as Cargo's dev
-    profile uses. Such actions run locally only and are not cached remotely,
-    so a remote-execution build turns it off: `-c flotilla.incremental=false`.
-    buck2/cache.sh's action cache turns it off too (`flotilla.action_cache`),
-    or the first-party crates would never reach the cache, unless the cache is
-    a crew's (`flotilla.cache_incremental`): that one gives what the tree does
-    not hold, and an edit still compiles incrementally.
+def incremental(crate):
+    """Whether CRATE, one of the tree's, compiles with rustc's own incremental
+    cache, as under Cargo's dev profile. Such actions run locally only and never
+    reach an action cache, so a build that has one (`flotilla.action_cache`,
+    buck2/cache.sh) compiles incrementally only the crates being edited
+    (`flotilla.incremental_crates`, `buck2/cache.sh editing`), and
+    `-c flotilla.incremental=false` turns it off for all.
 
     Such a crate's outputs keep one path each (`use_content_based_paths`): under
     paths named by content every library was on disk twice, and each edit left
     another copy until the daemon's stale clean, days later."""
     if read_config("flotilla", "action_cache", "false") == "true":
-        return read_config("flotilla", "cache_incremental", "false") == "true"
+        return crate in read_config("flotilla", "incremental_crates", "").split(" ")
     return read_config("flotilla", "incremental", "true") == "true"
 
 def _compile_fail_configuration(platform: PlatformInfo, refs: struct) -> PlatformInfo:

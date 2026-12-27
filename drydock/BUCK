@@ -153,8 +153,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     visibility = ["PUBLIC"],
 )
 
@@ -240,8 +240,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -350,8 +350,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -448,8 +448,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -558,8 +558,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -656,8 +656,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -771,8 +771,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -886,8 +886,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1001,8 +1001,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1116,8 +1116,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1231,8 +1231,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1346,8 +1346,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1461,8 +1461,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1576,8 +1576,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1691,8 +1691,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1806,8 +1806,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -1921,8 +1921,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2036,8 +2036,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2151,8 +2151,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2266,8 +2266,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2381,8 +2381,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2496,8 +2496,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2611,8 +2611,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2726,8 +2726,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2841,8 +2841,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
@@ -2959,8 +2959,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     visibility = ["PUBLIC"],
 )
 
@@ -3038,8 +3038,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3127,8 +3127,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3216,8 +3216,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3307,8 +3307,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3398,8 +3398,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3489,8 +3489,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3580,8 +3580,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3671,8 +3671,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3762,8 +3762,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3853,8 +3853,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -3944,8 +3944,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4035,8 +4035,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4126,8 +4126,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4217,8 +4217,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4308,8 +4308,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4399,8 +4399,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4490,8 +4490,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4581,8 +4581,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4672,8 +4672,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     run_env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-agent",
@@ -4762,8 +4762,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4844,8 +4844,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4926,8 +4926,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-agent"),
+    use_content_based_paths = not incremental("drydock-agent"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5000,8 +5000,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-client"),
+    use_content_based_paths = not incremental("drydock-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -5062,8 +5062,8 @@ rust_test(
         "//third-party:utoipa-axum",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-client"),
+    use_content_based_paths = not incremental("drydock-client"),
     run_env = {
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
@@ -5130,8 +5130,8 @@ rust_binary(
         ":drydock-client",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-client"),
+    use_content_based_paths = not incremental("drydock-client"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5202,8 +5202,8 @@ rust_test(
         ":drydock-client",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-client"),
+    use_content_based_paths = not incremental("drydock-client"),
     run_env = {
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
@@ -5276,8 +5276,8 @@ rust_test(
         ":drydock-client",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-client"),
+    use_content_based_paths = not incremental("drydock-client"),
     run_env = {
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
@@ -5350,8 +5350,8 @@ rust_test(
         ":drydock-client",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-client"),
+    use_content_based_paths = not incremental("drydock-client"),
     run_env = {
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-client",
@@ -5460,8 +5460,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     visibility = ["PUBLIC"],
 )
 
@@ -5550,8 +5550,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -5657,8 +5657,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5757,8 +5757,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -5870,8 +5870,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -5983,8 +5983,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -6096,8 +6096,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -6209,8 +6209,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -6322,8 +6322,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -6435,8 +6435,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-host"),
+    use_content_based_paths = not incremental("drydock-host"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
@@ -6515,8 +6515,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-init"),
+    use_content_based_paths = not incremental("drydock-init"),
     visibility = ["PUBLIC"],
 )
 
@@ -6562,8 +6562,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-init"),
+    use_content_based_paths = not incremental("drydock-init"),
     run_env = {
         "CARGO_BIN_EXE_drydock-builder": "$(location :drydock-init-bin-drydock-builder)",
         "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
@@ -6619,8 +6619,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-init"),
+    use_content_based_paths = not incremental("drydock-init"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6677,8 +6677,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-init"),
+    use_content_based_paths = not incremental("drydock-init"),
     run_env = {
         "CARGO_BIN_EXE_drydock-builder": "$(location :drydock-init-bin-drydock-builder)",
         "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
@@ -6734,8 +6734,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-init"),
+    use_content_based_paths = not incremental("drydock-init"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6792,8 +6792,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-init"),
+    use_content_based_paths = not incremental("drydock-init"),
     run_env = {
         "CARGO_BIN_EXE_drydock-builder": "$(location :drydock-init-bin-drydock-builder)",
         "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
@@ -6862,8 +6862,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-oci"),
+    use_content_based_paths = not incremental("drydock-oci"),
     visibility = ["PUBLIC"],
 )
 
@@ -6909,8 +6909,8 @@ rust_test(
         "//third-party:tokio",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-oci"),
+    use_content_based_paths = not incremental("drydock-oci"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-oci",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -6975,8 +6975,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-protocol"),
+    use_content_based_paths = not incremental("drydock-protocol"),
     visibility = ["PUBLIC"],
 )
 
@@ -7019,8 +7019,8 @@ rust_test(
         "//third-party:utoipa",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-protocol"),
+    use_content_based_paths = not incremental("drydock-protocol"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7073,8 +7073,8 @@ rust_test(
         ":drydock-protocol",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-protocol"),
+    use_content_based_paths = not incremental("drydock-protocol"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7127,8 +7127,8 @@ rust_test(
         ":drydock-protocol",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-protocol"),
+    use_content_based_paths = not incremental("drydock-protocol"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-protocol",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7200,8 +7200,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-provider"),
+    use_content_based_paths = not incremental("drydock-provider"),
     visibility = ["PUBLIC"],
 )
 
@@ -7250,8 +7250,8 @@ rust_test(
         "//third-party:tracing",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-provider"),
+    use_content_based_paths = not incremental("drydock-provider"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-provider",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7333,8 +7333,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = True,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-transport"),
+    use_content_based_paths = not incremental("drydock-transport"),
     visibility = ["PUBLIC"],
 )
 
@@ -7394,8 +7394,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-transport"),
+    use_content_based_paths = not incremental("drydock-transport"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7465,8 +7465,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-transport"),
+    use_content_based_paths = not incremental("drydock-transport"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7536,8 +7536,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-transport"),
+    use_content_based_paths = not incremental("drydock-transport"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7607,8 +7607,8 @@ rust_test(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock-transport"),
+    use_content_based_paths = not incremental("drydock-transport"),
     run_env = {
         "CARGO_MANIFEST_DIR": "drydock/crates/drydock-transport",
         "HEGEL_CONFIG": "drydock/hegel.toml",
@@ -7775,8 +7775,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     visibility = ["PUBLIC"],
 )
 
@@ -7861,8 +7861,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -7954,8 +7954,8 @@ rust_binary(
         ],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -8052,8 +8052,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
-    use_content_based_paths = not incremental(),
+    incremental_enabled = incremental("drydock"),
+    use_content_based_paths = not incremental("drydock"),
     run_env = select({
         "prelude//os:windows": {
             "CARGO_BIN_EXE_drydock": "$(location :drydock--tools-image-fixture-bin-drydock)",
