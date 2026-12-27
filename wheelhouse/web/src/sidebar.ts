@@ -160,18 +160,26 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
     return made;
   }
 
+  // Kept by name, so the one pressed keeps its focus.
+  const boxes = new Map<string, { at: HTMLElement; input: HTMLInputElement; text: HTMLElement }>();
+  function box(name: string) {
+    const [at, input, text] = [element("label"), element("input"), element("span")];
+    input.type = "checkbox";
+    input.addEventListener("change", () => intend({ intent: "toggle-display-variable", name }));
+    at.append(input, text);
+    return { at, input, text };
+  }
   function drawVariables() {
-    variables.replaceChildren(
-      ...model.variables
+    place(
+      variables,
+      model.variables
         .filter((variable) => typeof variable.value === "boolean")
-        .map((variable) => {
-          const label = element("label");
-          const input = element("input");
-          input.type = "checkbox";
-          input.checked = variable.value === true;
-          input.addEventListener("change", () => intend({ intent: "toggle-display-variable", name: variable.name }));
-          label.append(input, variable.label || variable.name);
-          return label;
+        .map(({ name, label, value }) => {
+          const made = boxes.get(name) ?? box(name);
+          boxes.set(name, made);
+          made.input.checked = value === true;
+          say(made.text, label || name);
+          return made.at;
         }),
     );
   }

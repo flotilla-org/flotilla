@@ -156,6 +156,7 @@ button {
   color: var(--muted);
 }
 /* What is shown is as it was when the connection was lost. */
+.live[data-reading="behind"] .grid,
 .live:is([data-reading="old"], [data-reading="signed-out"]) :is(.grid, .messages) {
   opacity: 0.6;
 }

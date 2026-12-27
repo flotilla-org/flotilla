@@ -30,10 +30,21 @@ export function live(core: Core, root: HTMLElement) {
   /// Everything that has come by the time the page is next idle is drawn at once.
   const soon = () => wake(0);
 
-  const openSubject = (address: string) => {
+  /// Shows the subject's row: why not, where no table has one.
+  const openSubject = (address: string): string | undefined => {
     const table = page.tableOf(address);
-    if (table === undefined) say(note, `No table lists ${address}`);
-    else show(table, address);
+    if (table === undefined) {
+      say(note, `No table lists ${address}`);
+      return note.textContent!;
+    }
+    show(table, address);
+  };
+  /// The subject the grid asked to open. It opens at the end of a turn, as
+  /// that ends the grid, which may still be drawing what asked.
+  let opening: string | undefined;
+  const openNext = (address: string) => {
+    opening = address;
+    soon();
   };
   const carryOut = (effect: Effect) => {
     switch (effect.effect) {
@@ -41,8 +52,7 @@ export function live(core: Core, root: HTMLElement) {
         core.complete(effect.request, undefined, undefined);
         break;
       case "materialize":
-        openSubject(effect.entity.id);
-        core.complete(effect.request, undefined, "the browser can't open workspaces yet");
+        core.complete(effect.request, undefined, openSubject(effect.entity.id));
         break;
       case "inspect":
         openSubject(effect.entity.id);
@@ -61,7 +71,7 @@ export function live(core: Core, root: HTMLElement) {
   };
   const sidebar = createSidebar(side, core, carryOut);
   const drawInbox = createInbox(aside, page, openSubject, soon);
-  const rows = createRows(frame, page, { openSubject, say: (text) => say(note, text) }, soon);
+  const rows = createRows(frame, page, { openSubject: openNext, say: (text) => say(note, text) }, soon);
   const carry = createCarrier(page, soon);
 
   /// Shows `table`, or only the row of the subject at `address`.
@@ -73,7 +83,7 @@ export function live(core: Core, root: HTMLElement) {
     history.replaceState(null, "", url);
     say(note, address ?? "");
     choose(table);
-    void rows.open(table, address === undefined ? [] : [`address == ${JSON.stringify(address)}`]);
+    void rows.open(table, address);
   }
   function choose(table: string) {
     if (![...picker.options].some((option) => option.value === table)) picker.add(new Option(table, table));
@@ -100,6 +110,11 @@ export function live(core: Core, root: HTMLElement) {
       const table = picker.value;
       picker.replaceChildren(...tables.map((name) => new Option(name, name)));
       choose(table);
+    }
+    if (opening !== undefined) {
+      const address = opening;
+      opening = undefined;
+      openSubject(address);
     }
     carry();
     wake(Math.min(page.due() ?? Infinity, now + MOMENT));

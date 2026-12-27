@@ -1,6 +1,6 @@
 // The reader's inbox: its tabs, its rows, and the one chosen with what can be
 // done with it.
-import type { InboxAct, InboxItem, InboxRow, InboxView, Page } from "./core/wheelhouse_wasm";
+import type { ActField, InboxAct, InboxItem, InboxRow, InboxView, Page } from "./core/wheelhouse_wasm";
 import { button, element, place, say } from "./dom";
 
 export function createInbox(root: HTMLElement, page: Page, openSubject: (address: string) => void, acted: () => void) {
@@ -32,71 +32,108 @@ export function createInbox(root: HTMLElement, page: Page, openSubject: (address
     };
   }
 
-  function form(act: InboxAct, index: number, wrong: HTMLElement) {
+  type Input = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+  function inputFor(field: ActField): Input {
+    if (field.kind === "text") return element("textarea");
+    if (field.kind === "choice") return element("select");
+    const input = element("input");
+    if (field.kind === "number") input.inputMode = "decimal";
+    return input;
+  }
+
+  // An act's form. What is typed in it stays, however the item changes, until
+  // the act has run.
+  function form() {
     const at = element("form", "act");
-    const inputs = act.fields.map((field) => {
-      const label = element("label", "", field.label);
-      const input = field.kind === "text" ? element("textarea") : field.kind === "choice" ? element("select") : element("input");
-      if (input instanceof HTMLSelectElement) {
-        const options = field.required ? field.options : ["", ...field.options];
-        input.append(...options.map((option) => new Option(option, option)));
-      }
-      if (input instanceof HTMLInputElement && field.kind === "number") input.inputMode = "decimal";
-      input.value = field.default;
-      input.required = field.required;
-      label.append(input);
-      at.append(label);
-      return input;
-    });
-    const run = element("button", "", act.label);
-    run.disabled = act.unavailable !== "";
-    run.title = act.unavailable || act.help;
-    at.append(run);
+    const run = element("button");
+    const wrong = element("p", "error");
+    let act: InboxAct;
+    let index = 0;
+    let ran = false;
+    let inputs: { field: ActField; label: HTMLElement; input: Input }[] = [];
+    const clear = () => inputs.forEach(({ field, input }) => (input.value = field.default));
     at.addEventListener("submit", (event) => {
       event.preventDefault();
       if (act.confirm && !window.confirm(act.confirm)) return;
-      say(wrong, page.inboxRun(index, inputs.map((input) => input.value)) ?? "");
+      const refused = page.inboxRun(index, inputs.map(({ input }) => input.value));
+      say(wrong, refused ?? "");
+      ran ||= refused === undefined;
       acted();
     });
-    return at;
+    return {
+      at,
+      written: () => ran || inputs.some(({ field, input }) => input.value !== field.default),
+      draw(now: InboxAct, at_: number, { pending, failed }: InboxItem) {
+        [act, index] = [now, at_];
+        inputs = act.fields.map((field) => {
+          const before = inputs.find((made) => made.field.name === field.name);
+          if (before && JSON.stringify(before.field) === JSON.stringify(field)) return before;
+          const [label, text, input] = [element("label"), element("span", "", field.label), inputFor(field)];
+          if (input instanceof HTMLSelectElement) {
+            const options = field.required ? field.options : ["", ...field.options];
+            input.append(...options.map((option) => new Option(option, option)));
+          }
+          input.value = before && before.input.value !== before.field.default ? before.input.value : field.default;
+          input.required = field.required;
+          label.append(text, input);
+          return { field, label, input };
+        });
+        if (ran && !pending) {
+          if (!failed) clear();
+          ran = false;
+        }
+        say(run, act.label);
+        run.disabled = pending || act.unavailable !== "";
+        run.title = act.unavailable || act.help;
+        place(at, [...inputs.map(({ label }) => label), run, wrong]);
+      },
+    };
   }
 
-  // Made again only when the item or its acts change, so a reply being typed
-  // stays as rows come and go around it.
-  let made = "";
+  const [title, text] = [element("h3"), element("p", "text")];
   const outcome = element("p", "says");
+  const links = new Map<string, HTMLElement>();
+  /// Each item's forms, by verb.
+  const forms = new Map<string, Map<string, ReturnType<typeof form>>>();
+  let last: string | undefined;
   function drawItem(item: InboxItem | undefined) {
-    const { pending, failed, ...lasting } = item ?? { pending: false, failed: "" };
-    const now = JSON.stringify(lasting);
-    if (now !== made) {
-      made = now;
-      const wrong = element("p", "error");
-      chosen.replaceChildren(
-        ...(item
-          ? [
-              element("h3", "", item.title),
-              element("p", "text", item.text),
-              ...item.about.map((address) => button("link", address, () => openSubject(address))),
-              ...item.acts.map((act, index) => form(act, index, wrong)),
-              wrong,
-              outcome,
-            ]
-          : []),
-      );
+    if (last !== undefined && last !== item?.key) {
+      const left = [...(forms.get(last)?.values() ?? [])];
+      if (!left.some((form) => form.written())) forms.delete(last);
+      links.clear();
     }
-    say(outcome, pending ? "Running…" : failed ? `Failed: ${failed}` : "");
+    last = item?.key;
+    if (!item) return place(chosen, []);
+    const its = forms.get(item.key) ?? new Map<string, ReturnType<typeof form>>();
+    forms.set(item.key, its);
+    say(title, item.title);
+    say(text, item.text);
+    say(outcome, item.pending ? "Running…" : item.failed ? `Failed: ${item.failed}` : "");
+    const about = [...new Set(item.about)].map((address) => {
+      const link = links.get(address) ?? button("link", address, () => openSubject(address));
+      links.set(address, link);
+      return link;
+    });
+    const acts = item.acts.map((act, index) => {
+      const at = its.get(act.verb) ?? form();
+      its.set(act.verb, at);
+      at.draw(act, index, item);
+      return at.at;
+    });
+    place(chosen, [title, text, ...about, ...acts, outcome]);
   }
 
+  const tabbed: HTMLElement[] = [];
   return (view: InboxView) => {
-    const labels = view.tabs.map((label, index) => {
-      const tab = button("", label, () => {
+    view.tabs.forEach((label, index) => {
+      const tab = (tabbed[index] ??= button("", "", () => {
         page.inboxTab(index);
         acted();
-      });
+      }));
+      say(tab, label);
       tab.setAttribute("aria-pressed", String(view.tab === index));
-      return tab;
     });
-    tabs.replaceChildren(...labels);
+    place(tabs, tabbed.slice(0, view.tabs.length));
     say(status, view.status || view.empty);
     say(more, view.more > 0 ? `and ${view.more} more` : "");
     const keys = new Set(view.rows.map((row) => row.key));
@@ -110,6 +147,6 @@ export function createInbox(root: HTMLElement, page: Page, openSubject: (address
         return at.li;
       }),
     );
-    drawItem(view.item ?? undefined);
+    drawItem(view.item);
   };
 }

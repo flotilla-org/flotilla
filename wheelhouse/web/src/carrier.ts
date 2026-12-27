@@ -7,6 +7,7 @@ const SURFACE = "/v1/surface";
 /// Does what `page` asks, and calls `came` after each thing it gives back.
 export function createCarrier(page: Page, came: () => void) {
   const sockets = new Map<number, WebSocket>();
+  const fetches = new Map<number, AbortController>();
 
   function open(socket: number, protocol: string) {
     const url = new URL(SURFACE, location.href);
@@ -30,12 +31,16 @@ export function createCarrier(page: Page, came: () => void) {
   }
 
   async function request(call: number, method: string, path: string, body: string | undefined) {
+    const abort = new AbortController();
+    fetches.set(call, abort);
     try {
       const headers = { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) };
-      const response = await fetch(path, { method, headers, body });
+      const response = await fetch(path, { method, headers, body, signal: abort.signal });
       page.answered(call, response.status, new Uint8Array(await response.arrayBuffer()), performance.now());
     } catch (error) {
       page.lost(call, String(error), performance.now());
+    } finally {
+      fetches.delete(call);
     }
     came();
   }
@@ -51,6 +56,9 @@ export function createCarrier(page: Page, came: () => void) {
           break;
         case "close":
           sockets.get(next.socket)?.close();
+          break;
+        case "abort":
+          fetches.get(next.call)?.abort();
           break;
         case "fetch":
           void request(next.call, next.method, next.path, next.body ?? undefined);

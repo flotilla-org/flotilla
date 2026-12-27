@@ -10,6 +10,7 @@
 mod acts;
 mod addressee;
 mod described;
+mod feed;
 pub mod inbox;
 mod items;
 mod list;
@@ -24,7 +25,8 @@ mod subjects;
 mod summary;
 
 pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
-pub use described::Link;
+pub use described::{first_layout, row_at, Link};
+pub use feed::{Fed, Feed};
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
 pub use port::{refusal, Ask, Came, Reads, Refused, Slot};
@@ -979,14 +981,14 @@ impl Table {
 impl Reads for Table {
     fn poll_ask(&mut self) -> Option<(Slot, Ask)> {
         match &mut self.kind {
-            Kind::Described(d) => d.port.poll_ask(),
+            Kind::Described(d) => d.feed.poll_ask(),
             _ => None,
         }
     }
 
     fn receive(&mut self, slot: Slot, came: Came) {
         if let Kind::Described(d) = &mut self.kind {
-            d.port.receive(slot, came);
+            d.feed.receive(slot, came);
         }
     }
 }

@@ -84,12 +84,15 @@ struct Following {
     /// and how it stands as a member of this machine's Trusted Group.
     publisher: Option<Fingerprint>,
     peer: Option<PeerState>,
+    /// Why an event of the feed couldn't be read, and was skipped: how the
+    /// Binding stands may be what it said.
+    unread: Option<String>,
 }
 
 impl Following {
     fn new(publication: PublicationId) -> Following {
         let publisher = publication.scope.owner();
-        Following { publication, lost: None, current: false, state: None, publisher, peer: None }
+        Following { publication, lost: None, current: false, state: None, publisher, peer: None, unread: None }
     }
 
     fn following(&self) -> bool {
@@ -99,6 +102,14 @@ impl Following {
     /// While the Binding isn't following, how it stands and what the
     /// subscription shows.
     fn status(&self) -> Option<(Standing, String)> {
+        let (standing, says) = self.stands()?;
+        Some(match &self.unread {
+            Some(why) => (standing, format!("{says}; an event of Tender's feed couldn't be read ({why})")),
+            None => (standing, says),
+        })
+    }
+
+    fn stands(&self) -> Option<(Standing, String)> {
         if let Some(why) = &self.lost {
             return Some((Standing::Waiting, format!("waiting: Tender isn't answering here ({why})")));
         }
@@ -152,6 +163,7 @@ impl Following {
                 self.current = false;
                 self.state = None;
                 self.peer = None;
+                self.unread = None;
             }
             // Tender tries an unreachable member again every few seconds; why
             // it failed still stands until a try succeeds.
@@ -183,8 +195,8 @@ pub struct Provider {
     binding: Option<Following>,
     /// flotillad refused its listing, until it serves it.
     unlisted: Option<Refused>,
-    /// A line of Tender's feed couldn't be read, and was said so once.
-    unread: bool,
+    /// Why the listing last served couldn't be read.
+    unread: Option<String>,
     runs: Runs,
 }
 
@@ -204,7 +216,7 @@ impl Provider {
             relisting: false,
             binding: None,
             unlisted: None,
-            unread: false,
+            unread: None,
             runs: Runs::new(random),
         }
     }
@@ -250,9 +262,10 @@ impl Provider {
                     // refused table still has it read again later.
                     self.relisting = false;
                     self.unlisted = None;
-                    match Listing::from_json_bytes(&body) {
-                        Ok(listing) => self.relist(listing),
-                        Err(error) => eprintln!("flotillad's listing isn't one ({error}); its tables aren't read"),
+                    let listing = Listing::from_json_bytes(&body);
+                    self.unread = listing.as_ref().err().map(ToString::to_string);
+                    if let Ok(listing) = listing {
+                        self.relist(listing);
                     }
                 }
                 (ROOT, Came::Read(body)) => {
@@ -346,9 +359,7 @@ impl Provider {
             // One Tender added since, or a line gone wrong; the rest of the
             // feed still counts.
             Err(error) => {
-                if !std::mem::replace(&mut self.unread, true) {
-                    eprintln!("Tender's feed sent an event this Wheelhouse doesn't read ({error}); it is skipped, as others will be");
-                }
+                binding.unread = Some(error.to_string());
                 return;
             }
         };
@@ -408,7 +419,8 @@ impl Provider {
 
     /// What the subscription shows, if anything needs saying: how its
     /// Binding stands while it isn't following (waiting, or failed, and
-    /// why), else the first table flotillad refused.
+    /// why), else what is wrong with the listing, else the first table
+    /// flotillad refused.
     pub fn status(&self) -> Option<String> {
         self.standing().1
     }
@@ -421,6 +433,9 @@ impl Provider {
         if let Some(refused) = &self.unlisted {
             let standing = if NOT_ADMITTED.contains(&refused.status) { Standing::NotAdmitted } else { Standing::Waiting };
             return (standing, Some(format!("flotillad refused this machine its tables ({})", refused.why)));
+        }
+        if let Some(why) = &self.unread {
+            return (Standing::Clear, Some(format!("flotillad's list of tables couldn't be read ({why})")));
         }
         let refused = self.subjects.tables().find_map(|(table, name)| match self.watches.get(&table) {
             Some(Watch::Failed(why)) => Some(format!("flotillad refused its {name} table ({why})")),

@@ -276,7 +276,7 @@ export function fromDescribed(table: string, scope: DescribedScope, options: Des
    * it runs: a listener called earlier in the same batch (a View Spec a sink applied while fed) may have taken it.
    */
   const asking = () =>
-    live().hasRequest() ? [...requestListeners].map((listener) => () => live().hasRequest() && listener()) : [];
+    live().hasRequest() ? [...requestListeners].map((listener) => () => wasm?.hasRequest() && listener()) : [];
 
   const clock = zone && ((frameNow: number) => ({ now: performance.timeOrigin + frameNow, zone }));
   const renderOf = (c: DescribedColumn) => JSON.stringify([c.valueType, c.type, c.unit, c.roles]);
@@ -546,6 +546,8 @@ export function fromDescribed(table: string, scope: DescribedScope, options: Des
       let r: Fed | undefined;
       change?.((grid) => (r = carry(live(), grid) as Fed));
       if (r === undefined) return false;
+      // What came can have its host open another table in place of this.
+      if (!wasm) return true;
       const took = r;
       all([() => fed(took), ...asking()]);
       return true;

@@ -10,6 +10,7 @@ use binnacle_described::{decode_json_line, Event, HostRequest, Message, VerbRequ
 use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
+use tender_types::PublicationId;
 use wheelhouse_core::Sidebar;
 use wheelhouse_tables::{Acting, Ask, Came, Link, Metrics, Provider, Reads, Slot, Subject, Table, Ticket};
 
@@ -119,11 +120,37 @@ fn a_table_draws_its_dates_at_the_time_it_is_given_and_runs_its_rows_verbs() {
     let (slot, run) = verb_run(asks(&mut table));
     assert_eq!((run.name.as_str(), run.subjects.as_slice()), ("boat.launch", ["boat:a".to_owned()].as_slice()));
     assert!(matches!(table.acting(&mut grid), Acting::Pending));
+    // Pressed twice, it is sent once.
+    assert!(table.press(&mut grid, press, "").is_err());
+    assert_eq!(asks(&mut table), []);
     let body = json!({"invocation": run.invocation, "outcomes": [{"subject": "boat:a", "status": "refused", "reason": "it leaks"}]});
     let answer = Event::Answered { invocation: run.invocation, status: 200, body: body.to_string().into_bytes() };
     table.receive(slot, Came::Event(answer));
     frame(&mut table, &mut grid, 3 * HOUR);
     assert!(matches!(table.acting(&mut grid), Acting::Failed(why) if why.contains("it leaks")));
+    table.press(&mut grid, press, "").expect("it can be tried again");
+}
+
+// A host is told of what the provider can't read, which it has nowhere else
+// to say, until it can.
+#[test]
+fn a_provider_says_what_it_cannot_read() {
+    let mut provider = Provider::new(random);
+    let (listing, _) = asks(&mut provider)[0];
+    provider.receive(listing, Came::Read(b"<html>".to_vec()));
+    provider.poll();
+    assert!(provider.status().is_some() && !provider.connected());
+    provider.receive(listing, Came::Read(br#"{"kinds": []}"#.to_vec()));
+    provider.poll();
+    assert_eq!(provider.status(), None);
+
+    let mut provider = Provider::new(random).through(PublicationId::new("tender/ab12", "flotilla/http"));
+    let feed = asks(&mut provider).iter().find(|(_, ask)| matches!(ask, Ask::Follow(_))).expect("Tender's feed").0;
+    let waiting = provider.status().expect("it waits for its Binding");
+    provider.receive(feed, Came::Line(b"{}".to_vec()));
+    provider.poll();
+    let says = provider.status().unwrap();
+    assert!(says.starts_with(&waiting) && says != waiting, "{says}");
 }
 
 #[test]

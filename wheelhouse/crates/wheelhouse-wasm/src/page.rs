@@ -10,7 +10,7 @@ use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
 use wheelhouse_tables::Subject;
 
-use crate::fleet::{Fleet, Standing};
+use crate::fleet::{Fleet, Leads, Standing, NAMESPACE};
 use crate::inbox::InboxView;
 use crate::{error, Core};
 
@@ -30,6 +30,10 @@ pub enum Carry {
     Close {
         socket: f64,
     },
+    /// Give up a fetch, whose answer no longer counts.
+    Abort {
+        call: f64,
+    },
     Fetch {
         call: f64,
         method: &'static str,
@@ -38,10 +42,19 @@ pub enum Carry {
     },
 }
 
+/// What a table is read within.
+#[derive(Debug, Clone, Serialize, Tsify)]
+pub struct Within {
+    pub namespace: &'static str,
+    pub wheres: Vec<String>,
+}
+
 #[wasm_bindgen]
 pub struct Page {
     fleet: Fleet,
     frame: Vec<u8>,
+    /// The Layout the table shown starts in, until it is taken.
+    layout: Option<Vec<u8>>,
 }
 
 fn at(ms: f64) -> Duration {
@@ -63,7 +76,7 @@ impl Page {
     #[wasm_bindgen(constructor)]
     pub fn new(utc_offset: i32) -> Page {
         let seed = u128::from_le_bytes(random()) as u64;
-        Page { fleet: Fleet::new(utc_offset, random, seed), frame: Vec::new() }
+        Page { fleet: Fleet::new(utc_offset, random, seed), frame: Vec::new(), layout: None }
     }
 
     pub fn opened(&mut self, socket: f64, now: f64) {
@@ -95,13 +108,17 @@ impl Page {
                 Carry::Send { socket: socket as f64 }
             }
             Some(Socket::Close(socket)) => Carry::Close { socket: socket as f64 },
-            None => match self.fleet.hub.calls.poll_call() {
-                Some(Call { number, method, path, body }) => {
+            None => {
+                let calls = &mut self.fleet.hub.calls;
+                if let Some(number) = calls.poll_dropped() {
+                    Carry::Abort { call: number as f64 }
+                } else if let Some(Call { number, method, path, body }) = calls.poll_call() {
                     let body = body.map(|body| String::from_utf8_lossy(&body).into_owned());
                     Carry::Fetch { call: number as f64, method, path, body }
+                } else {
+                    return Ok(None);
                 }
-                None => return Ok(None),
-            },
+            }
         };
         Ok(Some(carry.into_ts()?))
     }
@@ -154,15 +171,34 @@ impl Page {
         self.fleet.inbox_mut()?.run(act, &given).err()
     }
 
-    /// The page shows another table.
+    /// The page shows another table, or only its row of the subject at
+    /// `address`: what to read it within.
     #[wasm_bindgen(js_name = openRows)]
-    pub fn open_rows(&mut self, now: f64) {
-        self.fleet.open_rows(at(now));
+    pub fn open_rows(&mut self, address: Option<String>, now: f64) -> Result<Ts<Within>, JsError> {
+        self.layout = None;
+        Ok(Within { namespace: NAMESPACE, wheres: self.fleet.open_rows(address.as_deref(), at(now)) }.into_ts()?)
     }
 
     /// Serves the table shown: what binnacle's `exchange` carries.
     pub fn exchange(&mut self, table: &mut WebDescribed, grid: &mut WebGrid, now: f64) -> JsValue {
-        self.fleet.exchange(table, grid, at(now))
+        let Some(messages) = self.fleet.bring(table.source_mut(), grid.grid_mut(), at(now)) else { return JsValue::UNDEFINED };
+        let took = table.take(messages);
+        if let Some(layout) = self.fleet.brought(table.source_mut(), grid.grid_mut(), at(now)) {
+            self.layout = Some(layout.to_json());
+        }
+        took
+    }
+
+    /// The Layout the table shown starts in, as JSON: once, when its columns
+    /// have come.
+    #[wasm_bindgen(js_name = takeLayout)]
+    pub fn take_layout(&mut self) -> Option<String> {
+        self.layout.take().map(|json| String::from_utf8_lossy(&json).into_owned())
+    }
+
+    /// What a cell's `text` leads to, where it is a link.
+    pub fn leads(&self, text: &str) -> Result<Option<Ts<Leads>>, JsError> {
+        Ok(self.fleet.leads(text).map(|leads| leads.into_ts()).transpose()?)
     }
 
     /// The tables flotillad lists, where they are not those last given.

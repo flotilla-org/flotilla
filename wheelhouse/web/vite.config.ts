@@ -45,6 +45,7 @@ const proxy: Record<string, ProxyOptions> = {
   "/login": proxied,
   "/tables": proxied,
   "/verbs": proxied,
+  "/v1/commands": proxied,
   "/v1/surface": { ...proxied, ws: true },
 };
 

@@ -6,30 +6,43 @@ declare const Buffer: { from(bytes: number[]): any };
 type Row = { [field: string]: Item };
 const text = (name: string, more: Row = {}): Row => ({ name, type: "string", ...more });
 
-const verb = { subject: "convoy", default: true, effect: "write", idempotent: true, picks: "one", when: [], reads: [], source: "builtin" };
+const verb = { default: true, effect: "write", idempotent: true, picks: "one", when: [], reads: [], source: "builtin" };
 const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
   projects: {
     schema: { fields: [text("name"), text("title", { roles: ["caption"] }), text("address")], primaryKey: ["name"], subject: { kind: "project", field: "address" } },
     rows: [{ name: "p", title: "Harbour", address: "project:p" }],
   },
   convoys: {
-    schema: { fields: [text("name", { title: "Name" }), text("phase", { title: "Phase" }), text("address")], primaryKey: ["name"], subject: { kind: "convoy", field: "address" } },
-    rows: [{ name: "c", phase: "Active", address: "project:p/convoy:c" }],
+    schema: {
+      fields: [text("name", { title: "Name", roles: ["caption"] }), text("phase", { title: "Phase" }), text("project"), text("address")],
+      primaryKey: ["name"],
+      subject: { kind: "convoy", field: "address" },
+      foreignKeys: [{ fields: ["project"], reference: { resource: "projects", fields: ["name"] }, relation: "parent" }],
+    },
+    rows: [{ name: "c", phase: "Active", project: "p", address: "project:p/convoy:c" }],
   },
   inbox: {
-    schema: { fields: [text("id"), text("subject", { roles: ["caption"] }), text("state", { roles: ["state"] }), text("to")], primaryKey: ["id"] },
-    rows: [{ id: "m", subject: "Which berth?", state: "waiting", to: "person:me" }],
+    schema: {
+      fields: [text("id"), text("subject", { roles: ["caption"] }), text("state", { roles: ["state"] }), text("to"), text("address")],
+      primaryKey: ["id"],
+      subject: { kind: "message", field: "address" },
+    },
+    rows: [{ id: "m", subject: "Which berth?", state: "waiting", to: "person:me", address: "message:m" }],
   },
   verbs: {
     schema: {
-      fields: [text("name"), text("subject"), text("label"), { name: "default", type: "boolean" }, text("effect"), { name: "idempotent", type: "boolean" }, text("picks"), { name: "when", type: "array", items: { type: "string" } }, { name: "reads", type: "array", items: { type: "string" } }, text("source")],
+      fields: [text("name"), text("subject"), text("label"), { name: "default", type: "boolean" }, text("effect"), { name: "idempotent", type: "boolean" }, text("picks"), { name: "when", type: "array", items: { type: "string" } }, { name: "reads", type: "array", items: { type: "string" } }, text("result_subject"), text("source")],
       primaryKey: ["name"],
     },
-    rows: [{ name: "convoy.launch", label: "Launch", ...verb }],
+    rows: [
+      { name: "convoy.launch", subject: "convoy", label: "Launch", ...verb },
+      { name: "convoy.split", subject: "convoy", label: "Split", result_subject: "convoy", ...verb },
+      { name: "message.reply", subject: "message", label: "Reply", ...verb },
+    ],
   },
   verbs_params: {
     schema: { fields: [text("verb"), text("name"), text("label"), text("type"), { name: "required", type: "boolean" }], primaryKey: ["verb", "name"] },
-    rows: [],
+    rows: [{ verb: "message.reply", name: "words", label: "Words", type: "text", required: true }],
   },
 };
 
@@ -59,7 +72,7 @@ async function flotillad(page: Page) {
     "/tables": {
       kinds: [
         { kind: "Project", root: "projects", tables: ["projects"], subjects: ["projects"] },
-        { kind: "Convoy", root: "convoys", tables: ["convoys"], subjects: [] },
+        { kind: "Convoy", root: "convoys", tables: ["convoys"], subjects: ["convoys"] },
       ],
     },
   };
@@ -67,10 +80,12 @@ async function flotillad(page: Page) {
     (url) => url.pathname in reads,
     (route) => (route.request().resourceType() === "fetch" ? route.fulfill({ json: reads[new URL(route.request().url()).pathname] }) : route.fallback()),
   );
-  await page.route("**/verbs/*", (route) => {
+  let held = Promise.resolve();
+  await page.route("**/verbs/*", async (route) => {
     const body = route.request().postDataJSON();
     runs.push({ path: new URL(route.request().url()).pathname, body });
-    const outcomes = body.subjects.map((subject: string) => ({ subject, status: "done" }));
+    await held;
+    const outcomes = body.subjects.map((subject: string) => ({ subject, status: "done", result: "project:p/convoy:made" }));
     return route.fulfill({ json: { invocation: body.invocation, outcomes } });
   });
   return {
@@ -78,9 +93,17 @@ async function flotillad(page: Page) {
     watches,
     runs,
     upsert(table: string, key: string, row: Row, sequence: number) {
-      const watch = watches.filter((watch) => watch.table === table).at(-1)!;
-      send(watch.socket, { type: "upsert", id: watch.id, sequence, key: [key], row });
+      const now = watches.filter((watch) => watch.table === table && watch.socket === sockets.at(-1));
+      for (const { socket, id } of now) send(socket, { type: "upsert", id, sequence, key: [key], row });
     },
+    /// Answers no verb until what this gives is called.
+    hold() {
+      let answer!: () => void;
+      held = new Promise((resolve) => (answer = resolve));
+      return answer;
+    },
+    /// The clauses the table shown is read within.
+    shown: () => watches.filter((watch) => watch.table === "convoys").at(-1)?.scope,
   };
 }
 
@@ -104,7 +127,7 @@ test("the live page follows a fleet, acts on it and outlives its connection", as
   expect(fleet.sockets).toHaveLength(1);
 
   fleet.upsert("projects", "p", { name: "p", title: "Quay", address: "project:p" }, 2);
-  fleet.upsert("convoys", "c", { name: "c", phase: "Landed", address: "project:p/convoy:c" }, 2);
+  fleet.upsert("convoys", "c", { name: "c", phase: "Landed", project: "p", address: "project:p/convoy:c" }, 2);
   await expect(page.locator(".sidebar .label", { hasText: "Quay" })).toBeVisible();
   await expect(grid.getByRole("gridcell", { name: "Landed" })).toBeAttached();
 
@@ -126,9 +149,68 @@ test("the live page follows a fleet, acts on it and outlives its connection", as
 
   await page.mouse.click(box.x + 80, box.y + 28 + 12, { button: "right" });
   await page.getByRole("menuitem", { name: "Follow Address" }).click();
-  const row = 'address == "project:p/convoy:c"';
-  await expect.poll(() => fleet.watches.filter((watch) => watch.table === "convoys").at(-1)?.scope).toEqual([row]);
+  await expect.poll(fleet.shown).toEqual(['address == "project:p/convoy:c"']);
   await expect(grid.getByRole("gridcell", { name: "Active" })).toBeAttached();
   expect(fleet.sockets).toHaveLength(2);
+  expect(errors).toEqual([]);
+});
+
+// A reply half written outlives any change to its item, is sent once however
+// often it is pressed, and goes when it is answered. What has the keyboard
+// keeps it as the page is drawn again.
+test("a reply is kept while it is written and sent once", async ({ page }) => {
+  const fleet = await flotillad(page);
+  await page.goto("/");
+  await page.locator(".inbox .message").click();
+  const words = page.getByLabel("Words");
+  await words.fill("The north");
+  await words.focus();
+  fleet.upsert("inbox", "m", { id: "m", subject: "Which berth, then?", state: "waiting", to: "person:me", address: "message:m" }, 2);
+  await expect(page.locator(".inbox h3")).toHaveText("Which berth, then?");
+  await expect(words).toHaveValue("The north");
+  await expect(words).toBeFocused();
+
+  const answer = fleet.hold();
+  const reply = page.getByRole("button", { name: "Reply" });
+  await page.locator(".inbox form").evaluate((form: HTMLFormElement) => {
+    form.requestSubmit();
+    form.requestSubmit();
+  });
+  await expect(reply).toBeDisabled();
+  await expect.poll(() => fleet.runs).toHaveLength(1);
+  answer();
+  await expect(reply).toBeEnabled();
+  await expect(words).toHaveValue("");
+  expect(fleet.runs).toMatchObject([{ path: "/verbs/message.reply", body: { subjects: ["message:m"], params: { words: "The north" } } }]);
+
+  const tab = page.locator(".inbox .tabs button").last();
+  await tab.press("Enter");
+  await expect(tab).toHaveAttribute("aria-pressed", "true");
+  await expect(tab).toBeFocused();
+  const box = page.locator(".variables input").first();
+  const was = await box.isChecked();
+  await box.press("Space");
+  await expect(box).toBeChecked({ checked: !was });
+  await expect(box).toBeFocused();
+});
+
+// A subject opens as its row, from the sidebar and from a verb that made it,
+// and nothing is said to have gone wrong.
+test("a subject opens as its row", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const fleet = await flotillad(page);
+  await page.goto("/");
+  await page.locator(".sidebar .label", { hasText: /^c$/ }).click();
+  await expect.poll(fleet.shown).toEqual(['address == "project:p/convoy:c"']);
+
+  const grid = page.locator(".table .grid");
+  await expect(grid.getByRole("gridcell", { name: "Active" })).toBeAttached();
+  const box = (await grid.locator("canvas").first().boundingBox())!;
+  await page.mouse.click(box.x + 80, box.y + 28 + 12, { button: "right" });
+  await page.getByRole("menuitem", { name: "Split" }).click();
+  await expect.poll(fleet.shown).toEqual(['address == "project:p/convoy:made"']);
+  await expect(grid.getByRole("gridcell", { name: "Active" })).toBeAttached();
+  await expect(page.locator(".sidebar .error")).toHaveCount(0);
   expect(errors).toEqual([]);
 });

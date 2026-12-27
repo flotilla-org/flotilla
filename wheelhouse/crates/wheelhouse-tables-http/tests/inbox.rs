@@ -402,6 +402,7 @@ fn a_message_goes_to_whose_inbox_it_is_with_nothing_in_it() {
         assert!(host.table.selected().is_none() && host.table.send(0, " ").is_err(), "a message needs words");
         host.table.send(0, "Heave to").unwrap();
         assert_eq!(host.table.sending(), Acting::Pending);
+        assert!(host.table.send(0, "Heave to").is_err(), "sent twice, it goes once");
         host.until("the answer", |h| h.table.sending() == Acting::Idle);
         let requests = fake.requests();
         let sent: Json = serde_json::from_slice(&requests.iter().rfind(|request| request.method == "POST").unwrap().body).unwrap();

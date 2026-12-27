@@ -6,13 +6,14 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use binnacle_described::{deterministic_cbor, Wire};
+use binnacle_core::{AxisConfig, Grid};
+use binnacle_described::{deterministic_cbor, DescribedSource, Scope, Wire};
 use binnacle_format::Timestamp;
 use binnacle_surface::{Call, Socket};
 use serde_json::{json, Value as Json};
 use wheelhouse_core::{stream::StreamView, Sidebar};
 use wheelhouse_tables::Subject;
-use wheelhouse_wasm::fleet::{Fleet, Reading};
+use wheelhouse_wasm::fleet::{Fleet, Reading, Standing, NAMESPACE};
 use wheelhouse_wasm::inbox::InboxView;
 use wheelhouse_wasm::types::View;
 
@@ -163,6 +164,23 @@ impl Page {
         }
     }
 
+    /// Serves the page as time passes, until its next socket opens.
+    fn reconnect(&mut self) {
+        let before = self.server.sockets.len();
+        while self.server.sockets.len() == before {
+            self.now = self.fleet.hub.due().expect("it tries again");
+            self.settle();
+        }
+    }
+
+    fn wait(&mut self, time: Duration) {
+        let end = self.now + time;
+        while let Some(due) = self.fleet.hub.due().filter(|&due| due < end) {
+            self.now = due;
+            self.settle();
+        }
+    }
+
     /// The sidebar's rows, each with whether it is drawn as old.
     fn rows(&self) -> Vec<(String, bool)> {
         let view = View::from(&StreamView::of(self.sidebar.snapshot_shared()));
@@ -231,11 +249,71 @@ fn a_browser_flotillad_does_not_know_is_told_to_sign_in() {
     page.settle();
     assert_eq!(page.fleet.standing().reading, Reading::SignedOut);
     page.server.admits = true;
-    while page.server.sockets.len() < 2 {
-        page.now = page.fleet.hub.due().expect("it tries again");
-        page.settle();
-    }
+    page.reconnect();
     assert_eq!(page.fleet.standing().reading, Reading::Live);
+
+    // One that has long been refused is live as soon as its socket opens.
+    let mut page = Page::open(false);
+    page.wait(5 * MINUTE);
+    page.server.admits = true;
+    page.reconnect();
+    assert_eq!(page.fleet.standing().reading, Reading::Live);
+}
+
+/// The rows of a table as the page shows them.
+struct Shown {
+    source: DescribedSource,
+    grid: Grid,
+}
+
+impl Shown {
+    fn open(page: &mut Page, table: &str) -> Shown {
+        let wheres = page.fleet.open_rows(None, page.now);
+        assert_eq!(wheres, Vec::<String>::new());
+        let axis = || AxisConfig::new(0, 1.0);
+        let mut shown = Shown { source: DescribedSource::new(table, Scope::new(NAMESPACE)), grid: Grid::new(axis(), axis()) };
+        shown.turn(page);
+        page.settle();
+        shown.turn(page);
+        shown
+    }
+
+    fn turn(&mut self, page: &mut Page) {
+        for message in page.fleet.bring(&mut self.source, &mut self.grid, page.now).into_iter().flatten() {
+            self.source.receive(message);
+        }
+        page.fleet.brought(&mut self.source, &mut self.grid, page.now);
+    }
+}
+
+// What stands in the way of the table shown is said while the rest is live: a
+// watch the server refused or ended, rows it left out, and a message
+// that can't be read.
+#[test]
+fn the_page_says_what_its_table_is_without() {
+    let mut page = Page::open(true);
+    let mut shown = Shown::open(&mut page, "boats");
+    assert_eq!(page.fleet.standing(), Standing { reading: Reading::Live, says: String::new() });
+    let mut after = |message: Json| {
+        page.message("boats", message);
+        shown.turn(&mut page);
+        page.fleet.standing()
+    };
+    after(json!({"type": "table", "schema": described("boats").0, "incarnation": "a", "sequence": 2}));
+    let row = json!([{"name": "a"}]);
+    let partial = after(json!({"type": "rows", "rows": row, "cursor": "more", "sequence": 2}));
+    assert_eq!((partial.reading, partial.says.is_empty()), (Reading::Live, false));
+    let unread = after(json!({"type": "upsert", "sequence": 3}));
+    assert_eq!((unread.reading, unread.says.is_empty()), (Reading::Behind, false));
+    let ended = after(json!({"type": "ended"}));
+    assert_eq!((ended.reading, ended.says.is_empty()), (Reading::Behind, false));
+
+    let mut shown = Shown::open(&mut page, "boats");
+    assert_eq!(page.fleet.standing().reading, Reading::Live, "another table starts over");
+    page.message("boats", json!({"type": "error", "code": "bad_request", "message": "no such field"}));
+    shown.turn(&mut page);
+    let refused = page.fleet.standing();
+    assert!(refused.reading == Reading::Behind && refused.says.contains("no such field"), "{refused:?}");
 }
 
 // A verb goes as its own request, and the sidebar's request ends with it.

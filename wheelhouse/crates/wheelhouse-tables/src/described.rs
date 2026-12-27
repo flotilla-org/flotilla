@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::fmt::Write;
 
 use binnacle_core::{Axis, Grid, Key, ParamValue};
-use binnacle_described::{decoded, DescribedSource, Event, HostRequest, Received, Scope, Status, Unserved, Verbs};
+use binnacle_described::{decoded, DescribedSource, Received, Scope, Verbs};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 use rigging_verbs::for_person;
@@ -16,19 +16,11 @@ use rigging_verbs::for_person;
 use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
 use crate::addressee::Addressee;
+use crate::feed::{Fed, Feed};
 use crate::inbox;
 use crate::list::{List, Tab};
-use crate::port::{Came, Port, Slot};
 use crate::selecting::{field, Item};
 use crate::{Align, Random};
-
-/// The slots: the rows' watch, each verbs table's, the
-/// addressee's, then one per verb request from [`FIRST_RUN`] on.
-const ROWS: Slot = 0;
-const VERB_TABLES: [(Slot, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
-/// The watch of whom an inbox's messages go to.
-const ADDRESSEE: Slot = 3;
-const FIRST_RUN: Slot = 16;
 
 /// How often a table with relative dates redraws, to keep them current.
 const RELATIVE_DATES: Duration = Duration::from_secs(1);
@@ -117,40 +109,14 @@ impl Link {
     }
 }
 
-/// How the watch stands, beyond what the source's status says.
-#[derive(Clone, Debug, Default, PartialEq)]
-enum Connection {
-    #[default]
-    Open,
-    Retrying {
-        attempt: u32,
-        status: Option<u16>,
-        body: String,
-    },
-    Failed {
-        status: Option<u16>,
-        body: String,
-    },
-}
-
-/// A described table: its source and the watch that feeds it.
+/// A described table: its source and what feeds it.
 pub struct Described {
     pub(crate) source: DescribedSource,
-    /// Its server's verbs, built once from the `verbs` and `verbs_params`
-    /// tables and shared with the source, whose row menus offer them.
-    pub(crate) verbs: Verbs,
-    /// Counts what came for `verbs`.
-    pub(crate) catalogue: u64,
+    pub(crate) feed: Feed,
     /// It is laid out as a list.
     pub(crate) list: Option<List>,
     /// The field its list's tab narrows to one value.
     pub(crate) narrowed: Option<String>,
-    /// Whom the messages in it go to, where it is another's inbox.
-    pub(crate) addressee: Option<Addressee>,
-    /// The slot the next verb request is sent in.
-    next_run: Slot,
-    pub(crate) port: Port,
-    connection: Connection,
     /// The time its cells are drawn at.
     now: Timestamp,
     zone: FixedOffset,
@@ -166,17 +132,13 @@ impl Described {
         let verbs = Verbs::new(Scope::new(link.namespace.clone()));
         let source =
             DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone()).random(random);
+        let addressee = inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone(), random));
         Described {
             source,
-            catalogue: 0,
+            feed: Feed::new(verbs, addressee),
             list: link.list.clone(),
             narrowed: link.list.as_ref().and_then(|list| list.tabs.first()).filter(|tab| tab.value.is_some()).map(|tab| tab.field.clone()),
-            addressee: inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone(), random)),
-            verbs,
-            next_run: FIRST_RUN,
-            port: Port::default(),
             now: Timestamp::from_unix_nanos(0),
-            connection: Connection::Open,
             zone: FixedOffset(utc_offset),
             laid_out: false,
         }
@@ -189,65 +151,10 @@ impl Described {
     pub fn tick(&mut self, grid: &mut Grid, now: Timestamp) -> (Option<Duration>, bool) {
         self.now = now;
         let mut changed = false;
-        let mut verbs_came = false;
-        while let Some((slot, came)) = self.port.take() {
-            let Came::Event(event) = came else { continue };
-            if let Some(&(_, table)) = VERB_TABLES.iter().find(|(s, _)| *s == slot) {
-                match event {
-                    Event::Message(message) => {
-                        self.verbs.receive(table, message);
-                        verbs_came = true;
-                    }
-                    Event::Ended => self.verbs.ended(table),
-                    // A server without verbs: its rows' menus offer none.
-                    _ => {}
-                }
-                continue;
-            }
-            if slot == ADDRESSEE {
-                if let Some(addressee) = &mut self.addressee {
-                    addressee.receive(event);
-                }
-                continue;
-            }
-            if slot != ROWS {
-                if let Some(addressee) = &mut self.addressee {
-                    addressee.answered(&event);
-                }
-                match event {
-                    Event::Answered { invocation, status, body } => self.source.verb_answered(grid, &invocation, status, &body),
-                    Event::Lost { invocation, .. } => self.source.verb_lost(grid, &invocation),
-                    Event::Unserved(Unserved::Request(request)) => {
-                        if let Some(invocation) = invocation_of(&request) {
-                            self.source.verb_lost(grid, invocation);
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            let received = match event {
-                Event::Message(message) => {
-                    self.connection = Connection::Open;
-                    self.source.receive(message)
-                }
-                Event::Ended => self.source.ended(),
-                Event::Retrying { attempt, status, body, .. } => {
-                    self.connection = Connection::Retrying { attempt, status, body: text(&body) };
-                    continue;
-                }
-                // The transport does not open a failed watch again, so this
-                // stands until the table is opened anew.
-                Event::Failed { status, body } => {
-                    self.connection = Connection::Failed { status, body: text(&body) };
-                    continue;
-                }
-                Event::Unserved(why) => {
-                    self.connection = Connection::Failed { status: None, body: why.to_string() };
-                    continue;
-                }
-                // Bytes that are no message: the stream goes on.
-                _ => continue,
+        while let Some(fed) = self.feed.next(&mut self.source, grid) {
+            let received = match fed {
+                Fed::Message(message) => self.source.receive(message),
+                Fed::Ended => self.source.ended(),
             };
             if let Received::Applied(notices) = received {
                 changed |= !notices.is_empty();
@@ -270,8 +177,7 @@ impl Described {
             }
         }
         // What the row menus offer changed with the catalogue.
-        self.catalogue += u64::from(verbs_came);
-        if verbs_came && self.source.status().described {
+        if self.feed.learned() && self.source.status().described {
             self.source.declare(grid);
         }
         self.serve();
@@ -280,34 +186,10 @@ impl Described {
         ((relative && self.source.row_count() != 0).then_some(RELATIVE_DATES), changed)
     }
 
-    /// Opens the watches the source asks for: after what came (a stream
-    /// that ended, columns described), and after a View Spec that changes
-    /// the `where` clauses its filter sends.
+    /// Asks for what the source asks: after what came, and after a View Spec
+    /// that changes the `where` clauses its filter sends.
     pub fn serve(&mut self) {
-        while let Some(request) = self.source.poll_request() {
-            match request {
-                HostRequest::OpenWatch(_) => self.port.watch(ROWS, request),
-                _ => {
-                    self.port.invoke(self.next_run, request);
-                    self.next_run += 1;
-                }
-            }
-        }
-        while let Some(request) = self.addressee.as_mut().and_then(Addressee::poll_request) {
-            match request {
-                HostRequest::OpenWatch(_) => self.port.watch(ADDRESSEE, request),
-                _ => {
-                    self.port.invoke(self.next_run, request);
-                    self.next_run += 1;
-                }
-            }
-        }
-        while let Some(request) = self.verbs.poll_request() {
-            let HostRequest::OpenWatch(watch) = &request else { continue };
-            if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
-                self.port.watch(slot, request);
-            }
-        }
+        self.feed.serve(&mut self.source);
     }
 
     /// Runs `action` on `rows` with `values` where it is one of the
@@ -324,7 +206,7 @@ impl Described {
     pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
         let kind = self.source.row_subject_kind(row)?;
         let fields = self.source.row_fields(row)?;
-        let verbs = (self.verbs.catalogue(|catalogue| {
+        let verbs = (self.feed.verbs.catalogue(|catalogue| {
             (catalogue.verbs_for(kind))
                 .filter(|verb| for_person(verb, &fields))
                 .map(|verb| SourceVerb {
@@ -338,13 +220,9 @@ impl Described {
         Some(item_actions(kind, verbs))
     }
 
-    /// How the columns start: binnacle's generic Layout (Nested columns
-    /// hidden, the key then the state columns pinned leading), with the
-    /// fields the server gave no title hidden too, as bookkeeping
-    /// (`metadata.resourceVersion`). Hidden columns stay in the table, for
-    /// filters and find.
+    /// How the columns start: [`first_layout`], or its list's.
     fn layout(&self) -> Layout<JsonId, JsonId> {
-        let mut layout = self.source.presentation(None, None);
+        let mut layout = first_layout(&self.source);
         if let Some(list) = &self.list {
             let columns = self.source.columns();
             let caption = self.with_role("caption").next().or(columns.first()).map(|column| column.name());
@@ -352,9 +230,6 @@ impl Described {
             layout.pins = None;
             return layout;
         }
-        let untitled = self.source.columns().iter().filter(|c| c.title().is_none() && !c.nested());
-        let hidden = &mut layout.view.get_or_insert_with(Default::default).cols.hidden;
-        hidden.extend(untitled.map(|c| JsonId::from(c.name())));
         layout
     }
 
@@ -392,7 +267,7 @@ impl Described {
     /// What to say about the table above it, if anything: connecting,
     /// loading, retrying, failed, or only part of its rows shown.
     pub fn status(&self) -> Option<String> {
-        status_line(&self.connection, self.source.status(), self.source.row_count())
+        self.feed.status(&self.source)
     }
 
     /// Writes a cell as it read at the last tick, and answers its side. A time its server
@@ -426,70 +301,20 @@ impl Described {
     }
 }
 
-/// The status line for a watch as it stands, its source's status, and the
-/// rows it holds. Until the first rows or `synced` come, the table has no
-/// rows yet, which the body must not take for an empty table.
-fn status_line(connection: &Connection, status: &Status, rows: usize) -> Option<String> {
-    match connection {
-        Connection::Failed { status, body } => {
-            return Some(match (status, body.is_empty()) {
-                (None, _) => format!("Couldn't read the table: {body}"),
-                (Some(status), true) => format!("Couldn't read the table: HTTP {status}"),
-                (Some(status), false) => format!("Couldn't read the table: HTTP {status}: {body}"),
-            });
-        }
-        Connection::Retrying { attempt, status, body } => {
-            let why = match status {
-                Some(status) => format!("HTTP {status}"),
-                None => body.clone(),
-            };
-            return Some(format!("Reconnecting (attempt {attempt}): {why}"));
-        }
-        Connection::Open => {}
-    }
-    if !status.described {
-        return Some("Connecting…".into());
-    }
-    if !status.synced && rows == 0 {
-        return Some("Loading…".into());
-    }
-    if status.partial {
-        return Some(format!("Showing the first {rows} rows"));
-    }
-    None
+/// How a described table's columns start: binnacle's generic Layout (Nested
+/// columns hidden, the key then the state columns pinned leading), with the
+/// fields the server gave no title hidden too, as bookkeeping
+/// (`metadata.resourceVersion`). Hidden columns stay in the table, for
+/// filters and find.
+pub fn first_layout(source: &DescribedSource) -> Layout<JsonId, JsonId> {
+    let mut layout = source.presentation(None, None);
+    let untitled = source.columns().iter().filter(|c| c.title().is_none() && !c.nested());
+    let hidden = &mut layout.view.get_or_insert_with(Default::default).cols.hidden;
+    hidden.extend(untitled.map(|c| JsonId::from(c.name())));
+    layout
 }
 
-/// The run a verb request is for.
-pub(crate) fn invocation_of(request: &HostRequest) -> Option<&str> {
-    match request {
-        HostRequest::InvokeVerb(verb) => Some(&verb.invocation),
-        HostRequest::FollowCommand(command) => Some(&command.invocation),
-        _ => None,
-    }
-}
-
-/// The start of a server's answer, as one line of text.
-fn text(body: &[u8]) -> String {
-    const MOST: usize = 120;
-    let text = String::from_utf8_lossy(body);
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(MOST) {
-        Some((at, _)) => format!("{}…", &line[..at]),
-        None => line,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_described_table_is_loading_until_its_first_rows_or_synced() {
-        let mut status = Status::default();
-        status.described = true;
-        assert_eq!(status_line(&Connection::Open, &status, 0).as_deref(), Some("Loading…"));
-        assert_eq!(status_line(&Connection::Open, &status, 3), None, "rows have come");
-        status.synced = true;
-        assert_eq!(status_line(&Connection::Open, &status, 0), None, "synced with no rows: an empty table");
-    }
+/// The clause that keeps only the row of the subject at `address`.
+pub fn row_at(address: &str) -> String {
+    format!("address == {}", serde_json::json!(address))
 }

@@ -3,14 +3,14 @@
 //! gives the time; everything else about reading is here.
 use std::time::Duration;
 
-use binnacle_described::{address_kind, Event, HostRequest, Message, Scope, Verbs};
+use binnacle_core::Grid;
+use binnacle_described::{address_kind, DescribedSource, Message};
 use binnacle_format::Timestamp;
-use binnacle_wasm::{WebDescribed, WebGrid};
+use binnacle_layout::{JsonId, Layout};
 use serde::Serialize;
 use tsify::Tsify;
-use wasm_bindgen::JsValue;
 use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{inbox, Ask, Came, Provider, Random, Slot, Standing as Admission, Subject, Ticket};
+use wheelhouse_tables::{first_layout, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Standing as Admission, Subject, Ticket};
 
 use crate::hub::{Hub, Reader};
 use crate::inbox::{Inbox, InboxView};
@@ -18,7 +18,7 @@ use crate::inbox::{Inbox, InboxView};
 /// The Content Provider the sidebar's facts come from.
 pub const PROVIDER: &str = "flotilla";
 /// The namespace every table is read in.
-const NAMESPACE: &str = "flotilla";
+pub const NAMESPACE: &str = "flotilla";
 
 const SIDEBAR: Reader = 0;
 const INBOX: Reader = 1;
@@ -28,17 +28,14 @@ const WHY: Reader = 3;
 /// The statuses by which flotillad says it doesn't know who asks.
 const UNKNOWN: [u16; 2] = [401, 403];
 
-/// The slots of the rows' reader, and the first of its verbs' runs.
-const WATCH: Slot = 0;
-const VERBS: [(Slot, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
-const FIRST_RUN: Slot = 16;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Tsify)]
 #[serde(rename_all = "kebab-case")]
 pub enum Reading {
     /// Nothing has come yet.
     Connecting,
     Live,
+    /// The page follows the fleet, but not all of the table it shows.
+    Behind,
     /// What the page shows is as it was when the connection was lost.
     Old,
     /// flotillad doesn't know the browser: it needs a login link.
@@ -52,14 +49,27 @@ pub struct Standing {
     pub says: String,
 }
 
-/// What serves the rows of the table the page shows.
+/// The rows of the table the page shows.
+#[derive(Default)]
 struct Rows {
-    verbs: Verbs,
-    /// The source has them.
-    given: bool,
-    next_run: Slot,
-    /// Why flotillad won't serve them.
-    failed: String,
+    /// What feeds their source, once the page has given it.
+    feed: Option<Feed>,
+    /// Their columns came, and what they offer is yet to be said.
+    described: bool,
+    laid_out: bool,
+    /// They may be older than flotillad's.
+    behind: bool,
+    /// What to say about them, if anything.
+    says: Option<String>,
+}
+
+/// What a cell's text leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Tsify)]
+#[serde(rename_all = "kebab-case")]
+pub enum Leads {
+    Page,
+    /// To a subject some table lists.
+    Subject,
 }
 
 pub struct Fleet {
@@ -76,6 +86,7 @@ pub struct Fleet {
     /// flotillad then knew the browser.
     asked: u32,
     unknown: bool,
+    open: bool,
     /// What the page was last told, so that it is told only of changes.
     said: Option<Standing>,
     listed: Vec<String>,
@@ -95,6 +106,7 @@ impl Fleet {
             read: false,
             asked: 0,
             unknown: false,
+            open: false,
             said: None,
             listed: Vec::new(),
         }
@@ -127,7 +139,12 @@ impl Fleet {
     /// process, or by itself.
     fn ask_why(&mut self, now: Duration) {
         let attempts = self.hub.surface.attempts();
-        if self.hub.surface.is_open() {
+        let open = self.hub.surface.is_open();
+        if open && !std::mem::replace(&mut self.open, open) {
+            self.hub.calls.hasten(now);
+        }
+        self.open = open;
+        if open {
             if self.asked > 0 {
                 self.hub.ask(WHY, 0, Ask::Close, now);
             }
@@ -162,60 +179,55 @@ impl Fleet {
     }
 
     /// The page shows another table: nothing more of the last one's comes.
-    pub fn open_rows(&mut self, now: Duration) {
-        if let Some(rows) = self.rows.take() {
-            for slot in [WATCH].into_iter().chain(VERBS.map(|(slot, _)| slot)).chain(FIRST_RUN..rows.next_run) {
+    /// Gives the clauses it is read within: with an `address`, those that keep
+    /// that subject's row alone.
+    pub fn open_rows(&mut self, address: Option<&str>, now: Duration) -> Vec<String> {
+        if let Some(feed) = self.rows.take().and_then(|rows| rows.feed) {
+            for slot in feed.slots() {
                 self.hub.ask(ROWS, slot, Ask::Close, now);
             }
         }
-        let verbs = Verbs::new(Scope::new(NAMESPACE));
-        self.rows = Some(Rows { verbs, given: false, next_run: FIRST_RUN, failed: String::new() });
+        self.rows = Some(Rows::default());
+        address.map(row_at).into_iter().collect()
     }
 
-    /// Sends what the rows' source asks for and gives it, and the `grid`
-    /// drawing it, what came: what [`WebDescribed::take`] did, or `undefined` where
-    /// nothing has.
-    pub fn exchange(&mut self, table: &mut WebDescribed, grid: &mut WebGrid, now: Duration) -> JsValue {
-        let Some(rows) = &mut self.rows else { return JsValue::UNDEFINED };
-        if !rows.given {
-            table.source_mut().set_verbs(rows.verbs.clone());
-            rows.given = true;
+    /// Sends what the rows' `source` asks for and takes in what came, but for
+    /// the messages it gives, which the source is yet to: [`Fleet::brought`]
+    /// follows. `None` where nothing came.
+    pub fn bring(&mut self, source: &mut DescribedSource, grid: &mut Grid, now: Duration) -> Option<Vec<Message>> {
+        let rows = self.rows.as_mut()?;
+        let feed = rows.feed.get_or_insert_with(|| Feed::of(source, NAMESPACE));
+        feed.serve(source);
+        if !self.hub.give(ROWS, feed, now) {
+            return None;
         }
-        rows.send(&mut self.hub, table, now);
         let mut messages = Vec::new();
-        let mut verbs_came = false;
-        let came = self.hub.take(ROWS);
-        if came.is_empty() {
-            return JsValue::UNDEFINED;
-        }
-        for (slot, came) in came {
-            let Came::Event(event) = came else { continue };
-            let source = table.source_mut();
-            match (slot, event) {
-                (WATCH, Event::Message(message)) => {
-                    rows.failed.clear();
-                    messages.push(message);
-                }
-                (WATCH, Event::Failed { body, .. }) => rows.failed = String::from_utf8_lossy(&body).into_owned(),
-                (WATCH, Event::Unserved(why)) => rows.failed = why.to_string(),
-                (_, Event::Answered { invocation, status, body }) => source.verb_answered(grid.grid_mut(), &invocation, status, &body),
-                (_, Event::Lost { invocation, .. }) => source.verb_lost(grid.grid_mut(), &invocation),
-                (slot, Event::Message(message)) => {
-                    if let Some((_, name)) = VERBS.iter().find(|(of, _)| *of == slot) {
-                        rows.verbs.receive(name, message);
-                        verbs_came = true;
-                    }
-                }
-                _ => {}
+        while let Some(fed) = feed.next(source, grid) {
+            match fed {
+                Fed::Message(message) => messages.push(message),
+                Fed::Ended => drop(source.ended()),
             }
         }
-        let described = messages.iter().any(|message| matches!(message, Message::Table(_)));
-        let took = table.take(messages);
-        if (described || verbs_came) && table.source_mut().status().described {
-            table.source_mut().declare_actions(grid.grid_mut());
+        rows.described |= messages.iter().any(|message| matches!(message, Message::Table(_)));
+        Some(messages)
+    }
+
+    /// The `source` has what [`Fleet::bring`] gave: says what its rows offer,
+    /// asks for what it asks since, and gives the Layout its columns start in,
+    /// once.
+    pub fn brought(&mut self, source: &mut DescribedSource, grid: &mut Grid, now: Duration) -> Option<Layout<JsonId, JsonId>> {
+        let rows = self.rows.as_mut()?;
+        let feed = rows.feed.as_mut()?;
+        let described = std::mem::take(&mut rows.described);
+        let stands = source.status().described;
+        if (feed.learned() || described) && stands {
+            source.declare_actions(grid);
         }
-        rows.send(&mut self.hub, table, now);
-        took
+        feed.serve(source);
+        self.hub.send(ROWS, feed, now);
+        rows.behind = feed.behind() || feed.unread().is_some();
+        rows.says = feed.status(source).or_else(|| Some(format!("Part of the table couldn't be read: {}", feed.unread()?)));
+        (stands && !std::mem::replace(&mut rows.laid_out, stands)).then(|| first_layout(source))
     }
 
     /// Runs the fleet's `verb` on the subject the sidebar's `request` is for.
@@ -241,6 +253,14 @@ impl Fleet {
         listed.root.clone()
     }
 
+    /// What the `text` of a cell leads to, where it is a link.
+    pub fn leads(&self, text: &str) -> Option<Leads> {
+        if text.starts_with("https://") || text.starts_with("http://") {
+            return Some(Leads::Page);
+        }
+        self.table_of(text).map(|_| Leads::Subject)
+    }
+
     /// How the reading stands, where that is not as last given.
     pub fn restanding(&mut self) -> Option<&Standing> {
         let standing = self.standing();
@@ -253,40 +273,22 @@ impl Fleet {
 
     pub fn standing(&self) -> Standing {
         let (admission, says) = self.provider.standing();
-        let failed = self.rows.as_ref().map(|rows| &rows.failed).filter(|failed| !failed.is_empty());
+        let away = if self.read { Reading::Old } else { Reading::Connecting };
         let (reading, says) = match (admission, self.hub.surface.attempts()) {
             _ if self.unknown => (Reading::SignedOut, String::new()),
             (Admission::NotAdmitted, _) => (Reading::SignedOut, says.unwrap_or_default()),
             (_, attempts) if attempts > 0 && !self.hub.surface.is_open() => {
-                let reading = if self.read { Reading::Old } else { Reading::Connecting };
-                (reading, format!("Reconnecting to flotillad (attempt {attempts})"))
+                (away, format!("Reconnecting to flotillad (attempt {attempts})"))
             }
-            _ if !self.provider.connected() && says.is_none() => {
-                let (reading, says) = if self.read { (Reading::Old, "Catching up") } else { (Reading::Connecting, "Connecting") };
-                (reading, says.to_owned())
+            _ if !self.provider.connected() && (says.is_none() || self.provider.listing().is_none()) => {
+                (away, says.unwrap_or_else(|| if self.read { "Catching up" } else { "Connecting" }.to_owned()))
             }
-            _ => (Reading::Live, failed.cloned().or(says).unwrap_or_default()),
+            _ => {
+                let rows = self.rows.as_ref();
+                let reading = if rows.is_some_and(|rows| rows.behind) { Reading::Behind } else { Reading::Live };
+                (reading, rows.and_then(|rows| rows.says.clone()).or(says).unwrap_or_default())
+            }
         };
         Standing { reading, says }
-    }
-}
-
-impl Rows {
-    fn send(&mut self, hub: &mut Hub, table: &mut WebDescribed, now: Duration) {
-        while let Some(request) = table.source_mut().poll_request() {
-            match request {
-                HostRequest::OpenWatch(_) => hub.ask(ROWS, WATCH, Ask::Watch(request), now),
-                _ => {
-                    hub.ask(ROWS, self.next_run, Ask::Invoke(request), now);
-                    self.next_run += 1;
-                }
-            }
-        }
-        while let Some(request) = self.verbs.poll_request() {
-            let HostRequest::OpenWatch(watch) = &request else { continue };
-            if let Some(&(slot, _)) = VERBS.iter().find(|(_, table)| *table == watch.table) {
-                hub.ask(ROWS, slot, Ask::Watch(request), now);
-            }
-        }
     }
 }

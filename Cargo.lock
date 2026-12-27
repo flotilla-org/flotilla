@@ -12052,6 +12052,7 @@ dependencies = [
  "binnacle-core",
  "binnacle-described",
  "binnacle-format",
+ "binnacle-layout",
  "binnacle-surface",
  "binnacle-wasm",
  "ciborium",

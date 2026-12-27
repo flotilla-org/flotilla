@@ -36,6 +36,8 @@ pub struct ActField {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Tsify)]
 pub struct InboxAct {
+    /// Names it among its item's.
+    pub verb: String,
     pub label: String,
     pub help: String,
     /// What to ask before it runs; empty for nothing.
@@ -99,6 +101,7 @@ impl From<&Act> for InboxAct {
             options: field.options.clone(),
         });
         InboxAct {
+            verb: act.verb.clone(),
             label: act.label.clone(),
             help: act.help.clone(),
             confirm: act.confirm.clone(),
