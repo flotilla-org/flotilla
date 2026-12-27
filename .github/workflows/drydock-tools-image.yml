@@ -1,12 +1,13 @@
 name: 'drydock: Vessel tools image'
 on:
-  # What a tools image is built from (drydock/ci/tools_inputs.py), and its scripts. A push to main
-  # has no such filter, so an input missing here is still built there.
+  # What a tools image is built from (the key in drydock/ci/tools_inputs.py), and its scripts.
   pull_request:
     paths:
       - drydock/**
       - buck2/**
+      - third-party/**
       - toolchains/**
+      - reindeer.toml
       - .buckconfig
       - .cargo/**
       - Cargo.toml

@@ -26,6 +26,8 @@ BUILD_INPUTS = [
     "buck2/platforms/",
     "buck2/third_party.bzl",
     "drydock/targets.bzl",
+    "reindeer.toml",
+    "third-party/",
     "toolchains/BUCK",
     "toolchains/musl/",
     "toolchains/rust_triple.bzl",
@@ -60,6 +62,8 @@ def agent_inputs(metadata, top, prefix=""):
         return Path(path).resolve().relative_to(Path(top).resolve()).as_posix()
 
     crates = sorted(rel(d) + "/" for d in seen)
+    # Each project's generated targets hold its crates' flags and dependencies.
+    crates += sorted({crate.split("/")[0] + "/BUCK" for crate in crates})
     # The workspace manifest carries shared dependency versions and profiles.
     shared = [rel(workspace / f) for f in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]]
     shared.append(rel(workspace / ".cargo") + "/")
