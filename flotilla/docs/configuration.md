@@ -377,7 +377,7 @@ The draw checks accounts before the model:
    family with one name draws nothing here.
 
 Placement then places the work, and the account is drawn among the usable ones
-the chosen host holds, by pace. When nothing is left to draw, the start is refused with
+the chosen host holds, by pace: the one furthest behind its own. When nothing is left to draw, the start is refused with
 each reason a harness or family was dropped and the earliest account reset.
 
 A feature belongs to the dispatched task: each `--feature` a convoy is started
@@ -399,18 +399,22 @@ with nothing left to draw is refused at admission.
 
 ### Account pace and reserve
 
-The account draw favours the accounts with more to spare (#5046). For each
+A new crew goes to the account furthest behind its own pace (#5046). For each
 usage window an account's harness reports, its pace is the share of the window
 that has passed less the share of the allowance used, in points: three days into
 a week with 20% used is 23 points spare. An account is judged in its own windows,
 which need not line up with another's, and by its tightest. Claude Code names
 its windows (`five_hour`, `seven_day`); Codex states each window's length. A
 window with no reading, or whose reading's window has since reset, counts as on
-pace (0), so with no readings every account is on pace and the draw is uniform.
+pace (0), so with no readings every account is on pace.
 Until the sources are reconciled the newest reading of a window is used, from
-whichever source sent it. Each usable account weighs 100 plus its pace (never
-below 1): an account 23 points spare weighs 123 against an on-pace account's
-100. Usage does not change the odds between models.
+whichever source sent it. A reading over 24 hours old can show an account ahead
+of its pace but not behind it, so an account whose readings stop does not take
+every crew. The usable account with the most points to spare takes
+the crew; accounts tied for the most are drawn among evenly. This keeps every
+account on pace with its own window. `flotilla convoy rebind` without `--account`
+chooses the same way, so it can choose the account the crew already has. Usage
+does not change the odds between models.
 
 `reserve_percent` keeps that share of every window back: an account with less
 left in any window takes no new crews, so running crews are not all cut off
