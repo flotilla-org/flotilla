@@ -869,7 +869,7 @@ pub struct IndependentRow {
     /// selects it, while its launch is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facet: Option<String>,
-    /// Physical Cleat daemon endpoint for a live session, when observed.
+    /// The Cleat daemon a live session is reached through, when observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleat_endpoint: Option<CleatEndpoint>,
     pub phase: SessionPhase,
@@ -878,6 +878,8 @@ pub struct IndependentRow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe)]
 pub struct CleatEndpoint {
     pub runtime_root: String,
+    /// The daemon's name, never a generation of it (`default`, not `default@3`): a session moves
+    /// between generations as Cleat is updated, and the name goes on reaching it.
     pub daemon: String,
     pub session: String,
 }
@@ -910,24 +912,25 @@ pub struct CleatPublication {
 }
 
 impl CleatEndpoint {
-    /// The daemon generation's socket, as cleat lays it out: `daemon` is the generation
-    /// `cleat daemons` reports, never its alias.
+    /// The session `session` of the daemon Cleat reports as `daemon`, under its name whichever
+    /// generation that is.
+    pub fn new(runtime_root: impl Into<String>, daemon: &str, session: impl Into<String>) -> Self {
+        let name = daemon.split_once('@').map_or(daemon, |(name, _)| name);
+        Self { runtime_root: runtime_root.into(), daemon: name.to_owned(), session: session.into() }
+    }
+
+    /// The daemon's socket, through the link Cleat keeps from its name to its current generation.
     pub fn socket(&self) -> PathBuf {
         Path::new(&self.runtime_root).join(&self.daemon).join("socket")
     }
 
-    /// The daemon's name without its generation (`default` for `default@3`).
-    pub fn logical_daemon(&self) -> &str {
-        self.daemon.split_once('@').map_or(self.daemon.as_str(), |(name, _)| name)
-    }
-
     /// The publication of this daemon for the Vessel resource named `vessel`. It is named by the
-    /// logical daemon, so a generation handover keeps the identity, and by the Vessel resource
+    /// daemon's name, so a generation handover keeps the identity, and by the Vessel resource
     /// name as it is, so a vessel that moves host keeps it too.
     pub fn publication(&self, vessel: &str) -> CleatPublication {
         CleatPublication {
             scope: format!("vessel/{vessel}"),
-            name: format!("cleat/{}", self.logical_daemon()),
+            name: format!("cleat/{}", self.daemon),
             label: CLEAT_PUBLICATION_LABEL.to_owned(),
         }
     }
@@ -937,7 +940,7 @@ impl CleatEndpoint {
     /// (`tender/<fingerprint>`), which a viewer learns from its Binding of this name, so the name
     /// carries the home a session's record names.
     pub fn home_publication_name(&self, home: &str) -> String {
-        format!("cleat/{home}/{}", self.logical_daemon())
+        format!("cleat/{home}/{}", self.daemon)
     }
 }
 
@@ -1530,17 +1533,17 @@ mod tests {
     };
     use crate::{provider_data::Issue, HostName, IssueRef, IssueSource, IssueState, LifecycleAuthority, RepositoryKey, ResourceRef};
 
-    // A daemon's publication is named by its logical name whichever generation holds it, and its
-    // socket by that generation (#4401).
+    // A daemon's publication and its socket are named by its name whichever generation holds the
+    // session, so neither changes when Cleat is updated (#4401, #4811).
     #[test]
     fn a_cleat_daemon_publication_outlives_its_generation() {
-        let endpoint = |daemon: &str| CleatEndpoint { runtime_root: "/run/cleat".into(), daemon: daemon.into(), session: "s".into() };
+        let endpoint = |daemon: &str| CleatEndpoint::new("/run/cleat", daemon, "s");
         for daemon in ["default", "default@1", "default@12"] {
             let publication = endpoint(daemon).publication("convoy-7-work#3");
             assert_eq!((publication.scope.as_str(), publication.name.as_str()), ("vessel/convoy-7-work#3", "cleat/default"), "{daemon}");
             assert_eq!(publication.label, "cleat");
+            assert_eq!(endpoint(daemon).socket(), Path::new("/run/cleat/default/socket"), "{daemon}");
         }
-        assert_eq!(endpoint("default@12").socket(), Path::new("/run/cleat/default@12/socket"));
         assert_eq!(endpoint("default@12").home_publication_name("kiwi"), "cleat/kiwi/default");
     }
 
