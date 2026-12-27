@@ -1,0 +1,64 @@
+# Temporary (#5004): the crew rehearsal's own script, in the crew image, on a scratch branch.
+name: 'trial: crew rehearsal'
+on:
+  push:
+    branches: ['buck2-stage-2-cut-over-trial']
+permissions:
+  contents: read
+jobs:
+  crew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: buck2/crew_image.py --tag crew
+      - run: |
+          cat > "$RUNNER_TEMP/rehearse-crew.sh" <<'SCRIPT'
+          #!/usr/bin/env bash
+          # rehearse-crew.sh COMMIT: a crew's first change in flotilla and one in cleat, in a fresh vessel.
+          set -euo pipefail
+          commit=$1
+          . /etc/flotilla/prelude.d/40-rust.sh
+          cd /workspace
+          [ -d flotilla ] || git clone -q https://github.com/flotilla-org/flotilla.git
+          cd flotilla
+          git fetch -q origin "$commit"; git checkout -q "$commit"
+          git config user.name rehearsal; git config user.email rehearsal@example.invalid
+          # Any Cargo build of this tree fails the rehearsal. Resolving is allowed, and so is
+          # cleat's build_metadata test, which is about Cargo and builds a throwaway crate of its own.
+          mkdir -p "$HOME/no-cargo"
+          # Buck gives a test few of our variables, so the script carries the paths it needs.
+          { printf '#!/bin/sh\nreal=%s home=%s\n' "$(command -v cargo)" "$HOME"; cat <<'CARGO'; } > "$HOME/no-cargo/cargo"
+          case "$1" in metadata|tree|locate-project|--version) exec "$real" "$@" ;; esac
+          root=$("$real" locate-project --workspace --message-format plain 2>/dev/null)
+          echo "$root: cargo $*" >> "$home/cargo-calls"
+          if [ "$root" = /workspace/flotilla/Cargo.toml ]; then echo "$root: cargo $*" >> "$home/cargo-builds"; exit 99; fi
+          exec "$real" "$@"
+          CARGO
+          chmod +x "$HOME/no-cargo/cargo"
+          buck2/fetch-tools.sh
+          export PATH="$HOME/no-cargo:$PWD/.tools/bin:$PATH"
+          buck2/cache.sh crew
+          step() { local name=$1 t=$SECONDS; shift; "$@" > "$HOME/$name.log" 2>&1 || { echo "FAILED $name"; grep -a -B40 "FAILED\|panicked\|^failures" "$HOME/$name.log" | tail -80; exit 1; }; echo "$name: $((SECONDS - t)) s, buck-out $(du -sh buck-out | cut -f1)"; }
+          change() { # PROJECT CRATE
+            buck2/cache.sh editing "$2"
+            printf '\n/// Rehearsal.\npub fn rehearsal() -> usize {\n    1\n}\n' >> "$1/crates/$2/src/lib.rs"
+            git commit -qam "Rehearsal: $2"
+            step "$2-format" buck2/lint.py fmt
+            buck2/affected_tests.py --rust HEAD~1 HEAD > "$HOME/rust.txt"
+            buck2/affected_tests.py HEAD~1 HEAD | grep -E "^(root)?//$1:$2(-unittest|-test-.*)?$" > "$HOME/tests.txt"
+            echo "$2: $(wc -l < "$HOME/rust.txt") targets to lint, $(wc -l < "$HOME/tests.txt") to test"
+            step "$2-lint" buck2/lint.py clippy "@$HOME/rust.txt"
+            step "$2-tests" buck2 test "@$HOME/tests.txt" -- --env RUST_TEST_THREADS=4 --timeout 900
+          }
+          change flotilla flotilla-crew
+          change cleat cleat
+          test ! -e target
+          test ! -e "$HOME/cargo-builds" || { cat "$HOME/cargo-builds"; exit 1; }
+          buck2 kill
+          [ ! -e "$HOME/cargo-calls" ] || { echo "Cargo calls outside the tree:"; sort "$HOME/cargo-calls" | sed "s#^.*/##" | uniq -c; }
+          echo "no Cargo build; both changes linted and tested"
+          SCRIPT
+          docker run --rm --user root -v crew-rehearsal:/workspace -v "$RUNNER_TEMP/rehearse-crew.sh:/rehearse-crew.sh:ro" crew \
+            sh -c 'chown crew /workspace && exec setpriv --reuid crew --regid crew --init-groups env HOME=/home/crew bash /rehearse-crew.sh "$1"' - "$GITHUB_SHA"
