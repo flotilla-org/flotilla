@@ -361,10 +361,7 @@ impl AgentRunner {
             return Ok(client.clone());
         }
         let client = self.connector.connect().await?;
-        if let Err(error) = state.push(client.as_ref()).await {
-            client.retire();
-            return Err(error);
-        }
+        state.push(client.as_ref()).await?;
         state.client = Some(client.clone());
         Ok(client)
     }
