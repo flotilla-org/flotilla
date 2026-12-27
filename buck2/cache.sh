@@ -22,13 +22,13 @@
 #       With --host it also names the Ubuntu release, the toolchain pin and the
 #       versions of the installed compilers and -dev packages: what a crew
 #       vessel and CI's crew cache job (buck2/crew_image.py) both pass
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--host] [--incremental] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
 #       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache,
 #       salted as above; with --upload-limit, an action whose outputs pass MIB
 #       is not written (CI's cache has no room for its test binaries; see
 #       buck2/README.md)
-#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--host] [--incremental] [--salt TEXT]... [--salt-file FILE]...
 #       write that config for the Remote Execution API cache at HOST:PORT, over
 #       TLS (grpc:// without). It is asked one lookup first, for up to 30
 #       seconds (BUCK2_CACHE_WAIT), and nothing is written, with status 1 and
@@ -39,6 +39,8 @@
 #       Buck2's daemon reads it from its own environment, so the first buck2
 #       command must have it too. A build that uses the server runs under
 #       buck2/cache_guard.py, which goes on without it when it fails
+#       With --incremental (either command) the tree's own crates compile with
+#       rustc's incremental cache and stay out of this one, which gives the rest
 #   buck2/cache.sh fetch
 #       fetch the pinned server and print its path
 #   buck2/cache.sh stop [--dir DIR]
@@ -60,7 +62,7 @@ tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
 command=${1:-}
 shift || true
-dir="" max_size=10 upload_limit="" port=9092 host=false salts=() address="" authorization_env=""
+dir="" max_size=10 upload_limit="" port=9092 host=false incremental=false salts=() address="" authorization_env=""
 while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
@@ -69,6 +71,7 @@ while (($#)); do
     --max-size) max_size=${2:?}; shift 2 ;;
     --upload-limit) upload_limit=${2:?}; shift 2 ;;
     --host) host=true; shift ;;
+    --incremental) incremental=true; shift ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
     --salt-file) salts+=("file:${2:?}"); shift 2 ;;
     *) die "unknown argument $1" ;;
@@ -225,6 +228,7 @@ case "$command" in
       "default_allow_cache_upload = true" \
       "[flotilla]" \
       "action_cache = true" \
+      "cache_incremental = $incremental" \
       "cache_salt = $key" \
       ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
     echo "buck2/cache.sh: action cache over $dir ($(du -sh "$dir/cas" 2>/dev/null | cut -f1), at most ${max_size} GiB), salt $key"
@@ -275,6 +279,7 @@ case "$command" in
       "materializations = deferred_skip_final_artifacts" \
       "[flotilla]" \
       "action_cache = true" \
+      "cache_incremental = $incremental" \
       "cache_uploads = $writes" \
       "cache_salt = $key" \
       ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"

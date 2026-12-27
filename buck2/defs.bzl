@@ -9,13 +9,15 @@ def incremental():
     profile uses. Such actions run locally only and are not cached remotely,
     so a remote-execution build turns it off: `-c flotilla.incremental=false`.
     buck2/cache.sh's action cache turns it off too (`flotilla.action_cache`),
-    or the first-party crates would never reach the cache.
+    or the first-party crates would never reach the cache, unless the cache is
+    a crew's (`flotilla.cache_incremental`): that one gives what the tree does
+    not hold, and an edit still compiles incrementally.
 
     Such a crate's outputs keep one path each (`use_content_based_paths`): under
     paths named by content every library was on disk twice, and each edit left
     another copy until the daemon's stale clean, days later."""
     if read_config("flotilla", "action_cache", "false") == "true":
-        return False
+        return read_config("flotilla", "cache_incremental", "false") == "true"
     return read_config("flotilla", "incremental", "true") == "true"
 
 def _compile_fail_configuration(platform: PlatformInfo, refs: struct) -> PlatformInfo:
