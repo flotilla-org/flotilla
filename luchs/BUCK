@@ -127,6 +127,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -181,6 +182,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -245,6 +247,7 @@ rust_binary(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -309,6 +312,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -374,6 +378,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -439,6 +444,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -504,6 +510,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -569,6 +576,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -634,6 +642,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -699,6 +708,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -764,6 +774,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -829,6 +840,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -894,6 +906,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",
@@ -959,6 +972,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_MANIFEST_DIR": "luchs/crates/luchs",

@@ -839,7 +839,7 @@ buildscript_run(
 )
 """)
 
-    incremental = "\n    incremental_enabled = incremental(),"
+    incremental = "\n    incremental_enabled = incremental(),\n    use_content_based_paths = not incremental(),"
     # A test runs from the tree's root. Cargo also sets CARGO_MANIFEST_DIR when
     # it runs one; insta finds its snapshots from INSTA_WORKSPACE_ROOT instead
     # of running `cargo metadata`.

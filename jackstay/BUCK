@@ -156,6 +156,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -217,6 +218,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -287,6 +289,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -357,6 +360,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -427,6 +431,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -497,6 +502,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -567,6 +573,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -637,6 +644,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -707,6 +715,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -777,6 +786,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -847,6 +857,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -917,6 +928,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -987,6 +999,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1057,6 +1070,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1127,6 +1141,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1197,6 +1212,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1267,6 +1283,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1337,6 +1354,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1407,6 +1425,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1477,6 +1496,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1547,6 +1567,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1617,6 +1638,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1687,6 +1709,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1757,6 +1780,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1827,6 +1851,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1897,6 +1922,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1967,6 +1993,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2037,6 +2064,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2107,6 +2135,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2177,6 +2206,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2247,6 +2277,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2317,6 +2348,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2387,6 +2419,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2459,6 +2492,7 @@ rust_binary(
         "prelude//os:windows",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2522,6 +2556,7 @@ rust_binary(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2588,6 +2623,7 @@ rust_binary(
         "prelude//os:windows",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2644,6 +2680,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2684,6 +2721,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-graph",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2818,6 +2856,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2863,6 +2902,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2917,6 +2957,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2971,6 +3012,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3025,6 +3067,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-net",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3085,6 +3128,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3122,6 +3166,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-producer",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3168,6 +3213,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-producer",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3213,6 +3259,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3252,6 +3299,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3291,6 +3339,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3330,6 +3379,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3463,6 +3513,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3513,6 +3564,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3572,6 +3624,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3631,6 +3684,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3690,6 +3744,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3749,6 +3804,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3808,6 +3864,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3867,6 +3924,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3926,6 +3984,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3985,6 +4044,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4044,6 +4104,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4103,6 +4164,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4162,6 +4224,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4221,6 +4284,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4280,6 +4344,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4339,6 +4404,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4398,6 +4464,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4457,6 +4524,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4516,6 +4584,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4575,6 +4644,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4634,6 +4704,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4693,6 +4764,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4752,6 +4824,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4811,6 +4884,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4870,6 +4944,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4929,6 +5004,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4988,6 +5064,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5047,6 +5124,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5106,6 +5184,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5165,6 +5244,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5224,6 +5304,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5283,6 +5364,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5342,6 +5424,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5400,6 +5483,7 @@ rust_binary(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5531,6 +5615,7 @@ rust_library(
     ],
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5587,6 +5672,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -5654,6 +5740,7 @@ rust_binary(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5725,6 +5812,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -5792,6 +5880,7 @@ rust_binary(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5863,6 +5952,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -5932,6 +6022,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6001,6 +6092,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
@@ -6070,6 +6162,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",

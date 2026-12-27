@@ -49,6 +49,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -87,6 +88,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/fleet-doors",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -149,6 +151,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -190,6 +193,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/flotilla-cbor",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -240,6 +244,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/flotilla-cbor",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -326,6 +331,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -390,6 +396,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -463,6 +470,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -537,6 +545,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -612,6 +621,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -687,6 +697,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -762,6 +773,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -837,6 +849,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -912,6 +925,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -987,6 +1001,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_MANIFEST_DIR": "rigging/crates/purser",
@@ -1053,6 +1068,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1095,6 +1111,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/purser-types",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1156,6 +1173,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = True,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1199,6 +1217,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-condition",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1251,6 +1270,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-condition",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1302,6 +1322,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1365,6 +1386,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1412,6 +1434,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1468,6 +1491,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1524,6 +1548,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1580,6 +1605,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1659,6 +1685,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = True,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -1715,6 +1742,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1780,6 +1808,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1845,6 +1874,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1910,6 +1940,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -1975,6 +2006,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2038,6 +2070,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = True,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2082,6 +2115,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-wire",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2135,6 +2169,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-wire",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2201,6 +2236,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2245,6 +2281,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-paths",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2320,6 +2357,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2373,6 +2411,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-process",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2435,6 +2474,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-process",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2496,6 +2536,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2534,6 +2575,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-relay-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2607,6 +2649,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2667,6 +2710,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-replay-testkit",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2736,6 +2780,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2783,6 +2828,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-ssh",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2839,6 +2885,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-ssh",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2906,6 +2953,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2951,6 +2999,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-stream",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3005,6 +3054,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-stream",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3068,6 +3118,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3109,6 +3160,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-tls",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3172,6 +3224,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3212,6 +3265,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3261,6 +3315,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3310,6 +3365,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3359,6 +3415,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3408,6 +3465,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-verbs",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3467,6 +3525,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3504,6 +3563,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/stream",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3598,6 +3658,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3672,6 +3733,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -3753,6 +3815,7 @@ rust_binary(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3837,6 +3900,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -3922,6 +3986,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4007,6 +4072,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4092,6 +4158,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4177,6 +4244,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4262,6 +4330,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4347,6 +4416,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4432,6 +4502,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4517,6 +4588,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4602,6 +4674,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4687,6 +4760,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",
@@ -4756,6 +4830,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4801,6 +4876,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/tender-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4878,6 +4954,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4934,6 +5011,7 @@ rust_test(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/tender-types",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4993,6 +5071,7 @@ rust_library(
     clippy_configuration = ":clippy-toml",
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5070,6 +5149,7 @@ rust_library(
     ],
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5148,6 +5228,7 @@ rust_binary(
         "prelude//os:linux",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -5240,6 +5321,7 @@ rust_test(
         "prelude//os:linux",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_tender": "$(location :tender--ssh-cleat-proof-bin-tender)",
         "CARGO_MANIFEST_DIR": "rigging/crates/tender",

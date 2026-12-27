@@ -51,6 +51,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -91,6 +92,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/prism-overview",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -160,6 +162,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -209,6 +212,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-accesskit",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -338,6 +342,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -378,6 +383,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -427,6 +433,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -476,6 +483,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-arrangement-oracle",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -542,6 +550,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -587,6 +596,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -640,6 +650,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -695,6 +706,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -751,6 +763,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -807,6 +820,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -863,6 +877,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -919,6 +934,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -975,6 +991,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1031,6 +1048,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1087,6 +1105,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1143,6 +1162,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1199,6 +1219,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1255,6 +1276,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1311,6 +1333,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1367,6 +1390,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1423,6 +1447,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1479,6 +1504,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1535,6 +1561,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1591,6 +1618,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1647,6 +1675,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1703,6 +1732,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1759,6 +1789,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1815,6 +1846,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1871,6 +1903,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-core",
@@ -1926,6 +1959,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -1974,6 +2008,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -2045,6 +2080,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -2104,6 +2140,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2172,6 +2209,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2240,6 +2278,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2308,6 +2347,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2376,6 +2416,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2444,6 +2485,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2512,6 +2554,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2580,6 +2623,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2648,6 +2692,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2716,6 +2761,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2784,6 +2830,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2852,6 +2899,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2920,6 +2968,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -2988,6 +3037,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3056,6 +3106,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3124,6 +3175,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3192,6 +3244,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3260,6 +3313,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3328,6 +3382,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3396,6 +3451,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3464,6 +3520,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3531,6 +3588,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3592,6 +3650,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3650,6 +3709,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3687,6 +3747,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-git-watcher": "$(location :wheelhouse-git-watcher-bin-wheelhouse-git-watcher)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-git-watcher",
@@ -3732,6 +3793,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3779,6 +3841,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-git-watcher": "$(location :wheelhouse-git-watcher-bin-wheelhouse-git-watcher)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-git-watcher",
@@ -3907,6 +3970,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -3945,6 +4009,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3992,6 +4057,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4039,6 +4105,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4086,6 +4153,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4133,6 +4201,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-glyph-cache",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4192,6 +4261,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4229,6 +4299,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-html": "$(location :wheelhouse-html-bin-wheelhouse-html)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
@@ -4275,6 +4346,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4322,6 +4394,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-html": "$(location :wheelhouse-html-bin-wheelhouse-html)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
@@ -4370,6 +4443,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-html": "$(location :wheelhouse-html-bin-wheelhouse-html)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-html",
@@ -4450,6 +4524,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4507,6 +4582,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ingress",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4563,6 +4639,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4598,6 +4675,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-suite",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4642,6 +4720,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-suite",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4709,6 +4788,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -4754,6 +4834,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4808,6 +4889,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4862,6 +4944,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4916,6 +4999,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4970,6 +5054,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5024,6 +5109,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5078,6 +5164,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5132,6 +5219,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5186,6 +5274,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5240,6 +5329,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5294,6 +5384,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5348,6 +5439,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5402,6 +5494,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5456,6 +5549,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5510,6 +5604,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5579,6 +5674,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -5627,6 +5723,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5684,6 +5781,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5741,6 +5839,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5798,6 +5897,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5855,6 +5955,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5912,6 +6013,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5969,6 +6071,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6026,6 +6129,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6083,6 +6187,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables-http",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6143,6 +6248,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6182,6 +6288,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-terminal",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6241,6 +6348,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6277,6 +6385,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-testkit",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6340,6 +6449,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6392,6 +6502,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6453,6 +6564,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6514,6 +6626,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6575,6 +6688,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6636,6 +6750,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6696,6 +6811,7 @@ rust_test(
     }),
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-text",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6757,6 +6873,7 @@ rust_binary(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -6804,6 +6921,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_BIN_EXE_wheelhouse-tui": "$(location :wheelhouse-tui-bin-wheelhouse-tui)",
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tui",
@@ -6875,6 +6993,7 @@ rust_library(
     named_deps = {},
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -6925,6 +7044,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-wasm",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -6984,6 +7104,7 @@ rust_test(
     ],
     named_deps = {},
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-wasm",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7061,6 +7182,7 @@ rust_library(
     ],
     doctests = False,
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     visibility = ["PUBLIC"],
 )
 
@@ -7126,6 +7248,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7200,6 +7323,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7273,6 +7397,7 @@ rust_binary(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -7340,6 +7465,7 @@ rust_test(
         "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
+    use_content_based_paths = not incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
         "INSTA_WORKSPACE_ROOT": ".",
