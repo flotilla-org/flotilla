@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use crate::{
     dummy_accounts::declare,
     host_direct_kind, lines,
-    moved_crews::{status, tell},
+    moved_crews::{down_for_a_week, status, tell},
     session_logs::shipped_log,
 };
 
@@ -1591,4 +1591,33 @@ async fn a_host_with_an_older_fearnought_refuses_a_feeder_and_says_why() {
     assert!(matches!(&feeders[..], [row] if text(row, "state") == "GaveUp" && says(text(row, "cause_detail"))), "{feeders:?}");
     assert!(!programs.path().join("ran").exists(), "no server was started");
     assert!(!daemon.config_dir().join("fearnought").exists(), "nothing was made for one");
+}
+
+// Behaviour: a feeder whose removal keeps failing is told to a person. A week on, its vessel's own
+// records are archived while the feeder is still there, and the message waits with it; once the
+// feeder is removed the message goes too, though nothing names its vessel any more.
+#[tokio::test(start_paused = true)]
+async fn what_a_person_was_told_of_a_feeder_goes_with_it_though_its_vessel_was_archived_first() {
+    const WAITING: &str = r#"to == "operator" && state == "waiting""#;
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).archive_store(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "left", &kind).await;
+    let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
+    let abandoned = daemon.execute(abandon).await;
+    assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
+    let could_not_be_removed = |row: &Row| text(row, "body").contains("could not be removed");
+    let told = daemon.wait_row("a person told", "inbox", WAITING, could_not_be_removed).await;
+
+    let daemon = down_for_a_week(daemon).await;
+    let vessels = daemon.rows("vessel", "").await;
+    assert!(vessels.iter().all(|row| text(row, "resource.name") != fed.vessel()), "its vessel is archived: {vessels:?}");
+    let waiting = daemon.rows("inbox", WAITING).await;
+    assert!(waiting.iter().any(|row| row["address"] == told["address"]), "the feeder is not removed yet: {waiting:?}");
+
+    drop(older);
+    let its = format!("address == {}", told["address"]);
+    let withdrawn = daemon.wait_row("what the person was told withdrawn", "inbox", &its, |row| text(row, "state") == "over");
+    tokio::join!(withdrawn, kill_server(&fed.socket));
+    assert!(daemon.rows("process", "").await.iter().all(|row| text(row, "state") == "Gone"), "the feeder is removed");
 }
