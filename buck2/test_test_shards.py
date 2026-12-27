@@ -103,6 +103,10 @@ class Split(unittest.TestCase):
         self.assertIn("libx11-dev", installs["b"][0])
         self.assertFalse(installs["b"][1])
 
+    def test_a_package_the_crew_image_lacks_is_named(self):
+        fragment = "RUN apt-get install -y \\\n        libx11-dev \\\n        xvfb; \\\n    rm x\n"
+        self.assertEqual(test_shards.missing_from(fragment, ["xvfb", "libx11-dev", "libx11", "browsers"]), ["libx11"])
+
 
 class Times(unittest.TestCase):
     def test_a_measurement_moves_the_earlier_time_half_way(self):

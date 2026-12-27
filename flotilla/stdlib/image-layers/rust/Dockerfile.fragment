@@ -20,7 +20,58 @@
 #   component beyond those cannot add it (the link target is read-only); add
 #   it in a project layer at build time instead, as root with
 #   RUSTUP_HOME=/opt/flotilla/toolchains/rust/rustup.
+#
+# The first step installs what the flotilla tree's Buck2 build and tests take from the
+# host (buck2/README.md): the development packages its crates and native apps
+# link, sshd and Xvfb for the tests that start them, and the libraries of the
+# pinned Chromium its web tests run. buck2/test_shards.py `packages --check` fails when
+# one its SYSTEM table names is missing here.
 FROM ${BASE}
+ARG DEBIAN_FRONTEND=noninteractive
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        libegl1-mesa-dev \
+        libfreetype6-dev \
+        libgl1-mesa-dev \
+        libpipewire-0.3-dev \
+        libsdl2-dev \
+        libvpx-dev \
+        libvulkan-dev \
+        libwayland-dev \
+        libx11-dev \
+        libxext-dev \
+        libxrandr-dev \
+        libxrender-dev \
+        libyuv-dev \
+        openssh-server \
+        pkg-config \
+        wayland-protocols \
+        xauth \
+        xvfb \
+        fonts-liberation \
+        fonts-noto-color-emoji \
+        libasound2t64 \
+        libatk-bridge2.0-0t64 \
+        libatk1.0-0t64 \
+        libatspi2.0-0t64 \
+        libcairo2 \
+        libcups2t64 \
+        libdbus-1-3 \
+        libdrm2 \
+        libfontconfig1 \
+        libgbm1 \
+        libglib2.0-0t64 \
+        libnspr4 \
+        libnss3 \
+        libpango-1.0-0 \
+        libxcomposite1 \
+        libxdamage1 \
+        libxfixes3 \
+        libxkbcommon0; \
+    rm -f /etc/ssh/ssh_host_*; \
+    install -d -m 0755 /run/sshd; \
+    rm -rf /var/lib/apt/lists/*
 ARG TARGETARCH
 RUN set -eu; \
     case "${TARGETARCH}" in \

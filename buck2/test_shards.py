@@ -28,7 +28,8 @@ evens out a slow runner), and `times` fetches the earlier times: the newest
 none, or no answer from GitHub, every test counts alike, and the split is
 uneven but whole. `packages` prints every package a shard can need, which
 names CI's action cache (buck2/action-cache); `--check` fails when SYSTEM
-names a target the tree no longer has.
+names a target the tree no longer has, or a package crew vessels lack
+(CREW_IMAGE).
 
 Run it from the tree's root with buck2 on PATH.
 """
@@ -75,6 +76,16 @@ SYSTEM = {
     "root//katzensteg:zig-packages": ["libsdl2-dev", "libyuv-dev", "libvulkan-dev", "libgl1-mesa-dev", "pkg-config"],
     "toolchains//node:playwright-1.64-chromium": ["browsers"],
 }
+
+# The layer of the crew image that installs them for a vessel.
+CREW_IMAGE = Path("flotilla/stdlib/image-layers/rust/Dockerfile.fragment")
+
+
+def missing_from(fragment, packages):
+    """The packages a layer's Dockerfile fragment does not install, one a line.
+    `browsers` is a set of libraries, which its layer lists by name."""
+    installed = {line.strip(" ;\\") for line in fragment.splitlines()}
+    return sorted(set(packages) - installed - {"browsers"})
 
 
 def label(configured):
@@ -416,6 +427,9 @@ def main():
     else:
         if args.check:
             subprocess.run(["buck2", "uquery", f"set({' '.join(SYSTEM)})"], check=True, stdout=subprocess.DEVNULL)
+            missing = missing_from(CREW_IMAGE.read_text(encoding="utf-8"), sum(SYSTEM.values(), []))
+            if missing:
+                sys.exit(f"{CREW_IMAGE} does not install {' '.join(missing)}, which SYSTEM names")
         print(*sorted({p for wanted in SYSTEM.values() for p in wanted if p != "browsers"}))
 
 

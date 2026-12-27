@@ -6,14 +6,14 @@
 #         requested as an OCI image index (multi-arch), not a per-platform manifest.
 # Bump the refresh date at each fleet roll to pick up the archive's updates.
 name: base-ubuntu-24.04
-version: 24.04.20261209.1
+version: 24.04.20261209.2
 tier: base
 from: ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 provides: [os:ubuntu, os:ubuntu@24.04]
 requires: []
 pins:
   apt-refresh:
-    # The date this layer's packages were last taken from the archive.
+    # The date of the archive snapshot every layer's packages come from.
     version: "20261209"
 probe: |
   set -eu
@@ -28,6 +28,7 @@ probe: |
       actual="$(apt-config shell value "$key" | sed -n "s/^value='\(.*\)'$/\1/p")"
       test "$actual" = "$expected"
   done
+  test "$(apt-config shell value APT::Snapshot)" = "value='20261209T000000Z'"
   for tool in curl git bash cc make pkg-config unzip xz tini; do
       command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
   done
