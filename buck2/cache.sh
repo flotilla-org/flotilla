@@ -9,7 +9,7 @@
 # `remote`, the same config for a cache server that runs elsewhere (#5290).
 #
 # Usage:
-#   buck2/cache.sh salt [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh salt [--host] [--salt TEXT]... [--salt-file FILE]...
 #       print the salt `start` would give every action's key: a digest of this
 #       host (OS, C compiler, C library), this script's checkout's path and the TEXT and
 #       FILE contents (the Rust toolchain pin, the image, the installed
@@ -18,14 +18,17 @@
 #       path is in it because outputs name it: the prelude compiles
 #       CARGO_MANIFEST_DIR and OUT_DIR as absolute paths, so a test built in
 #       another checkout would read that checkout's fixtures. A caller building
-#       another checkout than this script's passes that one's path as a --salt
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
+#       another checkout than this script's passes that one's path as a --salt.
+#       With --host it also names the Ubuntu release, the toolchain pin and the
+#       versions of the installed compilers and -dev packages: what a crew
+#       vessel and CI's crew cache job (buck2/crew_image.py) both pass
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
 #       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache,
 #       salted as above; with --upload-limit, an action whose outputs pass MIB
 #       is not written (CI's cache has no room for its test binaries; see
 #       buck2/README.md)
-#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
+#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
 #       write that config for the Remote Execution API cache at HOST:PORT, over
 #       TLS (grpc:// without). It is asked one lookup first, for up to 30
 #       seconds (BUCK2_CACHE_WAIT), and nothing is written, with status 1 and
@@ -57,7 +60,7 @@ tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
 command=${1:-}
 shift || true
-dir="" max_size=10 upload_limit="" port=9092 salts=() address="" authorization_env=""
+dir="" max_size=10 upload_limit="" port=9092 host=false salts=() address="" authorization_env=""
 while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
@@ -65,6 +68,7 @@ while (($#)); do
     --authorization-env) authorization_env=${2:?}; shift 2 ;;
     --max-size) max_size=${2:?}; shift 2 ;;
     --upload-limit) upload_limit=${2:?}; shift 2 ;;
+    --host) host=true; shift ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
     --salt-file) salts+=("file:${2:?}"); shift 2 ;;
     *) die "unknown argument $1" ;;
@@ -72,11 +76,20 @@ while (($#)); do
 done
 
 salt() {
+  # `sed -n 1p` reads to the end: `head` could end ldd, and with it the salt, by SIGPIPE.
   {
     uname -sm
-    if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | head -n 1; fi
-    if command -v ldd >/dev/null; then ldd --version 2>&1 | head -n 1; fi
+    if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | sed -n 1p; fi
+    if command -v ldd >/dev/null; then ldd --version 2>&1 | sed -n 1p; fi
     echo "$root"
+    if [[ $host == true ]]; then
+      # shellcheck disable=SC1091
+      (. /etc/os-release && echo "$ID $VERSION_ID")
+      cat "$root/rust-toolchain.toml"
+      # shellcheck disable=SC2016
+      dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' | sed -n 's/^ii *//p' | LC_ALL=C sort \
+        | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? '
+    fi
     for item in ${salts[@]+"${salts[@]}"}; do
       case "$item" in
         text:*) printf '%s\n' "${item#text:}" ;;
