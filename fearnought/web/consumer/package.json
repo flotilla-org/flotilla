@@ -1,0 +1,17 @@
+{
+  "name": "fearnought-consumer",
+  "private": true,
+  "description": "A fixture app that uses @flotilla-org/fearnought as a consumer would: through the workspace, by its exports",
+  "type": "module",
+  "scripts": {
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@flotilla-org/fearnought": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.3.4"
+  }
+}

@@ -3,8 +3,8 @@
 use super::*;
 use std::sync::Arc;
 
+use ::rich_text::Typed;
 use fearnought_client::{Completion, Endpoint, Key, Popup, RowKind, Search, FILE_LIMIT, VISIBLE_ROWS};
-use wheelhouse_rich_text::Typed;
 
 use crate::agent_watch::route;
 use crate::rich_text::WheelhouseRichText;
@@ -248,8 +248,8 @@ pub unsafe extern "C" fn wheelhouse_composer_popup_free(popup: *mut WheelhouseCo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::rich_text::RichText;
     use conversation_events::{Capabilities, Event, Hello, Root, StateSnapshot, COMMANDS_MEDIA_TYPE, CONTRACT};
-    use wheelhouse_rich_text::RichText;
 
     // Through C: a thread's commands document opens the `/` popup, a key
     // inserts the selected row with its hint after it, and with no

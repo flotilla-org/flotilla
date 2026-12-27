@@ -1,0 +1,45 @@
+---
+source: crates/rich-text/src/conversation_tests.rs
+expression: outline(whole(CONVERSATION).doc())
+---
+Root
+  Turn Turn { role: User, pending: None }
+    Paragraph "Why does ka lo fail? See the log." [Code "ka lo"] [Link(https://example.com/log) "the log"]
+  Section Section { section: Reasoning, name: "", title: "", tool: Other, status: Ok, duration_ms: None }
+    Paragraph "Summary: run the tests first." [Strong "tests"]
+  Turn Turn { role: Assistant, pending: None }
+    Paragraph "I'll run the suite." [Emphasis "suite"]
+    Code Code { language: "rust" } "fn mi() {\n    ne();\n}"
+    Embed application/vnd.flotilla.table [None, None] 2 rows "a\tb\n1\t2"
+  ToolRun ToolRun(RunSummary { commands: 2, edits: 1, reads: 1, searches: 0, others: 2, failed: 1, text: "Ran 2 commands · edited 1 file · read 1 file · called 2 other tools · 1 failed", failed_at: 74 })
+    Section Section { section: Tool, name: "Bash", title: "cargo test", tool: Shell, status: Failed, duration_ms: Some(4200) }
+      Input Code { language: "sh" } "cargo test"
+      Log "error: ka lo\n100%\nsee the docs" [Color(Palette(1)) "error"] [Strong "error"] [Color(Palette(208)) "ka"] [Background(Rgb(10, 20, 30)) "lo"] [Link(https://example.com/x) "the docs"]
+      Notice "Output truncated: 120000 bytes in all, the rest at session.jsonl:42"
+    Section Section { section: Tool, name: "Edit", title: "src/lib.rs", tool: Edit, status: Ok, duration_ms: None }
+      Code Code { language: "diff" } "--- a/src/lib.rs\n+++ b/src/lib.rs\n-ka\n+lo"
+    Section Section { section: Tool, name: "Read", title: "notes.md", tool: Read, status: Ok, duration_ms: None }
+      Code Code { language: "md" } "# Notes\n\n- one\n- two"
+    Section Section { section: Tool, name: "Screenshot", title: "terminal window", tool: Other, status: Ok, duration_ms: None }
+      Notice "A terminal showing two failures"
+    Section Section { section: Tool, name: "Task", title: "Find the flaky test", tool: Agent, status: Ok, duration_ms: None }
+      Section Section { section: Subagent, name: "", title: "t2", tool: Agent, status: Ok, duration_ms: None }
+        Turn Turn { role: User, pending: None }
+          Paragraph "Find the flaky test."
+        Section Section { section: Tool, name: "Grep", title: "flaky", tool: Search, status: Ok, duration_ms: None }
+          List List { ordered: false, start: 1, tight: true }
+            ListItem Item { task: None }
+              Paragraph "src/a.rs:3: flaky" [Code "src/a.rs:3"]
+      Paragraph "It's sa_do." [Code "sa_do"]
+    Section Section { section: Tool, name: "Bash", title: "cargo build", tool: Shell, status: Waiting, duration_ms: None }
+      Log "   Compiling ka v0.1.0\n   Compiling lo v0.1.0"
+      Paragraph "Run cargo build?"
+  Divider "compaction"
+  Section Section { section: Message, name: "reviewer", title: "", tool: Other, status: Ok, duration_ms: None }
+    Paragraph "Try again"
+  Turn Turn { role: Assistant, pending: None }
+    Paragraph "Done: all green." [Emphasis "all"]
+  Section Section { section: Tool, name: "Bash", title: "cargo test", tool: Shell, status: Ok, duration_ms: None }
+    Log "ok"
+  Turn Turn { role: Assistant, pending: None }
+    Paragraph "Still stream" [Strong "stream"]

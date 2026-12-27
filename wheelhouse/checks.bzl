@@ -134,12 +134,12 @@ def checks():
         args = ["data"],
         srcs = native.glob(["data/*.ttf"]),
     )
-    rich_text_fixtures = ["crates/wheelhouse-rich-text/src/fixtures/" + f for f in ["blocks.md", "gfm.md", "extensions.md", "conversation.jsonl"]]
+    rich_text_fixtures = ["blocks.md", "gfm.md", "extensions.md", "conversation.jsonl"]
     _ffi_client(
         name = "ffi-rich-text",
         source = "rich_text.c",
-        args = rich_text_fixtures,
-        srcs = rich_text_fixtures,
+        args = ["../fearnought/crates/rich-text/src/fixtures/" + f for f in rich_text_fixtures],
+        srcs = ["//fearnought:rich-text-" + f for f in rich_text_fixtures],
     )
 
     # --- wheelhouse-shaders.yml -------------------------------------------------

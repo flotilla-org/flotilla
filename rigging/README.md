@@ -30,6 +30,7 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | Crate | What it is |
 |---|---|
 | `rigging-stream` | Shared Tokio `RawStream` and `ByteStream` types, and Local Endpoints for this account alone: Unix sockets, or named pipes on Windows |
+| `stream` | Change-stream primitives: subscription ids and list operations that turn one ordered list of keys into another; serde only, builds for wasm32 |
 | `rigging-ssh` | SSH session port with ambient/pinned OpenSSH Unix forwards and exec, and one remote command as a byte stream on any platform; on Windows, exec and `ssh -W` streams without a master |
 | `tender` | Publication (scope + name), discovery, Binding and raw-stream contracts, with in-memory and SSH adapters and authenticated relays, and the per-account `tender` daemon with its control API |
 | `fleet-doors` | The fleets a machine can use, grouped from the front doors its Tender holds Bindings for; shared by flotilla's clients and Wheelhouse |
