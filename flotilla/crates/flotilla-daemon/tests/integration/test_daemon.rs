@@ -34,6 +34,21 @@ fn in_phase(convoy: &str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + 
     move |found| found.launch.name == convoy && found.phase == phase
 }
 
+// Behaviour (#5530): a test run inside a crew's session calls its daemon as the operator, not as
+// that crew. A test's calls come from the test's own process, whose environment is the session's;
+// the variables are set here for a process of their own, so this shows it wherever it runs.
+#[test]
+fn a_test_run_inside_a_crews_session_calls_its_daemon_as_the_operator() {
+    let scenario = "dummy_fleet::an_operator_resumes_and_abandons_convoys_through_their_verbs";
+    let output = std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact", scenario])
+        .envs(flotilla_protocol::CREW_CLAIM_VARIABLES.map(|variable| (variable, "outer-crew")))
+        .output()
+        .expect("run the scenario as a crew");
+    let told = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && told.contains("1 passed"), "{told}{}", String::from_utf8_lossy(&output.stderr));
+}
+
 // A daemon's time is virtual: it moves only while nothing runs (#4385). A blocking-pool job,
 // such as the engine store's, is work the runtime cannot see run, and it counts as running: a
 // timer due while it works fires only once it has ended, at the time it was due.
