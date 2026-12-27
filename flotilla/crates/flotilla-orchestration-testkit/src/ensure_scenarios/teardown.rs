@@ -240,7 +240,6 @@ pub async fn convoy_teardown_removes_its_managed_children() {
         std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(daemon.lifecycle_reads())),
         daemon.lifecycle_reads(),
         flotilla_protocol::CanonicalHostId::resolved("local"),
-        [],
     );
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("vessel requests");
     assert_eq!(pass.released, vec![launch], "a reaped convoy's vessel is released");

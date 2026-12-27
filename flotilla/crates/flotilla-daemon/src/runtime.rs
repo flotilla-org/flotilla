@@ -957,7 +957,6 @@ fn spawn_controller_loops(
                 )),
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
-                [],
             )
             .actuating_for({
                 let hosts = Arc::clone(&state.ssh_host);

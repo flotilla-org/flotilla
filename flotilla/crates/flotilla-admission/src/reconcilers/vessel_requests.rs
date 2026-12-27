@@ -166,19 +166,12 @@ pub struct VesselRequests {
 }
 
 impl VesselRequests {
-    /// The requester for the hosts this home serves: `local_host_ref`, its own, and those it
-    /// actuates for.
-    pub fn new(
-        works: Arc<dyn ConvoyWorks>,
-        reads: Arc<dyn LifecycleReads>,
-        local_host_ref: CanonicalHostId,
-        additional_host_refs: impl IntoIterator<Item = CanonicalHostId>,
-    ) -> Self {
-        let additional: BTreeSet<_> = additional_host_refs.into_iter().collect();
-        Self { works, reads, hosts: Arc::new(move || additional.clone()), local_host_ref, terms: None }
+    /// The requester for this home's own host, `local_host_ref`.
+    pub fn new(works: Arc<dyn ConvoyWorks>, reads: Arc<dyn LifecycleReads>, local_host_ref: CanonicalHostId) -> Self {
+        Self { works, reads, hosts: Arc::new(BTreeSet::new), local_host_ref, terms: None }
     }
 
-    /// Reads the hosts it actuates for from `hosts` at each pass: they change as the home runs.
+    /// Serves the hosts `hosts` names too, read at each pass: they change as the home runs.
     pub fn actuating_for(mut self, hosts: ServedHosts) -> Self {
         self.hosts = hosts;
         self
