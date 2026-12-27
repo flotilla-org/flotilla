@@ -63,6 +63,15 @@ pub fn send(stream: &mut UnixStream, manifest: &FdTransferManifest, fds: &[Borro
         return Err(format!("FD transfer manifest exceeds {MAX_MANIFEST_BYTES} bytes"));
     }
 
+    send_descriptors(stream, fds)?;
+    let length = u32::try_from(json.len()).map_err(|_| "FD transfer manifest length does not fit u32".to_string())?;
+    stream.write_all(&length.to_be_bytes()).map_err(|err| format!("write FD transfer manifest length: {err}"))?;
+    stream.write_all(&json).map_err(|err| format!("write FD transfer manifest: {err}"))?;
+    receive_ack(stream)
+}
+
+/// Send `fds` with the marker byte that carries them.
+pub(crate) fn send_descriptors(stream: &UnixStream, fds: &[BorrowedFd<'_>]) -> Result<(), String> {
     let marker = [TRANSFER_MARKER];
     let iov = [IoSlice::new(&marker)];
     let raw_fds: Vec<_> = fds.iter().map(AsRawFd::as_raw_fd).collect();
@@ -77,11 +86,7 @@ pub fn send(stream: &mut UnixStream, manifest: &FdTransferManifest, fds: &[Borro
     if sent != marker.len() {
         return Err(format!("short FD transfer descriptor send: wrote {sent} of {} bytes", marker.len()));
     }
-
-    let length = u32::try_from(json.len()).map_err(|_| "FD transfer manifest length does not fit u32".to_string())?;
-    stream.write_all(&length.to_be_bytes()).map_err(|err| format!("write FD transfer manifest length: {err}"))?;
-    stream.write_all(&json).map_err(|err| format!("write FD transfer manifest: {err}"))?;
-    receive_ack(stream)
+    Ok(())
 }
 
 pub fn receive(stream: &mut UnixStream) -> Result<ReceivedTransfer, String> {
@@ -149,7 +154,7 @@ fn suppress_sigpipe(stream: &UnixStream) -> Result<(), String> {
 /// Own every installed descriptor before any fallible validation, including a
 /// truncated control message. nix's cmsgs() refuses MSG_CTRUNC before exposing
 /// the descriptors, so use the bounded libc control-message traversal here.
-fn receive_descriptors(stream: &UnixStream) -> Result<(u8, Vec<OwnedFd>), String> {
+pub(crate) fn receive_descriptors(stream: &UnixStream) -> Result<(u8, Vec<OwnedFd>), String> {
     let mut marker = [0u8];
     // cmsghdr elements supply the alignment required by CMSG_FIRSTHDR.
     let mut control: [libc::cmsghdr; RECEIVE_CONTROL_WORDS] = unsafe { std::mem::zeroed() };

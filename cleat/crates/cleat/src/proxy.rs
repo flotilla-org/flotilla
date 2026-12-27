@@ -3,8 +3,8 @@
 //! This is the far end of a command transport, e.g. a provider spawning
 //! `ssh host cleat proxy --daemon work`: the provider speaks the packet
 //! protocol over the command's stdio, and the proxy copies bytes both ways
-//! without interpreting them. It never starts, discovers beyond the runtime
-//! root, or recovers a daemon. SSH (or whatever runs it) is the
+//! without interpreting them. It never starts a daemon that has no
+//! process, or discovers one beyond the runtime root. SSH (or whatever runs it) is the
 //! authentication; the proxy adds none.
 #[cfg(unix)]
 use std::io::{Read, Write};
@@ -17,7 +17,7 @@ use crate::runtime::RuntimeLayout;
 #[cfg(unix)]
 pub fn run(layout: &RuntimeLayout) -> Result<(), String> {
     let socket = layout.socket_path();
-    let stream = crate::platform::ipc::try_connect_session_stream(&socket)
+    let stream = crate::session::connect_daemon(layout)
         .map_err(|err| format!("daemon {} is not reachable at {}: {err}", layout.daemon_name(), socket.display()))?;
     let mut to_daemon = stream.try_clone().map_err(|err| format!("clone daemon socket: {err}"))?;
     let mut from_daemon = stream;

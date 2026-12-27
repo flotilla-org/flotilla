@@ -21,7 +21,7 @@ header `x-cleat-output-context` containing one of:
 ```json
 {"version":1,"context":{"kind":"external"}}
 {"version":1,"context":{"kind":"remote"}}
-{"version":1,"context":{"kind":"session","source":{"runtime_root":"/absolute/root","daemon":"default@1","session":"shell"}}}
+{"version":1,"context":{"kind":"session","source":{"runtime_root":"/absolute/root","daemon":"default","session":"shell"}}}
 ```
 
 `source` is the containing session receiving the client's rendered output.
@@ -43,16 +43,12 @@ unsafe. No automatic downgrade is provided.
 ## Source verification and trust boundary
 
 The client obtains its containing session from the managed `CLEAT_RUNTIME_DIR`,
-`CLEAT_OUTPUT_DAEMON`, and `CLEAT_SESSION` environment. The daemon exports
-`CLEAT_OUTPUT_DAEMON` as its physical generation; `CLEAT_DAEMON` stays logical
-for normal command targeting. Sessions missing the new physical coordinate
-must be restarted before a nested client can subscribe. The daemon validates names,
-requires an existing source session directory, and canonicalizes the physical
-daemon directory. Runtime-root and daemon symlink aliases collapse to the same
-identity, preserving physical generation suffixes. Equal names in separate
-live generations remain distinct, including while the logical alias changes.
-Legacy directories use a pinned `name@legacy` address so publishing a drain
-sidecar alias cannot reinterpret the old source as its successor.
+`CLEAT_DAEMON`, and `CLEAT_SESSION` environment. The daemon validates names,
+requires an existing source session directory, and canonicalizes the runtime
+root. The identity is that root, the daemon's name and the session, and it stays
+the same whatever process of the daemon hosts the session. A number that an
+earlier release put after the name (`default@3`) is not part of it, so sessions
+and leases from before an update keep their identity.
 
 For local declarations on Linux the daemon obtains the socket peer PID from
 `SO_PEERCRED` and reads its initial environment through `/proc/<pid>/environ`. If that environment

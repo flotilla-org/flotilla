@@ -26,8 +26,12 @@ pub fn attach(
     take: bool,
 ) -> Result<ForegroundAttach, String> {
     crate::session_name::validate_session_name(id)?;
-    let (stream, directory) = connect(socket)?;
-    crate::session::attach_packet_stream((stream, directory), id, PacketAttachOptions { identity, role, strict, take, connect_only: true })
+    let socket = socket.to_owned();
+    crate::session::attach_packet_stream(
+        Box::new(move || connect(&socket)),
+        id,
+        PacketAttachOptions { identity, role, strict, take, connect_only: true },
+    )
 }
 
 pub(crate) fn ensure_supported() -> Result<(), String> {

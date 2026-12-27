@@ -5,7 +5,7 @@ use windows_sys::Win32::{
     System::Threading::{CreateProcessW, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, PROCESS_INFORMATION, STARTUPINFOW},
 };
 
-pub(super) fn spawn(exe: &Path, root: &Path, daemon_name: &str) -> io::Result<()> {
+pub(super) fn spawn(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> io::Result<()> {
     let application: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
     let mut command = Vec::new();
     for arg in [
@@ -15,7 +15,10 @@ pub(super) fn spawn(exe: &Path, root: &Path, daemon_name: &str) -> io::Result<()
         OsStr::new("--server"),
         OsStr::new(daemon_name),
         OsStr::new("serve"),
-    ] {
+    ]
+    .into_iter()
+    .chain(replace.then_some(OsStr::new("--replace")))
+    {
         if !command.is_empty() {
             command.push(b' ' as u16);
         }

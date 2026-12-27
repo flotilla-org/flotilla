@@ -24,6 +24,22 @@ pub fn session_is_recreatable(session_dir: &Path) -> bool {
     std::fs::metadata(&cast_path).map(|meta| meta.is_file() && meta.len() > 0).unwrap_or(false)
 }
 
+const ENDED_FILE_NAME: &str = "ended";
+
+/// Note that the session ended in this process, rather than with it.
+pub(crate) fn note_end(session_dir: &Path) -> std::io::Result<()> {
+    std::fs::write(session_dir.join(ENDED_FILE_NAME), std::process::id().to_string())
+}
+
+pub(crate) fn clear_end(session_dir: &Path) {
+    let _ = std::fs::remove_file(session_dir.join(ENDED_FILE_NAME));
+}
+
+/// The process of this daemon that the session ended in, if it did.
+pub(crate) fn ended_in(session_dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(session_dir.join(ENDED_FILE_NAME)).ok()?.trim().parse().ok()
+}
+
 /// Replay every recorded output event from `cast_path` into `engine`, instantly
 /// (no inter-event delays). Returns the number of output bytes fed.
 ///

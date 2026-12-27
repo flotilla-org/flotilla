@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
-pub(crate) const DAEMON_INSTANCE_HEADER: &str = "x-cleat-daemon-pid";
+/// Marks a connection from a newer process of the same daemon.
+pub(crate) const RELAY_HEADER: &str = "x-cleat-relay";
 /// The hosting epoch a holder believes a session is at. Mutating requests
 /// that carry it are refused when it is stale.
 pub(crate) const HOSTING_EPOCH_HEADER: &str = "x-cleat-hosting-epoch";
@@ -24,8 +25,9 @@ pub(crate) type HttpRequest = Request<Vec<u8>>;
 pub(crate) enum Route {
     Root,
     Health,
-    Drain,
-    TransferCheck,
+    Update,
+    Supersede,
+    HeldSessions,
     PacketConnect,
     Sessions,
     SessionCreate,
@@ -86,8 +88,9 @@ impl Route {
             | Route::SessionTransfer { id } => Some(id),
             Route::Root
             | Route::Health
-            | Route::TransferCheck
-            | Route::Drain
+            | Route::Update
+            | Route::Supersede
+            | Route::HeldSessions
             | Route::PacketConnect
             | Route::Sessions
             | Route::SessionCreate
@@ -123,20 +126,35 @@ impl Route {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
-#[derive(Debug, Serialize)]
-pub(crate) struct RedirectResponse {
-    pub error: String,
-    pub redirect: cleat_protocol::packet::SessionRedirect,
-    pub stale_holder: bool,
+/// `POST /update`: bring what older processes of this daemon still host here,
+/// and answer when each of their sessions has moved or failed to.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct UpdateRequest {
+    #[serde(default)]
+    pub drop_incompatible: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct UpdateReport {
+    pub moved: Vec<cleat_protocol::protocol::TransferResult>,
+    pub stayed: Vec<StayedSession>,
+    /// Problems importing the numbered layout, tried again next time.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct StayedSession {
+    pub session_id: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct SessionTransferRequest {
     /// Runtime root of the target daemon.
     pub runtime_root: String,
-    /// Physical target daemon, `<name>@<generation>`.
     pub daemon: String,
+    /// Read only by the previous release, whose viewers could not all follow.
     #[serde(default)]
     pub drop_incompatible: bool,
     pub timeout_ms: u64,
@@ -658,6 +676,11 @@ pub(crate) fn write_transfer_upgrade_request(writer: &mut impl Write) -> std::io
     )
 }
 
+/// Whether this request comes from a newer process of the same daemon.
+pub(crate) fn is_relayed(request: &HttpRequest) -> bool {
+    request.headers().contains_key(RELAY_HEADER)
+}
+
 /// The holder epoch a request states, if any. A malformed value is an error,
 /// never silently treated as absent.
 pub(crate) fn request_hosting_epoch(request: &HttpRequest) -> Result<Option<u64>, String> {
@@ -671,15 +694,6 @@ pub(crate) fn request_hosting_epoch(request: &HttpRequest) -> Result<Option<u64>
         .filter(|epoch| *epoch > 0)
         .map(Some)
         .ok_or_else(|| format!("invalid {HOSTING_EPOCH_HEADER} header"))
-}
-
-pub(crate) fn write_session_create_request(writer: &mut impl Write, body: &[u8], expected_daemon_pid: u32) -> std::io::Result<()> {
-    write!(
-        writer,
-        "POST /sessions HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{DAEMON_INSTANCE_HEADER}: {expected_daemon_pid}\r\n\r\n",
-        body.len()
-    )?;
-    writer.write_all(body)
 }
 
 pub(crate) fn write_attach_upgrade_request(writer: &mut impl Write, path: &str, body: &[u8]) -> std::io::Result<()> {
@@ -716,6 +730,49 @@ pub(crate) fn read_response(reader: &mut impl Read) -> std::io::Result<HttpRespo
         body,
         output_warning: None,
     })
+}
+
+/// Pass a client's request on to another process of the same daemon.
+pub(crate) fn write_relayed_request(writer: &mut impl Write, request: &HttpRequest) -> std::io::Result<()> {
+    let mut head = format!("{} {} HTTP/1.1\r\n", request.method(), request.uri());
+    for (name, value) in request.headers() {
+        // The client was admitted at its own hop.
+        if name.as_str() != crate::output_admission::HEADER {
+            head.push_str(&format!("{name}: {}\r\n", value.to_str().map_err(Error::other)?));
+        }
+    }
+    let context = crate::output_admission::remote_client_header().map_err(Error::other)?;
+    head.push_str(&format!("{}: {context}\r\n{RELAY_HEADER}: 1\r\n\r\n", crate::output_admission::HEADER));
+    writer.write_all(head.as_bytes())?;
+    writer.write_all(request.body())
+}
+
+/// The response head as sent, with its blank line, and nothing after it.
+pub(crate) fn read_raw_head(reader: &mut impl Read) -> std::io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() >= MAX_HEADER_BYTES {
+            return Err(Error::new(ErrorKind::InvalidData, "HTTP response headers exceeded maximum size"));
+        }
+        let mut byte = [0; 1];
+        if reader.read(&mut byte)? == 0 {
+            return Err(Error::new(ErrorKind::UnexpectedEof, "connection closed before HTTP response headers completed"));
+        }
+        head.push(byte[0]);
+    }
+    Ok(head)
+}
+
+pub(crate) fn raw_status(head: &[u8]) -> std::io::Result<StatusCode> {
+    let code = head.split(|byte| *byte == b' ').nth(1).ok_or_else(|| Error::new(ErrorKind::InvalidData, "missing HTTP response status"))?;
+    StatusCode::from_bytes(code).map_err(|err| Error::new(ErrorKind::InvalidData, err))
+}
+
+/// Whether a process answered that a newer one serves in its place. The
+/// previous release says so in words, and only to a request for a session.
+pub(crate) fn is_superseded(status: StatusCode, body: &[u8]) -> bool {
+    status == StatusCode::MISDIRECTED_REQUEST
+        || status == StatusCode::CONFLICT && String::from_utf8_lossy(body).contains(" is draining; create sessions on ")
 }
 
 pub(crate) fn upgrade_error(reader: &mut impl Read, status: StatusCode) -> String {
@@ -786,8 +843,9 @@ pub(crate) fn route(request: &HttpRequest) -> Route {
     match (request.method(), path) {
         (&Method::GET, "/") => Route::Root,
         (&Method::GET, "/healthz") => Route::Health,
-        (&Method::POST, "/drain") => Route::Drain,
-        (&Method::POST, "/transfer-check") => Route::TransferCheck,
+        (&Method::POST, "/update") => Route::Update,
+        (&Method::POST, "/supersede") => Route::Supersede,
+        (&Method::POST, "/held-sessions") => Route::HeldSessions,
         (&Method::POST, "/connect") => Route::PacketConnect,
         (&Method::GET, "/sessions") => Route::Sessions,
         (&Method::POST, "/sessions") => Route::SessionCreate,

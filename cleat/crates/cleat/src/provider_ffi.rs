@@ -893,7 +893,7 @@ impl DaemonView {
         };
         if closed {
             CLEAT_SESSION_CLOSED
-        } else if !self.connection.channel_connected(self.channel) {
+        } else if !self.connection.is_connected() {
             CLEAT_SESSION_DISCONNECTED
         } else if streaming {
             CLEAT_SESSION_STREAMING
@@ -1948,7 +1948,7 @@ pub unsafe extern "C" fn cleat_session_end(session: *mut CleatSession) -> bool {
                 Err("ending sessions over a remote transport is unsupported; end them on the daemon's host".into())
             }
             SessionBackend::Daemon(daemon) => {
-                crate::server::SessionService::new(daemon.view.connection.channel_layout(daemon.view.channel)).request_end(&daemon.id)
+                crate::server::SessionService::new(daemon.view.connection.layout().clone()).request_end(&daemon.id)
             }
             SessionBackend::InProcess(_) => Err("ending in-process sessions is unsupported".into()),
             SessionBackend::Mock(_) => Err("ending mock sessions is unsupported".into()),
@@ -2129,7 +2129,7 @@ pub unsafe extern "C" fn cleat_session_program_state(session: *const CleatSessio
                 Ok(slot) => (slot.closed.is_some(), slot.exit),
                 Err(_) => return CLEAT_PROGRAM_UNKNOWN,
             };
-            if exit.is_none() && (closed || !daemon.view.connection.channel_connected(daemon.view.channel)) {
+            if exit.is_none() && (closed || !daemon.view.connection.is_connected()) {
                 return CLEAT_PROGRAM_UNKNOWN;
             }
             exit

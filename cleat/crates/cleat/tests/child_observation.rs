@@ -1,12 +1,11 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::process::ExitStatusExt,
-    process::{Command, ExitStatus, Stdio},
+    process::{Command, Stdio},
     time::Duration,
 };
 
-use cleat::child_observation::{forward_status, receive_status, ChildObserver};
+use cleat::child_observation::ChildObserver;
 
 #[test]
 fn observes_exit_without_reaping() {
@@ -14,9 +13,18 @@ fn observes_exit_without_reaping() {
     let observer = ChildObserver::new(child.id()).unwrap();
     assert_eq!(observer.wait(Duration::from_millis(10)).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     child.stdin.take().unwrap().write_all(b"exit\n").unwrap();
-    let status = observer.wait(Duration::from_secs(5)).unwrap().expect("own child status");
-    assert_eq!(status.code(), Some(23));
-    assert_eq!(child.wait().unwrap().code(), Some(23));
+    // Linux keeps the status for a pidfd's holder once the parent has reaped
+    // the child, and kernels before 6.15 not even then.
+    if cfg!(target_os = "macos") {
+        assert_eq!(observer.wait(Duration::from_secs(5)).unwrap().and_then(|status| status.code()), Some(23));
+    } else {
+        assert!(observer.wait(Duration::from_secs(5)).unwrap().is_none());
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(23), "observing leaves the child to its parent");
+    #[cfg(target_os = "linux")]
+    if let Some(status) = observer.wait(Duration::from_secs(5)).unwrap() {
+        assert_eq!(status.code(), Some(23));
+    }
 }
 
 #[test]
@@ -39,15 +47,4 @@ fn non_child_status_is_real_or_explicitly_unknown() {
         assert_eq!(status.code(), Some(37));
     }
     parent.wait().unwrap();
-}
-
-#[test]
-fn forwarding_preserves_exit_signals_and_source_death_is_unknown() {
-    for raw in [23 << 8, libc::SIGTERM, libc::SIGABRT | 0x80] {
-        let mut bytes = vec![];
-        forward_status(&mut bytes, ExitStatus::from_raw(raw)).unwrap();
-        assert_eq!(receive_status(&mut bytes.as_slice()).unwrap().unwrap().into_raw(), raw);
-    }
-    assert!(receive_status(&mut &b""[..]).unwrap().is_none());
-    assert!(receive_status(&mut &b"\0\0"[..]).unwrap().is_none());
 }

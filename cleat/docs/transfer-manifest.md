@@ -78,21 +78,24 @@ lookup by the plain name `transferred` will not match its JSON payload. Marker
 indexing/discovery and a naming policy belong to the later actor integration.
 This slice defines emission but does not wire callers.
 
-`ChildObserver` registers before exit, then waits with a bounded timeout. Linux
-uses pidfd_open/poll/waitid(WNOWAIT); `from_pidfd` accepts a transferred pidfd.
-macOS uses kqueue NOTE_EXIT/NOTE_EXITSTATUS, falling back to NOTE_EXIT when status
-access is denied. Observation does not reap. Non-child status is not generally
-available: Linux waitid returns ECHILD; macOS restricts NOTE_EXITSTATUS. `None`
-means exit observed without status; timeout is a distinct error. The source can
-send a four-byte big-endian raw Unix wait status through `child_status` using
-`forward_status`; EOF (including a partial frame) means unknown. Later actor
-wiring must combine both sources and record status-unknown if neither supplies
-status, never fabricate an exit code.
+`ChildObserver` registers before exit, then waits with a bounded timeout, and
+never reaps. On Linux it holds a pidfd (`from_pidfd` accepts a transferred one):
+the exit is readable at once, and the status once the parent or init has reaped
+the program, which the pidfd reports as a hang-up. `PIDFD_GET_INFO` then gives
+the status to any holder, parent or not, from Linux 6.15 on. macOS uses kqueue
+NOTE_EXIT/NOTE_EXITSTATUS, falling back to NOTE_EXIT when status access is
+denied, as it is for a program that is not a child. `None` means the exit was
+observed without its status; timeout is a distinct error. An exit code is never
+made up.
 
-References: [Linux waitid](https://man7.org/linux/man-pages/man2/waitpid.2.html),
+References: [Linux pidfd_open](https://man7.org/linux/man-pages/man2/pidfd_open.2.html),
 [macOS kqueue](https://keith.github.io/xcode-man-pages/kqueue.2.html).
 
 ## Daemon-to-daemon transfer (issue #254)
+
+An update of a daemon runs this exchange between two processes of one daemon,
+once per session; `cleat transfer` runs it between two daemons
+([ADR 0010](adr/0010-one-daemon-one-root.md)). They differ only where noted.
 
 `cleat transfer ID --to NAME` asks the session's daemon to release it. The
 source freezes the session (role changes, geometry, tags, recording control and
@@ -101,41 +104,36 @@ then a worker thread runs the exchange below over a fresh connection to the
 target daemon's socket. The servicing loop only polls the worker's channel and
 checks the deadline on its normal tick; worker socket timeouts are a backstop.
 
-1. **Probe.** `GET /` reports the target's `packet_protocol` range. The source
-   applies the compatibility gate: every attached packet client negotiated the
-   source's own protocol version, so a target that refuses that version would
-   strand them, and stream attachments can never follow. Such clients are listed
-   and the transfer refused unless `--drop-incompatible`.
+1. **Probe.** `GET /` reports the target's `packet_protocol` range and pid.
 2. **Transport.** `POST /transfer` with `Upgrade: cleat-transfer/1`, then
    `fd_transfer::send`. Roles sent: `pty_master` (a duplicate), `recording` (a
-   fresh O_APPEND open of the cast), `pidfd` (Linux, when available), and
-   `child_status` (one end of a socketpair). At the snapshot the source actor
+   fresh O_APPEND open of the cast) and `pidfd` (Linux, when available). At the snapshot the source actor
    starts collecting the PTY output it reads afterwards (bounded at 16 MiB).
 3. **Adoption.** The target validates the id (not live, no retained directory,
    daemon not draining), that the epoch exceeds any it has seen for the id,
-   required roles and descriptor kinds (terminal device, O_APPEND regular file,
-   socket) and engine compatibility; builds the runtime seeded from the snapshot
+   required roles and descriptor kinds (terminal device, O_APPEND regular file)
+   and engine compatibility; builds the runtime seeded from the snapshot
    without reading the PTY; and replies `READY` (byte 1, u32 0) or `REFUSED`
    (byte 2, u32 length, `Rejection` JSON).
 4. **Commit.** On READY within the deadline the source stops reading the PTY,
    advances the epoch (an ambiguous post-rename sync error counts as committed;
    a definitive failure still aborts), writes the `transferred` marker with
-   address `daemon:<name@generation>`, closes its recording descriptor, renames
-   the session directory into the target's `sessions/` under the target name's
-   layout lock (copying across runtime roots), and closes every packet channel
-   with `MSG_CONTROL_REDIRECT` (the new address, epoch and protocol range)
-   followed by the usual `ControlError`. It sends `COMMIT` (byte 1, u32 length,
-   the output tail) and keeps answering HTTP requests for the id with 421 and the
-   redirect for 30 seconds. The target replays the tail into its engine, starts
+   address `daemon:<name>` and closes its recording descriptor. Between two
+   daemons it renames the session directory into the target's `sessions/`
+   (copying across runtime roots); within one daemon the directory is in place.
+   It sends `COMMIT` (byte 1, u32 length, the output tail) and ends the
+   session's viewers. In an update it closes their connections, and they connect
+   to the same address again; otherwise a `ControlError` names the new daemon.
+   A process that is being replaced answers any request for a session it no
+   longer has, or for a new one, with 421: ask again at the same address. The
+   target replays the tail into its engine, starts
    reading the PTY, publishes a Directory delta, and replies `COMMITTED`.
    On REFUSED, a transport failure, or the deadline the source resumes and
    unfreezes and nothing is destroyed; the target never adopts without COMMIT,
    except that a target whose COMMIT frame is lost adopts without the tail when
    it finds the directory already moved at the new epoch.
 
-The source keeps reaping the child and forwards its raw wait status on
-`child_status` while it lives. The adopter observes the child through the pidfd
-(Linux) or kqueue (macOS), waits briefly for the forwarded status once it sees
-the exit, and otherwise records `{"event":"exit","status":"unknown"}` as a
+The adopter observes the child through the pidfd (Linux) or kqueue (macOS). If
+the status can't be read it records `{"event":"exit","status":"unknown"}` as a
 marker instead of an exit event. Mutating HTTP requests may carry
 `x-cleat-hosting-epoch`; a mismatch is refused as a stale holder.

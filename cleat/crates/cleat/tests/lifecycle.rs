@@ -727,7 +727,7 @@ fn create_existing_session_returns_its_running_metadata() {
 }
 
 #[test]
-fn create_in_running_daemon_rejects_a_replacement_daemon() {
+fn create_in_running_daemon_starts_none() {
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let service = service_for(temp.path());
@@ -740,10 +740,6 @@ fn create_in_running_daemon_rejects_a_replacement_daemon() {
     cleat::platform::daemon::terminate_session_daemon_if_expected(temp.path(), "source-daemon");
     let socket_path = temp.path().join("source-daemon/socket");
     wait_until("source daemon exit", || UnixStream::connect(&socket_path).is_err());
-    source_daemon
-        .create(Some("replacement".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), false)
-        .expect("start replacement daemon");
-
     let err = source_daemon
         .create_with_options_in_running_daemon(
             &resolved,
@@ -753,14 +749,10 @@ fn create_in_running_daemon_rejects_a_replacement_daemon() {
             Some("sleep 30".into()),
             SessionStartOptions::default(),
         )
-        .expect_err("replacement daemon must reject sibling launch");
+        .expect_err("a sibling needs the daemon that hosts its source");
 
-    assert!(err.contains("source daemon instance changed"), "{err}");
-    assert_eq!(
-        source_daemon.list().expect("list replacement daemon").iter().map(|session| session.id.as_str()).collect::<Vec<_>>(),
-        vec!["replacement"]
-    );
-    source_daemon.kill("replacement").expect("kill replacement");
+    assert!(err.contains("source-daemon"), "{err}");
+    assert!(UnixStream::connect(&socket_path).is_err(), "no daemon was started");
 }
 
 #[test]
@@ -808,8 +800,8 @@ fn daemons_lists_ambient_and_well_known_roots_best_effort() {
     assert_eq!(
         daemons,
         serde_json::json!([
-            {"name": "ambient-daemon@legacy", "runtime_root": ambient_root, "generation": null, "alive": false, "drain_state": "serving", "build": null},
-            {"name": "well-known@legacy", "runtime_root": well_known_root, "generation": null, "alive": false, "drain_state": "serving", "build": null},
+            {"name": "ambient-daemon", "runtime_root": ambient_root, "alive": false, "drain_state": "serving", "build": null},
+            {"name": "well-known", "runtime_root": well_known_root, "alive": false, "drain_state": "serving", "build": null},
         ])
     );
 }
@@ -843,7 +835,7 @@ fn bare_list_targets_ambient_daemon_and_explicit_server_wins() {
 }
 
 #[test]
-fn read_verbs_do_not_revive_dead_generations() {
+fn read_verbs_do_not_revive_a_dead_daemon() {
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     for (verb, args) in [
         ("list", vec!["cleat", "list", "--json"]),
@@ -865,7 +857,6 @@ fn read_verbs_do_not_revive_dead_generations() {
         let result = cli::execute(command, &service);
 
         let layout = RuntimeLayout::new(temp.path().to_path_buf());
-        assert_eq!(layout.generation(), Some(1), "{verb} must retain the dead generation");
         assert!(!cleat::platform::daemon::is_session_daemon_alive(temp.path(), DEFAULT_DAEMON_NAME));
         assert!(layout.session_dir("alpha").join("session.cast").exists(), "retained recording remains recreatable");
         if verb == "list" {
@@ -875,7 +866,8 @@ fn read_verbs_do_not_revive_dead_generations() {
             assert_eq!(sessions[0].id, "alpha");
             assert!(sessions[0].error.as_deref().unwrap().contains("recreatable"));
         } else {
-            assert!(result.expect_err(&format!("execute {verb}")).contains("generation default@1 is dead"));
+            let error = result.expect_err(&format!("execute {verb}"));
+            assert!(error.contains("missing session alpha"), "{verb}: {error}");
         }
         cleat::platform::daemon::terminate_session_daemon_if_expected(temp.path(), DEFAULT_DAEMON_NAME);
     }
@@ -1602,14 +1594,6 @@ fn session_daemon_accepts_http_control_requests_on_session_socket() {
     assert!(inspect.starts_with("HTTP/1.1 200 OK\r\n"), "{inspect}");
     let inspect_json: serde_json::Value = serde_json::from_str(http_body(&inspect)).expect("inspect json");
     assert_eq!(inspect_json["session"]["id"], "alpha");
-
-    let invalid_daemon_instance = http_session_request(
-        temp.path(),
-        "alpha",
-        "POST /sessions HTTP/1.1\r\nHost: cleat\r\nx-cleat-daemon-pid: invalid\r\nContent-Length: 0\r\n\r\n",
-    );
-    assert!(invalid_daemon_instance.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{invalid_daemon_instance}");
-    assert!(http_body(&invalid_daemon_instance).contains("invalid daemon instance header"));
 
     let keys_body = r#"{"bytes":[104,105,10]}"#;
     let keys = http_session_request(
@@ -3239,6 +3223,7 @@ fn attach_strict_rejects_second_driver_while_exclusive_holder_is_active() {
                 take: false,
             },
         )
+        .map(|_| ())
         .expect_err("second strict attach should fail");
 
     assert!(err.contains("first (principal)"));
@@ -3264,6 +3249,7 @@ fn lifecycle_attach_init_with_capabilities_is_accepted_with_strict_seat_policy()
             false,
             AttachOptions { record: false, identity: AttachmentIdentity::default(), strict: true, take: false },
         )
+        .map(|_| ())
         .expect_err("second attach should fail");
     assert!(err.contains("controller seat is held by unknown (principal)"));
 }
@@ -3819,7 +3805,7 @@ fn daemon_exits_when_runtime_root_is_removed() {
 }
 
 #[test]
-fn daemon_exits_when_pid_file_names_another_process() {
+fn daemon_exits_when_its_own_socket_is_gone() {
     let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let service = service_for(temp.path());
@@ -3828,11 +3814,11 @@ fn daemon_exits_when_pid_file_names_another_process() {
     let pid_path = daemon_pid_path(temp.path(), "alpha");
     let pid: i32 = std::fs::read_to_string(&pid_path).expect("read daemon pid").trim().parse().expect("parse daemon pid");
 
-    // Simulate a successor daemon reclaiming the identity: the pid file no
-    // longer names this daemon, so it should fence itself off and exit.
-    std::fs::write(&pid_path, "999999999").expect("overwrite daemon pid");
+    // No client can reach this process any more, so it should fence itself off
+    // and exit. A newer process publishes itself without touching this file.
+    std::fs::remove_file(temp.path().join(format!("{DEFAULT_DAEMON_NAME}/s.{pid}"))).expect("remove the process's socket");
 
-    wait_for_daemon_exit(pid, "daemon should exit after losing its pid-file registration");
+    wait_for_daemon_exit(pid, "daemon should exit after losing its socket");
 }
 
 #[test]
@@ -3856,7 +3842,7 @@ fn direct_daemon_serve_rejects_overlong_socket_path_before_creating_directories(
     let temp = tempfile::Builder::new().prefix("cleat-socket-").tempdir_in("/tmp").expect("short-path tempdir");
     let root = temp.path().join("x".repeat(120));
 
-    let err = run_session_daemon(&root, DEFAULT_DAEMON_NAME).expect_err("overlong daemon socket path should be rejected");
+    let err = run_session_daemon(&root, DEFAULT_DAEMON_NAME, false).expect_err("overlong daemon socket path should be rejected");
 
     assert!(err.contains("Unix socket path"), "{err}");
     assert!(!root.exists(), "socket validation should run before creating daemon directories");
@@ -4757,7 +4743,7 @@ fn a_session_its_daemon_no_longer_hosts_is_missing() {
     assert_eq!(service.inspect("ended").unwrap_err(), "missing session ended");
 
     service.create(Some("other".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), false).expect("start the daemon");
-    let layout = RuntimeLayout::new(temp.path().to_path_buf()).resolved().expect("the daemon's layout");
+    let layout = RuntimeLayout::new(temp.path().to_path_buf());
     std::fs::create_dir(layout.session_dir("ended")).expect("the ended session's directory");
     assert_eq!(service.inspect("ended").unwrap_err(), "missing session ended");
     assert_eq!(service.capture("ended").unwrap_err(), "missing session ended");
@@ -5756,7 +5742,7 @@ fn a_dead_daemons_sessions_keep_their_names() {
     for args in [&["cleat", "list", "--json"][..], &["cleat", "list", "--all", "--json"]] {
         let listed: Vec<SessionInfo> = serde_json::from_str(&run(&service, args).expect("list").expect("list output")).expect("parse list");
         assert_eq!(listed.iter().map(|session| session.id.as_str()).collect::<Vec<_>>(), vec![name], "{args:?}");
-        assert!(listed[0].error.is_some(), "a dead generation's session is reported as such");
+        assert!(listed[0].error.is_some(), "a dead daemon's session is reported as such");
         assert_holds_recording(&listed[0], temp.path());
     }
     cleat::platform::daemon::terminate_session_daemon_if_expected(temp.path(), DEFAULT_DAEMON_NAME);

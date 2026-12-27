@@ -234,7 +234,8 @@ typedef struct cleat_proxy_target {
 typedef struct cleat_transport_state {
     size_t size;
     bool connected;
-    /* False once a command transport has failed: it is not respawned. */
+    /* False once a command transport has failed: it is not respawned. One that
+     * ended without an error, as an update of its daemon makes it, is. */
     bool retrying;
     /* Why the transport is down (a command's own last stderr line). */
     uint8_t *error;
@@ -719,7 +720,7 @@ bool cleat_session_end_error(const cleat_session *session, cleat_str *out);
 bool cleat_session_transfer(cleat_session *session, const uint8_t *daemon_name, size_t daemon_name_len);
 bool cleat_session_adopt(cleat_session *session);
 /* Borrowed until the next query/move or destruction: in_process or
- * daemon:<name@generation>. Redirects also update hosting and wake the host. */
+ * daemon:<name>, which an update of the daemon does not change. */
 bool cleat_session_hosting(cleat_session *session, cleat_str *out);
 /* Borrowed until the next move attempt or destruction; empty after success. */
 bool cleat_session_transfer_error(const cleat_session *session, cleat_str *out);

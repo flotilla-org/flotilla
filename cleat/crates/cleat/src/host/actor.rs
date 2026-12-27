@@ -629,7 +629,7 @@ pub(crate) enum SessionCommand {
     CommitTransfer {
         epoch: u64,
         address: String,
-        reply: mpsc::Sender<Result<Option<u32>, String>>,
+        reply: mpsc::Sender<Result<(), String>>,
     },
     #[cfg(unix)]
     ResumeAdopted {
@@ -1280,7 +1280,7 @@ impl SessionActor {
 
     /// Returns the pid this host must keep reaping for the adopter.
     #[cfg(unix)]
-    pub(crate) fn commit_transfer(&self, epoch: u64, address: String) -> Result<Option<u32>, String> {
+    pub(crate) fn commit_transfer(&self, epoch: u64, address: String) -> Result<(), String> {
         self.request_result(|reply| SessionCommand::CommitTransfer { epoch, address, reply })
     }
 
@@ -2034,7 +2034,8 @@ fn session_actor_handle_command(
         }
         #[cfg(unix)]
         SessionCommand::CommitTransfer { epoch, address, reply } => {
-            let _ = reply.send(Ok(runtime.commit_transfer(epoch, &address)));
+            runtime.commit_transfer(epoch, &address);
+            let _ = reply.send(Ok(()));
         }
         #[cfg(unix)]
         SessionCommand::ResumeAdopted { tail, reply } => {

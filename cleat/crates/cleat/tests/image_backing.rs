@@ -46,7 +46,7 @@ impl Fixture {
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap();
-        wait(|| root.path().join("default@1/socket").exists());
+        wait(|| root.path().join("default/socket").exists());
         let path = root.path().to_str().unwrap();
         let provider = unsafe {
             cleat_provider_open(&CleatProviderDesc {
