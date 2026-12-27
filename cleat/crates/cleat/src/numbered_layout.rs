@@ -62,6 +62,13 @@ pub(crate) fn before_import(layout: &RuntimeLayout) -> Vec<RuntimeLayout> {
     not_absorbed(layout)
 }
 
+/// Where the daemon's address leads. A new process changes it before it takes
+/// over any session, and so does the import, which first replaces the alias.
+pub(crate) fn address(layout: &RuntimeLayout) -> [Option<PathBuf>; 2] {
+    let directory = layout.root().join(layout.daemon_name());
+    [fs::read_link(directory.join("socket")).ok(), fs::read_link(directory).ok()]
+}
+
 /// Every numbered directory still there, newest first.
 pub(crate) fn not_absorbed(layout: &RuntimeLayout) -> Vec<RuntimeLayout> {
     let numbered = directories(layout).into_iter().rev();

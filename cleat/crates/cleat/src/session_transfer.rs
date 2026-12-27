@@ -199,6 +199,14 @@ impl TransferHub {
         Ok(())
     }
 
+    /// Whether a session that `listed` lacks has left its old process and is
+    /// about to be this one's.
+    pub(super) fn adopting_unlisted(&self, layout: &RuntimeLayout, listed: &HashSet<String>) -> bool {
+        self.pending_adoptions.iter().any(|(id, pending)| {
+            !listed.contains(id) && crate::hosting_epoch::read(&layout.session_dir(id)).is_ok_and(|epoch| epoch == pending.epoch)
+        })
+    }
+
     pub(super) fn transfer_pending(&self, id: &str) -> bool {
         self.pending_adoptions.contains_key(id) || self.outgoing.iter().any(|transfer| transfer.session_id == id)
     }

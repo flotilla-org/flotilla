@@ -476,11 +476,26 @@ impl OlderProcesses {
     }
 
     /// Ask every older process for its sessions, then handle `request` again.
+    /// A list that lacks some would say that they are gone, so one process that
+    /// runs and does not answer fails the request.
     pub(super) fn list(&mut self, mut request: PendingHttpRequest) {
-        let sockets: Vec<_> = self.processes.iter().map(|process| process.socket.clone()).collect();
+        let processes: Vec<_> = self.processes.iter().map(|process| (process.id, process.socket.clone())).collect();
         let tx = self.tx.clone();
         let _ = thread::Builder::new().name("cleat-list".into()).spawn(move || {
-            request.older_sessions = Some(sockets.iter().filter_map(|socket| list_sessions(socket).ok()).flatten().collect());
+            let mut sessions = Vec::new();
+            for (process, socket) in processes {
+                match list_sessions(&socket) {
+                    Ok(listed) => sessions.extend(listed),
+                    Err(_) if try_connect_session_stream(&socket).is_err() => {
+                        let _ = tx.send(Event::Exited { process });
+                    }
+                    Err(err) => {
+                        let _ = http_uds::write_error(&mut request.stream, StatusCode::BAD_GATEWAY, &err);
+                        return;
+                    }
+                }
+            }
+            request.older_sessions = Some(sessions);
             let _ = tx.send(Event::Again(request));
         });
     }
@@ -881,4 +896,34 @@ pub(super) fn open_relayed(
     relay.channels.insert(channel, lease);
     let _ = relay.to.send(frame);
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_fails_rather_than_leave_out_a_process_that_does_not_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let socket = temp.path().join("older");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // It accepts, and hangs up without an answer.
+        thread::spawn(move || listener.incoming().for_each(drop));
+        let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+        older.processes.push(Process {
+            id: 1,
+            socket,
+            numbered: None,
+            pid: None,
+            entries: Some(HashMap::new()),
+            unfollowed: None,
+            retire_at: None,
+            retired: false,
+        });
+        let (stream, mut client) = SessionStream::pair().unwrap();
+        let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
+        older.list(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
+        assert_eq!(http_uds::read_response(&mut client).unwrap().status, StatusCode::BAD_GATEWAY);
+    }
 }

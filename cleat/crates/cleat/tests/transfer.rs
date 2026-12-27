@@ -754,6 +754,57 @@ fn every_lookup_during_an_update_finds_the_session() {
     });
 }
 
+// What Flotilla does: it runs `cleat list` and takes a session that is not in it
+// for gone, which ends the crew's program (flotilla-org/flotilla#5614).
+#[test]
+fn every_list_during_repeated_updates_has_every_session() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const SESSIONS: usize = 24;
+    const UPDATES: u64 = 8;
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    let ids: Vec<_> = (0..SESSIONS).map(|index| format!("s{index:02}")).collect();
+    for id in &ids {
+        root.launch_shell(id);
+    }
+    let (stop, lists) = (AtomicBool::new(false), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        let listers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        let listed: serde_json::Value = serde_json::from_str(&root.ok(&["list", "--json"])).unwrap();
+                        let running = |session: &&serde_json::Value| session["error"].is_null();
+                        let found: Vec<_> =
+                            listed.as_array().unwrap().iter().filter(running).map(|session| session["id"].as_str().unwrap()).collect();
+                        assert_eq!(found, ids);
+                        lists.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for update in 0..UPDATES {
+            let process = root
+                .command(&["--server", "default", "serve", "--replace"], &[])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            root.daemons.lock().unwrap().push(process);
+            wait_until("the process before to exit", Duration::from_secs(20), || {
+                listers.iter().any(|lister| lister.is_finished())
+                    || root.daemons.lock().unwrap()[update as usize].try_wait().unwrap().is_some()
+            });
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert!(lists.load(Ordering::SeqCst) > UPDATES as usize);
+    // Each update moved each session once.
+    for id in &ids {
+        assert_eq!(root.inspect(&["inspect", id]).hosting_epoch, 1 + UPDATES);
+    }
+}
+
 #[test]
 fn a_session_that_stays_is_reachable_at_the_same_address() {
     let root = Root::new();

@@ -4007,7 +4007,11 @@ fn handle_http_request(
                     sessions.push(session);
                 }
             }
-            if state.older.missed_in(&known) {
+            #[cfg(unix)]
+            let adopting = state.transfers.adopting_unlisted(state.layout, &known);
+            #[cfg(not(unix))]
+            let adopting = false;
+            if adopting || state.older.missed_in(&known) {
                 *state.retry = true;
                 return Ok(());
             }

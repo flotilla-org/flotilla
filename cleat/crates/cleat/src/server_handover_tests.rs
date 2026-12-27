@@ -105,6 +105,58 @@ fn response_deadline_is_not_extended_by_trickling_bytes() {
     worker.join().unwrap();
 }
 
+#[cfg(unix)]
+fn is_probe(stream: &std::os::unix::net::UnixStream) -> bool {
+    use std::os::fd::AsRawFd;
+    let mut byte = 0u8;
+    // SAFETY: the one byte written to is live for the call.
+    (unsafe { libc::recv(stream.as_raw_fd(), (&raw mut byte).cast(), 1, libc::MSG_PEEK) }) == 0
+}
+
+// A request can reach a process just before it is replaced. By the time that one
+// answers, sessions may have left it (flotilla-org/flotilla#5614).
+#[cfg(unix)]
+#[test]
+fn a_list_from_a_process_that_was_replaced_meanwhile_is_asked_for_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let layout = RuntimeLayout::new(temp.path().to_path_buf());
+    layout.ensure_daemon_dirs().unwrap();
+    let publish = {
+        let socket = layout.socket_path();
+        move |name: &str| {
+            let _ = std::fs::remove_file(&socket);
+            std::os::unix::fs::symlink(name, &socket).unwrap();
+        }
+    };
+    publish("s.1");
+    let serve = |name: &str, mut answering: Box<dyn FnMut() + Send>| {
+        let listener = std::os::unix::net::UnixListener::bind(layout.daemon_dir().join(name)).unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                // A connection that only sees whether something listens.
+                if is_probe(&stream) {
+                    continue;
+                }
+                http_uds::read_http_request_for_test(&mut stream);
+                answering();
+                let _ = http_uds::write_json(&mut stream, StatusCode::OK, &serde_json::json!({ "sessions": [] }));
+            }
+        });
+    };
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    serve("s.1", Box::new(move || publish("s.2")));
+    serve(
+        "s.2",
+        Box::new(move || {
+            let _ = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }),
+    );
+    SessionService::new(layout).list().unwrap();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the answer is the newer process's");
+}
+
 // Flotilla reads this refusal as nothing to update.
 #[cfg(unix)]
 #[test]

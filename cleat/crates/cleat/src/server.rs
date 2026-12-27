@@ -561,20 +561,34 @@ impl SessionService {
         let mut sessions = Vec::new();
         for daemon_name in names {
             let service = self.with_daemon(daemon_name)?;
-            let earlier = crate::numbered_layout::before_import(&service.layout);
-            if earlier.is_empty() {
-                sessions.extend(service.list_one_daemon()?);
-            }
-            for layout in earlier {
-                if daemon_control_is_unavailable(&layout) {
-                    sessions.extend(recordings(&layout).unwrap_or_default().into_iter().map(|(id, path)| lost_session(id, path)));
-                } else {
-                    sessions.extend(Self::new(layout).list_hosted()?);
+            // A process that is replaced while it is asked no longer has every
+            // session. The one the address leads to since then knows them all.
+            sessions.extend(loop {
+                let address = crate::numbered_layout::address(&service.layout);
+                let listed = service.list_processes();
+                if crate::numbered_layout::address(&service.layout) == address {
+                    break listed?;
                 }
-            }
+            });
         }
         sessions.retain(|session| session_matches_selectors(session, selectors));
         sessions.sort_by(|a, b| (&a.id, a.error.is_some()).cmp(&(&b.id, b.error.is_some())));
+        Ok(sessions)
+    }
+
+    fn list_processes(&self) -> Result<Vec<SessionInfo>, String> {
+        let earlier = crate::numbered_layout::before_import(&self.layout);
+        if earlier.is_empty() {
+            return self.list_one_daemon();
+        }
+        let mut sessions = Vec::new();
+        for layout in earlier {
+            if daemon_control_is_unavailable(&layout) {
+                sessions.extend(recordings(&layout).unwrap_or_default().into_iter().map(|(id, path)| lost_session(id, path)));
+            } else {
+                sessions.extend(Self::new(layout).list_hosted()?);
+            }
+        }
         Ok(sessions)
     }
 
