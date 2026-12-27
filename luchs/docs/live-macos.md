@@ -505,8 +505,8 @@ native events; it never dispatches JavaScript events.
 
 ```sh
 scripts/build-helper.sh
-buck2 run //luchs:luchs-test-live_macos_affordances \
-  native_host_motion_delivers_trusted_dom_hover -- --ignored --nocapture
+buck2 run //luchs:luchs-test-live_macos_affordances -- \
+  native_host_motion_delivers_trusted_dom_hover --ignored --nocapture
 ```
 
 Before the fix, two runs failed in 3.51 and 3.40 seconds: the host received
