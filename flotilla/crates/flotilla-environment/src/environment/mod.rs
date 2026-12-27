@@ -318,7 +318,7 @@ pub type FileFollow = futures::stream::BoxStream<'static, std::io::Result<Vec<u8
 pub trait VesselAgent: Send + Sync {
     async fn ready(&self) -> Result<(), String>;
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String>;
-    /// A standing local socket reaching the Cleat daemon `daemon` (its logical name) at `guest`,
+    /// A standing local socket reaching the Cleat daemon `daemon` (its name, not a generation) at `guest`,
     /// for publishing through Tender (#4401). It may not answer yet; Tender probes it.
     async fn cleat_socket(&self, daemon: &str, guest: &Path) -> Result<PathBuf, String> {
         let _ = daemon;

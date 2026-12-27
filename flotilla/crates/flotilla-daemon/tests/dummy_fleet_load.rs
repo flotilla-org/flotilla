@@ -933,9 +933,12 @@ async fn receiver_snapshot_decode_measurement() {
         .expect("scoped snapshot");
     let rows = |reads: &CallerReads| -> u64 {
         let reads = reads.snapshot();
-        ["Convoy port", "ConvoyEnsure port"].into_iter().map(|kind| reads.get(kind).map_or(0, |counts| counts.rows)).sum()
+        ["Convoy", "ConvoyEnsure"].into_iter().map(|kind| reads.get(kind).map_or(0, |counts| counts.rows)).sum()
     };
     eprintln!("receiver stage per pass: before rows={}; after rows={}", rows(&full), rows(&targeted));
-    assert_eq!(rows(&targeted), 1, "one convoy: {:?}", targeted.snapshot());
+    // The one convoy addressed, read by its key twice: as a receiver, and to find its vessels.
+    let convoys = targeted.snapshot().get("Convoy").copied().unwrap_or_default();
+    assert_eq!((convoys.keyed, convoys.index, convoys.whole_kind), (2, 0, 0), "by key alone: {:?}", targeted.snapshot());
+    assert_eq!(rows(&targeted), 2, "one convoy: {:?}", targeted.snapshot());
     assert!(rows(&full) > rows(&targeted));
 }

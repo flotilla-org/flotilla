@@ -15,7 +15,10 @@ import subprocess
 import time
 import unittest
 
+native = "--without-prism" in sys.argv
 held = "--held" in sys.argv
+if native and held:
+    raise ValueError("Held spatial picks require Prism")
 os.environ.pop("WH_TRIAL_POINTER", None)
 here = Path(__file__).resolve().parent
 binary = Path('build/wheelhouse').resolve()
@@ -64,6 +67,8 @@ class Membership(ingress['IngressTests']):
             time.sleep(.005)
 
     def follow(self, field, profile):
+        if native:
+            profile = 'Index'
         book = json.loads(Path('crates/wheelhouse-core/examples/fourth.json').read_text())
         book['catalog']['defs']['groups'].setdefault('shared', {}).update(
             json.loads((here / 'world-profiles.json').read_text()))
@@ -104,7 +109,7 @@ template "vessel/line" {{
         process, _, workspace, failure = self.launch(
             field, '--andamento_config:' + str(config), '--andamento_socket:' + path,
             user='overview_view_mode: grid\n', specs=[ingress['workspace_seed'].terminal(ingress['WAIT'])],
-            env=dict(WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_SURFACE='flat',
+            env=dict(WHEELHOUSE_PRISM='0' if native else '1', WHEELHOUSE_PRISM_SURFACE='flat',
                      WHEELHOUSE_PRISM_TRACE='1', WH_PRESENTATIONS=json.dumps(book), **extra))
         self.serve(path, process, failure)
         for name in ('alpha', 'beta'):
@@ -192,8 +197,11 @@ template "vessel/line" {{
                 'Trial pointer down=1', press, 'Trial pointer down=0',
                 'Trial pointer down=1', press, 'Trial pointer down=0',
                 f'Spatial release group={group}', f'World label group={group}'])
-        mode = 1 if profile == '3D Scatter' else 2
-        self.assertIn(f'World mode={mode} placements=2 ', log)
+        if native:
+            self.assertNotIn('Prism frame=', log)
+        else:
+            mode = 1 if profile == '3D Scatter' else 2
+            self.assertIn(f'World mode={mode} placements=2 ', log)
         for problem in ('panicked', 'Prism lost', 'Prism unavailable', 'Invalid Wheelhouse'):
             self.assertNotIn(problem, log)
 

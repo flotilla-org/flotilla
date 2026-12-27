@@ -148,6 +148,16 @@ Cmd+scroll (Ctrl+scroll on Linux and Windows). Flights follow the system's
 reduce-motion setting on all three platforms. See
 [the overview scene](docs/design/overview-scene.md).
 
+Choose **Presentations** in the overview to group workspaces by project,
+role, attention or activity. Open the name menu to switch presentations or
+return to ordinary workspace rows or grid. **Adjust** changes the nesting
+order and layouts. With Adjust open, pick a group heading to edit that
+group alone. Save a copy to keep the original.
+
+These controls use Binnacle in the standard native build. The optional
+[Prism renderer](crates/prism-overview/README.md) adds spatial layouts.
+Without it a spatial presentation keeps its groups in a flat view.
+
 ## Subject workspaces and the tool strip
 
 A subject's workspace (a vessel, convoy or project) always opens, without an
