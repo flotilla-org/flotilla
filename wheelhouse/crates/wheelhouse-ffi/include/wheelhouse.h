@@ -1706,13 +1706,17 @@ typedef struct {
   size_t fields_len;
 } WheelhouseAct;
 
-// An act run with the text box's text.
+// An act run with the text box's text, or one that asks first.
 typedef struct {
   WheelhouseText label;
   // It sends the text.
   uint32_t takes_text;
   // It can't run without text.
   uint32_t needs_text;
+  // What it runs asks first: open the form of `act`, an index into `acts`,
+  // in place of pressing it.
+  uint32_t asks;
+  size_t act;
 } WheelhouseActButton;
 
 // What can be done with the selected row, borrowed from the table until the
