@@ -1,0 +1,18 @@
+{
+  "SKIN_COLS": 192,
+  "SKIN_OUTER": 64,
+  "SKIN_LIP": 12,
+  "SKIN_INNER": 64,
+  "TONGUE_COLS": 96,
+  "TONGUE_ROWS": 64,
+  "TOOTH_COLS": 36,
+  "TOOTH_ROWS": 28,
+  "TEETH": 28,
+  "BUD_COLS": 22,
+  "BUD_ROWS": 26,
+  "BUDS": 64,
+  "LIMB_COLS": 32,
+  "LIMB_ROWS": 44,
+  "LIMBS": 12,
+  "LEVELS": 5
+}

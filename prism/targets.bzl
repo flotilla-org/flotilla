@@ -23,6 +23,11 @@ def targets():
         srcs = native.glob([
             "tools/check-shaders.sh",
             "tools/grid.py",
+            "tools/*/compile.sh",
+            "tools/*/src/**/*.slang",
+            "tools/*/src/**/*.wgsl",
+            "tools/*/src/*_grid.json",
+            "tools/*/src/*_grid.rs",
             "crates/fathom/compile.sh",
             "crates/fathom/src/**/*.slang",
             "crates/fathom/src/**/*.wgsl",
