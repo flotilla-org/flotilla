@@ -5,72 +5,15 @@ use jackstay::{
     model::PixelFormat,
     native::macos::{IoSurface, MacosCapturedFrame},
 };
-pub struct Finish(ComputePipeline);
-impl Finish {
-    pub fn new(device: &Device) -> Self {
-        let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Ambient scrim"),
-            source: ShaderSource::Wgsl(
-                r#"
-@group(0) @binding(0) var src: texture_2d<f32>;
-@group(0) @binding(1) var dst: texture_storage_2d<rgba8unorm,write>;
-@compute @workgroup_size(8,8)
-fn main(@builtin(global_invocation_id) id:vec3u) {
-    if any(id.xy >= textureDimensions(dst)) { return; }
-    let rgb=vec3u(round(textureLoad(src,id.xy,0).rgb*255.0));
-    textureStore(dst,id.xy,vec4f(vec3f(vec3u(6,12,20)+rgb/3u)/255.0,1.0));
-}"#
-                .into(),
-            ),
-        });
-        Self(device.create_compute_pipeline(&ComputePipelineDescriptor {
-            label: None,
-            layout: None,
-            module: &shader,
-            entry_point: None,
-            compilation_options: Default::default(),
-            cache: None,
-        }))
-    }
-    pub fn render(&self, shot: &mut Shot, index: u32) -> Result<MacosCapturedFrame> {
+impl Shot {
+    pub fn render(&mut self, index: u32) -> Result<MacosCapturedFrame> {
         // Jackstay stages asynchronously on another queue. Each handoff owns
         // fresh storage so the next render cannot overwrite an in-flight blit.
         let surface = IoSurface::allocate(WIDTH, HEIGHT, PixelFormat::Rgba8Unorm)?;
-        let dst = output(&shot.device, &surface)?;
-        self.submit(shot, index, &dst)?;
-        shot.device.poll(PollType::wait_indefinitely())?;
+        let dst = output(&self.device, &surface)?;
+        self.submit(index, &dst)?;
+        self.device.poll(PollType::wait_indefinitely())?;
         Ok(MacosCapturedFrame { surface })
-    }
-    pub fn submit(&self, shot: &mut Shot, index: u32, dst: &Texture) -> Result<SubmissionIndex> {
-        let mut encoder = shot.encode(index)?;
-        let view = shot.target.create_view(&TextureViewDescriptor {
-            format: Some(TextureFormat::Rgba8Unorm),
-            usage: Some(TextureUsages::TEXTURE_BINDING),
-            ..Default::default()
-        });
-        let group = shot.device.create_bind_group(&BindGroupDescriptor {
-            label: None,
-            layout: &self.0.get_bind_group_layout(0),
-            entries: &[
-                BindGroupEntry {
-                    binding: 0,
-                    resource: BindingResource::TextureView(&view),
-                },
-                BindGroupEntry {
-                    binding: 1,
-                    resource: BindingResource::TextureView(&dst.create_view(&Default::default())),
-                },
-            ],
-        });
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.0);
-            pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(WIDTH.div_ceil(8), HEIGHT.div_ceil(8), 1);
-        }
-        shot.queue
-            .submit([encoder.finish()])
-            .ok_or_else(|| "missing output submission".into())
     }
 }
 
@@ -106,13 +49,11 @@ pub fn compare() -> Result<()> {
     let reader = writer.attach(2)?.into_consumer()?;
     let metal = MetalContext::new()?;
     let mut c = Shot::new()?;
-    let direct = Finish::new(&c.device);
     let mut targets = metal_target::Targets::new(&c.device, &c.queue);
     let mut held = None;
     let mut cursor = 0;
-    let mut a = Shot::new()?;
+    let mut a = CpuShot::new()?;
     let mut b = Shot::new()?;
-    let finish = Finish::new(&b.device);
     let sample = |frame: &jackstay::acquisition::arena::FrameLease| -> Result<Vec<u8>> {
         let native = frame.native_resources::<IoSurface, SharedEventHandle>()?;
         let fence = ConsumerFence::from_handle(&metal, native.sync_handle)?;
@@ -138,7 +79,7 @@ pub fn compare() -> Result<()> {
         FRAMES - 1,
     ] {
         let cpu = a.frame(index)?;
-        let out = finish.render(&mut b, index)?;
+        let out = b.render(index)?;
         let mut gpu = vec![0; BYTES];
         out.surface.read_pixels(&mut gpu)?;
         let max = cpu
@@ -152,7 +93,7 @@ pub fn compare() -> Result<()> {
             targets.publish(
                 &mut writer.lock().unwrap(),
                 jackstay::model::host_time_ns(),
-                |dst| direct.submit(&mut c, index, dst).map(|_| ()),
+                |dst| c.submit(index, dst).map(|_| ()),
             )?
         };
         let AcquireOutcome::Frame(frame) = reader.acquire_latest(cursor)? else {
@@ -177,7 +118,7 @@ pub fn compare() -> Result<()> {
         // SAFETY: same renderer, but publication waits outside the mutex.
         unsafe {
             targets.publish_completed(&writer, jackstay::model::host_time_ns(), |dst| {
-                direct.submit(&mut c, index, dst).map(|_| ())
+                c.submit(index, dst).map(|_| ())
             })?;
         }
         let AcquireOutcome::Frame(completed) = reader.acquire_latest(cursor)? else {
@@ -210,7 +151,7 @@ pub fn compare() -> Result<()> {
             // SAFETY: same device and queue through drain, full-frame writes.
             if !unsafe {
                 targets.enqueue(&mut pipeline, index as u64 + 1, |dst| {
-                    direct.submit(&mut c, index, dst).map(|_| ())
+                    c.submit(index, dst).map(|_| ())
                 })?
             } {
                 return Err("pair submission dropped".into());
@@ -240,10 +181,10 @@ pub fn compare() -> Result<()> {
         .unwrap();
     // A different device and queue, no Loom pipeline or compute finish.
     // Exercise the ordinary render-pass contract in the same active pool.
-    let mut paint = metal_target::Targets::render_attachments(&a.device, &a.queue);
+    let mut paint = metal_target::Targets::render_attachments(&a.shot.device, &a.shot.queue);
     let clear = |dst: &Texture| -> Result<()> {
         let view = dst.create_view(&Default::default());
-        let mut encoder = a.device.create_command_encoder(&Default::default());
+        let mut encoder = a.shot.device.create_command_encoder(&Default::default());
         drop(encoder.begin_render_pass(&RenderPassDescriptor {
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: &view,
@@ -256,7 +197,8 @@ pub fn compare() -> Result<()> {
             })],
             ..Default::default()
         }));
-        a.queue
+        a.shot
+            .queue
             .submit([encoder.finish()])
             .ok_or("missing clear submission")?;
         Ok(())
@@ -280,7 +222,7 @@ pub fn compare() -> Result<()> {
     drop(green);
     // Switch back to Jackstay's own copy queue while the first frame remains leased.
     let expected = a.frame(0)?;
-    writer.publish(&finish.render(&mut b, 0)?, jackstay::model::host_time_ns())?;
+    writer.publish(&b.render(0)?, jackstay::model::host_time_ns())?;
     let AcquireOutcome::Frame(staged) = reader.acquire_latest(cursor)? else {
         return Err("missing copy after direct".into());
     };
