@@ -265,7 +265,7 @@ export class ConversationWidget {
     this.at = scroller.scrollTop;
 
     if (this.finding) {
-      // What has come since starts it over.
+      // More may have come since.
       const state = conversation.findStep();
       this.findBar.show(state);
       if (!state?.done) this.schedule();
