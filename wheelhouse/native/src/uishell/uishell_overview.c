@@ -26,6 +26,8 @@ struct UIShell_Overview
   WheelhousePanel *panels;
   U8 *panel_previews;
   WheelhouseProjection projection;
+  WheelhouseChartMesh chart_mesh;
+  void *chart;
   U32 panel_mode;
   B32 panel_nested;
   F32 panel_aspect, panel_yaw, panel_pitch, panel_zoom;
@@ -168,6 +170,9 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   o.region = region;
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
   if(state->core == 0) { return o; }
+#if WH_PRISM
+  if(state->chart && (!ws->workspace_zoom_open || state->lens_mode!=2)) {wh_chart_close(state);}
+#endif
   o.state = state;
   o.now_ms = uishell_overview_clock_ms(state);
   o.motion = motion;

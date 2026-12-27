@@ -2481,3 +2481,21 @@ fn switching_from_overview_publishes_only_destination_detail() {
     assert_eq!(window.camera(11000.), window.target());
     assert_eq!(window.content_version(), version + 1);
 }
+
+#[test]
+fn projected_pages_keep_detail_candidates_within_the_membership_budget() {
+    use super::document::Book;
+    let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    book.choose_profile(2, "Review").unwrap();
+    let mut w = cluster_fleet(8, 2);
+    w.set_motion(false);
+    w.set_view_mode(ViewMode::Grid, 0.);
+    w.set_budget(Budget { clusters: 3, items: 6, width: 1000. });
+    w.set_grid(GridPacking::Shelves, 0., 300., 1.);
+    w.open(2.);
+    for (i, (profile, expected)) in [("Grid", 1), ("Globe", 3), ("Wall", 3), ("Grid", 1)].into_iter().enumerate() {
+        book.choose_profile(0, profile).unwrap();
+        w.set_document(Some(book.draft().clone()), 3. + i as f64);
+        assert_eq!(opened(&w).len(), expected, "{profile}");
+    }
+}
