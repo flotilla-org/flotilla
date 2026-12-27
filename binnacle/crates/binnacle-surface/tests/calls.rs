@@ -44,6 +44,8 @@ fn a_verb_without_an_answer_is_tried_again_then_lost() {
             2 => {
                 now += SECOND * 10;
                 calls.tick(now);
+                // The host still has it, and would have two of the run.
+                assert_eq!(calls.poll_dropped(), Some(call.number));
             }
             _ => calls.answered(call.number, 503, b"busy".to_vec(), now),
         }
@@ -55,7 +57,7 @@ fn a_verb_without_an_answer_is_tried_again_then_lost() {
         panic!("it is lost");
     };
     assert_eq!(invocation, "run");
-    assert_eq!(calls.poll_brought(), None);
+    assert_eq!((calls.poll_brought(), calls.poll_dropped()), (None, None));
 }
 
 // Any answer under 500 is the verb's outcome, a refusal too: its source reads it.
@@ -117,4 +119,23 @@ fn a_read_is_asked_until_it_is_served() {
         Some((1, Brought::Read(b"{}".to_vec())))
     );
     assert_eq!((calls.poll_brought(), calls.due()), (None, None));
+}
+
+// A server known to answer again is asked at once for what it refused, and not for what was to be
+// read later.
+#[test]
+fn a_refused_read_need_not_wait() {
+    let (mut calls, mut now) = (calls(), Duration::ZERO);
+    calls.read(1, "/tables", Duration::ZERO, now);
+    for _ in 0..4 {
+        let call = next(&mut calls, &mut now);
+        calls.answered(call.number, 401, Vec::new(), now);
+    }
+    calls.read(2, "/later", SECOND, now);
+    calls.hasten(now);
+    assert_eq!(
+        calls.poll_call().map(|call| call.path),
+        Some("/tables".into())
+    );
+    assert_eq!(calls.poll_call(), None);
 }

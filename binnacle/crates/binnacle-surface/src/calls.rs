@@ -44,6 +44,7 @@ pub struct Calls {
     following: HashMap<String, (Duration, Duration)>,
     next: u64,
     asks: VecDeque<Call>,
+    dropped: VecDeque<u64>,
     brought: VecDeque<(u64, Brought)>,
 }
 
@@ -79,6 +80,7 @@ impl Calls {
             following: HashMap::new(),
             next: 1,
             asks: VecDeque::new(),
+            dropped: VecDeque::new(),
             brought: VecDeque::new(),
         }
     }
@@ -176,6 +178,7 @@ impl Calls {
             _ => None,
         };
         for number in self.calls.values().filter_map(late).collect::<Vec<_>>() {
+            self.dropped.push_back(number);
             self.lost(number, &format!("no answer within {TIMEOUT:?}"), now);
         }
         let due = |call: &Pending| matches!(call.phase, Phase::Waiting(at) if at <= now);
@@ -204,6 +207,24 @@ impl Calls {
             Phase::Sent(_, since) => since + TIMEOUT,
         };
         self.calls.values().map(due).min()
+    }
+
+    /// The next call to abort, before any other is sent: it ran out of time,
+    /// and may be sent again under another number.
+    pub fn poll_dropped(&mut self) -> Option<u64> {
+        self.dropped.pop_front()
+    }
+
+    /// The server is known to answer again: a read it refused, or that was
+    /// lost, is sent now and not after its wait.
+    pub fn hasten(&mut self, now: Duration) {
+        for call in self.calls.values_mut() {
+            if let (What::Read, Phase::Waiting(_), 1..) = (&call.what, call.phase, call.failures) {
+                call.phase = Phase::Waiting(now);
+                call.failures = 0;
+            }
+        }
+        self.tick(now);
     }
 
     /// The next request to send.
