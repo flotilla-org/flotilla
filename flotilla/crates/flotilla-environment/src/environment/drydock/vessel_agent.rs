@@ -37,7 +37,8 @@ impl VesselAgent for DrydockVesselAgent {
         self.exposures.ready_inward(&exposures::path_name("cleat", guest), target).await
     }
     /// An inward exposure named for the daemon, which drydock keeps standing whether or not
-    /// the daemon answers yet; it follows the daemon to a new generation's socket.
+    /// the daemon answers yet. Each connection opens `guest` again, so it follows the link Cleat
+    /// keeps there to its current generation.
     async fn cleat_socket(&self, daemon: &str, guest: &Path) -> Result<PathBuf, String> {
         if !guest.is_absolute() {
             return Err("guest socket path must be absolute".into());

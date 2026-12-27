@@ -443,10 +443,9 @@ impl DummyTerminalPool {
 impl TerminalPool for DummyTerminalPool {
     /// The daemon hosting a running session, as cleat names it: each environment runs one.
     async fn cleat_endpoint(&self, session_id: &str) -> Result<Option<CleatEndpoint>, String> {
-        Ok(self.own(session_id).map(|_| CleatEndpoint {
-            runtime_root: self.fleet.config.terminal.runtime_root.clone().unwrap_or_else(|| DUMMY_CLEAT_RUNTIME_ROOT.to_owned()),
-            daemon: DUMMY_CLEAT_DAEMON.to_owned(),
-            session: session_id.to_owned(),
+        Ok(self.own(session_id).map(|_| {
+            let root = self.fleet.config.terminal.runtime_root.clone().unwrap_or_else(|| DUMMY_CLEAT_RUNTIME_ROOT.to_owned());
+            CleatEndpoint::new(root, DUMMY_CLEAT_DAEMON, session_id)
         }))
     }
 
