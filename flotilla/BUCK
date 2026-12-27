@@ -22213,7 +22213,7 @@ export_file(
 
 rust_library(
     name = "flotilla-terminal",
-    srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**", "crates/flotilla-terminal/tests/**", "crates/flotilla-terminal/benches/**"]),
+    srcs = glob(["crates/flotilla-terminal/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**", "crates/flotilla-terminal/tests/**", "crates/flotilla-terminal/benches/**"]),
     crate = "flotilla_terminal",
     crate_root = "crates/flotilla-terminal/src/lib.rs",
     edition = "2021",
@@ -22238,7 +22238,7 @@ rust_library(
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"cleat-environment-contract\"))",
+        "--check-cfg=cfg(feature,values())",
         "--check-cfg=cfg(coverage)",
     ],
     deps = [
@@ -22269,7 +22269,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-terminal-unittest",
-    srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-terminal/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
     crate = "flotilla_terminal",
     crate_root = "crates/flotilla-terminal/src/lib.rs",
     edition = "2021",
@@ -22294,7 +22294,7 @@ rust_test(
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"cleat-environment-contract\"))",
+        "--check-cfg=cfg(feature,values())",
         "--check-cfg=cfg(coverage)",
     ],
     deps = [
@@ -22346,7 +22346,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-terminal-rustfmt",
-    srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-terminal/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-terminal/src/lib.rs"],
     },

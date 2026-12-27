@@ -6838,6 +6838,7 @@ rust_library(
     named_deps = {},
     compatible_with = [
         "prelude//os:linux",
+        "prelude//os:macos",
     ],
     doctests = False,
     incremental_enabled = incremental(),
@@ -6902,6 +6903,7 @@ rust_test(
     named_deps = {},
     compatible_with = [
         "prelude//os:linux",
+        "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
     run_env = {
@@ -6974,6 +6976,7 @@ rust_test(
     named_deps = {},
     compatible_with = [
         "prelude//os:linux",
+        "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
     run_env = {
@@ -7045,6 +7048,7 @@ rust_binary(
     named_deps = {},
     compatible_with = [
         "prelude//os:linux",
+        "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
@@ -7110,6 +7114,7 @@ rust_test(
     named_deps = {},
     compatible_with = [
         "prelude//os:linux",
+        "prelude//os:macos",
     ],
     incremental_enabled = incremental(),
     run_env = {
