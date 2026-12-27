@@ -35,7 +35,7 @@ use std::{
 
 use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::stream::Watermark;
-use flotilla_engine_store::StoreLog;
+use flotilla_engine_store::{views::Views, StoreLog};
 use flotilla_provisioning::engine::reads::{Judgement, ProvisioningReads, StoreReads};
 use flotilla_provisioning::stored::{
     self,
@@ -274,6 +274,8 @@ async fn provisioning_load() {
     let local = Arc::new(StoreHandle::new(Store::open(local_conn, "local", registry()).expect("store")));
 
     let started = Instant::now();
+    // Held open, as a daemon holds them: a log over a store whose views nobody holds loads them at each read.
+    let _remote_views = Views::of(&remote).expect("views");
     let mut remote_homes = Homes::new("remote", &remote);
     seed(&mut remote_homes, "remote", (0..convoys).filter(|n| n % LOCAL_ONE_IN != 0));
     let mut after = 0;
@@ -300,6 +302,7 @@ async fn provisioning_load() {
         write.commit().expect("commit");
         replicated += events.len();
     }
+    let _local_views = Views::of(&local).expect("views");
     let mut homes = Homes::new("local", &local);
     let locals: Vec<usize> = (0..convoys).filter(|n| n % LOCAL_ONE_IN == 0).collect();
     seed(&mut homes, "local", locals.iter().copied());

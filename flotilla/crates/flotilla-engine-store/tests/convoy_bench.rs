@@ -31,7 +31,7 @@
 
 use std::{env, fs, path::PathBuf, process, sync::Arc, time::Instant};
 
-use flotilla_engine_store::{convoy_registry, StoreLog};
+use flotilla_engine_store::{convoy_registry, views::Views, StoreLog};
 use flotilla_schema::{Address, Frozen, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
@@ -263,6 +263,8 @@ async fn convoy_load() {
     let local = Arc::new(StoreHandle::new(Store::open(local_conn, "local", convoy_registry().expect("registry")).expect("store")));
 
     let started = Instant::now();
+    // Held open, as a daemon holds them: a log over a store whose views nobody holds loads them at each read.
+    let _remote_views = Views::of(&remote).expect("views");
     let mut remote_home = Home::<Convoy, StoreLog>::with_log("remote", StoreLog::new(remote.clone())).expect("declaration");
     seed(&mut remote_home, &world, (0..convoys).filter(|n| n % LOCAL_ONE_IN != 0));
     let mut after = 0;
@@ -283,6 +285,7 @@ async fn convoy_load() {
         write.commit().expect("commit");
         replicated += events.len();
     }
+    let _local_views = Views::of(&local).expect("views");
     let mut home = Home::<Convoy, StoreLog>::with_log("local", StoreLog::new(local.clone())).expect("declaration");
     let locals: Vec<usize> = (0..convoys).filter(|n| n % LOCAL_ONE_IN == 0).collect();
     let names = seed(&mut home, &world, locals.iter().copied());

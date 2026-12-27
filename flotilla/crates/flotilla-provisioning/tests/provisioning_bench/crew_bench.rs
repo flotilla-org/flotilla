@@ -28,7 +28,7 @@
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process, sync::Arc, time::Instant};
 
 use flotilla_engine_store::store::{Store, StoreHandle};
-use flotilla_engine_store::{register_crew, StoreLog};
+use flotilla_engine_store::{register_crew, views::Views, StoreLog};
 use flotilla_provisioning::{
     engine::{
         terminals::EngineTerminals,
@@ -261,6 +261,8 @@ async fn crew_load() {
     let local = Arc::new(StoreHandle::new(Store::open(local_conn, "local", registry()).expect("store")));
 
     let started = Instant::now();
+    // Held open, as a daemon holds them: a log over a store whose views nobody holds loads them at each read.
+    let _remote_views = Views::of(&remote).expect("views");
     let mut remote_crew = Crew::new("remote", &remote);
     // Each convoy's vessel launch, by convoy.
     let mut vessels = BTreeMap::new();
@@ -292,6 +294,7 @@ async fn crew_load() {
         replicated += events.len();
     }
     let locals: Vec<usize> = (0..convoys).filter(|n| n % LOCAL_ONE_IN == 0).collect();
+    let _local_views = Views::of(&local).expect("views");
     let mut crew = Crew::new("local", &local);
     let seeding = Instant::now();
     for n in &locals {
