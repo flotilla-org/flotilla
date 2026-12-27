@@ -30,10 +30,26 @@ pub struct CapabilityDeclaration {
     /// The unit a vessel needing it holds, where hosts have few of what gives it.
     #[serde(default)]
     pub takes: Option<String>,
+    /// A cheap command run on the host first. Where it fails, nothing is there to probe for, and
+    /// no image is built to probe in.
+    #[serde(default)]
+    pub look: Vec<String>,
     /// The command that finds it in a kind's crew environment: it prints what it found, or fails
     /// and says why.
     #[serde(default)]
     pub probe: Vec<String>,
+}
+
+/// One capability a probe looks for, and how.
+#[derive(Debug, Clone, Copy)]
+pub struct SoughtCapability<'a> {
+    pub name: &'a str,
+    /// Whether an image layer gives it, so that it is looked for in an image that has the layer.
+    pub image_gives: bool,
+    /// [`CapabilityDeclaration::look`], empty where it declares none.
+    pub look: &'a [String],
+    pub program: &'a str,
+    pub arguments: &'a [String],
 }
 
 /// The declared capabilities, by name.
@@ -63,6 +79,9 @@ impl CapabilityDeclarations {
                     Some(_) => {}
                 }
             }
+            if !declaration.look.is_empty() && declaration.probe.is_empty() {
+                return invalid("it has a look, and no probe to follow it");
+            }
             if declaration.met_by.contains(&Giver::Host) && !declarations.found_by_a_probe(name) {
                 return invalid("the host gives it, and no probe finds it");
             }
@@ -79,7 +98,7 @@ impl CapabilityDeclarations {
 
     /// Whether a probe finds `name`, by looking for it or for something that takes it.
     fn found_by_a_probe(&self, name: &str) -> bool {
-        self.probed().any(|(probed, ..)| probed == name || self.0[probed].takes.as_deref() == Some(name))
+        self.probed().any(|sought| sought.name == name || self.0[sought.name].takes.as_deref() == Some(name))
     }
 
     /// The declaration of `capability`, which may name a version.
@@ -88,11 +107,12 @@ impl CapabilityDeclarations {
         self.0.get_key_value(name).map(|(name, declaration)| (name.as_str(), declaration))
     }
 
-    /// The capabilities a probe looks for, by name, each with its probe's program and arguments.
-    pub fn probed(&self) -> impl Iterator<Item = (&str, &str, &[String])> {
+    /// The capabilities a probe looks for, by name.
+    pub fn probed(&self) -> impl Iterator<Item = SoughtCapability<'_>> {
         self.0.iter().filter_map(|(name, declaration)| {
             let (program, arguments) = declaration.probe.split_first()?;
-            Some((name.as_str(), program.as_str(), arguments))
+            let image_gives = declaration.met_by.contains(&Giver::Image);
+            Some(SoughtCapability { name, image_gives, look: &declaration.look, program, arguments })
         })
     }
 
@@ -173,6 +193,7 @@ test:dye: {met_by: [image]}
             ("test:weave: {met_by: [image], takes: test:loom}", "not declared"),
             ("{test:weave: {met_by: [image], takes: test:dye}, test:dye: {met_by: [image]}}", "does not take itself"),
             ("test:loom@2: {met_by: [image]}", "no version"),
+            ("test:loom: {met_by: [image], look: [ls]}", "no probe to follow"),
             ("loom: {met_by: [image]}", "invalid namespaced"),
         ] {
             let error = CapabilityDeclarations::parse(refused).expect_err(refused);

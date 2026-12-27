@@ -58,7 +58,17 @@ pub(super) async fn provision(
     let provider = state.provider_for_environment(name).await?;
     // A cloud vessel's composed image is read from the fleet image cache with its pull credential.
     let prepared_auth = match (&spec.cloud_sandbox, state.credential_store.as_deref()) {
-        (Some(cloud), Some(store)) => composed_image_pull_auth(state, store, &cloud.image, cloud.image_build_ref.as_deref()).await?,
+        (Some(cloud), Some(store)) => {
+            composed_image_pull_auth(
+                &state.daemon,
+                &state.namespace,
+                &state.local_host_ref,
+                store,
+                &cloud.image,
+                cloud.image_build_ref.as_deref(),
+            )
+            .await?
+        }
         (Some(cloud), None) if cloud.image_build_ref.is_some() => {
             return Err(format!("composed image {} needs a credential store for its pull credential", cloud.image).into())
         }

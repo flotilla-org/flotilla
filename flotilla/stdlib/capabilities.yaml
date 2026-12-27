@@ -5,9 +5,15 @@
 #   met_by   what must give it: `image`, `host`, or both
 #   takes    the unit a vessel needing it holds, where hosts have few: a name
 #            declared here. A host allows one unless its `units` setting says.
+#   look     a cheap command run on the host before the probe. Where it fails,
+#            its last line says why and nothing more is done.
 #   probe    the command that finds it in a kind's crew environment. It exits 0
 #            and prints what it found, or fails and says why. A unit with no
 #            probe of its own is found by the probe of what takes it.
+#
+# On a kind that composes its image, the probe runs in an image composed with
+# the layer that gives the capability. A host whose look succeeds builds that
+# image before any work asks, once for each version of its layers.
 #
 # A capability the host must give is met only where it was found: no manifest
 # can grant it.

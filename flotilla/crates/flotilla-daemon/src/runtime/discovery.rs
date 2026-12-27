@@ -26,9 +26,9 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, ConditionValue, FreeSpace, FulfilmentFacts,
-    FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState,
-    Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
+    host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, CapabilityFinding, ConditionValue, FreeSpace,
+    FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta,
+    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
     CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY,
     PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
@@ -40,9 +40,10 @@ use serde_json::json;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
 
-use crate::fulfilment_probe::{probe_kind, DetectionTarget};
+use crate::fulfilment_probe::{capability_finding, look, probe_kind, DetectionTarget};
 use crate::stdlib_image_layers::harness_session_environment;
 
+use super::capability_images::{CapabilityImages, AWAITING_IMAGE};
 use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environment_exists, kind_belongs_to_host};
 use super::ssh_host_vessels::SshHostVessels;
 use super::tasks::FULFILMENT_CHANGE_CHECK_INTERVAL;
@@ -566,6 +567,8 @@ pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) providers: &'a ProviderRegistry,
     /// The host's local image store; `None` for a host without Docker.
     pub(super) images: Option<&'a dyn flotilla_environment::environment::LocalImageCache>,
+    /// Where a kind that composes its image has a capability looked for; `None` where none does.
+    pub(super) capability_images: Option<&'a CapabilityImages>,
     pub(super) runner: &'a dyn CommandRunner,
     pub(super) env: &'a dyn EnvVars,
     pub(super) scratch: &'a Path,
@@ -639,6 +642,40 @@ fn drydock_provider<'a>(providers: &'a ProviderRegistry, realisation: &Fulfilmen
     let FulfilmentRealisation::Drydock { drydock, provider: instance, .. } = realisation else { return None };
     let (_, provider) = providers.environment_providers.select(instance)?;
     (provider.drydock().as_ref() == Some(drydock)).then_some(provider)
+}
+
+/// Whether `facts` were observed recently enough to stand for this pass too.
+fn recent(facts: &FulfilmentFacts) -> bool {
+    let age = flotilla_resources::clock::now().signed_duration_since(facts.observed_at);
+    age.to_std().is_ok_and(|age| age < Duration::from_secs(300))
+}
+
+/// What is found of each capability on `host` for a kind that composes its image, each in the
+/// image a crew needing it would run.
+async fn composed_findings(
+    probe: &FulfilmentProbeContext<'_>,
+    provider: &dyn EnvironmentProvider,
+    images: &CapabilityImages,
+    host: &str,
+) -> BTreeMap<String, CapabilityFinding> {
+    let looked = probe.capabilities.probed().map(|sought| async move {
+        let finding = async {
+            look(&sought, probe.runner, probe.scratch).await?;
+            let image = images.image(host, sought.image_gives.then(|| sought.name.to_owned())).await?;
+            let target = DetectionTarget {
+                image: Some(&image),
+                provider,
+                images: probe.images,
+                context: probe.observation,
+                harnesses: probe.harnesses,
+                pinned_harnesses: &NO_PINNED_HARNESSES,
+                capabilities: probe.capabilities,
+            };
+            Ok(capability_finding(&target, &sought, probe.scratch).await)
+        };
+        (sought.name.to_owned(), finding.await.unwrap_or_else(|unmet: CapabilityFinding| unmet))
+    });
+    probe.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
 pub(super) async fn observe_fulfilment_facts(
@@ -718,14 +755,26 @@ pub(super) async fn observe_fulfilment_facts(
             // A composed kind has no image until admission resolves each
             // vessel's layers; resolution, not a probe, covers its image needs
             // (ADR 0062). A drydock's vessel is probed in the vessel itself, before its crew
-            // launches. Publish their capacity facts only.
+            // launches. Publish their capacity facts, and what a composed kind's host has.
             FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { .. } => {
+                let composed = matches!(kind.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. });
+                let prior = previous
+                    .get(&kind.metadata.name)
+                    .filter(|prior| recent(prior) && !prior.capabilities.values().any(|finding| finding.reason == AWAITING_IMAGE));
+                let (observed_at, capabilities) = match (prior, provider, probe.capability_images) {
+                    (Some(prior), ..) if composed => (prior.observed_at, prior.capabilities.clone()),
+                    (_, Some(provider), Some(images)) if composed => {
+                        (flotilla_resources::clock::now(), composed_findings(&probe, provider.as_ref(), images, host_ref).await)
+                    }
+                    _ => (flotilla_resources::clock::now(), BTreeMap::new()),
+                };
                 facts.insert(
                     kind.metadata.name.clone(),
                     FulfilmentFacts {
-                        observed_at: flotilla_resources::clock::now(),
+                        observed_at,
                         free_vessel_slots,
                         crew_pool_missing: Some(!pool_available),
+                        capabilities,
                         ..Default::default()
                     },
                 );
@@ -757,13 +806,7 @@ pub(super) async fn observe_fulfilment_facts(
         // while vessels come and go.
         let current = previous
             .get(&name)
-            .filter(|prior| {
-                prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref()
-                    && flotilla_resources::clock::now()
-                        .signed_duration_since(prior.observed_at)
-                        .to_std()
-                        .is_ok_and(|age| age < Duration::from_secs(300))
-            })
+            .filter(|prior| prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref() && recent(prior))
             .cloned();
         let observed = match current {
             Some(current) => Some(current),

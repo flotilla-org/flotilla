@@ -119,7 +119,9 @@ impl DockerControllerRuntime {
 /// host-action grant for this host. The crew's work credentials never carry it.
 /// Local builds (an image ID) and images nobody composed return `None`.
 pub(super) async fn composed_image_pull_auth(
-    state: &ControllerRuntimeState,
+    daemon: &flotilla_core::in_process::InProcessDaemon,
+    namespace: &str,
+    host: &str,
     store: &CredentialStore,
     image: &str,
     image_build_ref: Option<&str>,
@@ -131,11 +133,10 @@ pub(super) async fn composed_image_pull_auth(
     let Some((repository, _)) = image.split_once('@') else {
         return Err(format!("the image composed by {build} is not resolved to its digest (`{image}`), so its pull credential is unknown"));
     };
-    let fleet = match state
-        .daemon
+    let fleet = match daemon
         .resource_reads()
         .keyed::<flotilla_resources::FleetDesignation>()
-        .get(&state.namespace, flotilla_resources::FLEET_DESIGNATION_NAME)
+        .get(namespace, flotilla_resources::FLEET_DESIGNATION_NAME)
         .await
     {
         Ok(fleet) => fleet,
@@ -147,7 +148,7 @@ pub(super) async fn composed_image_pull_auth(
         return Err(format!("composed image {image} is not in the fleet image cache {}", cache.repository));
     }
     store
-        .registry_auth(&state.local_host_ref, flotilla_resources::HostImageAction::ImagePull, &cache.pull_credential, repository)
+        .registry_auth(host, flotilla_resources::HostImageAction::ImagePull, &cache.pull_credential, repository)
         .await
         .map(Some)
         .map_err(|error| format!("pull credential `{}` for composed image: {error}", cache.pull_credential))
@@ -335,7 +336,16 @@ impl DockerControllerRuntime {
             }
         }
         let prepared_auth = match &self.state.credential_store {
-            Some(store) => match composed_image_pull_auth(&self.state, store, &spec.image, spec.image_build_ref.as_deref()).await {
+            Some(store) => match composed_image_pull_auth(
+                &self.state.daemon,
+                &self.state.namespace,
+                &self.state.local_host_ref,
+                store,
+                &spec.image,
+                spec.image_build_ref.as_deref(),
+            )
+            .await
+            {
                 Ok(Some(auth)) => Some(auth),
                 Ok(None) => match store.prepare_registry_pull(name, &credential_refs, &spec.image).await {
                     Ok(auth) => auth,

@@ -5,6 +5,7 @@ mod account_access;
 mod agent_exit;
 pub(crate) mod archive;
 mod branch_discovery;
+mod capability_images;
 mod checkouts;
 mod cleat_publications;
 mod convoy_controller;
@@ -507,6 +508,7 @@ impl DaemonRuntime {
                 options.namespace.clone(),
                 local_host_reads.clone(),
                 host_images.as_ref().map(|images| Arc::clone(&images.cache)),
+                Some(Arc::clone(&credential_store)),
                 config.state_dir().as_path().join("probe-cwd"),
                 runtime_health.host_observations.clone(),
                 options.fulfilment_probe_interval,

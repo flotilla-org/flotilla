@@ -9,9 +9,12 @@ use flotilla_dummy_fleet::{
     DUMMY_CREW_BINARY,
 };
 use flotilla_protocol::{CommandAction, CommandValue, ConvoyExplanation};
-use flotilla_resources::{FulfilmentGrant, FulfilmentKind, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec};
+use flotilla_resources::{
+    resolve_image, FulfilmentGrant, FulfilmentKind, FulfilmentRealisation, ImageCatalogue, ImageLayer, ImageRequest, VesselRequirement,
+    WorkflowTemplate, WorkflowTemplateSpec,
+};
 
-use crate::text;
+use crate::{composed_vessels::declare_layers, text};
 
 const WEAVE: &str = "test:weave";
 const LOOM: &str = "test:loom";
@@ -131,4 +134,62 @@ async fn a_convoy_that_could_only_wait_for_itself_is_refused() {
     let refused = start(&daemon, "weave", "two-weavers", &[]).await;
     let CommandValue::Error { message } = &refused else { panic!("the start is refused: {refused:?}") };
     assert!(message.contains(&format!("needs 2 of {LOOM}")), "{message}");
+}
+
+/// Weaving, given by an image layer and a host with a loom, which `look` says is worth probing for.
+fn woven_in_an_image(look: &str) -> String {
+    format!(
+        "{LOOM}: {{met_by: [host], takes: {LOOM}}}\n\
+         {WEAVE}: {{met_by: [image, host], takes: {LOOM}, look: {look}, probe: [{DUMMY_CREW_BINARY}, --version]}}\n"
+    )
+}
+
+/// The kind whose vessels run an image composed for their work.
+const COMPOSED: &str = "composed-weavers";
+
+async fn weaving_in_composed_images(look: &str) -> TestDaemon {
+    let daemon = TestDaemon::builder().capabilities(&woven_in_an_image(look)).agent("turn_delay_ms = 600000").start().await;
+    declare_layers(&daemon, &[WEAVE]).await;
+    let mut kind = daemon.get::<FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("the dummy kind").spec;
+    kind.realisation = FulfilmentRealisation::DockerPerVessel { image: None };
+    daemon.apply::<FulfilmentKind>(COMPOSED, kind).await;
+    daemon
+}
+
+async fn start_composed(daemon: &TestDaemon, name: &str) -> CommandValue {
+    let mut start = catalog::dispatch(name, CrewMix::Coder.workflow_name(), COMPOSED);
+    let CommandAction::ConvoyStart { intent } = &mut start else { panic!("a dispatch starts a convoy") };
+    intent.needs = vec![WEAVE.into()];
+    daemon.execute(start).await
+}
+
+// A kind that composes its image has none to look in, so a host whose look finds something builds
+// one with the layer that gives the capability, before any work asks and once. A crew that then
+// needs it is placed there. (That the image has the layer is what `composition` compares.)
+#[tokio::test(start_paused = true)]
+async fn a_host_worth_probing_builds_the_probes_image_once_before_work_asks() {
+    let daemon = weaving_in_composed_images("[pwd, -P]").await;
+    let built = daemon.wait_row("the probe's image", "image_build", "", |row| text(row, "state") == "Realised").await;
+    let layers = daemon.list::<ImageLayer>().await.into_iter().map(|layer| layer.spec);
+    let request =
+        ImageRequest::builder().project(String::new()).needs([WEAVE.to_owned()].into()).harness_adapters(Default::default()).build();
+    let with_the_layer = resolve_image(&ImageCatalogue::new(layers), &request).expect("a composition").identity;
+    assert_eq!(text(&built, "composition"), with_the_layer);
+
+    tokio::time::sleep(Duration::from_secs(900)).await;
+    assert_eq!(daemon.rows("image_build", "").await.len(), 1, "looking again builds nothing more");
+    let started = start_composed(&daemon, "weaver").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    wait_running(&daemon, &daemon.convoy_of("weaver").launch.name).await;
+}
+
+// Where the look finds nothing, no image is built, and work that needs the capability is refused.
+#[tokio::test(start_paused = true)]
+async fn a_host_with_nothing_to_probe_builds_no_image_and_refuses() {
+    let daemon = weaving_in_composed_images("[absent-look]").await;
+    tokio::time::sleep(Duration::from_secs(900)).await;
+    let refused = start_composed(&daemon, "weaver").await;
+    let CommandValue::Error { message } = &refused else { panic!("the start is refused: {refused:?}") };
+    assert!(message.contains(WEAVE) && message.contains("absent-look"), "it says what the look said: {message}");
+    assert!(daemon.rows("image_build_demand", "").await.is_empty(), "nothing is built");
 }

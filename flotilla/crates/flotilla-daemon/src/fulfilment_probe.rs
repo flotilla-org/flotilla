@@ -4,10 +4,11 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use flotilla_agent::adapter::Harness;
 use flotilla_environment::environment::EnvironmentProvider;
-use flotilla_provider_runtime::{execution_context::ObservationContext, CommandRunner, EnvVars};
+use flotilla_provider_runtime::{execution_context::ObservationContext, ChannelLabel, CommandOutput, CommandRunner, EnvVars};
 use flotilla_resources::{
-    capabilities::CapabilityDeclarations, CapabilityFinding, ConditionValue, FulfilmentFacts, FulfilmentGrant, FulfilmentKindSpec,
-    FulfilmentRealisation, HarnessFacts, ModelProbeState, Platform,
+    capabilities::{CapabilityDeclarations, SoughtCapability},
+    CapabilityFinding, ConditionValue, FulfilmentFacts, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts,
+    ModelProbeState, Platform,
 };
 
 const TOOLCHAINS: &[&str] = &["rustc", "cargo", "node", "python3"];
@@ -135,31 +136,54 @@ pub(crate) fn not_observed(reason: &str, message: &str) -> CapabilityFinding {
     CapabilityFinding { value: ConditionValue::Unknown, reason: reason.into(), message: told(message) }
 }
 
+/// What a declared command that ran and failed says is not there: its last line.
+fn not_found(program: &str, output: &CommandOutput) -> CapabilityFinding {
+    let said = [&output.stderr, &output.stdout].into_iter().find_map(|text| text.trim().lines().last());
+    let said = said.map_or_else(|| format!("{program} failed and said nothing"), str::to_owned);
+    CapabilityFinding { value: ConditionValue::False, reason: "NotFound".into(), message: told(&said) }
+}
+
+/// Source: the capability's declared look, run on the host itself. Where it fails, nothing is
+/// there for the probe to find, and its image is not worth building.
+pub(crate) async fn look(sought: &SoughtCapability<'_>, runner: &dyn CommandRunner, scratch: &Path) -> Result<(), CapabilityFinding> {
+    let Some((program, args)) = sought.look.split_first() else { return Ok(()) };
+    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    match tokio::time::timeout(Duration::from_secs(15), runner.run_output(program, &args, scratch, &ChannelLabel::Default)).await {
+        Ok(Ok(output)) if output.success() => Ok(()),
+        Ok(Ok(output)) => Err(not_found(program, &output)),
+        Ok(Err(error)) => Err(not_observed("NotObserved", &error)),
+        Err(_) => Err(not_observed("NotObserved", &format!("timed out running {program}"))),
+    }
+}
+
 /// Source: the capability's declared probe, run where the target's crews would be. It prints what
 /// it found, or fails with its last line saying why; one that could not run finds nothing out.
-async fn capability_finding(target: &DetectionTarget<'_>, binary: &str, args: &[String], scratch: &Path) -> CapabilityFinding {
-    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
-    match run_in_realisation(target, binary, &args, scratch).await {
+pub(crate) async fn capability_finding(target: &DetectionTarget<'_>, sought: &SoughtCapability<'_>, scratch: &Path) -> CapabilityFinding {
+    let args = sought.arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    match run_in_realisation(target, sought.program, &args, scratch).await {
         Ok(output) if output.success() => CapabilityFinding {
             value: ConditionValue::True,
             reason: "Found".into(),
             message: told(output.stdout.trim().lines().next().unwrap_or_default()),
         },
-        Ok(output) => {
-            let said = [&output.stderr, &output.stdout].into_iter().find_map(|text| text.trim().lines().last());
-            let said = said.map_or_else(|| format!("{binary} failed and said nothing"), str::to_owned);
-            CapabilityFinding { value: ConditionValue::False, reason: "NotFound".into(), message: told(&said) }
-        }
+        Ok(output) => not_found(sought.program, &output),
         Err(error) => not_observed("NotObserved", &error),
     }
 }
 
 /// What is found of each capability with a probe, in the target's environment.
-async fn capability_findings(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap<String, CapabilityFinding> {
-    let looked = target
-        .capabilities
-        .probed()
-        .map(|(name, binary, args)| async move { (name.to_owned(), capability_finding(target, binary, args, scratch).await) });
+async fn capability_findings(
+    target: &DetectionTarget<'_>,
+    runner: &dyn CommandRunner,
+    scratch: &Path,
+) -> BTreeMap<String, CapabilityFinding> {
+    let looked = target.capabilities.probed().map(|sought| async move {
+        let finding = match look(&sought, runner, scratch).await {
+            Ok(()) => capability_finding(target, &sought, scratch).await,
+            Err(unmet) => unmet,
+        };
+        (sought.name.to_owned(), finding)
+    });
     target.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
@@ -172,7 +196,7 @@ pub(crate) async fn probe_kind(
     spec: &FulfilmentKindSpec,
     target: DetectionTarget<'_>,
     pool_available: bool,
-    _runner: &dyn CommandRunner,
+    runner: &dyn CommandRunner,
     env: &dyn EnvVars,
     scratch: &Path,
     model_probes: &mut ModelProbeState,
@@ -203,7 +227,7 @@ pub(crate) async fn probe_kind(
         harness_facts(&target, scratch),
         toolchain_facts(&target, scratch),
         gui_fact(spec, &target, env, scratch),
-        capability_findings(&target, scratch)
+        capability_findings(&target, runner, scratch)
     );
     facts.capabilities = capabilities;
     facts.harnesses = harnesses;
@@ -218,7 +242,6 @@ mod tests {
     use flotilla_agent::adapter::built_in_harnesses;
     use flotilla_discovery_testkit::{DiscoveryMockRunner, TestEnvVars};
     use flotilla_environment::environment::{command_provider, EnvironmentInput, EnvironmentProvisionError};
-    use flotilla_provider_runtime::{ChannelLabel, CommandOutput};
     use std::sync::{Arc, Mutex};
 
     /// The command the isolation shell runs: after its root, the counted
