@@ -15,7 +15,7 @@
 
 mod publications;
 mod standing;
-pub use publications::{Connection, Events, Opener, Published, Reach, Tender, Unanswered, Watch, cannot_open};
+pub use publications::{Connection, Events, Opener, Published, Reach, Starts, Tender, Unanswered, Watch, cannot_open};
 pub use tender_types::{
     protection::Protection,
     reason::{CannotOpen, Reason},

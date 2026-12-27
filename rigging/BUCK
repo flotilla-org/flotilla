@@ -4934,6 +4934,7 @@ rust_library(
     ],
     deps = [
         "//rigging:rigging-http-client",
+        "//rigging:rigging-http-wire",
         "//rigging:rigging-process",
         "//rigging:rigging-stream",
         "//rigging:tender-types",
@@ -4986,6 +4987,7 @@ rust_test(
     ],
     deps = [
         "//rigging:rigging-http-client",
+        "//rigging:rigging-http-wire",
         "//rigging:rigging-process",
         "//rigging:rigging-stream",
         "//rigging:tender-types",
@@ -5044,6 +5046,7 @@ rust_binary(
     ],
     deps = [
         "//rigging:rigging-http-client",
+        "//rigging:rigging-http-wire",
         "//rigging:rigging-process",
         "//rigging:rigging-stream",
         "//rigging:tender-types",

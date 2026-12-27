@@ -5,6 +5,7 @@ use std::{collections::BTreeSet, error, fmt, path::Path};
 use http::Response;
 use reqwest::{Method, Request, StatusCode, Url, header};
 use rigging_http_client::{ReqwestHttpClient, SendError, StreamingBody};
+use rigging_http_wire::Encoding;
 use rigging_process::busy;
 use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
@@ -17,7 +18,6 @@ use tender_types::{
 };
 
 const JSON: &str = "application/json";
-const JSON_LINES: &str = "application/x-ndjson";
 
 #[derive(Debug)]
 pub enum ControlError {
@@ -132,7 +132,7 @@ impl TenderControl {
 
     /// The feed of what changes, one JSON [`Event`](tender_types::api::Event) a line.
     pub(crate) async fn events(&self) -> Result<StreamingBody, ControlError> {
-        let (head, body) = self.send(Self::request(Method::GET, EVENTS, None::<&()>, JSON_LINES)?).await?.into_parts();
+        let (head, body) = self.send(Self::request(Method::GET, EVENTS, None::<&()>, Encoding::Json.sequence_type())?).await?.into_parts();
         if head.status.is_success() {
             return Ok(body);
         }

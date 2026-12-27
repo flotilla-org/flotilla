@@ -10447,6 +10447,7 @@ dependencies = [
  "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
+ "rigging-http-wire",
  "rigging-process",
  "rigging-stream",
  "serde",

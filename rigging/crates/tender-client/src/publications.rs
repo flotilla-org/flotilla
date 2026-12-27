@@ -32,8 +32,8 @@ pub trait Reach: Send + Sync {
     async fn events(&self) -> Result<Box<dyn Events>, Unanswered>;
     /// A fresh stream to `id`. An error means that nothing answered there.
     async fn open(&self, id: &PublicationId) -> io::Result<ByteStream>;
-    /// Returns when it is worth asking a Tender that did not answer again.
-    async fn pause(&self);
+    /// Its starts and stops, for one watch to wait on.
+    fn starts(&self) -> Box<dyn Starts>;
 }
 
 /// Dropping the future `next` returns loses no event.
@@ -41,6 +41,15 @@ pub trait Reach: Send + Sync {
 pub trait Events: Send {
     /// `None` once Tender stops, or the feed is lost.
     async fn next(&mut self) -> Option<Event>;
+}
+
+/// Tells when a Tender that did not answer may answer again.
+#[async_trait]
+pub trait Starts: Send {
+    /// Called before each time Tender is asked, so that no start after that is missed.
+    fn arm(&mut self);
+    /// Returns once Tender may have started since `arm`. Dropping the future loses nothing.
+    async fn next(&mut self);
 }
 
 /// Why Tender itself gave no answer.
@@ -99,7 +108,7 @@ impl Tender {
 
     /// The list, and each change to it.
     pub fn watch(&self) -> Watch {
-        Watch { reach: self.0.clone(), events: None, known: Known::default(), told: None }
+        Watch { reach: self.0.clone(), starts: self.0.starts(), events: None, known: Known::default(), told: None }
     }
 
     /// An opener for `publication`, whether or not it is there yet. Nothing is
@@ -127,10 +136,6 @@ pub struct Connection {
 }
 
 impl Opener {
-    pub fn publication(&self) -> &PublicationId {
-        &self.publication
-    }
-
     /// Opens a connection, or says why there is none: then nothing was sent.
     ///
     /// A publisher's machine opens its service after this returns. Should that
@@ -170,16 +175,7 @@ impl fmt::Debug for Opener {
 #[async_trait]
 impl Open for Opener {
     async fn open(&self) -> io::Result<ByteStream> {
-        self.connect().await.map(|connection| connection.stream).map_err(|error| {
-            let kind = match error.reason {
-                Reason::NoTender { .. } | Reason::NoRoute { .. } => io::ErrorKind::NotConnected,
-                Reason::NotPublished => io::ErrorKind::NotFound,
-                Reason::Refused { .. } => io::ErrorKind::PermissionDenied,
-                Reason::Unavailable { .. } | Reason::TryAgain { .. } => io::ErrorKind::ConnectionRefused,
-                _ => io::ErrorKind::Other,
-            };
-            io::Error::new(kind, error)
-        })
+        self.connect().await.map(|connection| connection.stream).map_err(io::Error::other)
     }
 }
 
@@ -193,6 +189,7 @@ pub fn cannot_open(error: &io::Error) -> Option<&CannotOpen> {
 /// Tender that stops and starts.
 pub struct Watch {
     reach: Arc<dyn Reach>,
+    starts: Box<dyn Starts>,
     events: Option<Box<dyn Events>>,
     known: Known,
     /// What `next` last gave.
@@ -210,7 +207,7 @@ impl Watch {
                 Ok(false) => continue,
                 Err(unanswered) => {
                     if matches!(self.told, Some(Err(_))) {
-                        self.reach.pause().await;
+                        self.starts.next().await;
                         continue;
                     }
                     Err(unanswered)
@@ -226,6 +223,7 @@ impl Watch {
     /// Takes one event; whether what is known is then whole.
     async fn step(&mut self) -> Result<bool, Unanswered> {
         let Some(events) = &mut self.events else {
+            self.starts.arm();
             // Which instance this is comes with no event.
             let instance = self.reach.diagnostics().await?.instance.fingerprint;
             self.events = Some(self.reach.events().await?);

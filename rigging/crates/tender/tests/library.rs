@@ -24,7 +24,7 @@ use reqwest::{Method, Request};
 use rigging_http_client::{ReqwestHttpClient, SendError};
 use rigging_stream::{ByteStream, local::LocalListener};
 use tender::{Fingerprint, PublicationId, UnavailableReason};
-use tender_client::{Opener, Protection, Published, Reason, Tender, Unanswered, cannot_open};
+use tender_client::{Opener, Protection, Published, Reason, Tender, Unanswered, Watch, cannot_open};
 use tender_types::{
     protection::{Carried, Carrier, HostKey, Link, LinkProtection, Source},
     reason::{NoRoute, Passing, Refusal},
@@ -124,7 +124,8 @@ async fn a_direct_publication_opens_or_says_why_not() {
     b.trust(&a).await;
     fails("nothing published", &opener, |reason| *reason == Reason::NotPublished).await;
 
-    let mut watch = library(&a).watch();
+    let watched = library(&a);
+    let (mut watch, mut second) = (watched.watch(), watched.watch());
     let serving = publish(&b, &id).await;
     let listed = |published: &[Published]| published.iter().any(|entry| entry.publication == id && entry.standing.is_ok());
     timeout(Duration::from_secs(15), async { while !listed(&watch.next().await.expect("Tender runs")) {} }).await.expect("watched");
@@ -166,9 +167,18 @@ async fn a_direct_publication_opens_or_says_why_not() {
     fails("B is gone", &opener, |reason| matches!(reason, Reason::NoRoute { cause: NoRoute::NoLink | NoRoute::Failing { .. } })).await;
     a.stop().await;
     fails("A is gone", &opener, |reason| matches!(reason, Reason::NoTender { .. })).await;
-    timeout(Duration::from_secs(15), async { while !matches!(watch.next().await, Err(Unanswered::NoTender(_))) {} }).await.expect("told");
+    for watch in [&mut watch, &mut second] {
+        timeout(Duration::from_secs(15), async { while !matches!(watch.next().await, Err(Unanswered::NoTender(_))) {} })
+            .await
+            .expect("told");
+    }
+    // Both wait before it starts, and one's news is not the other's.
+    let back = |mut watch: Watch| spawn(async move { timeout(Duration::from_secs(15), watch.next()).await });
+    let waiting = [back(watch), back(second)];
     a.start_again().await;
-    timeout(Duration::from_secs(15), watch.next()).await.expect("told again").expect("A runs");
+    for told in waiting {
+        told.await.expect("watched").expect("told again").expect("A runs");
+    }
 }
 
 // The same through a relay both link to: one opener, several connections, and
