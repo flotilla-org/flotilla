@@ -67,6 +67,22 @@ def free_ports(count):
 
 
 @unittest.skipUnless((platform.system(), platform.machine()) == ("Linux", "x86_64"), "the server is pinned for Linux x86_64")
+class Salt(unittest.TestCase):
+    # Outputs name the checkout and hold the toolchain's work, so a salt that lost either
+    # would hand one build another's: each must change it, whatever the host prints first.
+    def test_the_checkout_the_pin_and_the_text_each_change_the_salt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def salt(checkout, *options, pin="1.0"):
+                tree = Path(directory) / checkout
+                (tree / "buck2").mkdir(parents=True, exist_ok=True)
+                shutil.copy(BUCK2 / "cache.sh", tree / "buck2")
+                (tree / "rust-toolchain.toml").write_text(pin)
+                return subprocess.run([tree / "buck2/cache.sh", "salt", *options], check=True, capture_output=True, text=True).stdout
+            salts = [salt("a"), salt("b"), salt("a", "--salt", "x"), salt("a", "--host"), salt("a", "--host", pin="2.0")]
+            self.assertEqual(len(set(salts)), len(salts), salts)
+            self.assertEqual(salt("a", "--host"), salts[3])
+
+
 class Remote(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
