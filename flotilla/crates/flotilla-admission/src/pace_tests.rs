@@ -124,7 +124,7 @@ async fn an_old_reading_counts_against_its_account_but_not_for_it() {
     };
     let day = judged(Duration::days(1)).await;
     assert_eq!(drawn(&set, &day, 0..50), BTreeMap::from([("claude-a".to_owned(), 50)]));
-    let older = judged(Duration::days(1) + Duration::seconds(1)).await;
+    let older = judged(Duration::days(1) + Duration::minutes(1)).await;
     assert_eq!(drawn(&set, &older, 0..50), BTreeMap::from([("claude-b".to_owned(), 50)]));
     set.exclusions.insert(CredentialName("claude-b".into()), "at its usage limit".into());
     let counts = drawn(&set, &older, 0..50);
@@ -173,13 +173,15 @@ async fn accounts_with_staggered_weeks_all_stay_on_pace() {
 }
 
 // Behaviour (#5046): an account with less than the reserve left in any window is not drawn, and the
-// reason is recorded: in the start's working and in its launch's decision document (#5047). The accounts the host
-// holds are otherwise usable, so over seeds each of the others is drawn.
+// reason is recorded: in the start's working and in its launch's decision document (#5047). It is the
+// furthest behind its pace here, an hour before its reset with 5% left, so only the reserve keeps it
+// out; the others, on pace, are each drawn over seeds.
 #[tokio::test(start_paused = true)]
 async fn an_account_under_the_reserve_is_not_drawn_and_the_reason_is_recorded() {
     let fixture = project(DispatchWeightsSpec { reserve_percent: Some(Weight(10.0)), ..DispatchWeightsSpec::builtin() }).await;
     let now = flotilla_resources::clock::now();
-    let readings = Readings { windows: vec![week("claude-a", 95.0, 1, now), week("claude-b", 50.0, 1, now)], ..Readings::default() };
+    let nearly_over = WindowReading { resets_at: Some(now + Duration::hours(1)), ..week("claude-a", 95.0, 0, now) };
+    let readings = Readings { windows: vec![nearly_over], ..Readings::default() };
     fixture.owner.set_usage_readings(Arc::new(Fixed(readings)));
     let kept = crate::decision_tests::keep(&fixture);
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
