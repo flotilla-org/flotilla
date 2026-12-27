@@ -258,6 +258,7 @@ async fn realise_vessel(fleet: &DummyFleet, environment: &str, socket: &Path) {
             pull_policy: Default::default(),
             mounts: Vec::new(),
             env: Default::default(),
+            devices: Vec::new(),
         }),
     };
     // A vessel the previous process's fleet realised is adopted; otherwise it is realised now.

@@ -199,6 +199,10 @@ pub struct DiscoveryRuntime {
     pub host_detectors: Arc<Vec<Box<dyn HostDetector>>>,
     pub repo_detectors: Vec<Box<dyn RepoDetector>>,
     pub factories: FactoryRegistry,
+    /// What is declared of the capabilities work can need: this release's, unless a harness
+    /// declares its own.
+    #[builder(default = flotilla_resources::capabilities::CapabilityDeclarations::shipped())]
+    pub capabilities: Arc<flotilla_resources::capabilities::CapabilityDeclarations>,
     #[builder(skip)]
     host_scoped_providers: HostScopedProviderCache,
 }
@@ -377,6 +381,7 @@ impl DiscoveryRuntime {
             host_detectors: Arc::new(detectors::default_host_detectors()),
             repo_detectors: detectors::default_repo_detectors(),
             factories: FactoryRegistry::default_all(),
+            capabilities: flotilla_resources::capabilities::CapabilityDeclarations::shipped(),
             host_scoped_providers: HostScopedProviderCache::default(),
         }
     }

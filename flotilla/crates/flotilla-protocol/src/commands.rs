@@ -527,6 +527,10 @@ pub struct ConvoyExplanation {
     pub placement: Option<PlacementDecision>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub vessel_placements: std::collections::BTreeMap<String, PlacementDecision>,
+    /// Each vessel waiting for its host to lease it a place, with what it waits for. Additive:
+    /// absent from an older build's explanation.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub waiting_vessels: std::collections::BTreeMap<String, String>,
     /// Each requester's account bindings, open and retired (#3907).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_bindings: Vec<ExplainedAccountBinding>,

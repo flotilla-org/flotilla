@@ -539,6 +539,11 @@ pub struct VesselRequirement {
 }
 
 impl VesselRequirement {
+    /// Its needs: the leg's, then each crew member's.
+    pub fn every_need(&self) -> impl Iterator<Item = &crate::CapabilityNeed> {
+        self.needs.iter().chain(self.crew.iter().flat_map(|crew| &crew.needs))
+    }
+
     /// Whether this crew member's session is created when the vessel starts.
     ///
     /// Tool processes all start. Among agents only the first does: the rest are

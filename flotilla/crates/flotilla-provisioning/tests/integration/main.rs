@@ -21,6 +21,7 @@ mod image_build;
 mod kind_records;
 mod kind_records_contract;
 mod launch_facts;
+mod lease_units;
 mod lifecycle_conformance;
 mod lifecycle_read_contract;
 mod manifest_root_conformance;

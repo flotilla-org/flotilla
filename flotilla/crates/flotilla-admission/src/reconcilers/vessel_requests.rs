@@ -64,6 +64,8 @@ pub struct WorkNeedingVessel {
     pub host: Option<CanonicalHostId>,
     /// The fulfilment kind snapshot it is realised from, when its placement froze one.
     pub kind: Option<String>,
+    /// The units its vessel holds of what its host has few of, by capability.
+    pub units: BTreeMap<String, u32>,
 }
 
 /// A standing convoy's relaunches, by work (#4957): none for a finite convoy.
@@ -417,6 +419,7 @@ fn wanted(
             host: host.as_str().to_owned(),
             realisation: None,
             cap: None,
+            units: work.units,
         };
         wanted.insert((request.convoy.clone(), request.convoy_home.clone(), request.launch_of()), Wanted { request, kind: work.kind });
     }
@@ -548,6 +551,7 @@ mod tests {
             host: "feta-host".into(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         }
     }
 
@@ -573,6 +577,7 @@ mod tests {
             since: at(since),
             reading,
             realisation: None,
+            units: Default::default(),
         }
     }
 

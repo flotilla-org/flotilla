@@ -91,6 +91,7 @@ pub async fn check_image(
     sources: &dyn ImageCheckSources,
     request: &ImageCheckRequest,
     reads: Arc<dyn LifecycleReads>,
+    declared: &flotilla_resources::capabilities::CapabilityDeclarations,
 ) -> Result<ImageCheckReport, String> {
     let project = match kinds.projects.get_read(namespace, &request.project).await {
         Ok(project) => project.object,
@@ -153,7 +154,7 @@ pub async fn check_image(
     let mut needs = BTreeSet::new();
     for raw in &request.needs {
         match raw.parse::<CapabilityNeed>() {
-            Ok(need) if need.is_image_need() => {
+            Ok(need) if declared.image_gives(&need) => {
                 needs.insert(need.capability_string());
             }
             Ok(_) => report.refusals.push(ImageCheckRefusal {

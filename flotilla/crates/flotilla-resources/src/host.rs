@@ -105,6 +105,11 @@ pub struct HostSpec {
     /// work. Previous-generation Host records omit it (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_vessels: Option<u32>,
+    /// How many units of each capability the leases here may hold together, by the capability's
+    /// name; [`UNITS_UNLESS_SAID`](crate::vessel_records::UNITS_UNLESS_SAID) of one it does not name.
+    /// Earlier records omit it (ADR 0047).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, u32>,
     /// An SSH host declared dedicated and single-tenant (#4002):
     /// the whole VM is the sandbox boundary, so least-privilege placement
     /// ranks its host reach as contained. Previous-generation Host records
@@ -121,6 +126,7 @@ impl Default for HostSpec {
             expected_concurrent_rust_crews: 4,
             image_build_capacity: None,
             max_vessels: None,
+            units: BTreeMap::new(),
             single_tenant: false,
         }
     }
@@ -138,6 +144,27 @@ impl HostSpec {
             HostConnection::Daemon => self.max_vessels.filter(|_| per_vessel()),
         }
     }
+
+    /// The cap a lease of `realisation` here counts against, as [`HostSpec::vessel_cap`] says.
+    pub fn lease_cap(&self, realisation: Option<LeaseRealisation>) -> Option<crate::vessel_records::HostCap> {
+        lease_cap(&self.connection, self.max_vessels, realisation)
+    }
+}
+
+/// The cap a lease of `realisation` counts against on a host reached by `connection`: every live
+/// lease on an SSH host, and a daemon's host's leases with an environment of their own
+/// ([`LeaseRealisation::PER_VESSEL`]). None is unbounded.
+pub(crate) fn lease_cap(
+    connection: &HostConnection,
+    max_vessels: Option<u32>,
+    realisation: Option<LeaseRealisation>,
+) -> Option<crate::vessel_records::HostCap> {
+    let of = match (connection, realisation) {
+        (HostConnection::SshHost { .. }, _) => None,
+        (_, Some(realisation)) if LeaseRealisation::PER_VESSEL.contains(&realisation) => Some(LeaseRealisation::PER_VESSEL),
+        _ => return None,
+    };
+    max_vessels.map(|limit| crate::vessel_records::HostCap { limit, of })
 }
 
 /// How the owning daemon reaches this Host for actuation.
@@ -264,6 +291,10 @@ pub struct FulfilmentFacts {
     pub harnesses: BTreeMap<String, HarnessFacts>,
     #[serde(default)]
     pub toolchains: BTreeMap<String, String>,
+    /// What was found of each capability looked for in the kind's crew environment; one absent was
+    /// not looked for, so nothing is known of it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capabilities: BTreeMap<String, CapabilityFinding>,
     pub gui_session_logged_in: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_vessel_slots: Option<u32>,
@@ -276,6 +307,16 @@ pub struct FulfilmentFacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_present: Option<bool>,
     pub observed_at: DateTime<Utc>,
+}
+
+/// What a host found of one capability in one kind's crew environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapabilityFinding {
+    pub value: ConditionValue,
+    /// A stable word for why, such as `NotFound`.
+    pub reason: String,
+    /// What was found, or what stood in its way, for a person.
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -469,6 +510,7 @@ impl FulfilmentFacts {
         let Self {
             harnesses,
             toolchains,
+            capabilities,
             gui_session_logged_in,
             free_vessel_slots,
             crew_pool_missing,
@@ -478,6 +520,7 @@ impl FulfilmentFacts {
         } = self;
         *harnesses == other.harnesses
             && *toolchains == other.toolchains
+            && *capabilities == other.capabilities
             && *gui_session_logged_in == other.gui_session_logged_in
             && *free_vessel_slots == other.free_vessel_slots
             && *crew_pool_missing == other.crew_pool_missing

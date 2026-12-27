@@ -151,7 +151,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
             display_name: "beaufort".to_string(),
             host_direct_pool: Some("cleat".to_string()),
             available_pools: vec!["cleat".to_string()],
-            max_vessels: Some(2),
+            limits: HostLimits { max_vessels: Some(2), units: BTreeMap::from([("test:thing".into(), 3)]) },
             ..manual_profile(host_id, false)
         },
         environment_id: environment_id.clone(),
@@ -192,6 +192,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
     // #3793: the owning daemon declares the configured cap. Free slots are a judgement on the
     // engine, counted afresh by admission, so the Host carries none (`host_import.rs`).
     assert_eq!(host.spec.max_vessels, Some(2));
+    assert_eq!(host.spec.units, BTreeMap::from([("test:thing".to_string(), 3)]));
     let status = host.status.expect("SSH status");
     assert!(status.fulfilment_facts.contains_key("host-direct-ssh-test-host"));
     assert!(status.ready);
@@ -507,7 +508,9 @@ async fn tools_whose_probes_answer_late_are_activated_without_a_restart() {
     // The generation before this one had the adapter.
     let before =
         LocalProvisioningProfile { available_agent_adapters: BTreeSet::from(["claude-code".into()]), ..own_host_profile(&daemon, false) };
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, &before.display_name, None).await.expect("host");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, &before.display_name, &HostLimits::default())
+        .await
+        .expect("host");
     apply_host_heartbeat(&daemon, NAMESPACE, &before, &test_health_identity()).await.expect("the earlier generation's heartbeat");
 
     let runtime = DaemonRuntime::start_with_options(

@@ -424,6 +424,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                         provisioned_mounts: mounts,
                         tools,
                         cpu_limit: opts.cpu_limit,
+                        devices: opts.devices,
                         image_pull_policy: ImagePullPolicy::Never,
                         prepared_auth: Default::default(),
                     },
@@ -1204,6 +1205,7 @@ impl DockerEnvironmentProvider {
         if let Some(limit) = cpu_limit.as_deref() {
             args.extend(["--cpus", limit]);
         }
+        args.extend(opts.devices.iter().flat_map(|device| ["--device", device.as_str()]));
         #[cfg(unix)]
         args.extend(["--user", user.as_str()]);
 
@@ -1276,6 +1278,7 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
     async fn detect(
         &self,
         image: Option<&str>,
+        devices: &[String],
         context: &flotilla_provider_runtime::execution_context::ObservationContext,
         binary: &str,
         args: &[&str],
@@ -1286,24 +1289,12 @@ impl super::EnvironmentDetection for DockerEnvironmentProvider {
         // same isolation as any other target.
         let context = context.with_base(self.image_base(image, context.accounts()).await?);
         let name = format!("flotilla-observation-{}", uuid::Uuid::new_v4());
-        let mut command = [
-            "run",
-            "--rm",
-            "--name",
-            &name,
-            "--pull=never",
-            "--network=none",
-            "--workdir",
-            "/",
-            "--tmpfs",
-            "/tmp",
-            "--entrypoint",
-            "env",
-            image,
-        ]
-        .into_iter()
-        .map(str::to_string)
-        .collect::<Vec<_>>();
+        let mut command = ["run", "--rm"].map(str::to_string).to_vec();
+        command.extend(devices.iter().flat_map(|device| ["--device".to_string(), device.clone()]));
+        let options =
+            ["--name", &name, "--pull=never", "--network=none", "--workdir", "/", "--tmpfs", "/tmp", "--entrypoint", "env", image]
+                .map(str::to_string);
+        command.extend(options);
         command.extend(super::detection::observation_args("/tmp/flotilla-observation", &context, binary, args));
         super::detection::run_with_cleanup(
             self.inner.runner.clone(),
@@ -1674,6 +1665,8 @@ mod agent_contract_tests {
         tags: LocalImageTags,
         // Mounts the vessel requests ahead of the agent's own /run/drydock.
         requested: Vec<ProvisionedMount>,
+        /// The devices the vessel is given.
+        devices: Vec<String>,
         root_script: Mutex<Option<String>>,
         /// `user path` for each directory given to a user.
         owned: Mutex<Vec<String>>,
@@ -1912,8 +1905,24 @@ mod agent_contract_tests {
         })
         .unwrap();
         let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
-        let opts = ProvisionOpts { tools, provisioned_mounts: engine.requested.clone(), ..Default::default() };
+        let opts =
+            ProvisionOpts { tools, provisioned_mounts: engine.requested.clone(), devices: engine.devices.clone(), ..Default::default() };
         provider.provision(EnvironmentId::new("test"), &prepared, opts).await.map_err(|error| error.to_string())
+    }
+
+    // A vessel's container is given the devices asked for it, and one that asks for none has none.
+    #[tokio::test]
+    async fn a_container_has_only_the_devices_asked_for_it() {
+        for devices in [vec![], vec!["vendor.example/card=0".to_owned()]] {
+            let root = tempfile::tempdir().unwrap();
+            let engine = Arc::new(Engine { devices: devices.clone(), ..Default::default() });
+            provision_with(&engine, root.path(), Vec::new()).await.unwrap();
+            let calls = engine.calls.lock().unwrap();
+            let run = calls.iter().find(|call| call[0] == "run").expect("the container runs");
+            let given = run.windows(2).filter(|pair| pair[0] == "--device").map(|pair| pair[1].clone()).collect::<Vec<_>>();
+            assert_eq!(given, devices);
+            assert!(!run.contains(&"--privileged".to_owned()) && !run.contains(&"--gpus".to_owned()));
+        }
     }
 
     // The crew's user can make no directory at the image's root, so the container's root makes
