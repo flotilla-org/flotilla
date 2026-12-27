@@ -217,6 +217,7 @@ fn docker_environment_metadata_decodes_non_empty_credential_scopes() {
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::from([(CREDENTIAL_SCOPES_ENV.to_string(), serde_json::to_string(&expected).expect("encode credential scopes"))]),
+        devices: Vec::new(),
     };
 
     assert_eq!(credential_scopes_from_environment(&spec).expect("decode credential scopes"), expected);
@@ -670,6 +671,7 @@ async fn codex_adapter_delivers_the_central_credential_in_a_writable_codex_home(
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state: Arc::clone(&state) }
@@ -817,6 +819,7 @@ async fn codex_credential_and_agent_material_conflict_before_container_creation(
             CREDENTIAL_REFS_ENV.to_string(),
             serde_json::to_string(&BTreeSet::from(["openai".to_string()])).expect("encode credential refs"),
         )]),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state }
@@ -904,6 +907,7 @@ async fn an_unprovisioned_central_codex_credential_fails_before_registry_preflig
             CREDENTIAL_REFS_ENV.to_string(),
             serde_json::to_string(&BTreeSet::from(["private-registry".to_string()])).expect("encode credential refs"),
         )]),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state }
@@ -1203,7 +1207,7 @@ async fn admit_card_crew(daemon: &Arc<InProcessDaemon>, n: usize, kind: &str, bu
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(&name, spec, workflow);
-    convoy.admission.placement_decision = placement;
+    Arc::make_mut(&mut convoy.admission).placement_decision = placement;
     let launch = admit_convoy(daemon, convoy).await;
     let vessel = fixture.vessels.request(&launch, "work", &host);
     let environment = format!("cards-env-{n}");

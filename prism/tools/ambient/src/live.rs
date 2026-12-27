@@ -160,7 +160,7 @@ fn serve_slot(
         }
         let tick = Instant::now();
         if shot.is_none() {
-            shot = Some(Shot::new()?);
+            shot = Some(CpuShot::new()?);
         }
         if slot.lock().unwrap().generation != generation {
             continue;
@@ -314,7 +314,6 @@ pub fn metal(name: &str, path: &str, writer: Writer) -> Result<()> {
         let start = Instant::now();
         if scene.is_none() {
             let shot = Shot::new()?;
-            let finish = surface::Finish::new(&shot.device);
             let targets = metal_target::Targets::new(&shot.device, &shot.queue);
             let limit = match writer {
                 Writer::One => 1,
@@ -322,9 +321,9 @@ pub fn metal(name: &str, path: &str, writer: Writer) -> Result<()> {
                 _ => 0,
             };
             let budget = std::num::NonZeroUsize::new(limit).map(metal_target::Budget::new);
-            scene = Some((shot, finish, targets, budget));
+            scene = Some((shot, targets, budget));
         }
-        let (shot, finish, targets, budget) = scene.as_mut().unwrap();
+        let (shot, targets, budget) = scene.as_mut().unwrap();
         let origin = jackstay::model::host_time_ns();
         let accepted = if direct {
             if let Some(b) = budget {
@@ -333,10 +332,10 @@ pub fn metal(name: &str, path: &str, writer: Writer) -> Result<()> {
             if slot.lock().unwrap().generation != generation {
                 continue;
             }
-            // SAFETY: Finish writes every RGBA8 texel and submits on shot.queue.
+            // SAFETY: Shot writes every RGBA8 texel and submits on shot.queue.
             unsafe {
                 let encode = |dst: &Texture| {
-                    let submission = finish.submit(shot, index, dst)?;
+                    let submission = shot.submit(index, dst)?;
                     if let Some(b) = budget {
                         b.submitted(submission);
                     }
@@ -363,7 +362,7 @@ pub fn metal(name: &str, path: &str, writer: Writer) -> Result<()> {
                 }
             }
         } else {
-            let frame = finish.render(shot, index)?;
+            let frame = shot.render(index)?;
             if slot.lock().unwrap().generation != generation {
                 continue;
             }
@@ -515,6 +514,6 @@ mod tests {
         handle.thread().unpark();
         handle.join().unwrap();
         assert!(local::connect(&ep).is_err());
-        assert!(a == Shot::new().unwrap().frame(0).unwrap());
+        assert!(a == CpuShot::new().unwrap().frame(0).unwrap());
     }
 }

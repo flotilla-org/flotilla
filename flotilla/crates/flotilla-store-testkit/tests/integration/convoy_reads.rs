@@ -95,6 +95,7 @@ fn vessel(convoy: &str, work: &str, reading: LifecycleReading) -> VesselRecord {
         since: at(115),
         reading,
         realisation: None,
+        units: Default::default(),
     }
 }
 

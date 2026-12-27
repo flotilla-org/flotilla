@@ -1,6 +1,7 @@
 //! Who receives a message: a role's current holder, among this home's and others' terminal
 //! sessions as the engine holds them, and the holders supervision follows.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use chrono::DateTime;
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineHome};
@@ -74,7 +75,7 @@ impl Holders {
         }
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).role(role.into()).build();
         let mut draft = convoy(&name, spec, single_agent(role));
-        draft.admission.provenance.insert(ENSURED_FROM_ANNOTATION.into(), ensure.into());
+        Arc::make_mut(&mut draft.admission).provenance.insert(ENSURED_FROM_ANNOTATION.into(), ensure.into());
         self.0.launch(draft).await
     }
 
@@ -124,6 +125,7 @@ async fn addresses_resolve_current_holders_after_replication() {
         host: "host".into(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     let request = TerminalsFixture::agent(&vessel, "coder", "environment");
     there.terminals.request(&request);

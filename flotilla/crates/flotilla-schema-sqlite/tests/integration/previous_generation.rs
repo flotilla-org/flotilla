@@ -22,6 +22,8 @@ fn predate(conn: &Connection) {
          ALTER TABLE vessel DROP COLUMN realisation;
          DELETE FROM codes WHERE kind = 've' AND field = 'realisation';
          CREATE INDEX \"vessel_live_by_host\" ON \"vessel\" (\"host\") WHERE \"state\" IN ('rq', 'rl', 'rg');
+         DROP VIEW vessel_units_view; DROP TABLE vessel_units;
+         CREATE TABLE \"vessel_shape\" (\"vessel\" INTEGER NOT NULL, \"key\" INTEGER NOT NULL, \"value\" INTEGER NOT NULL, PRIMARY KEY (\"vessel\", \"key\"), FOREIGN KEY (\"vessel\") REFERENCES \"vessel\" (\"id\") ON DELETE CASCADE) STRICT, WITHOUT ROWID;
          DROP VIEW convoy_branches_view;
          DROP TABLE convoy_branches;",
     )
@@ -39,8 +41,11 @@ fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) 
         .clone()
         .with_spec(flotilla_state_machines::machines::convoy::ConvoySpec { branches: Records::new(), ..convoy.spec().clone() });
     let vessel = fixtures::vessel::generate(&tc, Pick::Draw);
-    let vessel =
-        vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec { realisation: None, ..vessel.spec().clone() });
+    let vessel = vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec {
+        realisation: None,
+        units: Default::default(),
+        ..vessel.spec().clone()
+    });
 
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("decided.sqlite");

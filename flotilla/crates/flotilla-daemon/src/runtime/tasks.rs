@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex, PoisonError},
+    sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -45,6 +45,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn, Instrument};
 
+use super::capability_images::{CapabilityImages, ImageFetches};
 use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings};
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
@@ -626,11 +627,12 @@ pub(super) fn spawn_local_fulfilment_probe_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     host: LocalHostReads,
+    credentials: Option<Arc<CredentialStore>>,
     scratch: PathBuf,
     observations: HostObservations,
     interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, scratch, observations));
+    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, credentials, scratch, observations));
     spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
         let probe = Arc::clone(&probe);
         async move { probe.tick().await }
@@ -642,6 +644,10 @@ pub(super) struct LocalFulfilmentProbe {
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     host: LocalHostReads,
+    credentials: Option<Arc<CredentialStore>>,
+    /// Kept from the first pass that finds an image store here, with the fetches under way: a store
+    /// in use stays in use.
+    capability_images: OnceLock<CapabilityImages>,
     scratch: PathBuf,
     observations: HostObservations,
     local_observation: StdMutex<super::discovery::LocalObservation>,
@@ -653,16 +659,35 @@ impl LocalFulfilmentProbe {
         daemon: Arc<InProcessDaemon>,
         namespace: String,
         host: LocalHostReads,
+        credentials: Option<Arc<CredentialStore>>,
         scratch: PathBuf,
         observations: HostObservations,
     ) -> Self {
-        Self { daemon, namespace, host, scratch, observations, local_observation: StdMutex::default(), listings: Mutex::default() }
+        Self {
+            daemon,
+            namespace,
+            host,
+            credentials,
+            capability_images: OnceLock::new(),
+            scratch,
+            observations,
+            local_observation: StdMutex::default(),
+            listings: Mutex::default(),
+        }
     }
 
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings } = self;
         let host = Arc::clone(&host.borrow());
         let (profile, providers) = (&host.profile, &host.registry);
+        let capability_images = host.images.as_ref().map(|images| {
+            capability_images.get_or_init(|| CapabilityImages {
+                daemon: Arc::clone(daemon),
+                namespace: namespace.clone(),
+                images: ImageFetches::new(Arc::clone(&images.cache)),
+                credentials: credentials.clone(),
+            })
+        });
         observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
@@ -693,12 +718,14 @@ impl LocalFulfilmentProbe {
             FulfilmentProbeContext {
                 providers,
                 images: host.images.as_ref().map(|images| images.cache.as_ref()),
+                capability_images,
                 runner: discovery.runner.as_ref(),
                 env: discovery.env.as_ref(),
                 scratch,
                 observation: &observation,
                 harnesses: &harnesses,
                 pinned_harnesses: &Default::default(),
+                capabilities: &discovery.capabilities,
                 listings: &mut *listings.lock().await,
             },
             &mut model_probes,
@@ -748,7 +775,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
 ) -> JoinHandle<()> {
     // Compose the remote detection endpoint once, then retain that exact
     // provider instance across observation passes.
-    let providers = Arc::new(std::sync::OnceLock::new());
+    let providers = Arc::new(OnceLock::new());
     let listings = Arc::new(Mutex::new(ProbeListings::default()));
     spawn_periodic_task("ssh fulfilment probe", FULFILMENT_CHANGE_CHECK_INTERVAL, PeriodicTaskStart::Immediate, move || {
         let daemon = Arc::clone(&daemon);
@@ -800,12 +827,14 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(
                     providers,
                     // An SSH host's probes run only host-direct kinds, which name no image.
                     images: None,
+                    capability_images: None,
                     runner: ssh.runner.as_ref(),
                     env: &BagEnvVars(&ssh.env_bag),
                     scratch: &scratch,
                     observation: &observation,
                     harnesses: &harnesses,
                     pinned_harnesses,
+                    capabilities: &daemon.discovery_runtime().capabilities,
                     listings: &mut *listings.lock().await,
                 },
                 &mut model_probes,

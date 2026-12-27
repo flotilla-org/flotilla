@@ -501,9 +501,14 @@ use flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX as ISSUE_TRACKER_SUFFIX;
 const ISSUE_TRACKER_TOKEN_FILE: &str = "issues-token";
 const ISSUE_TRACKER_REPOSITORIES_FILE: &str = "issues-repositories";
 
-/// The only permission an issues-only token is minted with; GitHub adds `metadata: read`.
-fn issue_tracker_permissions() -> BTreeMap<String, String> {
-    BTreeMap::from([("issues".to_string(), "write".to_string())])
+/// The only permission an issues-only token is minted with, at the level its code token holds it;
+/// GitHub adds `metadata: read`. None for a code token that reads no issues.
+fn issue_tracker_permissions(code: Option<&BTreeMap<String, String>>) -> Option<BTreeMap<String, String>> {
+    let level = match code {
+        None => "write",
+        Some(permissions) => permissions.get("issues")?,
+    };
+    Some(BTreeMap::from([("issues".to_string(), level.to_string())]))
 }
 
 /// The key of `key`'s issues-only token.
@@ -1489,7 +1494,9 @@ impl CredentialStore {
         // and adapter preflights succeed. Readers keep the previous delivered snapshot.
         self.github_app_deliveries.lock().await.extend(pending_github_deliveries);
         self.prepared.lock().await.extend(prepared_cache_keys.iter().cloned());
-        self.record_delivered_capabilities(&prepared_cache_keys).await;
+        let unscoped_github =
+            specs.iter().filter(|(_, spec)| spec.consumer.is_unscoped_github()).map(|(name, _)| name.clone()).collect::<BTreeSet<_>>();
+        self.record_delivered_capabilities(&prepared_cache_keys, &unscoped_github).await;
         Ok(env.into_iter().collect())
     }
 
@@ -1497,7 +1504,9 @@ impl CredentialStore {
         self.delivered_capabilities.lock().await.entry((environment.to_string(), name.to_string())).or_insert(None);
     }
 
-    async fn record_delivered_capabilities(&self, keys: &[(String, String)]) {
+    /// `unscoped_github` names the credentials among `keys` that authenticate to GitHub with a token
+    /// of their own; a GitHub App's are known by their deliveries.
+    async fn record_delivered_capabilities(&self, keys: &[(String, String)], unscoped_github: &BTreeSet<String>) {
         let scopes = self.capability_scopes.lock().await;
         let deliveries = self.github_app_deliveries.lock().await;
         let mut observations = self.delivered_capabilities.lock().await;
@@ -1515,6 +1524,7 @@ impl CredentialStore {
                         .name(key.1.clone())
                         .repositories(repositories)
                         .maybe_permissions(delivery.and_then(|delivery| delivery.effective_permissions.clone()))
+                        .github(delivery.is_some() || unscoped_github.contains(&key.1))
                         .build(),
                     expires_at: delivery.map(|delivery| delivery.expires_at),
                 }),
@@ -2085,7 +2095,7 @@ impl CredentialStore {
                     },
                 );
                 drop(deliveries);
-                self.record_delivered_capabilities(std::slice::from_ref(&key)).await;
+                self.record_delivered_capabilities(std::slice::from_ref(&key), &BTreeSet::new()).await;
                 reminted.insert(key.0);
             }
             // Each failure names its delivery's environment.
@@ -2184,13 +2194,8 @@ impl CredentialStore {
                     let key = (environment_ref.to_string(), name.clone());
                     let tracker_key = issue_tracker_key(&key);
                     let code = deliveries.get(&key).filter(|code| !code.issue_tracker).cloned();
-                    let permitted = code.as_ref().is_some_and(|code| {
-                        code.request
-                            .permissions
-                            .as_ref()
-                            .is_none_or(|permissions| permissions.get("issues").is_some_and(|level| level == "write"))
-                    });
-                    let Some(code) = code.filter(|_| permitted && !captured && !scope.issue_repositories.is_empty()) else {
+                    let permitted = code.and_then(|code| Some((issue_tracker_permissions(code.request.permissions.as_ref())?, code)));
+                    let Some((permissions, code)) = permitted.filter(|_| !captured && !scope.issue_repositories.is_empty()) else {
                         withdrawn.extend(deliveries.remove(&tracker_key).map(|tracker| (tracker_key, tracker)));
                         continue;
                     };
@@ -2212,7 +2217,7 @@ impl CredentialStore {
                             // No tracker yet: its first mint names them.
                             request: GithubAppMintRequest {
                                 repositories: Vec::new(),
-                                permissions: Some(issue_tracker_permissions()),
+                                permissions: Some(permissions),
                                 ..code.request.clone()
                             },
                             effective_permissions: None,
@@ -4061,7 +4066,7 @@ mod tests {
                 issue_tracker: false,
             },
         );
-        store.record_delivered_capabilities(std::slice::from_ref(&key)).await;
+        store.record_delivered_capabilities(std::slice::from_ref(&key), &BTreeSet::new()).await;
         let references = BTreeSet::from(["github-app".to_string()]);
         let card =
             || async { flotilla_capability_contract::credential_card(&store.credentials("vessel", &references).await.expect("observed")) };

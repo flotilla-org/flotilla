@@ -53,10 +53,10 @@ impl PreparedSnapshotGarbageCollector {
             }
             let admission = launch.admission;
             workflow_refs.insert(launch.workflow_ref);
-            workflow_refs.extend(admission.workflow_template);
-            placement_refs.extend(admission.placement_policy);
-            placement_refs.extend(admission.placement_snapshot);
-            placement_refs.extend(admission.vessel_placements.into_values().map(|pin| pin.kind_ref));
+            workflow_refs.extend(admission.workflow_template.clone());
+            placement_refs.extend(admission.placement_policy.clone());
+            placement_refs.extend(admission.placement_snapshot.clone());
+            placement_refs.extend(admission.vessel_placements.values().map(|pin| pin.kind_ref.clone()));
         }
         Ok(PreparedSnapshotGcResult {
             workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, &unreadable, releasing).await?,

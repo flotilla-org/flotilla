@@ -11,7 +11,10 @@ typedef struct
 {
   R_Handle atlas, base;
   B32 globe;
-  Mat4x4F32 sphere;
+  void *chart;
+  R_Handle chart_vertices,chart_indices;
+  Mat4x4F32 sphere, focus_mount;
+  B32 show_focus;
   Rng2F32 bounds;
   FNT_Tag font;
   WheelhousePanel *patches;
@@ -82,12 +85,21 @@ wh_project_panels(UIShell_Overview *o)
                                 o->panels,capacity,&o->projection)) {return 0;}
   UIShell_OverviewBenchmark *b=&uishell_overview_benchmark;
   B32 replay=b->enabled && !b->interactive && !b->live;
+  o->chart=0;
+  char *mapping=getenv("WH_GLOBE_MAPPING");
+  if(s->lens_mode==2 && (!mapping || strcmp(mapping,"tangent")) && !(replay && getenv("WH_BENCH_PANEL_OVERLAP")))
+  {
+    if(replay && getenv("WH_BENCH_CHART_REBUILD")) {wh_chart_close(s);}
+    if(!wheelhouse_chart_prepare(&s->chart,f,&o->projection,o->panels,&o->chart_mesh)) {o->projection.count=0;return 0;}
+    o->chart=s->chart;
+  }
   if(replay && getenv("WH_BENCH_PANEL_OVERLAP")) {wh_panel_overlap_fixture(o,b->frame);}
   B32 reference=replay && getenv("WH_BENCH_ALL_PREVIEWS");
   if(f->tile_count && !reference)
   {
     U8 *flags=push_array_no_zero(rd_frame_arena(),U8,f->tile_count);
-    if(wheelhouse_panel_previews(f,&o->projection,o->panels,flags,f->tile_count)) {o->panel_previews=flags;}
+    if(o->chart ? wheelhouse_chart_regions(o->chart,f,&o->projection,flags,0,f->tile_count)
+                : wheelhouse_panel_previews(f,&o->projection,o->panels,flags,f->tile_count)) {o->panel_previews=flags;}
   }
   return 1;
 }
@@ -155,6 +167,29 @@ wh_globe_draw(Mat4x4F32 transform)
   dr_mesh(vertices,indices,R_GeoTopologyKind_Triangles,R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_RGB,r_handle_zero(),0,transform);
 }
 
+// A faceted pin in local units. The tip sits on the focused triangle.
+// Focus changes only the transform, leaving the atlas and chart intact.
+internal void
+wh_focus_draw(Mat4x4F32 transform)
+{
+  local_persist R_Handle vertices,indices;
+  if(r_handle_match(vertices,r_handle_zero()))
+  {
+    F32 v[][11]={
+      {0,0,0, 0,1,0, 0,0, 1,.98f,.84f},
+      {-.024f,.056f,0, 0,1,0, 0,0, 1,.74f,.15f},
+      {0,.056f,.024f, 0,1,0, 0,0, 1,.39f,.05f},
+      {.024f,.056f,0, 0,1,0, 0,0, .78f,.18f,.02f},
+      {0,.056f,-.024f, 0,1,0, 0,0, 1,.88f,.4f},
+      {0,.085f,0, 0,1,0, 0,0, 1,1,.88f},
+    };
+    U32 idx[]={0,1,2,0,2,3,0,3,4,0,4,1,5,2,1,5,3,2,5,4,3,5,1,4};
+    vertices=r_buffer_alloc(R_ResourceKind_Static,sizeof(v),v);
+    indices=r_buffer_alloc(R_ResourceKind_Static,sizeof(idx),idx);
+  }
+  dr_mesh(vertices,indices,R_GeoTopologyKind_Triangles,R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_RGB,r_handle_zero(),0,transform);
+}
+
 internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
 {
   WH_Spatial *d = user_data;
@@ -202,6 +237,23 @@ internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
   R_PassParams_Geo3D *pass = dr_geo3d_begin(box->rect,mat_4x4f32(1),mat_4x4f32(1));
   pass->clip = box->rect;
   if(d->globe) {wh_globe_draw(d->sphere);}
+  if(d->chart)
+  {
+    if(!r_handle_match(d->chart_indices,r_handle_zero()))
+    {
+      // Reconstruct the same perspective depth as the graticule.
+      F32 cols[16]={1,0,0,0, 0,1,0,0, 0,0,-.9f,-1, 0,0,-.025f,0};
+      Mat4x4F32 clip;
+      MemoryCopy(&clip,cols,sizeof(clip));
+      DR_Tex2DSampleKindScope(R_Tex2DSampleKind_Linear)
+      {
+        dr_mesh(d->chart_vertices,d->chart_indices,R_GeoTopologyKind_Triangles,
+                R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_RGB,d->atlas,1,clip);
+      }
+    }
+    if(d->show_focus) {wh_focus_draw(d->focus_mount);}
+    return;
+  }
   Vec2F32 span = dim_2f32(d->bounds);
   DR_Tex2DSampleKindScope(R_Tex2DSampleKind_Linear)
   {
@@ -283,6 +335,12 @@ wh_lens_switch(UIShell_Overview *o, F32 right)
   return s->lens_mode!=0;
 }
 
+internal U64
+wh_surface_pick(WH_Spatial *d, F32 x, F32 y, F32 *hit)
+{
+  return d->chart ? wheelhouse_chart_pick(d->chart,x,y,hit) : wheelhouse_pick_panel(d->patches,d->count,x,y,hit);
+}
+
 // Signed replay only. Project interior points of a live tile, then ask the
 // pointer path which occurrence is in front. Never use samples for culling.
 internal void
@@ -299,12 +357,14 @@ wh_probe_preview(WH_Spatial *d, U64 index, U64 tile, WheelhouseOverviewRect rect
     F32 a=(u-b[0])/(b[2]-b[0])-0.5f;
     F32 h=0.5f-(v-b[1])/(b[3]-b[1]);
     if(a < -0.5f || a > 0.5f || h < -0.5f || h > 0.5f) {outside++; continue;}
-    F32 w=m[3]*a+m[7]*h+m[15];
-    F32 sx=(m[0]*a+m[4]*h+m[12])/w;
-    F32 sy=(m[1]*a+m[5]*h+m[13])/w;
+    F32 xy[2];
+    if(d->chart && !wheelhouse_chart_project(d->chart,index,u,v,xy)) {outside++;continue;}
+    F32 w=d->chart ? 1 : m[3]*a+m[7]*h+m[15];
+    F32 sx=d->chart ? xy[0] : (m[0]*a+m[4]*h+m[12])/w;
+    F32 sy=d->chart ? xy[1] : (m[1]*a+m[5]*h+m[13])/w;
     if(w<=0 || sx < -1 || sx > 1 || sy < -1 || sy > 1) {outside++; continue;}
     F32 hit[2];
-    U64 owner=wheelhouse_pick_panel(d->patches,d->count,sx,sy,hit);
+    U64 owner=wh_surface_pick(d,sx,sy,hit);
     if(owner>=d->count) {miss++;}
     else if(owner!=index) {covered++;}
     else if(contains_2f32(wh_patch_rect(rect),v2f32(hit[0],hit[1]))) {front++;}
@@ -345,12 +405,59 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   U64 start=o->projection.first_cluster;
   d->count=o->projection.count;
   d->patches=o->panels;
+  d->chart=o->chart;
+  if(d->chart)
+  {
+    WheelhouseChartMesh m=o->chart_mesh;
+    B32 upload=s->chart_revision!=m.revision;
+    if(upload)
+    {
+      // A queued draw retains its own handles until Metal retires the frame.
+      wh_chart_retire(s);
+      if(m.index_count)
+      {
+        s->chart_vertices=r_buffer_alloc(R_ResourceKind_Stream,m.vertex_count*11*sizeof(F32),(void *)m.vertices);
+        s->chart_indices=r_buffer_alloc(R_ResourceKind_Stream,m.index_count*sizeof(U32),(void *)m.indices);
+      }
+      s->chart_revision=m.revision;
+    }
+    d->chart_vertices=s->chart_vertices;
+    d->chart_indices=s->chart_indices;
+    if(s->prism_trace && m.index_count && uishell_overview_benchmark.frame%90==0)
+    {fprintf(stderr,"Chart vertices=%llu indices=%llu\n",(unsigned long long)m.vertex_count,(unsigned long long)m.index_count);}
+    if(s->prism_trace && uishell_overview_benchmark.enabled && getenv("WH_BENCH_CHART_TRACE"))
+    {
+      fprintf(stderr,"Chart frame=%u revision=%llu upload=%d bytes=%llu\n",uishell_overview_benchmark.frame,
+              (unsigned long long)m.revision,upload,(unsigned long long)(m.vertex_count*11*sizeof(F32)+m.index_count*sizeof(U32)));
+    }
+  }
   U64 captions=single ? 0 : wheelhouse_presentation_caption(s->core,0,0);
   d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count+captions);
   Vec2F32 cursor=sub_2f32(ui_mouse(),o->region.p0);
   F32 hit[2]={0};
-  U64 picked=wheelhouse_pick_panel(d->patches,d->count,2*cursor.x/dim.x-1,1-2*cursor.y/dim.y,hit);
+  U64 picked=wh_surface_pick(d,2*cursor.x/dim.x-1,1-2*cursor.y/dim.y,hit);
   Vec2F32 point=v2f32(hit[0],hit[1]);
+  // The page owns its gestures. Placement marks only describe the
+  // projected occurrences and never create a second hit-test path.
+  if(d->chart && uishell_placement_annotating)
+  {
+    UIShell_OverviewMarks marks=wh_marks(arena,d->count);
+    for(U64 i=0;i<d->count;i++)
+    {
+      if(!d->patches[i].visible) {continue;}
+      const WheelhouseOverviewCluster *cluster=single ? &f->clusters[start+i] : 0;
+      const WheelhouseOverviewGroup *group=&f->groups[cluster ? cluster->group : i];
+      WheelhouseOverviewRect r={0};
+      if(!wheelhouse_chart_target(d->chart,i,cluster ? cluster->bounds : group->bounds,&r)) {continue;}
+      Rng2F32 box=r2f32p(r.x0*dim.x,r.y0*dim.y,r.x1*dim.x,r.y1*dim.y);
+      String8 title=uishell_overview_text(arena,cluster ? cluster->label : group->heading);
+      U64 count=cluster ? cluster->count : group->count;
+      ui_set_next_rect(box);
+      UI_Box *mark=ui_build_box_from_key(0,ui_key_zero());
+      wh_mark(&marks,dim,box,group->group_id,cluster ? cluster->cluster_id : 0,0,ws,mark,
+              push_str8f(arena,"%S · %I64u",title,count));
+    }
+  }
   for(U64 i=0;i<d->count;i++)
   {
     if(!d->patches[i].visible) {continue;}
@@ -381,7 +488,9 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   if(want_targets && f->tile_count)
   {
     targets=push_array_no_zero(arena,WheelhouseOverviewRect,f->tile_count);
-    if(!wheelhouse_panel_targets(f,&o->projection,d->patches,targets,f->tile_count)) {targets=0;}
+    B32 valid=d->chart ? wheelhouse_chart_regions(d->chart,f,&o->projection,0,targets,f->tile_count)
+                       : wheelhouse_panel_targets(f,&o->projection,d->patches,targets,f->tile_count);
+    if(!valid) {targets=0;}
   }
   U64 focus_index=targets ? uishell_overview_keyboard(ws,o,move,targets,0) : max_U64;
   U64 eligible=0,requested=0;
@@ -402,6 +511,19 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     cell->label=wh_page_rect(d,t->label);
     cell->name=uishell_overview_text(arena,t->title);
     if(t->view!=WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW){cell->status=uishell_overview_text(arena,t->status);}
+    if(d->chart && i==focus_index && getenv("WH_GLOBE_FOCUS"))
+    {
+      F32 x=(t->rect.x0+t->rect.x1)*.5f, y=(t->rect.y0+t->rect.y1)*.5f;
+      F32 mount[16]={0};
+      d->show_focus=wheelhouse_chart_mount(d->chart,index,x,y,mount);
+      if(d->show_focus) {MemoryCopy(&d->focus_mount,mount,sizeof(mount));}
+      if(probe)
+      {
+        fprintf(stderr,"Mount frame=%u tile=%llu page=%llu visible=%d clip=%f,%f,%f\n",
+                uishell_overview_benchmark.frame,(unsigned long long)i,(unsigned long long)index,d->show_focus,
+                mount[12],mount[13],mount[15]);
+      }
+    }
     cell->current=t->current;
     cell->attention=t->attention;
     CFG_ID id=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(t->workspace_id));

@@ -53,6 +53,11 @@ for _key, _name in (("package", "CONPTY_PACKAGE"), ("version", "CONPTY_VERSION")
     if f'{_name} = "{CONPTY_PIN[_key]}"' not in _conpty_targets:
         sys.exit(f"cleat/targets.bzl: {_name} must be cleat/tools/conpty.toml's {_key}, {CONPTY_PIN[_key]}")
 TEST_ENV = {name: value for name, value in CARGO_ENV.items() if isinstance(value, str) and name != "LIBSQLITE3_FLAGS"}
+# The opt-level Cargo's dev profile gives a member's library. Buck's applies in dev builds only
+# (dev_opt_level in defs.bzl), as a release build optimizes every crate.
+DEV_OPT_LEVELS = {name: settings["opt-level"]
+                  for name, settings in tomllib.load(open(os.path.join(ROOT, "Cargo.toml"), "rb"))["profile"]["dev"]["package"].items()
+                  if name != "*" and "opt-level" in settings}
 meta = json.load(open(sys.argv[1]))
 renames = json.load(open(sys.argv[2]))
 meta_all = json.load(open(sys.argv[3]))
@@ -321,11 +326,14 @@ PLATFORMS = {
     "macos": ("aarch64-apple-darwin", "prelude//os:macos"),
     "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
 }
+# The members built for wasm32 whose dependencies there are not Linux's.
+WASM32 = {"tender-types"}
+WASM32_PLATFORM = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 
 # --- cfg evaluation for each platform --------------------------------------------
 CFG = {}
-for _plat, (_triple, _) in PLATFORMS.items():
+for _plat, (_triple, _) in (PLATFORMS | WASM32_PLATFORM).items():
     CFG[_plat] = {line.replace('"', "") for line in subprocess.run(
         ["rustc", "--print", "cfg", "--target", _triple], capture_output=True, text=True, check=True).stdout.splitlines()}
 
@@ -365,7 +373,7 @@ def cfg_true(expr, plat="linux"):
     if expr is None:
         return True
     if not expr.startswith("cfg("):
-        return expr == PLATFORMS[plat][0]
+        return expr == (PLATFORMS | WASM32_PLATFORM)[plat][0]
     cfg = CFG[plat]
     toks = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]', expr[4:-1])
     pos = 0
@@ -513,7 +521,7 @@ def fmt_dict(d, indent="    ", raw=False):
 
 
 def _select(by_plat, fmt):
-    branches = {PLATFORMS[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
+    branches = {(PLATFORMS | WASM32_PLATFORM)[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
     branches["DEFAULT"] = fmt(by_plat["linux"], "        ")
     return "select({\n" + "".join(f"        {q(k)}: {v},\n" for k, v in branches.items()) + "    })"
 
@@ -603,6 +611,8 @@ for pid, variant in jobs:
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
     features_by_plat = platform_features(p)
+    if pkg in WASM32:
+        features_by_plat["wasm32"] = features_by_plat["linux"]
     if variant:
         features_by_plat = {plat: variant_features(p, fs, spec) for plat, fs in features_by_plat.items()}
     features = fmt_sel_list(features_by_plat)
@@ -614,7 +624,7 @@ for pid, variant in jobs:
 
     # Each platform's dependencies, by kind: {plat: {kind: {pkg id: extern name}}}.
     kinds = {}
-    for plat in PLATFORMS:
+    for plat in features_by_plat:
         normal, build, dev = {}, {}, {}
         for d in node["deps"]:
             for k in d["dep_kinds"]:
@@ -816,7 +826,7 @@ buildscript_run(
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""}{f" + dev_opt_level({DEV_OPT_LEVELS[pkg]})" if rule == "rust_library" and pkg in DEV_OPT_LEVELS else ""},
     deps = {fmt_sel_list(deps)},
     named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if is_test else ""}{RUNTIME_SHARED_LIBS if is_test or rule == "rust_binary" else ""}
     visibility = ["PUBLIC"],
@@ -1034,6 +1044,8 @@ for proj, rules in sorted(out.items()):
         header = HEADER
         if any(rule.startswith("sharded_rust_test(") for rule in rules):
             header = header.replace('"rustfmt_check")', '"rustfmt_check", "sharded_rust_test")')
+        if any("dev_opt_level(" in rule for rule in rules):
+            header = header.replace('"compile_fail_diagnostics", ', '"compile_fail_diagnostics", "dev_opt_level", ')
         f.write(header.replace("load(", clippy + "load(", 1) + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
                 + ("\n" + "\n".join(HAND_WRITTEN.splitlines()[1:]) + "\n" if hand else ""))
 print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

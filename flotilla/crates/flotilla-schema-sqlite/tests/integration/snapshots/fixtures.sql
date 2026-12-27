@@ -1508,9 +1508,9 @@ CREATE TABLE "vessel" (
       AND "ending_reason" IS NULL
       END)
 ) STRICT;
-CREATE TABLE "vessel_shape" (
+CREATE TABLE "vessel_units" (
   "vessel" INTEGER NOT NULL,
-  "key" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
   "value" INTEGER NOT NULL,
   PRIMARY KEY ("vessel", "key"),
   FOREIGN KEY ("vessel") REFERENCES "vessel" ("id") ON DELETE CASCADE
@@ -1575,11 +1575,11 @@ CREATE VIEW "vessel_view" AS SELECT
   (SELECT "name" FROM "codes" WHERE "kind" = 've' AND "field" = 'cause_category' AND "code" = "vessel"."cause_category") AS "cause_category",
   "vessel"."cause_detail"
 FROM "vessel";
-CREATE VIEW "vessel_shape_view" AS SELECT
-  "vessel_shape"."vessel",
-  "vessel_shape"."key",
-  "vessel_shape"."value"
-FROM "vessel_shape";
+CREATE VIEW "vessel_units_view" AS SELECT
+  "vessel_units"."vessel",
+  "vessel_units"."key",
+  "vessel_units"."value"
+FROM "vessel_units";
 CREATE VIEW "log_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "l"."home") AS "home",
   "l"."home_seq",

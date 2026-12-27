@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 use binnacle_group::items::ItemId;
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
-use super::document::{Caption, Document, Metrics, Tree};
+use super::document::{Arrangement, Caption, Document, Metrics, Tree};
 use super::items::{Facts, OverviewItems, Subject};
 use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
@@ -753,7 +753,17 @@ impl OverviewWindow {
             Some(t) => t.place(&layout, self.options, &mut self.captions),
             None => scene(&layout, &self.options, &self.slides),
         };
-        let camera = self.aim().camera(&placed);
+        // Page coordinates have no screen scale until the observer projects them.
+        // Keep the item and cluster budgets, then let projected demand cull previews.
+        let arrangement = match &self.mode {
+            OverviewMode::Overview => tree.as_ref().and_then(Tree::root_layout),
+            OverviewMode::Group(key) => layout.groups.iter().position(|g| &g.key == key).and_then(|i| metrics.get(i)?.children_layout),
+            OverviewMode::Workspace => None,
+        };
+        let camera = match arrangement {
+            Some(Arrangement::Globe | Arrangement::Wall) => None,
+            _ => self.aim().camera(&placed),
+        };
         for (g, c) in self.choose(&layout, &placed, camera) {
             layout.open_from(&self.items, g, c, self.current, prior);
         }

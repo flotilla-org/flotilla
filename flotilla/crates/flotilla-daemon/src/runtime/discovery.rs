@@ -26,9 +26,9 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, ConditionValue, FreeSpace, FulfilmentFacts,
-    FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState,
-    Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
+    host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, CapabilityFinding, ConditionValue, FreeSpace,
+    FulfilmentFacts, FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta,
+    ModelProbeState, Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
     CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY,
     PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
@@ -40,9 +40,10 @@ use serde_json::json;
 use tokio::sync::RwLock;
 use tracing::{debug, warn};
 
-use crate::fulfilment_probe::{probe_kind, DetectionTarget};
+use crate::fulfilment_probe::{capability_finding, look, probe_kind, DetectionTarget};
 use crate::stdlib_image_layers::harness_session_environment;
 
+use super::capability_images::{CapabilityImages, AWAITING_IMAGE};
 use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environment_exists, kind_belongs_to_host};
 use super::ssh_host_vessels::SshHostVessels;
 use super::tasks::FULFILMENT_CHANGE_CHECK_INTERVAL;
@@ -67,7 +68,7 @@ pub(super) struct LocalProvisioningProfile {
     /// The vessels this host declares it can hold: an SSH host's from
     /// `hosts.toml` (#3793), the daemon's own host's Docker cap from
     /// `daemon.toml` (#4002).
-    pub(super) max_vessels: Option<u32>,
+    pub(super) limits: super::seed::HostLimits,
     /// Whether the host is offered for crews by the kinds seeded for it. The daemon's own host says
     /// so in `daemon.toml`; an SSH host is configured to take them.
     pub(super) takes_crews: bool,
@@ -156,7 +157,7 @@ pub(super) async fn discover_ssh_host_profile(
         available_agent_adapters: registry.agent_adapters.ids().map(ToString::to_string).collect(),
         docker_available: false,
         fearnought: runs_feeders(&direct.env_bag),
-        max_vessels: direct.max_vessels,
+        limits: super::seed::HostLimits { max_vessels: direct.max_vessels, units: direct.units.clone() },
         takes_crews: true,
     };
     daemon.environment_manager().set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
@@ -232,7 +233,8 @@ pub(super) async fn register_ssh_host_resources(
     let mut spec = HostSpec {
         display_name: provisioning.display_name.clone(),
         connection: HostConnection::SshHost { owning_daemon: owner_host_id.to_string(), destination: profile.destination.clone() },
-        max_vessels: provisioning.max_vessels,
+        max_vessels: provisioning.limits.max_vessels,
+        units: provisioning.limits.units.clone(),
         single_tenant: profile.single_tenant,
         ..HostSpec::default()
     };
@@ -351,7 +353,7 @@ pub(super) async fn apply_ssh_host_observation(
     };
     // The owning daemon is the only placer here, so it alone counts the
     // vessels held against the host's cap (#3793).
-    let vessel_slots = match profile.max_vessels {
+    let vessel_slots = match profile.limits.max_vessels {
         Some(cap) => {
             let occupancy = flotilla_store::occupancy::host_occupancy(daemon.lifecycle_reads().as_ref(), &profile.host_id)?;
             // A probe that found a kind's terminal pool missing keeps it full.
@@ -522,7 +524,7 @@ pub(super) async fn build_local_profile(
         fearnought: daemon.local_environment_bag().is_some_and(|bag| runs_feeders(&bag)),
         // The composition root sets the daemon's own cap, and whether it takes crews, from
         // `daemon.toml`.
-        max_vessels: None,
+        limits: Default::default(),
         takes_crews: true,
     })
 }
@@ -555,6 +557,8 @@ pub(super) struct FulfilmentProbeContext<'a> {
     pub(super) providers: &'a ProviderRegistry,
     /// The host's local image store; `None` for a host without Docker.
     pub(super) images: Option<&'a dyn flotilla_environment::environment::LocalImageCache>,
+    /// Where a kind that composes its image has a capability looked for; `None` where none does.
+    pub(super) capability_images: Option<&'a CapabilityImages>,
     pub(super) runner: &'a dyn CommandRunner,
     pub(super) env: &'a dyn EnvVars,
     pub(super) scratch: &'a Path,
@@ -564,6 +568,8 @@ pub(super) struct FulfilmentProbeContext<'a> {
     /// Adapter → version of the pinned harnesses the host's crews are given (#4093);
     /// empty for a host whose crews run what it has installed.
     pub(super) pinned_harnesses: &'a BTreeMap<String, String>,
+    /// The capabilities to look for in each kind's crew environment.
+    pub(super) capabilities: &'a flotilla_resources::capabilities::CapabilityDeclarations,
     /// What the probe read of the store at its last pass.
     pub(super) listings: &'a mut ProbeListings,
 }
@@ -626,6 +632,40 @@ fn drydock_provider<'a>(providers: &'a ProviderRegistry, realisation: &Fulfilmen
     let FulfilmentRealisation::Drydock { drydock, provider: instance, .. } = realisation else { return None };
     let (_, provider) = providers.environment_providers.select(instance)?;
     (provider.drydock().as_ref() == Some(drydock)).then_some(provider)
+}
+
+/// Whether `facts` were observed recently enough to stand for this pass too.
+fn recent(facts: &FulfilmentFacts) -> bool {
+    let age = flotilla_resources::clock::now().signed_duration_since(facts.observed_at);
+    age.to_std().is_ok_and(|age| age < Duration::from_secs(300))
+}
+
+/// What is found of each capability on `host` for a kind that composes its image, each in the
+/// image a crew needing it would run.
+async fn composed_findings(
+    probe: &FulfilmentProbeContext<'_>,
+    provider: &dyn EnvironmentProvider,
+    images: &CapabilityImages,
+    host: &str,
+) -> BTreeMap<String, CapabilityFinding> {
+    let looked = probe.capabilities.probed().map(|sought| async move {
+        let finding = async {
+            look(&sought, probe.runner, probe.scratch).await?;
+            let image = images.image(host, sought.image_gives.then(|| sought.name.to_owned())).await?;
+            let target = DetectionTarget {
+                image: Some(&image),
+                provider,
+                images: probe.images,
+                context: probe.observation,
+                harnesses: probe.harnesses,
+                pinned_harnesses: &NO_PINNED_HARNESSES,
+                capabilities: probe.capabilities,
+            };
+            Ok(capability_finding(&target, &sought, probe.scratch).await)
+        };
+        (sought.name.to_owned(), finding.await.unwrap_or_else(|unmet: CapabilityFinding| unmet))
+    });
+    probe.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
 pub(super) async fn observe_fulfilment_facts(
@@ -705,14 +745,26 @@ pub(super) async fn observe_fulfilment_facts(
             // A composed kind has no image until admission resolves each
             // vessel's layers; resolution, not a probe, covers its image needs
             // (ADR 0062). A drydock's vessel is probed in the vessel itself, before its crew
-            // launches. Publish their capacity facts only.
+            // launches. Publish their capacity facts, and what a composed kind's host has.
             FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { .. } => {
+                let composed = matches!(kind.spec.realisation, FulfilmentRealisation::DockerPerVessel { .. });
+                let prior = previous
+                    .get(&kind.metadata.name)
+                    .filter(|prior| recent(prior) && !prior.capabilities.values().any(|finding| finding.reason == AWAITING_IMAGE));
+                let (observed_at, capabilities) = match (prior, provider, probe.capability_images) {
+                    (Some(prior), ..) if composed => (prior.observed_at, prior.capabilities.clone()),
+                    (_, Some(provider), Some(images)) if composed => {
+                        (flotilla_resources::clock::now(), composed_findings(&probe, provider.as_ref(), images, host_ref).await)
+                    }
+                    _ => (flotilla_resources::clock::now(), BTreeMap::new()),
+                };
                 facts.insert(
                     kind.metadata.name.clone(),
                     FulfilmentFacts {
-                        observed_at: flotilla_resources::clock::now(),
+                        observed_at,
                         free_vessel_slots,
                         crew_pool_missing: Some(!pool_available),
+                        capabilities,
                         ..Default::default()
                     },
                 );
@@ -744,13 +796,7 @@ pub(super) async fn observe_fulfilment_facts(
         // while vessels come and go.
         let current = previous
             .get(&name)
-            .filter(|prior| {
-                prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref()
-                    && flotilla_resources::clock::now()
-                        .signed_duration_since(prior.observed_at)
-                        .to_std()
-                        .is_ok_and(|age| age < Duration::from_secs(300))
-            })
+            .filter(|prior| prior.image.as_ref().map(|image| &image.image_ref) == image.as_ref() && recent(prior))
             .cloned();
         let observed = match current {
             Some(current) => Some(current),
@@ -770,6 +816,7 @@ pub(super) async fn observe_fulfilment_facts(
                         } else {
                             &NO_PINNED_HARNESSES
                         },
+                        capabilities: probe.capabilities,
                     },
                     pool_available,
                     probe.runner,

@@ -757,7 +757,7 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     let name = "project:fleet/convoy:governor";
     let workflow = bootstrapped(vec![("work", vec![governor])]);
     let mut standing = convoy(name, ConvoySpec { role: "governor".into(), ..spec() }, workflow);
-    standing.admission.provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+    Arc::make_mut(&mut standing.admission).provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
     assert_eq!(convoy_map::address(&standing).unwrap().as_str(), name);
     let first = admit(&fixture, &standing).await.expect("admitted");
     assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties.len(), 1);

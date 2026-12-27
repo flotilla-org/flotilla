@@ -55,20 +55,26 @@ use crate::{
 };
 use flotilla_resources::environment_records::LaunchFacts;
 
-/// The env entries derived at launch for a vessel's environment: its credential grants and its
-/// crew's skills, composed from the vessel and its convoy each time it is launched.
+/// What is derived at launch for a vessel's environment, from the vessel and its convoy each time
+/// it is launched: env entries, for its credential grants and its crew's skills, and the devices
+/// of its host its lease holds.
 #[async_trait]
 pub trait LaunchEnvironment: Send + Sync {
     async fn launch_env(&self, vessel: &str) -> Result<BTreeMap<String, String>, String>;
+    async fn launch_devices(&self, vessel: &str) -> Result<Vec<String>, String>;
 }
 
-/// No env derived at launch: environments held for no vessel, and tests.
+/// Nothing derived at launch: environments held for no vessel, and tests.
 pub struct NoLaunchEnvironment;
 
 #[async_trait]
 impl LaunchEnvironment for NoLaunchEnvironment {
     async fn launch_env(&self, _: &str) -> Result<BTreeMap<String, String>, String> {
         Ok(BTreeMap::new())
+    }
+
+    async fn launch_devices(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
     }
 }
 
@@ -189,6 +195,7 @@ impl<R> EnvironmentActuator<R> {
             if let Some(vessel) = vessel_of(&request.holder) {
                 let derived = self.launch.launch_env(vessel).await.map_err(|error| failed(error, true))?;
                 docker.env.extend(derived);
+                docker.devices = self.launch.launch_devices(vessel).await.map_err(|error| failed(error, true))?;
             }
         } else if let Some(cloud) = spec.cloud_sandbox.as_mut() {
             if let Some((digest, delivery)) = built {

@@ -629,7 +629,7 @@ impl TerminalControllerRuntime {
                 tracing::warn!(%error, session = name, "retain old cleat recording after recovery failed");
             }
         }
-        // Where a direct attach connects, fixed for the launch; a pool without one has none.
+        // The daemon a direct attach connects to, by its name; a pool without one has none.
         let endpoint = match pool.cleat_endpoint(&session_id).await {
             Ok(endpoint) => endpoint.map(|endpoint| (endpoint.runtime_root, endpoint.daemon)),
             Err(error) => {

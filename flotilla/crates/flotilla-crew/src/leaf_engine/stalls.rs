@@ -534,6 +534,7 @@ struct StallInputs {
     projects: Arc<flotilla_resources::ReadResourceList<flotilla_resources::Project>>,
     available_convoys: flotilla_resources::held_convoys::SharedConvoys,
     sessions: Arc<Vec<CrewSession>>,
+    /// The vessels of the convoys this pass judges; no other convoy's are read.
     vessels: Vec<VesselRead>,
     observation_list: Arc<flotilla_resources::ReadResourceList<flotilla_resources::ChangeRequest>>,
     forges: Vec<flotilla_resources::ForgeSpec>,
@@ -1000,7 +1001,7 @@ impl ReconcilerWake {
         let projects = views.projects.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         let available_convoys = self.subscriptions.listed_convoys()?;
         let sessions = Arc::new(crew_sessions::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?);
-        let vessels = vessel_reads::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?;
+        let vessels = vessel_reads::listed_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &pass.judged)?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
         let forges =
             views.forges.definitions().await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();

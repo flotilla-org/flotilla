@@ -152,6 +152,18 @@ fn failed_materialization_is_visible_serializable_and_retryable() {
     assert!(sidebar.snapshot().errors.is_empty());
 }
 
+// A host without workspaces shows the subject its own way: it stays latent,
+// with nothing gone wrong.
+#[test]
+fn a_subject_shown_without_a_workspace_stays_openable() {
+    let mut sidebar = sidebar();
+    let request = open(&mut sidebar);
+    assert!(sidebar.complete(request, Ok(None)));
+    assert!(sidebar.snapshot().errors.is_empty());
+    assert_eq!(sidebar.snapshot().surface.sections[0].nodes[0].children[0].state, PresentationState::Latent { openable: true });
+    assert!(open(&mut sidebar) > request);
+}
+
 #[test]
 fn loop_keys_distinguish_invocations_and_survive_collapse() {
     let mut sidebar = sidebar();

@@ -1,13 +1,22 @@
 // Native presentation controls. See tools/prism-overview/CONTROL-PARITY.md.
+internal B32
+wh_requires_prism(WheelhouseText layout)
+{
+  return wh_style_is(layout,"globe") || wh_style_is(layout,"wall") ||
+         wh_style_is(layout,"scatter3d") || wh_style_is(layout,"islands");
+}
+
 internal U32
 wh_world_mode(UIShell_Overview *o)
 {
+  if(!o->state->prism_requested){return 0;}
   return wh_style_is(o->style.top,"scatter3d") ? 1 : wh_style_is(o->style.top,"islands") ? 2 : 0;
 }
 
 internal U32
 wh_document_lens(UIShell_Overview *o,B32 fitted)
 {
+  if(!o->state->prism_requested){return 0;}
   WheelhouseText layout=fitted ? o->style.inside : o->style.top;
   return wh_style_is(layout,"globe") ? 2 : wh_style_is(layout,"wall") ? 1 : 0;
 }
@@ -79,7 +88,9 @@ wh_presentations_overlay(UIShell_Overview *o,UIShell_OverviewMove *move)
     {
       if(wh_adjust_cell(6,6,30,str8_lit("‹"),701,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_PREV,0,0);}
       if(wh_adjust_cell(end+4,6,30,str8_lit("›"),702,0)){wh_queue_edit(s,WHEELHOUSE_PRESENTATION_NEXT,0,0);}
-      if(wh_adjust_cell(end+40,6,146,push_str8f(a,fitted ? "Top · %S  ▾" : "Layout · %S  ▾",uishell_overview_text(a,o->style.top)),703,s->book_menu==2))
+      String8 layout=uishell_overview_text(a,o->style.top);
+      if(!s->prism_requested && wh_requires_prism(o->style.top)){layout=str8_lit("Flat");}
+      if(wh_adjust_cell(end+40,6,146,push_str8f(a,fitted ? "Top · %S  ▾" : "Layout · %S  ▾",layout),703,s->book_menu==2))
       {wh_profile_menu(s,0);}
     }
     if(workspace)

@@ -89,7 +89,7 @@ impl Table {
     /// catalogue changed.
     pub fn acts(&mut self) -> &Acts {
         let of = self.selected_row().map(|row| {
-            let catalogue = if let Kind::Described(d) = &self.kind { d.catalogue } else { 0 };
+            let catalogue = if let Kind::Described(d) = &self.kind { d.feed.catalogue } else { 0 };
             (row, self.revision, catalogue)
         });
         if self.acts.of != of {
@@ -109,10 +109,12 @@ impl Table {
     }
 
     /// Runs act `act` with a text for each of its fields, in order: an error
-    /// says which one can't be sent as it is.
+    /// says which one can't be sent as it is, or that the last act on the
+    /// item has no answer yet.
     pub fn run_act(&mut self, grid: &mut Grid, act: usize, given: &[impl AsRef<str>]) -> Result<(), String> {
         let act = self.acts().acts.get(act).ok_or("no such act")?;
         let (verb, values) = (act.verb.clone(), act.values(given)?);
+        idle(self.acting(grid))?;
         self.act(&verb, &values, grid).then_some(()).ok_or_else(|| "its server no longer offers it".to_owned())
     }
 
@@ -182,6 +184,14 @@ pub(crate) fn acting(grid: &mut Grid, row: Key) -> Acting<'_> {
     }
 }
 
+/// Whether another act may run: pressed twice, one is sent once.
+pub(crate) fn idle(acting: Acting) -> Result<(), String> {
+    match acting {
+        Acting::Pending => Err("the last one has no answer yet".to_owned()),
+        _ => Ok(()),
+    }
+}
+
 const BOOLEAN: [&str; 2] = ["true", "false"];
 
 impl Described {
@@ -191,7 +201,8 @@ impl Described {
         let offered = PumpSource::row_actions(&mut self.source, row);
         let source = &self.source;
         let fields = source.row_fields(row).unwrap_or_default();
-        self.verbs
+        self.feed
+            .verbs
             .catalogue(|catalogue| {
                 let mut acts = Acts::default();
                 // The row's own verbs, then those of what it is about.

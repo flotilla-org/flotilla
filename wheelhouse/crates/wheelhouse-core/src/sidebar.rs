@@ -2838,9 +2838,13 @@ impl Sidebar {
                     let current = self.state.workspaces().to_vec();
                     self.state.observe_workspaces(current);
                 }
-                other => {
+                // Shown without one, by a host that has no workspaces.
+                Ok(None) => {
                     self.state.abort_latent_materialization(&request);
-                    self.fail(entity, other.err().unwrap_or_else(|| "materialize returned no workspace ID".into()), false);
+                }
+                Err(error) => {
+                    self.state.abort_latent_materialization(&request);
+                    self.fail(entity, error, false);
                 }
             },
         }

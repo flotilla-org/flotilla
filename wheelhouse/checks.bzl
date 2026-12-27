@@ -5,6 +5,7 @@ daily-driver job, wheelhouse-core.yml's wasm, header and independent jobs and
 wheelhouse-shaders.yml:
 
     //wheelhouse:core-wasm32     wheelhouse-core built for wasm32-unknown-unknown
+    //wheelhouse:tables-wasm32   wheelhouse-tables, likewise
     //wheelhouse:header          the committed C header is cbindgen's output
     //wheelhouse:independent     no Zellij or Flotilla crate in the graph
     //wheelhouse:ffi-*           C clients linked against the exported ABI
@@ -12,6 +13,7 @@ wheelhouse-shaders.yml:
     the rest                     the tools/ and ci/ unit tests
 """
 
+load("@toolchains//wasm-bindgen:defs.bzl", "wasm32")
 load("//buck2/script_test:defs.bzl", "script_test")
 
 LINUX = ["prelude//os:linux"]
@@ -85,11 +87,8 @@ def checks():
 
     # --- wheelhouse-core.yml ----------------------------------------------------
     # The core keeps building for wasm32, which the web sidebar (web/) needs.
-    native.configured_alias(
-        name = "core-wasm32",
-        actual = ":wheelhouse-core",
-        platform = "toolchains//wasm32:wasm32",
-    )
+    wasm32(name = "core-wasm32", actual = ":wheelhouse-core")
+    wasm32(name = "tables-wasm32", actual = ":wheelhouse-tables")
 
     script_test(
         name = "header",

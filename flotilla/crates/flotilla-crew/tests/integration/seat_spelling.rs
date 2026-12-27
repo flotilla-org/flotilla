@@ -39,6 +39,7 @@ async fn seated(at_third: bool, others: usize) -> Seated {
         host: host.into(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     let launch = fixture.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
     let session = fixture.terminals.record(&launch).session_name().to_owned();
@@ -51,6 +52,7 @@ async fn seated(at_third: bool, others: usize) -> Seated {
                 host: host.into(),
                 realisation: None,
                 cap: None,
+                units: Default::default(),
             });
         }
     }

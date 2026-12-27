@@ -3,6 +3,19 @@
 Scripts that drive the signed Mac client. The renderer's adapter they check is
 the crate [prism-overview](../../crates/prism-overview/README.md).
 
+## Check presentations without Prism
+
+From the Wheelhouse directory on a Mac, run the signed client with the
+standard renderer and temporary settings. This exercises bundled profiles,
+nested edits, save, restart, update and revert.
+
+```sh
+unset WHEELHOUSE_PRISM_BUILD WHEELHOUSE_PRISM WHEELHOUSE_PRISM_SURFACE
+bash native/build.sh wheelhouse release
+python3 -B tools/prism-overview/verify-persistence.py "$(mktemp -d)" --without-prism
+python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release --without-prism
+```
+
 ## Verify the native host
 
 From the Wheelhouse directory on an Apple Silicon Mac with the native build
@@ -14,7 +27,7 @@ target directory differs.
 
 ```sh
 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh wheelhouse release
-python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release/deps
+python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release
 ```
 
 Use the same executable for reproducible interaction and image checks.
@@ -125,3 +138,33 @@ after the deadline. The two disabled controls must converge to the same
 image as a clean run. Both scripts accept `--audit` with a previous run.
 A finite delay establishes detachment and retirement after release. It
 does not establish that a permanently blocked driver thread exits.
+
+## Compare Globe mappings
+
+With a Prism-enabled Mac release build, run from wheelhouse/
+
+```sh
+python3 -B tools/prism-overview/verify-chart.py "$(mktemp -d)" --unbudgeted
+python3 -B tools/prism-overview/demo.py "$(mktemp -d)" --world Globe --interactive
+WH_GLOBE_MAPPING=tangent python3 -B tools/prism-overview/demo.py "$(mktemp -d)" --world Globe --interactive
+```
+
+The default Globe wraps each group around the sphere. Set
+`WH_GLOBE_FOCUS=1` to inspect the local mounting frame with a focus pin.
+The comparison replays the same input on Wall and Globe with both mappings,
+requests all previews as a reference and then filters by projected demand.
+It disables preview scheduling limits to isolate visibility errors. Use
+the regular interactive build to assess responsiveness.
+See the [integration audit](../../crates/prism-overview/SPATIAL-COMPOSITION.md#integration-audit)
+for the boundary between native pages and the shared-world experiments.
+
+Run the same signed client with keyboard focus geometry off and on.
+The check compares projected positions, preview probes and activation
+across camera motion and a change of group.
+
+```sh
+python3 -B tools/prism-overview/verify-mount.py "$(mktemp -d)"
+```
+
+The [integration checklist](../../docs/design/overview-acceptance.md#from-experiment-to-integrated-feature)
+tracks what still needs to reach the ordinary client and be rechecked after merge.

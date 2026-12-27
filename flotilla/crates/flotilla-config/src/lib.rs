@@ -17,7 +17,7 @@ use std::{
     future::Future,
     num::NonZeroUsize,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use flotilla_resources::RepositoryVcsSpec;
@@ -212,6 +212,9 @@ pub struct RemoteHostConfig {
     /// host takes unpinned convoys within its cap; without a cap it takes
     /// only convoys that pin its placement.
     pub max_vessels: Option<u32>,
+    /// `[hosts.<label>.units]`: how many units of a scarce capability the host's vessels may hold
+    /// at once, by the capability's name.
+    pub units: BTreeMap<String, u32>,
     /// The SSH host is a dedicated, single-tenant machine: nothing else
     /// lives there and its user exists only for crews, so the whole VM is the
     /// sandbox boundary (#4002). Its host-direct kind then ranks as contained
@@ -304,6 +307,8 @@ struct RawRemoteHostConfig {
     #[serde(default)]
     max_vessels: Option<u32>,
     #[serde(default)]
+    units: BTreeMap<String, u32>,
+    #[serde(default)]
     single_tenant: bool,
     #[serde(default)]
     vessel_agent: Option<VesselAgentReachConfig>,
@@ -331,6 +336,7 @@ impl<'de> Deserialize<'de> for HostsConfig {
                         ssh_host: host.ssh_host,
                         supplies: host.supplies,
                         max_vessels: host.max_vessels,
+                        units: host.units,
                         single_tenant: host.single_tenant,
                         vessel_agent: host.vessel_agent,
                     },
@@ -353,7 +359,7 @@ impl HostsConfig {
 /// `daemon.toml` is the source of truth for execution environments.
 /// Peer-daemon mesh config stays in `hosts.toml`.
 /// Loaded from `~/.config/flotilla/daemon.toml`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DaemonConfig {
     /// The fleet this host belongs to (#4980). A start refuses a file without it: the host follows
     /// only its own fleet's front doors, and publishes its own under the fleet's name.
@@ -412,6 +418,10 @@ pub struct DaemonConfig {
     /// means unbounded, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_vessels: Option<u32>,
+    /// `[units]`: how many units of a scarce capability this daemon's host's vessels may hold at
+    /// once, by the capability's name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, u32>,
     /// Whether this daemon's host takes crews of its own. When `false` it seeds neither its
     /// `host-direct-<host>` nor its `docker-on-<host>` kind; the drydock kinds it drives still place.
     #[serde(default = "default_true")]
@@ -507,6 +517,7 @@ impl Default for DaemonConfig {
             http: HttpListenerConfig::default(),
             web: WebConfig::default(),
             max_vessels: None,
+            units: BTreeMap::new(),
             takes_crews: true,
             docker_vessels: None,
             drydock: None,
@@ -1010,6 +1021,8 @@ pub struct ConfigStore {
     observation_roots: Mutex<()>,
     project_bootstraps: Mutex<()>,
     checkout_configs: Mutex<HashMap<PathBuf, RepositoryVcsSpec>>,
+    /// `daemon.toml` as last read, with what it parsed to.
+    daemon_config: Arc<Mutex<Option<(String, DaemonConfig)>>>,
 }
 
 impl ConfigStore {
@@ -1023,6 +1036,7 @@ impl ConfigStore {
             observation_roots: Mutex::new(()),
             project_bootstraps: Mutex::new(()),
             checkout_configs: Mutex::new(HashMap::new()),
+            daemon_config: Arc::default(),
         }
     }
 
@@ -1240,13 +1254,20 @@ impl ConfigStore {
     /// An owned `daemon.toml` read, for callers that run it off the async runtime.
     pub fn daemon_config_read(&self) -> impl FnOnce() -> Result<DaemonConfig, String> + Send + 'static {
         let path = self.base_path().join("daemon.toml");
+        let parsed = Arc::clone(&self.daemon_config);
         move || {
-            if path.as_path().exists() {
-                let content = std::fs::read_to_string(path.as_path()).map_err(|err| format!("failed to read {path}: {err}"))?;
-                toml::from_str(&content).map_err(|err| format!("failed to parse {path}: {err}"))
-            } else {
-                Ok(DaemonConfig::default())
+            if !path.as_path().exists() {
+                return Ok(DaemonConfig::default());
             }
+            let content = std::fs::read_to_string(path.as_path()).map_err(|err| format!("failed to read {path}: {err}"))?;
+            // The file is read each time, so an edit is seen at once; the same text is parsed once.
+            let mut parsed = parsed.lock().expect("daemon config mutex poisoned");
+            if let Some((_, config)) = parsed.as_ref().filter(|(text, _)| *text == content) {
+                return Ok(config.clone());
+            }
+            let config: DaemonConfig = toml::from_str(&content).map_err(|err| format!("failed to parse {path}: {err}"))?;
+            *parsed = Some((content, config.clone()));
+            Ok(config)
         }
     }
 

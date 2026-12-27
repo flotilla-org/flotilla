@@ -147,6 +147,7 @@ fn nested_presentation_reads_are_idle() {
             assert_eq!(wheelhouse_presentation_edit(h, WHEELHOUSE_PRESENTATION_DEFAULTS, 0, 0, text(""), 3.0, &mut error), 1)
         });
         let mut row = std::mem::MaybeUninit::uninit();
+        let mut style = std::mem::MaybeUninit::uninit();
         let mut caption = std::mem::MaybeUninit::uninit();
         let mut inputs = std::mem::MaybeUninit::uninit();
         let load = allocations(|| assert_eq!(wheelhouse_spatial_prepare(h, 0, inputs.as_mut_ptr()), 1));
@@ -168,6 +169,10 @@ fn nested_presentation_reads_are_idle() {
         let quiet = allocations(|| {
             for _ in 0..1000 {
                 assert_eq!(wheelhouse_presentation_row(h, 0, 0, row.as_mut_ptr()), 1);
+                assert_eq!(wheelhouse_presentation_style(h, style.as_mut_ptr()), 1);
+                for index in 0..style.assume_init_ref().count {
+                    assert_ne!(wheelhouse_presentation_name(h, index, ptr::null_mut()).len, 0);
+                }
                 wheelhouse_presentation_caption(h, 0, caption.as_mut_ptr());
                 assert_eq!(wheelhouse_spatial_prepare(h, 0, inputs.as_mut_ptr()), 1);
                 assert_eq!(inputs.assume_init_ref().revision, first);
@@ -256,6 +261,50 @@ fn measure_projection(nested: bool) {
             assert!(visible > 0);
             assert_eq!(count, 0);
         }
+        use wheelhouse_ffi::overview::chart::*;
+        let mut chart = ptr::null_mut();
+        let mut mesh = MaybeUninit::uninit();
+        assert_eq!(
+            wheelhouse_project_panels(
+                frame,
+                u32::from(nested),
+                2,
+                1.6,
+                0.,
+                0.,
+                1.,
+                panels.as_mut_ptr(),
+                panels.len(),
+                projection.as_mut_ptr()
+            ),
+            1
+        );
+        assert_eq!(wheelhouse_chart_prepare(&mut chart, frame, projection.as_ptr(), panels.as_mut_ptr(), mesh.as_mut_ptr()), 1);
+        let revision = mesh.assume_init_ref().revision;
+        let visibility: Vec<_> = panels.iter().map(|panel| panel.visible).collect();
+        let count = projection.assume_init_ref().count;
+        assert!(count > 0);
+        assert_eq!(
+            allocations(|| {
+                for _ in 0..1000 {
+                    for panel in &mut panels[..count] {
+                        panel.visible = 2;
+                    }
+                    assert_eq!(wheelhouse_chart_prepare(&mut chart, frame, projection.as_ptr(), panels.as_mut_ptr(), mesh.as_mut_ptr()), 1);
+                    let mut transform = [0.; 16];
+                    for (i, panel) in panels[..count].iter().enumerate() {
+                        let [l, t, r, b] = panel.bounds;
+                        if wheelhouse_chart_mount(chart, i, (l + r) * 0.5, (t + b) * 0.5, transform.as_mut_ptr()) != 0 {
+                            assert!(transform[15] > 0.);
+                        }
+                    }
+                    assert_eq!(mesh.assume_init_ref().revision, revision);
+                    assert!(panels.iter().map(|panel| panel.visible).eq(visibility.iter().copied()));
+                }
+            }),
+            0
+        );
+        wheelhouse_chart_free(chart);
         wheelhouse_overview_frame_free(frame);
         wheelhouse_destroy(h);
     }
