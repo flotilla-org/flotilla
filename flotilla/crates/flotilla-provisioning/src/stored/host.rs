@@ -49,9 +49,6 @@ pub struct HostRecord {
     pub image_builds: Option<ImageBuilds>,
     pub max_vessels: Option<u32>,
     pub single_tenant: bool,
-    /// The vessels that may hold the host's graphics card at once; none when the host does not
-    /// say. Last, so a row written without it decodes.
-    pub max_gpu_vessels: Option<u32>,
 }
 
 impl HostRecord {
@@ -73,7 +70,6 @@ impl HostRecord {
             }),
             max_vessels: spec.max_vessels,
             single_tenant: spec.single_tenant,
-            max_gpu_vessels: spec.max_gpu_vessels,
         }
     }
 
@@ -96,7 +92,6 @@ impl HostRecord {
             }),
             max_vessels: self.max_vessels,
             single_tenant: self.single_tenant,
-            max_gpu_vessels: self.max_gpu_vessels,
             ..HostSpec::default()
         }
     }
@@ -281,11 +276,6 @@ pub struct Facts {
     /// Version by toolchain.
     #[store(child)]
     pub toolchains: BTreeMap<Text, Text>,
-    /// The card a crew container here draws with, as Vulkan names it from inside one; none when
-    /// none was found, or nothing looked.
-    pub gpu_adapter: Option<Text>,
-    /// Why a crew container here has no card to draw with; none when it has one, or nothing looked.
-    pub gpu_unmet: Option<Text>,
 }
 
 impl Facts {
@@ -295,8 +285,6 @@ impl Facts {
             gui_session_logged_in: facts.gui_session_logged_in,
             harnesses: facts.harnesses.iter().map(|(harness, facts)| (harness.into(), facts.version.as_str().into())).collect(),
             toolchains: facts.toolchains.iter().map(|(name, version)| (name.into(), version.into())).collect(),
-            gpu_adapter: facts.gpu_adapter.as_deref().map(Text::from),
-            gpu_unmet: facts.gpu_unmet.as_deref().map(Text::from),
         }
     }
 }

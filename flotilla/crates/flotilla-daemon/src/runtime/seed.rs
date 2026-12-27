@@ -115,7 +115,6 @@ pub(super) async fn ensure_host_matches(
                     // `register_ssh_host_resources`.
                     max_vessels,
                     single_tenant: false,
-                    max_gpu_vessels: existing.spec.max_gpu_vessels,
                 },
             )
             .await

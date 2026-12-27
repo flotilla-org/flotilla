@@ -380,14 +380,7 @@ mod tests {
     use crate::stored::host::{Connection, Reservation};
 
     fn host(image_builds: Option<ImageBuilds>) -> HostRecord {
-        HostRecord {
-            display_name: "builder".into(),
-            connection: Connection::Daemon,
-            image_builds,
-            max_vessels: None,
-            single_tenant: false,
-            max_gpu_vessels: None,
-        }
+        HostRecord { display_name: "builder".into(), connection: Connection::Daemon, image_builds, max_vessels: None, single_tenant: false }
     }
 
     fn builder(architecture: &str, slots: u32) -> Option<ImageBuilds> {
