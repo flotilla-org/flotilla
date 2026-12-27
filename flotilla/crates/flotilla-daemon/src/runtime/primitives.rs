@@ -464,6 +464,7 @@ impl MessageDelivery {
         let reads = self.state.daemon.lifecycle_reads();
         let mut notes = reads.convoys().ok().map(|convoys| convoys.memory().subscribe());
         let mut answering = self.state.agents_answering.subscribe();
+        let mut taken_up = self.state.environments_taken_up.subscribe();
         let mut linked = self.state.daemon.linked_homes();
         loop {
             metrics.wakes.increment();
@@ -507,6 +508,8 @@ impl MessageDelivery {
                     self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).elsewhere = true;
                 }
                 environment = answered(&mut answering, &waiting) => self.retry_now(environment.as_ref()),
+                // A turn kept for a vessel not taken up again is given as it is (#5559).
+                environment = answered(&mut taken_up, &waiting) => self.retry_now(environment.as_ref()),
                 () = async {
                     match next {
                         Some(wait) => tokio::time::sleep(wait).await,

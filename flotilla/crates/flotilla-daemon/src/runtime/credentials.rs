@@ -103,7 +103,7 @@ impl WorkCredentialReconciler for RuntimeWorkCredentialReconciler {
         if state.credential_store.is_none() {
             return Ok(());
         }
-        state.credential_events.deliver(environment_ref).await
+        state.credential_events.deliver_once_built(environment_ref).await
     }
 
     async fn ledger_delivery_environment(&self, namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
