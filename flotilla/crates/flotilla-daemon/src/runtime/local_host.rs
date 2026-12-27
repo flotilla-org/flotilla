@@ -86,7 +86,7 @@ impl LocalHostFollower {
         let mut registry = (*before.registry).clone();
         daemon.discovery_runtime().factories.activate(&mut registry, &bag, self.config.as_ref(), &root, &runner).await;
         let mut profile = build_local_profile(daemon, &registry).await?;
-        profile.max_vessels = before.profile.max_vessels;
+        profile.limits = before.profile.limits.clone();
         profile.takes_crews = before.profile.takes_crews;
 
         self.credential_store.set_host_bag(bag);

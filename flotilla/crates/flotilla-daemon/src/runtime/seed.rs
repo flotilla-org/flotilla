@@ -62,7 +62,7 @@ pub(super) async fn register_startup_resources(
     let lifecycles = daemon.lifecycle_reads();
     let own = own_kinds(lifecycles.as_ref());
     let held = |step: &str, seeded| past_unreadable(lifecycles.as_ref(), &own, step, seeded).map_err(|error| format!("{step}: {error}"));
-    let host = ensure_host_exists(&*reads.keyed::<Host>(), namespace, &profile.host_id, &profile.display_name, profile.max_vessels).await;
+    let host = ensure_host_exists(&*reads.keyed::<Host>(), namespace, &profile.host_id, &profile.display_name, &profile.limits).await;
     held("ensure_host_exists", host)?;
     held("ensure_host_direct_environment_exists", ensure_host_direct_environment_exists(daemon.lifecycle_reads(), profile).await)?;
     discover_local_clones(daemon, &*reads.keyed::<Repository>(), namespace, profile)
@@ -71,19 +71,34 @@ pub(super) async fn register_startup_resources(
     held("ensure_default_kinds", ensure_default_kinds(&*reads.keyed::<FulfilmentKind>(), namespace, profile, std::env::consts::OS).await)
 }
 
+/// What a host's settings allow its vessels to hold at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct HostLimits {
+    /// How many vessels, as [`HostSpec::vessel_cap`] counts them.
+    pub(super) max_vessels: Option<u32>,
+    /// How many units of each scarce capability.
+    pub(super) units: BTreeMap<String, u32>,
+}
+
+impl HostLimits {
+    fn are_those_of(&self, spec: &HostSpec) -> bool {
+        self.max_vessels == spec.max_vessels && self.units == spec.units
+    }
+}
+
 pub(super) async fn ensure_host_exists(
     hosts: &dyn KindKeyed<Host>,
     namespace: &str,
     host_name: &str,
     display_name: &str,
-    max_vessels: Option<u32>,
+    limits: &HostLimits,
 ) -> Result<(), String> {
     let existing = match hosts.get(namespace, host_name).await {
         Ok(existing) => Some(existing),
         Err(ResourceError::NotFound { .. }) => None,
         Err(err) => return Err(format!("check host {host_name}: {err}")),
     };
-    ensure_host_matches(hosts, namespace, existing.as_ref(), host_name, display_name, max_vessels).await.map(|_| ())
+    ensure_host_matches(hosts, namespace, existing.as_ref(), host_name, display_name, limits).await.map(|_| ())
 }
 
 /// Brings this daemon's Host, `existing` as its caller last read it, in line with its profile;
@@ -94,10 +109,10 @@ pub(super) async fn ensure_host_matches(
     existing: Option<&ResourceObject<Host>>,
     host_name: &str,
     display_name: &str,
-    max_vessels: Option<u32>,
+    limits: &HostLimits,
 ) -> Result<bool, String> {
     match existing {
-        Some(existing) if existing.spec.display_name == display_name && existing.spec.max_vessels == max_vessels => Ok(false),
+        Some(existing) if existing.spec.display_name == display_name && limits.are_those_of(&existing.spec) => Ok(false),
         Some(existing) => hosts
             .update(
                 namespace,
@@ -113,7 +128,8 @@ pub(super) async fn ensure_host_matches(
                     // single-tenant SSH host box (#4002). SSH hosts,
                     // their cap and tenancy are written by
                     // `register_ssh_host_resources`.
-                    max_vessels,
+                    max_vessels: limits.max_vessels,
+                    units: limits.units.clone(),
                     single_tenant: false,
                 },
             )
@@ -124,7 +140,13 @@ pub(super) async fn ensure_host_matches(
             .create(
                 namespace,
                 &empty_meta(host_name),
-                HostSpec { display_name: display_name.to_string(), connection: Default::default(), max_vessels, ..HostSpec::default() },
+                HostSpec {
+                    display_name: display_name.to_string(),
+                    connection: Default::default(),
+                    max_vessels: limits.max_vessels,
+                    units: limits.units.clone(),
+                    ..HostSpec::default()
+                },
             )
             .await
             .map(|_| true)

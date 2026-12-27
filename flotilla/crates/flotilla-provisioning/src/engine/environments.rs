@@ -143,6 +143,7 @@ pub fn spec_of(request: &EnvironmentRequest) -> Result<EnvironmentSpec, String> 
                 pull_policy: recipe.pull_policy,
                 mounts: recipe.mounts,
                 env: recipe.env,
+                devices: Vec::new(),
             });
         }
         RecipeOf::Cloud(recipe) => {

@@ -119,6 +119,7 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
         host: "placement-host".to_string(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     // The vessel is realised and its crew seated; its session's launch runs the crew's agent at
     // the placement.

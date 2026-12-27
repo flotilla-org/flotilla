@@ -125,6 +125,7 @@ async fn addresses_resolve_current_holders_after_replication() {
         host: "host".into(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     let request = TerminalsFixture::agent(&vessel, "coder", "environment");
     there.terminals.request(&request);

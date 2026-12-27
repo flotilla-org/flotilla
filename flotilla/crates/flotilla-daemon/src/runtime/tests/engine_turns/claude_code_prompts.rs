@@ -309,6 +309,7 @@ impl Playback {
             host: "away".into(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         });
         let launch = away.engine.engine.terminals.request(&crew_request(vessel.clone(), "away-environment", "claude-code", "away-agent"));
         let reads = away.engine.lifecycle();

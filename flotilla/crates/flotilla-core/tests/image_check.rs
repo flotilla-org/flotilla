@@ -202,7 +202,9 @@ fn request(git_ref: &str) -> ImageCheckRequest {
 }
 
 async fn check(resources: &ResourceReads, branches: &Branches, builder: &Builder, request: &ImageCheckRequest) -> ImageCheckReport {
-    check_image(&ImageCheckReads::of(resources), NS, HOST, branches, request, builder.reads.clone()).await.expect("check")
+    check_image(&ImageCheckReads::of(resources), NS, HOST, branches, request, builder.reads.clone(), &Default::default())
+        .await
+        .expect("check")
 }
 
 /// Runs the builder over every build demanded so far and waits for `name` to settle.
@@ -412,6 +414,7 @@ async fn another_architecture_needs_the_fleet_image_cache() {
         &*branches,
         &ImageCheckRequest { architecture: Some("arm64".into()), ..request("main") },
         builder.reads.clone(),
+        &Default::default(),
     )
     .await
     .expect_err("refused");
@@ -474,20 +477,31 @@ async fn a_missing_ref_is_an_error_not_an_absent_layer() {
     };
 
     let main =
-        check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("main"), builder.reads.clone()).await.expect("main");
+        check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("main"), builder.reads.clone(), &Default::default())
+            .await
+            .expect("main");
     assert_eq!(main.project_layer.as_deref(), Some("app-native@1.0"));
     assert!(main.revision.is_some());
 
-    let bare = check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("no-layer"), builder.reads.clone())
-        .await
-        .expect("a branch without a layer");
+    let bare =
+        check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("no-layer"), builder.reads.clone(), &Default::default())
+            .await
+            .expect("a branch without a layer");
     assert_eq!(bare.project_layer, None);
     assert!(bare.revision.is_none() && bare.refusals.is_empty() && bare.build.is_some(), "{bare:?}");
 
     let builds = builder.demands();
-    let error = check_image(&ImageCheckReads::of(&resources), NS, HOST, &sources, &request("no-such-branch"), builder.reads.clone())
-        .await
-        .expect_err("a missing ref is an error");
+    let error = check_image(
+        &ImageCheckReads::of(&resources),
+        NS,
+        HOST,
+        &sources,
+        &request("no-such-branch"),
+        builder.reads.clone(),
+        &Default::default(),
+    )
+    .await
+    .expect_err("a missing ref is an error");
     assert!(error.contains(&format!("`{PROJECT_IMAGE_LAYER_PATH}/` at no-such-branch")), "{error}");
     assert!(error.contains("refs/heads/no-such-branch"), "the fetch failure is reported: {error}");
     assert_eq!(builder.demands(), builds, "a missing ref demands no build");

@@ -363,6 +363,7 @@ mod tests {
             since: at(20),
             reading,
             realisation: None,
+            units: Default::default(),
         }
     }
 

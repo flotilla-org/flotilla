@@ -7,6 +7,9 @@ applies them at startup as `ImageLayer` definitions with `source: stdlib`,
 named `stdlib-<name>-<version>-<hash>` (the hash keeps names injective);
 stdlib records no longer shipped are deleted.
 
+A layer can give only part of what a need asks for: `gpu:vulkan` also takes a card
+the host was found to have. `../capabilities.yaml` says which capabilities are so.
+
 Projects select shared layers by name in their `image:` selection; needs,
 `requires` and the agent runtime resolve by direct lookup on `provides`
 (exact, `@version` or `>=minimum`), never by cover search. A

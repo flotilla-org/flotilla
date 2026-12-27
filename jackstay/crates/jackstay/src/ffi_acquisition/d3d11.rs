@@ -370,12 +370,11 @@ pub unsafe extern "C" fn ft_acquired_frame_d3d11_resources(
     let Some(frame) = (unsafe { frame.as_ref() }) else {
         return FT_STATUS_INVALID_ARGUMENT;
     };
-    match frame
-        .0
-        .as_ref()
-        .expect("live C frame")
-        .native_resources::<SharedTextureHandle, SharedFenceHandle>()
-    {
+    // A linked source's frame is not a transport's surface.
+    let Some(lease) = frame.arena() else {
+        return FT_STATUS_UNSUPPORTED;
+    };
+    match lease.native_resources::<SharedTextureHandle, SharedFenceHandle>() {
         Ok(resources) => {
             *out_texture = resources.surface.as_handle().as_raw_handle();
             *out_readiness = resources.sync_handle.as_handle().as_raw_handle();
