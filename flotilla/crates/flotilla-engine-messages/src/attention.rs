@@ -7,7 +7,7 @@ use flotilla_state_machines::machines::message::{MessageBody, MessageReference, 
 
 use super::{
     admission::UNBOUND_AFTER,
-    roles::{FleetRole, FleetRoles, CAPABILITIES, STALL_JUDGE, STANDING, TEARDOWN, TURN_RULES},
+    roles::{FleetRole, FleetRoles, CAPABILITIES, STALL_JUDGE, STANDING, TEARDOWN, TURN_RULES, VESSELS},
 };
 
 /// A record an attention names, at the revision its sender read.
@@ -39,6 +39,8 @@ pub enum Cause {
     AccountLimit { role: Read },
     /// A convoy failed with its vessel.
     VesselFailed { vessel: Read },
+    /// A vessel's agent has not answered its host for a while.
+    AgentUnreachable { vessel: Read },
     /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
     /// about is where the store holds which session each was typed into.
     Unconfirmed { session: Read, messages: Vec<Read> },
@@ -53,6 +55,7 @@ impl Cause {
             Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
             Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } => TURN_RULES,
             Cause::Stalled { .. } | Cause::VesselFailed { .. } => STALL_JUDGE,
+            Cause::AgentUnreachable { .. } => VESSELS,
         }
     }
 
@@ -61,7 +64,7 @@ impl Cause {
             Cause::Hold { convoy } => convoy,
             Cause::ReclaimRefused { subject } | Cause::Stalled { subject } => subject,
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
-            Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } => vessel,
+            Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } | Cause::AgentUnreachable { vessel } => vessel,
             Cause::DeliveryHeld { role } | Cause::AccountLimit { role } => role,
             Cause::Unconfirmed { session, .. } => session,
         }
@@ -170,6 +173,11 @@ mod tests {
             (
                 Cause::CredentialRefresh { vessel: read("project:flotilla/convoy:demo/vessel:work") },
                 "fleet:lab/role:capabilities",
+                "project:flotilla/convoy:demo/vessel:work",
+            ),
+            (
+                Cause::AgentUnreachable { vessel: read("project:flotilla/convoy:demo/vessel:work") },
+                "fleet:lab/role:vessels",
                 "project:flotilla/convoy:demo/vessel:work",
             ),
             (

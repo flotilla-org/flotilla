@@ -39,7 +39,8 @@ over_both_providers!(
     a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing,
     a_crew_still_being_seated_as_the_daemon_restarts_waits_for_its_silent_vessel,
     a_vessels_memory_and_its_kill_for_it_are_explained,
-    a_crews_unpushed_work_is_kept_when_its_vessel_goes
+    a_crews_unpushed_work_is_kept_when_its_vessel_goes,
+    a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers
 );
 
 async fn realised(daemon: &TestDaemon) -> String {
@@ -327,5 +328,43 @@ async fn a_crews_unpushed_work_is_kept_when_its_vessel_goes(kind: &str) {
         daemon.wait_logged("convoy", &convoy, "Retired").await;
         let counts = daemon.counts();
         assert_eq!((counts.checkouts_saved, counts.live_environments), (saved, 0), "{counts:?}");
+    }
+}
+
+/// What waits for a person about a vessel's agent that does not answer.
+async fn told_of_silence(daemon: &TestDaemon) -> Vec<String> {
+    let waiting = crate::person_push::person_inbox(daemon).await.into_iter().map(|item| item.body);
+    waiting.filter(|body| body.contains("agent has not answered")).collect()
+}
+
+// A vessel whose agent link stays down reaches a person while its crew runs on (#5522): not for a
+// link that is soon back, once for one that is not, with why, and withdrawn when the agent answers,
+// by a daemon that restarted since it told it too. An agent silent as the daemon starts counts as well.
+async fn a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers(kind: &str) {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let crew = WaitingCrew::aboard(kind).await;
+    let mut daemon = crew.daemon;
+    let silence = |daemon: &TestDaemon, silent| assert!(daemon.vendor().silence_agent(&crew.environment, silent));
+    silence(&daemon, true);
+    tokio::time::sleep(8 * MINUTE).await;
+    silence(&daemon, false);
+    tokio::time::sleep(30 * MINUTE).await;
+    assert_eq!(told_of_silence(&daemon).await, [""; 0], "a link that is soon back is no person's business");
+
+    for restarted in [false, true] {
+        silence(&daemon, true);
+        if restarted {
+            daemon = daemon.restart().await;
+        }
+        tokio::time::sleep(60 * MINUTE).await;
+        let told = told_of_silence(&daemon).await;
+        assert!(matches!(told.as_slice(), [one] if one.contains("no hello")), "restarted {restarted}: told once, with why: {told:?}");
+        assert_eq!(daemon.counts().environments_destroyed, 0, "its crew keeps its vessel");
+        daemon = daemon.restart().await;
+        tokio::time::sleep(5 * MINUTE).await;
+        assert_eq!(told_of_silence(&daemon).await, told, "restarted {restarted}: still told");
+        silence(&daemon, false);
+        tokio::time::sleep(5 * MINUTE).await;
+        assert_eq!(told_of_silence(&daemon).await, [""; 0], "restarted {restarted}: withdrawn once it answers");
     }
 }

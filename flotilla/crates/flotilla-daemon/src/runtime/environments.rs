@@ -67,7 +67,12 @@ pub(super) fn environment_readiness(environment: &EnvironmentRecord) -> Environm
 }
 
 pub(super) async fn reconcile_provisioned_environments(state: &Arc<ControllerRuntimeState>, namespace: &str) -> Result<(), String> {
-    reconcile_environments(state, namespace, None).await
+    let reconciled = reconcile_environments(state, namespace, None).await;
+    let reads = state.daemon.lifecycle_reads();
+    if let Err(error) = state.agent_links.tell(state.daemon.attentions().as_ref(), reads.as_ref(), namespace).await {
+        warn!(%error, "whether a vessel's agent answers was not told");
+    }
+    reconciled
 }
 
 /// Reconciles environment `env_id` alone, as its provider's supervision restored its agent: its
@@ -105,7 +110,14 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
         cloud_jobs.push((environment.name.clone(), async move {
             let look = state.environment_look(&EnvironmentId::new(&environment.name));
             let _looking = look.lock().await;
-            reconcile_cloud_environment(&state, &environment).await
+            match tokio::time::timeout(CLOUD_LOOK_TIMEOUT, reconcile_cloud_environment(&state, &environment)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let error = format!("cloud environment {} did not answer within {CLOUD_LOOK_TIMEOUT:?}", environment.name);
+                    state.agent_links.down(&environment.name, None, &error);
+                    Err(error)
+                }
+            }
         }));
     }
     if only.is_none() {
@@ -189,10 +201,11 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
                 };
                 match tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, looked).await {
                     Ok(result) => result,
-                    Err(_) => Err(format!(
-                        "environment {env_id} adoption timed out after {}s; will retry",
-                        ENVIRONMENT_ADOPTION_TIMEOUT.as_secs()
-                    )),
+                    Err(_) => {
+                        let seconds = ENVIRONMENT_ADOPTION_TIMEOUT.as_secs();
+                        state.agent_links.down(env_id.as_str(), None, &format!("looking at its environment took over {seconds}s"));
+                        Err(format!("environment {env_id} adoption timed out after {seconds}s; will retry"))
+                    }
                 }
             }
         }))
@@ -444,9 +457,18 @@ async fn judge_cloud_environment(
             observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
                 if held == Held::Yes {
+                    // Nothing else watches its agent between uses; this look reconnects a link that dropped.
+                    match handle.reach_agent().await {
+                        Ok(_) => state.agent_links.up(id.as_str(), None),
+                        Err(reason) => {
+                            state.agent_links.down(id.as_str(), None, &reason);
+                            warn!(environment = %environment.name, %reason, "cloud sandbox agent does not answer; will retry");
+                        }
+                    }
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {
+                        state.agent_links.down(id.as_str(), None, &error);
                         warn!(environment = %environment.name, %error, "cloud sandbox adoption failed; will retry");
                         return Err(error);
                     }
@@ -629,3 +651,6 @@ async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) ->
 
 // Allow the 60-second SSH/agent connect budget plus asset and credential setup.
 pub(super) const ENVIRONMENT_ADOPTION_TIMEOUT: Duration = Duration::from_secs(120);
+/// One look at a cloud environment, just inside the bound its job is given, so that a look that
+/// hangs is noted as one its agent did not answer.
+const CLOUD_LOOK_TIMEOUT: Duration = Duration::from_secs(ENVIRONMENT_ADOPTION_TIMEOUT.as_secs() - 1);

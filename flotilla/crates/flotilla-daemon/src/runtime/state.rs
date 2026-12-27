@@ -110,6 +110,8 @@ pub(super) struct RuntimeFields {
     /// Each registered environment whose agent did not answer when it was last looked at, and why:
     /// nothing starts in it until it answers.
     pub(super) silent_agents: StdMutex<HashMap<EnvironmentId, String>>,
+    /// How long each vessel's agent has not answered, for telling a person.
+    pub(super) agent_links: super::agent_links::AgentLinks,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Latched after one complete post-startup local Docker adoption pass.
@@ -304,7 +306,13 @@ impl ControllerRuntimeState {
     ) -> Result<Arc<super::ssh_host_vessels::VesselAccess>, String> {
         let vessels =
             self.ssh_host_vessels.as_ref().ok_or("EnvironmentSocketUnavailable: SSH host vessels require a crew socket server")?;
-        vessels.access(Arc::clone(self) as Arc<dyn super::ssh_host_vessels::VesselPreparer>, profile, vessel).await
+        let accessed = vessels.access(Arc::clone(self) as Arc<dyn super::ssh_host_vessels::VesselPreparer>, profile, vessel).await;
+        let environment = profile.environment_id.as_str();
+        match &accessed {
+            Ok(_) => self.agent_links.up(environment, Some(vessel)),
+            Err(reason) => self.agent_links.down(environment, Some(vessel), reason),
+        }
+        accessed
     }
 
     /// Where this host's own crews' harness homes are: under the daemon's state directory. The
@@ -426,11 +434,13 @@ impl ControllerRuntimeState {
     /// Environment `env_id`'s agent did not answer, for `reason`: what would start there waits.
     pub(super) fn agent_silent(&self, env_id: &EnvironmentId, reason: &str) {
         self.silent_agents().insert(env_id.clone(), reason.to_owned());
+        self.agent_links.down(env_id.as_str(), None, reason);
     }
 
     /// Environment `env_id`'s agent answers: what waited for it is tried again.
     pub(super) fn agent_answers(&self, env_id: &EnvironmentId) {
         self.silent_agents().remove(env_id);
+        self.agent_links.up(env_id.as_str(), None);
         // No receiver is nothing waiting.
         let _ = self.agents_answering.send(env_id.clone());
     }
@@ -438,6 +448,7 @@ impl ControllerRuntimeState {
     /// Forgets the agent of environment `env_id`, which is gone.
     pub(super) fn forget_agent(&self, env_id: &EnvironmentId) {
         self.silent_agents().remove(env_id);
+        self.agent_links.forget(env_id.as_str(), None);
     }
 
     /// Why a launch in environment `env_ref` waits, while that environment's agent, which readies
@@ -573,6 +584,7 @@ impl ControllerRuntimeState {
             environment_looks: StdMutex::default(),
             unadopted: Arc::default(),
             silent_agents: StdMutex::default(),
+            agent_links: Default::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),

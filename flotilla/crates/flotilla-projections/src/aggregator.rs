@@ -2029,9 +2029,11 @@ impl Aggregator {
             })
             .collect();
         let vessel_subject = AttentionSubject::Vessel { convoy: convoy_ref.name.clone(), vessel: definition.name.clone() };
-        let credential_attention = self
+        // Credentials that fail say more than the link that is down under them.
+        let vessel_attention = self
             .convoy_attentions(&convoy_ref.namespace, &convoy_ref.name)
-            .find(|open| open.sender == Sender::Capabilities && open.subject == vessel_subject);
+            .filter(|open| matches!(open.sender, Sender::Capabilities | Sender::Vessels) && open.subject == vessel_subject)
+            .min_by_key(|open| open.sender);
         let terminal_conditions = sessions
             .iter()
             .filter_map(|session| {
@@ -2056,7 +2058,7 @@ impl Aggregator {
             // Several blocked sessions on one vessel show one, chosen
             // lexicographically (role first) so the row is stable.
             .min();
-        let surface_state = if credential_attention.is_some() || obstruction.is_some() {
+        let surface_state = if vessel_attention.is_some() || obstruction.is_some() {
             SurfaceState::NeedsYou
         } else if let Some(state) = stalls_surface_state(convoy.stalls().filter(|stalled| {
             matches!(&stalled.maker, Some(flotilla_resources::LeafMaker::Actor { vessel, .. }) if vessel == &definition.name)
@@ -2115,7 +2117,7 @@ impl Aggregator {
             .maybe_started_at(state.and_then(|state| state.started_at))
             .maybe_finished_at(state.and_then(|state| state.finished_at))
             .maybe_message(loss_reason.or_else(|| {
-                credential_attention.map(|open| open.reason.clone()).or_else(|| {
+                vessel_attention.map(|open| open.reason.clone()).or_else(|| {
                     state
                         .filter(|state| state.phase == ResourceWorkPhase::Interrupted)
                         .and_then(|state| state.message.clone())
