@@ -15,7 +15,6 @@ local = [
     "dep:notify",
     "dep:reqwest",
     "dep:rigging-http-client",
-    "dep:rigging-http-wire",
     "dep:rigging-process",
     "dep:serde",
     "dep:serde_json",
@@ -29,13 +28,12 @@ http = {workspace = true, optional = true}
 notify = {workspace = true, features = ["macos_kqueue"], optional = true}
 reqwest = {workspace = true, optional = true}
 rigging-http-client = {workspace = true, optional = true}
-rigging-http-wire = {workspace = true, optional = true}
 rigging-process = {workspace = true, optional = true}
 rigging-stream = {workspace = true}
 serde = {workspace = true, features = ["derive"], optional = true}
 serde_json = {workspace = true, optional = true}
 tender-types = {workspace = true}
-tokio = {workspace = true, features = ["sync", "time"], optional = true}
+tokio = {workspace = true, features = ["sync"], optional = true}
 tracing = {workspace = true, optional = true}
 
 [dev-dependencies]

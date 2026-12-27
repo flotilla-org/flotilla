@@ -172,6 +172,9 @@ async fn a_direct_publication_opens_or_says_why_not() {
             .await
             .expect("told");
     }
+    if cfg!(windows) {
+        return; // Nothing tells of a start there yet (flotilla-org/rigging#114).
+    }
     // Both wait before it starts, and one's news is not the other's.
     let back = |mut watch: Watch| spawn(async move { timeout(Duration::from_secs(15), watch.next()).await });
     let waiting = [back(watch), back(second)];

@@ -186,7 +186,8 @@ pub fn cannot_open(error: &io::Error) -> Option<&CannotOpen> {
 }
 
 /// The publications this account may reach, as they change. It outlives a
-/// Tender that stops and starts.
+/// Tender that stops and starts, but on Windows it doesn't see one start
+/// (flotilla-org/rigging#114).
 pub struct Watch {
     reach: Arc<dyn Reach>,
     starts: Box<dyn Starts>,

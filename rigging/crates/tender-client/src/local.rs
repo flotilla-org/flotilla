@@ -1,34 +1,26 @@
 //! The Tender beside this program: its control socket, and its Bindings' Local
 //! Endpoints. The one place outside Tender that knows either.
 
-#[cfg(not(windows))]
-use std::future::pending;
-#[cfg(windows)]
-use std::time::Duration;
 use std::{
+    collections::VecDeque,
+    future::pending,
     io,
     path::{Path, PathBuf},
 };
 
 use async_trait::async_trait;
 use rigging_http_client::StreamingBody;
-use rigging_http_wire::{Encoding, Items};
 use rigging_stream::{ByteStream, local};
-use serde_json::{Value, from_value};
+use serde_json::from_slice;
 use tender_types::{
     PublicationId,
     api::{BindingEntry, Diagnostics, Event},
     paths::binding_path,
 };
-#[cfg(not(windows))]
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-#[cfg(windows)]
-use tokio::time::sleep;
 use tracing::warn;
 
-#[cfg(not(windows))]
-use crate::TenderWatch;
-use crate::{ControlError, Events, Reach, Starts, Tender, TenderControl, Unanswered};
+use crate::{ControlError, Events, Reach, Starts, Tender, TenderControl, TenderWatch, Unanswered};
 
 impl Tender {
     /// The Tender whose runtime directory is `runtime`
@@ -64,7 +56,7 @@ impl Reach for Local {
     }
 
     async fn events(&self) -> Result<Box<dyn Events>, Unanswered> {
-        Ok(Box::new(Feed { body: self.control.events().await?, items: Items::new(Encoding::Json) }))
+        Ok(Box::new(Lines { body: self.control.events().await?, line: Vec::new(), events: VecDeque::new() }))
     }
 
     async fn open(&self, id: &PublicationId) -> io::Result<ByteStream> {
@@ -76,13 +68,11 @@ impl Reach for Local {
     }
 }
 
-#[cfg(not(windows))]
 struct Control {
     watch: TenderWatch,
     woken: UnboundedReceiver<()>,
 }
 
-#[cfg(not(windows))]
 impl Control {
     fn new(runtime: &Path) -> Self {
         let (wake, woken) = unbounded_channel();
@@ -90,7 +80,6 @@ impl Control {
     }
 }
 
-#[cfg(not(windows))]
 #[async_trait]
 impl Starts for Control {
     fn arm(&mut self) {
@@ -106,54 +95,34 @@ impl Starts for Control {
     }
 }
 
-/// A named pipe is in no directory, so nothing tells that one appeared: it is
-/// asked for again after a while.
-#[cfg(windows)]
-struct Control;
-
-#[cfg(windows)]
-impl Control {
-    const RETRY: Duration = Duration::from_secs(2);
-
-    fn new(_runtime: &Path) -> Self {
-        Self
-    }
-}
-
-#[cfg(windows)]
-#[async_trait]
-impl Starts for Control {
-    fn arm(&mut self) {}
-
-    async fn next(&mut self) {
-        sleep(Self::RETRY).await;
-    }
-}
-
-/// The event feed.
-struct Feed {
+/// The event feed, one JSON event a line. `rigging-http-wire` splits such a
+/// body too, but brings a web server into every client.
+struct Lines {
     body: StreamingBody,
-    items: Items,
+    /// What of a line has come.
+    line: Vec<u8>,
+    events: VecDeque<Event>,
 }
 
 #[async_trait]
-impl Events for Feed {
+impl Events for Lines {
     async fn next(&mut self) -> Option<Event> {
         loop {
-            match self.items.take::<Value>() {
-                Ok(Some(event)) => match from_value(event) {
-                    Ok(event) => return Some(event),
+            if let Some(event) = self.events.pop_front() {
+                return Some(event);
+            }
+            let chunk = self.body.chunk().await.inspect_err(|error| warn!(%error, "Tender's event feed broke off")).ok()??;
+            for piece in chunk.split_inclusive(|&byte| byte == b'\n') {
+                self.line.extend_from_slice(piece);
+                if !piece.ends_with(b"\n") {
+                    break;
+                }
+                match from_slice(&self.line) {
+                    Ok(event) => self.events.push_back(event),
                     // A newer Tender's: nothing here waits on what it says.
                     Err(error) => warn!(%error, "an event of Tender's does not read"),
-                },
-                Ok(None) => {
-                    let chunk = self.body.chunk().await.inspect_err(|error| warn!(%error, "Tender's event feed broke off")).ok()??;
-                    self.items.push(&chunk);
                 }
-                Err(error) => {
-                    warn!(%error, "Tender's event feed does not read");
-                    return None;
-                }
+                self.line.clear();
             }
         }
     }
