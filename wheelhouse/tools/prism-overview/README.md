@@ -144,3 +144,14 @@ It disables preview scheduling limits to isolate visibility errors. Use
 the regular interactive build to assess responsiveness.
 See the [integration audit](../../crates/prism-overview/SPATIAL-COMPOSITION.md#integration-audit)
 for the boundary between native pages and the shared-world experiments.
+
+Run the same signed client with keyboard focus geometry off and on.
+The check compares projected positions, preview probes and activation
+across camera motion and a change of group.
+
+```sh
+python3 -B tools/prism-overview/verify-mount.py "$(mktemp -d)"
+```
+
+The [integration checklist](../../docs/design/overview-acceptance.md#from-experiment-to-integrated-feature)
+tracks what still needs to reach the ordinary client and be rechecked after merge.
