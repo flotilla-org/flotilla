@@ -63,34 +63,37 @@ impl CapabilityDeclarations {
                     Some(_) => {}
                 }
             }
-            if declaration.met_by.contains(&Giver::Host) && !declarations.probed().any(|(probed, of)| of.shows(probed, name)) {
+            if declaration.met_by.contains(&Giver::Host) && !declarations.found_by_a_probe(name) {
                 return invalid("the host gives it, and no probe finds it");
             }
         }
         Ok(declarations)
     }
 
-    /// This release's declarations, parsed once. The shipped file is checked by a test; were a
-    /// release to ship one that does not parse, nothing would be declared.
+    /// This release's declarations, parsed once.
     pub fn shipped() -> Arc<Self> {
         static SHIPPED: OnceLock<Arc<CapabilityDeclarations>> = OnceLock::new();
-        Arc::clone(SHIPPED.get_or_init(|| {
-            Arc::new(Self::parse(include_str!("../../../stdlib/capabilities.yaml")).unwrap_or_else(|error| {
-                tracing::error!(%error, "the shipped capabilities do not parse; none is declared");
-                Self::default()
-            }))
-        }))
+        let shipped = || Self::parse(include_str!("../../../stdlib/capabilities.yaml")).expect("the shipped capabilities parse");
+        Arc::clone(SHIPPED.get_or_init(|| Arc::new(shipped())))
+    }
+
+    /// Whether a probe finds `name`, by looking for it or for something that takes it.
+    fn found_by_a_probe(&self, name: &str) -> bool {
+        self.probed().any(|(probed, ..)| probed == name || self.0[probed].takes.as_deref() == Some(name))
     }
 
     /// The declaration of `capability`, which may name a version.
     fn of(&self, capability: &str) -> Option<(&str, &CapabilityDeclaration)> {
-        let name = capability.split_once(">=").or_else(|| capability.split_once('@')).map_or(capability, |(name, _)| name);
+        let name = crate::unversioned_capability(capability);
         self.0.get_key_value(name).map(|(name, declaration)| (name.as_str(), declaration))
     }
 
-    /// The capabilities a probe looks for, by name.
-    pub fn probed(&self) -> impl Iterator<Item = (&str, &CapabilityDeclaration)> {
-        self.0.iter().filter(|(_, declaration)| !declaration.probe.is_empty()).map(|(name, declaration)| (name.as_str(), declaration))
+    /// The capabilities a probe looks for, by name, each with its probe's program and arguments.
+    pub fn probed(&self) -> impl Iterator<Item = (&str, &str, &[String])> {
+        self.0.iter().filter_map(|(name, declaration)| {
+            let (program, arguments) = declaration.probe.split_first()?;
+            Some((name.as_str(), program.as_str(), arguments))
+        })
     }
 
     /// Whether an image layer must give `need`. An undeclared name is told by its namespace.
@@ -138,13 +141,6 @@ impl CapabilityDeclarations {
     /// Why a kind whose host was found to have `facts` does not meet `need`, which it gives.
     pub fn unmet(&self, need: &CapabilityNeed, facts: Option<&FulfilmentFacts>) -> String {
         self.finding(need, facts).map_or_else(|| "this host has not looked for it".to_owned(), |finding| finding.message.clone())
-    }
-}
-
-impl CapabilityDeclaration {
-    /// Whether finding this, declared as `name`, shows `other`.
-    fn shows(&self, name: &str, other: &str) -> bool {
-        name == other || self.takes.as_deref() == Some(other)
     }
 }
 

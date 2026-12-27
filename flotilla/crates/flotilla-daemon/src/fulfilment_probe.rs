@@ -137,8 +137,7 @@ pub(crate) fn not_observed(reason: &str, message: &str) -> CapabilityFinding {
 
 /// Source: the capability's declared probe, run where the target's crews would be. It prints what
 /// it found, or fails with its last line saying why; one that could not run finds nothing out.
-async fn capability_finding(target: &DetectionTarget<'_>, probe: &[String], scratch: &Path) -> CapabilityFinding {
-    let Some((binary, args)) = probe.split_first() else { return not_observed("NotObserved", "it declares no probe") };
+async fn capability_finding(target: &DetectionTarget<'_>, binary: &str, args: &[String], scratch: &Path) -> CapabilityFinding {
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     match run_in_realisation(target, binary, &args, scratch).await {
         Ok(output) if output.success() => CapabilityFinding {
@@ -160,7 +159,7 @@ async fn capability_findings(target: &DetectionTarget<'_>, scratch: &Path) -> BT
     let looked = target
         .capabilities
         .probed()
-        .map(|(name, declaration)| async move { (name.to_owned(), capability_finding(target, &declaration.probe, scratch).await) });
+        .map(|(name, binary, args)| async move { (name.to_owned(), capability_finding(target, binary, args, scratch).await) });
     target.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
