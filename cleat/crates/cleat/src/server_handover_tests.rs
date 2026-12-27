@@ -83,9 +83,8 @@ fn response_deadline_reader_consumes_a_response_after_peer_close() {
 #[cfg(unix)]
 #[test]
 fn response_deadline_is_not_extended_by_trickling_bytes() {
-    use std::io::Write;
+    use std::io::{Read, Write};
 
-    use std::io::Read;
     let (mut reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
     let worker = thread::spawn(move || {
         for _ in 0..100 {
