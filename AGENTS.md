@@ -67,7 +67,9 @@ CI runs Format and Clippy (`-D warnings`) on a pull request, and the macOS and W
 over what differs there (`buck2/platform_tests.py`). The Linux tests (Test) run once per staging
 batch, not on the pull request, unless it is labelled `ci:full` (`flotilla/docs/staging-lane.md`,
 "The Linux tests"): so run the tests of the packages you changed before pushing, and say in the
-pull request what you ran. "CI gates" in `buck2/README.md` has the details.
+pull request what you ran. Leave the rest of the affected list to CI: for a crate low in the
+graph (rigging) it is some 300 test binaries and 70 GB of `buck-out`, against 18 GB for lint and the
+crate's own tests. "CI gates" in `buck2/README.md` has the details.
 
 Cargo resolves and fetches dependencies, and builds only for coverage and benchmarks
 (`coverage.yml`). After changing any `Cargo.toml` or `Cargo.lock`, a crate's targets or features,
