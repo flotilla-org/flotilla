@@ -2744,7 +2744,10 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     use flotilla_resources::vessel_records::VesselRecords;
     let requests = |reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>, host: &str| {
         flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(reads.clone())),
+            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+                reads.clone(),
+                Default::default(),
+            )),
             reads,
             flotilla_protocol::CanonicalHostId::resolved(host),
             [],

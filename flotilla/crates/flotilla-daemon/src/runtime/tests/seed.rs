@@ -79,6 +79,7 @@ async fn display_name_kind_host_refs_receive_this_hosts_facts() {
             observation: &Default::default(),
             harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
             pinned_harnesses: &Default::default(),
+            capabilities: &Default::default(),
             listings: &mut ProbeListings::default(),
         },
         &mut ModelProbeState::default(),

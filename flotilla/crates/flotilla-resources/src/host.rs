@@ -145,9 +145,30 @@ impl HostSpec {
         }
     }
 
+    /// The cap a lease of `realisation` here counts against, as [`HostSpec::vessel_cap`] says.
+    pub fn lease_cap(&self, realisation: Option<LeaseRealisation>) -> Option<crate::vessel_records::HostCap> {
+        lease_cap(&self.connection, self.max_vessels, realisation)
+    }
+
     pub fn rust_build_jobs(&self, host_cores: usize) -> usize {
         host_cores.max(1)
     }
+}
+
+/// The cap a lease of `realisation` counts against on a host reached by `connection`: every live
+/// lease on an SSH host, and a daemon's host's leases with an environment of their own
+/// ([`LeaseRealisation::PER_VESSEL`]). None is unbounded.
+pub(crate) fn lease_cap(
+    connection: &HostConnection,
+    max_vessels: Option<u32>,
+    realisation: Option<LeaseRealisation>,
+) -> Option<crate::vessel_records::HostCap> {
+    let of = match (connection, realisation) {
+        (HostConnection::SshHost { .. }, _) => None,
+        (_, Some(realisation)) if LeaseRealisation::PER_VESSEL.contains(&realisation) => Some(LeaseRealisation::PER_VESSEL),
+        _ => return None,
+    };
+    max_vessels.map(|limit| crate::vessel_records::HostCap { limit, of })
 }
 
 /// How the owning daemon reaches this Host for actuation.

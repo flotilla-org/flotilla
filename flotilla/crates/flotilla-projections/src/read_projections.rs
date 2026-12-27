@@ -206,6 +206,8 @@ pub struct ReadProjections<'a> {
     pub clock: &'a Arc<dyn Clock>,
     pub leaf_subscriptions: &'a dyn LeafSubscriptionRead,
     pub fleet: &'a FleetService,
+    /// What is declared of the capabilities work can need.
+    pub capabilities: &'a flotilla_resources::capabilities::CapabilityDeclarations,
     /// The engine's records.
     pub lifecycles: &'a dyn crate::ports::LifecycleReads,
     /// The engine's Convoys: explanations show the engine's promises (#3587 layer 8).
@@ -223,6 +225,52 @@ pub struct ReadProjections<'a> {
 }
 
 impl ReadProjections<'_> {
+    /// Why each vessel `convoy` waits for holds back, by vessel: its work runs on one now, it has
+    /// no live launch, and its placed host, as read here, would hold the lease. `launches` are the
+    /// convoy's own.
+    async fn waiting_vessels(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        launches: &[flotilla_resources::vessel_records::VesselRecord],
+    ) -> Result<BTreeMap<String, String>, String> {
+        use flotilla_resources::{
+            vessel_records::{LeaseHold, LeaseRealisation, LeasingHost},
+            WorkPhase,
+        };
+        let launch_of = flotilla_resources::convoy::launch_of(convoy.name());
+        let waiting = convoy.workflow().vessels.iter().filter_map(|vessel| {
+            let starting = convoy.work.get(&vessel.name).is_some_and(|work| matches!(work.phase, WorkPhase::Ready | WorkPhase::Launching));
+            let of = flotilla_resources::vessel_resource_name(launch_of, &vessel.name);
+            let launched = launches.iter().any(|launch| launch.launch_of == of && !launch.reading.ended());
+            (starting && !launched).then(|| vessel_placement_decision(convoy, &vessel.name).map(|decision| (vessel, decision)))?
+        });
+        let waiting = waiting.collect::<Vec<_>>();
+        if convoy.is_over() || waiting.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let names = waiting.iter().map(|(_, decision)| decision.target_host.reference.to_string());
+        let hosts = self.reads.hosts.query(namespace, &StoreQuery::names(names, true)).await.map_err(|error| error.to_string())?;
+        let live = self.lifecycles.vessels()?.every()?.into_iter().filter(|launch| !launch.reading.ended()).collect::<Vec<_>>();
+        let mut told = BTreeMap::new();
+        for (vessel, decision) in waiting {
+            let reference = decision.target_host.reference.as_str();
+            let Some(host) = hosts.iter().map(|host| &host.object).find(|host| host.metadata.name == reference) else { continue };
+            let kind = definition(&*self.reads.fulfilment_kinds, namespace, &decision.kind).await?;
+            let realisation = kind.and_then(|kind| LeaseRealisation::of(&kind.spec.realisation));
+            let leases = live.iter().filter(|launch| launch.host == reference).cloned().collect::<Vec<_>>();
+            let host = LeasingHost {
+                below_floor: host.status.as_ref().and_then(|status| status.below_free_space_floor),
+                units: &host.spec.units,
+                cap: host.spec.lease_cap(realisation),
+            };
+            if let Some(hold) = LeaseHold::judged(host, &self.capabilities.units(vessel.every_need()), &leases) {
+                told.insert(vessel.name.clone(), format!("{}: {hold}", decision.target_host.display_name));
+            }
+        }
+        Ok(told)
+    }
+
     /// The open change requests the forge observers recorded on `convoy`'s branch that are not
     /// among those `followed`, by record name, each with why (#5193).
     async fn unfollowed_change_requests(
@@ -1179,6 +1227,7 @@ impl ReadProjections<'_> {
     /// These projections over `reads`, a request snapshot's.
     pub fn with_reads(&self, reads: ProjectionReads) -> ReadProjections<'_> {
         ReadProjections {
+            capabilities: self.capabilities,
             reads,
             message_receivers: self.message_receivers,
             config: self.config,
@@ -1756,6 +1805,7 @@ impl ReadProjections<'_> {
         warnings.extend(message_controller_warnings(&*self.reads.hosts, namespace, host_names).await?);
         warnings.sort();
         warnings.dedup();
+        let waiting_vessels = self.waiting_vessels(namespace, &convoy, &launch_vessels).await?;
         // A launch with no account binding and no agent draw keeps no document: nothing was drawn.
         let decisions = Some(explained_decisions(&*self.decisions, convoy.name()).await);
         let explanation = ConvoyExplanation {
@@ -1838,6 +1888,7 @@ impl ReadProjections<'_> {
                 .iter()
                 .map(|(vessel, pin)| (vessel.clone(), pin.decision.clone()))
                 .collect(),
+            waiting_vessels,
             stalls: convoy.stalls().filter_map(|condition| serde_json::to_value(condition).ok()).collect(),
             message: convoy.message().map(str::to_owned),
             held_by,

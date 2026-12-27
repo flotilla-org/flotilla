@@ -575,6 +575,8 @@ pub(super) struct FulfilmentProbeContext<'a> {
     /// Adapter → version of the pinned harnesses the host's crews are given (#4093);
     /// empty for a host whose crews run what it has installed.
     pub(super) pinned_harnesses: &'a BTreeMap<String, String>,
+    /// The capabilities to look for in each kind's crew environment.
+    pub(super) capabilities: &'a flotilla_resources::capabilities::CapabilityDeclarations,
     /// What the probe read of the store at its last pass.
     pub(super) listings: &'a mut ProbeListings,
 }
@@ -781,6 +783,7 @@ pub(super) async fn observe_fulfilment_facts(
                         } else {
                             &NO_PINNED_HARNESSES
                         },
+                        capabilities: probe.capabilities,
                     },
                     pool_available,
                     probe.runner,

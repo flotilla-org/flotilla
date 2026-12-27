@@ -4591,6 +4591,7 @@ impl InProcessDaemon {
 
     fn read_projections(&self) -> read_projections::ReadProjections<'_> {
         read_projections::ReadProjections {
+            capabilities: &self.discovery_runtime().capabilities,
             message_receivers: &self.message_receivers,
             reads: read_projections::ProjectionReads::live(&self.resource_reads),
             config: &self.config,
@@ -6396,7 +6397,16 @@ impl ProjectOperations for InProcessDaemon {
     ) -> Result<flotilla_protocol::image_check::ImageCheckReport, String> {
         let namespace = self.provisioning_namespace.read().expect("provisioning namespace lock poisoned").clone();
         let host = self.environment_manager.local_host_id().as_str().to_string();
-        image_check::check_image(&ImageCheckReads::of(&self.resource_reads), &namespace, &host, self, request, self.lifecycle_reads()).await
+        image_check::check_image(
+            &ImageCheckReads::of(&self.resource_reads),
+            &namespace,
+            &host,
+            self,
+            request,
+            self.lifecycle_reads(),
+            &self.discovery_runtime().capabilities,
+        )
+        .await
     }
     async fn image_build_retry(&self, name: &str) -> Result<String, String> {
         let (reads, owned) = (self.lifecycle_reads(), name.to_owned());

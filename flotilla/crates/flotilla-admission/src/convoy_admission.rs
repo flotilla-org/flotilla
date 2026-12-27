@@ -79,6 +79,7 @@ use crate::support::{
     resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
 };
 use flotilla_agent::account_access::AccountDeclarations;
+use flotilla_resources::{capabilities::CapabilityDeclarations, vessel_records::UNITS_UNLESS_SAID};
 use flotilla_store::occupancy::{host_occupancies, host_occupancy};
 
 /// Routing uses replicated observations as hints; only admission may refuse on
@@ -184,6 +185,8 @@ struct AdmissionReadContext<'a> {
     /// Vessels this admission has already placed on each capped host: a
     /// convoy's vessels are placed one at a time and must fit together.
     placed_here: std::sync::Mutex<BTreeMap<String, u32>>,
+    /// The units those vessels hold, by host.
+    units_here: std::sync::Mutex<BTreeMap<String, BTreeMap<String, u32>>>,
     /// What the start asked for that changes nothing, which its answer says.
     notes: std::sync::Mutex<Vec<String>>,
     /// Present while this resolution is a preview: it draws nothing, waits for nothing, reads no
@@ -245,6 +248,7 @@ struct AdmissionRuntime<'a> {
 /// ImageBuild for each selected vessel's composed image.
 struct PlacementBuildJoiner<'a> {
     kinds: &'a AdmissionKinds,
+    capabilities: &'a CapabilityDeclarations,
 }
 
 struct AdmissionLookupFailure {
@@ -286,6 +290,7 @@ impl ConvoyAdmission {
             kinds,
             occupancy: BTreeMap::new(),
             placed_here: Default::default(),
+            units_here: Default::default(),
             notes: Default::default(),
             preview: None,
             runtime: AdmissionRuntime {
@@ -300,7 +305,7 @@ impl ConvoyAdmission {
                 issue_port: self.issue_port.as_ref(),
                 clock: self.clock.as_ref(),
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
-                builds: PlacementBuildJoiner { kinds: &self.kinds },
+                builds: PlacementBuildJoiner { kinds: &self.kinds, capabilities: &self.discovery.capabilities },
                 random: self.account_random(),
                 accounts: &*self.accounts,
                 usage_readings: self.usage_readings(),
@@ -1312,7 +1317,7 @@ impl ConvoyAdmission {
         placement: &mut PlacementResolution,
         decision: Option<&PlacementDecision>,
     ) -> Result<(BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>, Vec<crate::image_build::PlannedImageBuild>), String> {
-        let joiner = PlacementBuildJoiner { kinds: &self.kinds };
+        let joiner = PlacementBuildJoiner { kinds: &self.kinds, capabilities: &self.discovery.capabilities };
         let (images, builds) = joiner.compose_placement_images(namespace, project_ref, workflow, placement).await?;
         Ok((apply_vessel_images(placement, images, decision)?, builds))
     }
@@ -1333,12 +1338,7 @@ impl ConvoyAdmission {
             .maybe_placement_policy(pin.map(str::to_owned))
             .maybe_escalation_reason(pin.map(|pin| format!("convoy create pins `{pin}`")))
             .build();
-        let needs = workflow
-            .vessels
-            .iter()
-            .flat_map(|vessel| vessel.needs.iter().chain(vessel.crew.iter().flat_map(|crew| &crew.needs)))
-            .cloned()
-            .collect();
+        let needs = workflow.vessels.iter().flat_map(VesselRequirement::every_need).cloned().collect();
         let context = PlacementContext { namespace, project_ref, repositories, intent: &intent, purpose: PlacementPurpose::Admission };
         self.decide_capability_placement(&context, workflow, &needs).await.map(|(placement, _)| placement)
     }
@@ -1878,7 +1878,7 @@ impl PlacementBuildJoiner<'_> {
             FulfilmentRealisation::Drydock { image: None, .. } => true,
             _ => return Ok(Default::default()),
         };
-        let resolved = resolve_vessel_images(self.kinds, namespace, project_ref, workflow).await?;
+        let resolved = resolve_vessel_images(self.kinds, namespace, project_ref, workflow, self.capabilities).await?;
         let mut images = BTreeMap::new();
         let mut builds = Vec::new();
         for (vessel, image) in resolved {
@@ -1936,6 +1936,7 @@ async fn resolve_vessel_images(
     namespace: &str,
     project_ref: &str,
     workflow: &WorkflowTemplateSpec,
+    declared: &CapabilityDeclarations,
 ) -> Result<BTreeMap<String, flotilla_resources::ResolvedImage>, String> {
     let selection = match kinds.projects.get_read(namespace, project_ref).await {
         Ok(project) => project.object.spec.image,
@@ -1954,7 +1955,7 @@ async fn resolve_vessel_images(
     let catalogue = crate::image_build::read_image_catalogue(&*kinds.image_layers, namespace).await?;
     let mut resolved = BTreeMap::new();
     for vessel in &workflow.vessels {
-        let request = crate::image_build::vessel_image_request(project_ref, selection.as_ref(), defaults.as_ref(), vessel)?;
+        let request = crate::image_build::vessel_image_request(project_ref, selection.as_ref(), defaults.as_ref(), vessel, declared)?;
         let image = flotilla_resources::resolve_image(&catalogue, &request)
             .map_err(|error| format!("vessel `{}` composed image: {error}", vessel.name))?;
         resolved.insert(vessel.name.clone(), image);
@@ -2339,10 +2340,39 @@ impl AdmissionReadContext<'_> {
         self.placed_here.lock().expect("admission placement count lock poisoned").get(host).copied().unwrap_or(0)
     }
 
+    /// The first unit the vessels of `workflow`, with those already placed on `host_ref`, hold more
+    /// of than its host allows, with how many they need and how many it allows: they could only
+    /// wait for one another.
+    fn units_past_host(
+        &self,
+        declared: &CapabilityDeclarations,
+        workflow: &WorkflowTemplateSpec,
+        host_ref: &str,
+        host: Option<&flotilla_resources::HostSpec>,
+    ) -> Option<(String, u32, u32)> {
+        let mut needed = self.units_here.lock().expect("admission unit count lock poisoned").get(host_ref).cloned().unwrap_or_default();
+        let wanted = workflow.vessels.iter().map(|vessel| declared.units(vessel.every_need())).collect::<Vec<_>>();
+        for (unit, count) in wanted.iter().flatten() {
+            *needed.entry(unit.clone()).or_default() += count;
+        }
+        wanted.iter().flat_map(BTreeMap::keys).find_map(|unit| {
+            let allowed = host.and_then(|host| host.units.get(unit)).copied().unwrap_or(UNITS_UNLESS_SAID);
+            (needed[unit] > allowed).then(|| (unit.clone(), needed[unit], allowed))
+        })
+    }
+
     /// Record a vessel this admission placed, so its later vessels count it.
     /// Both sides key by the chosen kind's canonical `host_ref`, the field
     /// the candidate loop reads, so they cannot drift apart.
-    fn record_placed_vessel(&self, decision: &PlacementDecision) {
+    fn record_placed_vessel(&self, vessel: &VesselRequirement, decision: &PlacementDecision) {
+        let units = self.runtime.discovery.capabilities.units(vessel.every_need());
+        if !units.is_empty() {
+            let mut held = self.units_here.lock().expect("admission unit count lock poisoned");
+            let held = held.entry(decision.target_host.reference.to_string()).or_default();
+            for (unit, count) in units {
+                *held.entry(unit).or_default() += count;
+            }
+        }
         let Some(chosen) = decision.allocation.as_ref().and_then(|allocation| {
             allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind && candidate.max_vessels.is_some())
         }) else {
@@ -3034,6 +3064,7 @@ impl AdmissionReadContext<'_> {
         let mut candidates = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
         let declarations = self.runtime.discovery.account_declarations();
+        let declared = self.runtime.discovery.capabilities.as_ref();
         for mut kind in kinds {
             // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
             let host_ref = match &kind.spec.realisation {
@@ -3095,6 +3126,11 @@ impl AdmissionReadContext<'_> {
                 rejected.push(refusal(format!("convoy needs {needed} vessels here, more than the host's cap of {cap}")));
                 continue;
             }
+            // As its vessels, so the units they hold for as long as they live.
+            if let Some((unit, needed, allowed)) = self.units_past_host(declared, workflow, &host_ref, host.map(|host| &host.spec)) {
+                rejected.push(refusal(format!("convoy needs {needed} of {unit} here, more than the {allowed} its host allows")));
+                continue;
+            }
             let facts = host.and_then(|host| host.status.as_ref()).and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
             // A kind that omits its image realises each vessel's composed
             // image: resolution provides every image need or refuses, naming it.
@@ -3106,7 +3142,10 @@ impl AdmissionReadContext<'_> {
                     continue;
                 }
                 FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { image: None, .. } => {
-                    match composed_images.get_or_init(|| resolve_vessel_images(&self.kinds, namespace, project_ref, workflow)).await {
+                    match composed_images
+                        .get_or_init(|| resolve_vessel_images(&self.kinds, namespace, project_ref, workflow, declared))
+                        .await
+                    {
                         Ok(images) => Some(images),
                         Err(error) => {
                             rejected.push(refusal(error.clone()));
@@ -3119,16 +3158,19 @@ impl AdmissionReadContext<'_> {
             // Remote image testimony is checked inside the actual sandbox before
             // crew launch. Host privileges and other grants are never deferred.
             let cloud_probe = matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. });
-            let image_covers =
-                |need: &CapabilityNeed| composed.is_some() && need.is_image_need() || cloud_probe && need.requires_guest_probe();
+            let image_covers = |need: &CapabilityNeed| {
+                !declared.host_gives(need)
+                    && (composed.is_some() && declared.image_gives(need) || cloud_probe && need.requires_guest_probe())
+            };
             let structurally_missing = needs
                 .iter()
                 .filter(|need| {
                     !image_covers(need)
+                        && !declared.host_gives(need)
                         && match need {
                             CapabilityNeed::GuiSession => !kind.spec.grants.contains(&FulfilmentGrant::gui_session()),
                             CapabilityNeed::Toolchain(_) | CapabilityNeed::Harness { .. } => false,
-                            _ => !need.covered_by(&kind.spec.grants, None),
+                            _ => !need.covered_by(declared, &kind.spec.grants, None),
                         }
                 })
                 .collect::<Vec<_>>();
@@ -3150,7 +3192,8 @@ impl AdmissionReadContext<'_> {
                 rejected.push(refusal(format!("facts not yet observed for kind {}", kind.metadata.name)));
                 continue;
             }
-            let missing = needs.iter().filter(|need| !image_covers(need) && !need.covered_by(&kind.spec.grants, facts)).collect::<Vec<_>>();
+            let missing =
+                needs.iter().filter(|need| !image_covers(need) && !need.covered_by(declared, &kind.spec.grants, facts)).collect::<Vec<_>>();
             if purpose == PlacementPurpose::Admission && !missing.is_empty() {
                 rejected.push(refusal(format!(
                     "uncovered {}",
@@ -3165,6 +3208,7 @@ impl AdmissionReadContext<'_> {
                                         observed.map_or("unknown", |harness| harness.version.as_str())
                                     )
                                 }
+                                _ if declared.host_gives(need) => format!("`{need}` ({})", declared.unmet(need, facts)),
                                 _ => format!("`{need}`"),
                             }
                         })
@@ -3409,7 +3453,7 @@ impl AdmissionReadContext<'_> {
             let mut index = 0;
             while index < workflow.vessels.len() {
                 let vessel = workflow.vessels[index].clone();
-                let needs = vessel.needs.iter().chain(vessel.crew.iter().flat_map(|crew| &crew.needs)).cloned().collect::<BTreeSet<_>>();
+                let needs = vessel.every_need().cloned().collect::<BTreeSet<_>>();
                 let mut one = WorkflowTemplateSpec { vessels: vec![vessel.clone()], ..workflow.clone() };
                 let (mut resolution, alternatives) = match self.decide_capability_placement(context, &one, &needs).await {
                     Ok(result) => result,
@@ -3502,7 +3546,7 @@ impl AdmissionReadContext<'_> {
                         viable_not_selected: resolution.viable_not_selected.clone(),
                         allocation: resolution.allocation.clone(),
                     };
-                    self.record_placed_vessel(&decision);
+                    self.record_placed_vessel(&vessel, &decision);
                     vessel_placements.insert(vessel.name.clone(), (selected.spec.clone(), decision));
                 }
                 if first.is_none() {
@@ -3512,12 +3556,7 @@ impl AdmissionReadContext<'_> {
             }
             first.expect("nonempty vessels")
         } else {
-            let needs = workflow
-                .vessels
-                .iter()
-                .flat_map(|vessel| vessel.needs.iter().chain(vessel.crew.iter().flat_map(|crew| &crew.needs)))
-                .cloned()
-                .collect();
+            let needs = workflow.vessels.iter().flat_map(VesselRequirement::every_need).cloned().collect();
             let mut result = self.decide_capability_placement(context, workflow, &needs).await?;
             if purpose == PlacementPurpose::Admission {
                 resolve_and_validate_workflow_credentials_for_capability_admission(

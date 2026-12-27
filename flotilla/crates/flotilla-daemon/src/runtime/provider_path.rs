@@ -445,6 +445,8 @@ pub(super) async fn verify_cloud_image_needs(
             context: &observation,
             harnesses,
             pinned_harnesses: &BTreeMap::new(),
+            // A need its host must give is never left to the image to prove.
+            capabilities: &Default::default(),
         },
         true,
         &*handle.runner(),
@@ -453,8 +455,11 @@ pub(super) async fn verify_cloud_image_needs(
         &mut Default::default(),
     )
     .await?;
-    let missing =
-        needs.iter().filter(|need| !need.covered_by(&Default::default(), Some(&facts))).map(ToString::to_string).collect::<Vec<_>>();
+    let missing = needs
+        .iter()
+        .filter(|need| !need.covered_by(&Default::default(), &Default::default(), Some(&facts)))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     if missing.is_empty() {
         Ok(())
     } else {

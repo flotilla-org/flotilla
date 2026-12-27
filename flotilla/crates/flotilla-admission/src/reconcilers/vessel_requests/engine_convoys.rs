@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use flotilla_protocol::CanonicalHostId;
 use flotilla_resources::{
+    capabilities::CapabilityDeclarations,
     convoy::reconcile::is_ensured,
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     lifecycle_reads::LifecycleReads,
@@ -18,11 +19,13 @@ use super::{ConvoyKey, ConvoyStanding, ConvoyWorks, ConvoyWorksRead, WorkNeeding
 #[derive(Clone)]
 pub struct EngineConvoyWorks {
     reads: Arc<dyn LifecycleReads>,
+    declared: Arc<CapabilityDeclarations>,
 }
 
 impl EngineConvoyWorks {
-    pub fn new(reads: Arc<dyn LifecycleReads>) -> Self {
-        Self { reads }
+    /// The works, each vessel holding the units `declared` says its needs take.
+    pub fn new(reads: Arc<dyn LifecycleReads>, declared: Arc<CapabilityDeclarations>) -> Self {
+        Self { reads, declared }
     }
 
     /// `work` over the readings, on a blocking thread: the engine's reads are synchronous.
@@ -68,7 +71,7 @@ fn standing(convoy: &ConvoyRead) -> ConvoyStanding {
 /// The works of `convoy` that run on a vessel now. A
 /// standing convoy keeps its crew running, so its failed work is among them, waiting on its
 /// relaunch in place (#4957), and so is its finished work, whose crew a roll relaunches too (#5283).
-fn works(convoy: &ConvoyRead) -> Vec<WorkNeedingVessel> {
+fn works(convoy: &ConvoyRead, declared: &CapabilityDeclarations) -> Vec<WorkNeedingVessel> {
     if convoy.is_over() {
         return Vec::new();
     }
@@ -91,6 +94,7 @@ fn works(convoy: &ConvoyRead) -> Vec<WorkNeedingVessel> {
                 work: requirement.name.clone(),
                 host,
                 kind: Some(kind),
+                units: declared.units(requirement.every_need()),
             })
         })
         .collect()
@@ -141,7 +145,7 @@ impl ConvoyWorks for EngineConvoyWorks {
             relaunches,
             standing: standing(&convoy),
             works: convoy.workflow().vessels.iter().map(|requirement| requirement.name.clone()).collect(),
-            needing: works(&convoy),
+            needing: works(&convoy, &self.declared),
         }))
     }
 

@@ -190,6 +190,31 @@ impl LeaseHold {
     }
 }
 
+/// A host as its leases are judged: what it allows and what its home last observed of it.
+#[derive(Clone, Copy, Debug)]
+pub struct LeasingHost<'a> {
+    pub below_floor: Option<bool>,
+    pub units: &'a BTreeMap<String, u32>,
+    pub cap: Option<HostCap>,
+}
+
+impl LeaseHold {
+    /// Why `host` holds a lease of `units`, judged from its live `leases` as they are read here. Its
+    /// home decides in the lease's own transaction, in this order; this tells a reader why.
+    pub fn judged(host: LeasingHost<'_>, units: &BTreeMap<String, u32>, leases: &[VesselRecord]) -> Option<Self> {
+        let held = |unit: &str| leases.iter().filter_map(|lease| lease.units.get(unit)).fold(0u32, |sum, held| sum.saturating_add(*held));
+        Self::of_free_space(host.below_floor)
+            .or_else(|| units.iter().find_map(|(unit, wanted)| Self::of_units(unit, *wanted, held(unit), host.units.get(unit).copied())))
+            .or_else(|| {
+                let cap = host.cap?;
+                // A lease that stores no realisation counts against no cap of some realisations.
+                let counted =
+                    leases.iter().filter(|lease| cap.of.is_none_or(|of| lease.realisation.is_some_and(|held| of.contains(&held))));
+                (counted.count() >= cap.limit as usize).then_some(Self::Full { limit: cap.limit })
+            })
+    }
+}
+
 impl std::fmt::Display for LeaseHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

@@ -177,8 +177,9 @@ impl CapabilityNeed {
             || matches!(self, Self::Capability(value) if value.starts_with("harness:"))
     }
 
-    /// Image-provided needs are distinct from host privileges and hardware.
-    pub fn is_image_need(&self) -> bool {
+    /// Whether an undeclared need is met by an image, told by its namespace;
+    /// [`crate::capabilities::CapabilityDeclarations::image_gives`] answers for every need.
+    pub(crate) fn is_image_need(&self) -> bool {
         match self {
             Self::GuiSession | Self::Toolchain(_) | Self::Harness { .. } => true,
             Self::Capability(value) => !value.starts_with("hardware:") && !value.starts_with("gpu:"),
@@ -186,7 +187,17 @@ impl CapabilityNeed {
         }
     }
 
-    pub fn covered_by(&self, grants: &BTreeSet<FulfilmentGrant>, facts: Option<&crate::FulfilmentFacts>) -> bool {
+    /// Whether a kind's grants, and what its host was found to have, meet this need. One the host
+    /// gives by `declared` is met only by what was found, whatever a manifest grants.
+    pub fn covered_by(
+        &self,
+        declared: &crate::capabilities::CapabilityDeclarations,
+        grants: &BTreeSet<FulfilmentGrant>,
+        facts: Option<&crate::FulfilmentFacts>,
+    ) -> bool {
+        if declared.host_gives(self) {
+            return declared.finding(self, facts).is_some_and(|finding| finding.value == crate::ConditionValue::True);
+        }
         match self {
             Self::Capability(value) if value.starts_with("harness:") => facts.is_some_and(|facts| {
                 facts

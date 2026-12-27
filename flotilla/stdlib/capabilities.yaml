@@ -1,0 +1,14 @@
+# What Flotilla knows of a capability beyond its name, shipped as release data
+# as the image layers are. A name absent here is met by an image layer that
+# provides it or by a fulfilment kind that grants it.
+#
+#   met_by   what must give it: `image`, `host`, or both
+#   takes    the unit a vessel needing it holds, where hosts have few: a name
+#            declared here. A host allows one unless its `units` setting says.
+#   probe    the command that finds it in a kind's crew environment. It exits 0
+#            and prints what it found, or fails and says why. A unit with no
+#            probe of its own is found by the probe of what takes it.
+#
+# A capability the host must give is met only where it was found: no manifest
+# can grant it.
+{}

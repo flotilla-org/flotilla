@@ -237,7 +237,10 @@ pub async fn convoy_teardown_removes_its_managed_children() {
     assert_eq!(convoy.phase, ConvoyPhase::Abandoned);
     // The convoys as the daemon reads them, homed at its node, where its launches are held.
     let requests = flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(daemon.lifecycle_reads())),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            daemon.lifecycle_reads(),
+            Default::default(),
+        )),
         daemon.lifecycle_reads(),
         flotilla_protocol::CanonicalHostId::resolved("local"),
         [],

@@ -15,6 +15,7 @@ pub mod address;
 pub mod artifact;
 pub mod artifact_records;
 pub mod attentions;
+pub mod capabilities;
 #[doc(hidden)]
 pub mod change_request;
 mod charter_store;

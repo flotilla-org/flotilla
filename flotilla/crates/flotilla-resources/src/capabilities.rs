@@ -1,0 +1,199 @@
+//! What a release declares of each capability beyond its name: what gives it, the unit a vessel
+//! needing it holds, and the command that finds it. The shipped declarations are
+//! `stdlib/capabilities.yaml`; admission, leasing and the fulfilment probe read them and name no
+//! capability themselves (#5563).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
+
+use serde::Deserialize;
+
+use crate::{CapabilityFinding, CapabilityNeed, ConditionValue, FulfilmentFacts};
+
+/// What gives a capability to a crew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Giver {
+    /// A layer of the crew's image.
+    Image,
+    /// The crew's host, as its probe finds it.
+    Host,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CapabilityDeclaration {
+    /// All of these must give it.
+    pub met_by: BTreeSet<Giver>,
+    /// The unit a vessel needing it holds, where hosts have few of what gives it.
+    #[serde(default)]
+    pub takes: Option<String>,
+    /// The command that finds it in a kind's crew environment: it prints what it found, or fails
+    /// and says why.
+    #[serde(default)]
+    pub probe: Vec<String>,
+}
+
+/// The declared capabilities, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapabilityDeclarations(BTreeMap<String, CapabilityDeclaration>);
+
+impl CapabilityDeclarations {
+    /// The declarations `document` makes, refused where one could never be met.
+    pub fn parse(document: &str) -> Result<Self, String> {
+        let declarations = Self(serde_yml::from_str(document).map_err(|error| error.to_string())?);
+        for (name, declaration) in &declarations.0 {
+            let invalid = |reason: &str| Err(format!("capability `{name}`: {reason}"));
+            crate::validate_capability(name)?;
+            if name.contains(['@', '>']) {
+                return invalid("a declaration names no version");
+            }
+            if declaration.met_by.is_empty() {
+                return invalid("nothing gives it");
+            }
+            if let Some(unit) = &declaration.takes {
+                match declarations.0.get(unit) {
+                    None => return invalid(&format!("the unit `{unit}` it takes is not declared")),
+                    // A unit found by what takes it takes itself, or a need for it would hold nothing.
+                    Some(of) if of.takes.as_ref() != Some(unit) => {
+                        return invalid(&format!("the unit `{unit}` it takes does not take itself"));
+                    }
+                    Some(_) => {}
+                }
+            }
+            if declaration.met_by.contains(&Giver::Host) && !declarations.probed().any(|(probed, of)| of.shows(probed, name)) {
+                return invalid("the host gives it, and no probe finds it");
+            }
+        }
+        Ok(declarations)
+    }
+
+    /// This release's declarations, parsed once. The shipped file is checked by a test; were a
+    /// release to ship one that does not parse, nothing would be declared.
+    pub fn shipped() -> Arc<Self> {
+        static SHIPPED: OnceLock<Arc<CapabilityDeclarations>> = OnceLock::new();
+        Arc::clone(SHIPPED.get_or_init(|| {
+            Arc::new(Self::parse(include_str!("../../../stdlib/capabilities.yaml")).unwrap_or_else(|error| {
+                tracing::error!(%error, "the shipped capabilities do not parse; none is declared");
+                Self::default()
+            }))
+        }))
+    }
+
+    /// The declaration of `capability`, which may name a version.
+    fn of(&self, capability: &str) -> Option<(&str, &CapabilityDeclaration)> {
+        let name = capability.split_once(">=").or_else(|| capability.split_once('@')).map_or(capability, |(name, _)| name);
+        self.0.get_key_value(name).map(|(name, declaration)| (name.as_str(), declaration))
+    }
+
+    /// The capabilities a probe looks for, by name.
+    pub fn probed(&self) -> impl Iterator<Item = (&str, &CapabilityDeclaration)> {
+        self.0.iter().filter(|(_, declaration)| !declaration.probe.is_empty()).map(|(name, declaration)| (name.as_str(), declaration))
+    }
+
+    /// Whether an image layer must give `need`. An undeclared name is told by its namespace.
+    pub fn image_gives(&self, need: &CapabilityNeed) -> bool {
+        match self.of(&need.capability_string()) {
+            Some((_, declaration)) => declaration.met_by.contains(&Giver::Image),
+            None => need.is_image_need(),
+        }
+    }
+
+    /// Whether `need` is met only where its host was found to have it.
+    pub fn host_gives(&self, need: &CapabilityNeed) -> bool {
+        self.of(&need.capability_string()).is_some_and(|(_, declaration)| declaration.met_by.contains(&Giver::Host))
+    }
+
+    /// The units a vessel with `needs` holds. Needs that take one unit take it together.
+    pub fn units<'a>(&self, needs: impl IntoIterator<Item = &'a CapabilityNeed>) -> BTreeMap<String, u32> {
+        needs.into_iter().filter_map(|need| self.of(&need.capability_string())?.1.takes.clone()).map(|unit| (unit, 1)).collect()
+    }
+
+    /// `found`, with each unit that has no probe of its own found by those that take it.
+    pub fn with_units(&self, found: BTreeMap<String, CapabilityFinding>) -> BTreeMap<String, CapabilityFinding> {
+        let mut every = found.clone();
+        for (name, finding) in &found {
+            let Some(unit) = self.0.get(name).and_then(|declaration| declaration.takes.as_ref()).filter(|unit| !found.contains_key(*unit))
+            else {
+                continue;
+            };
+            let shown = every.entry(unit.clone()).or_insert_with(|| finding.clone());
+            if shown.value != ConditionValue::True && finding.value == ConditionValue::True {
+                *shown = finding.clone();
+            }
+        }
+        every
+    }
+
+    /// The finding that settles `need` in `facts`, where its host gives it; one that names a
+    /// version nothing found settles nothing.
+    pub fn finding<'a>(&self, need: &CapabilityNeed, facts: Option<&'a FulfilmentFacts>) -> Option<&'a CapabilityFinding> {
+        let need = need.capability_string();
+        let (name, _) = self.of(&need)?;
+        facts?.capabilities.get(name).filter(|_| crate::capability_satisfies(name, &need))
+    }
+
+    /// Why a kind whose host was found to have `facts` does not meet `need`, which it gives.
+    pub fn unmet(&self, need: &CapabilityNeed, facts: Option<&FulfilmentFacts>) -> String {
+        self.finding(need, facts).map_or_else(|| "this host has not looked for it".to_owned(), |finding| finding.message.clone())
+    }
+}
+
+impl CapabilityDeclaration {
+    /// Whether finding this, declared as `name`, shows `other`.
+    fn shows(&self, name: &str, other: &str) -> bool {
+        name == other || self.takes.as_deref() == Some(other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOOM: &str = "
+test:loom: {met_by: [host], takes: test:loom}
+test:weave: {met_by: [image, host], takes: test:loom, probe: [weave, --check]}
+test:dye: {met_by: [image]}
+";
+
+    fn finding(value: ConditionValue, message: &str) -> CapabilityFinding {
+        CapabilityFinding { value, reason: "Test".into(), message: message.into() }
+    }
+
+    // A release cannot ship declarations that do not parse: every host would read none.
+    #[test]
+    fn shipped_declarations_parse() {
+        CapabilityDeclarations::parse(include_str!("../../../stdlib/capabilities.yaml")).expect("shipped declarations");
+    }
+
+    // A declaration that could never be met, or whose unit no lease would hold, is refused.
+    #[test]
+    fn declarations_that_cannot_be_met_are_refused() {
+        for (refused, why) in [
+            ("test:loom: {met_by: []}", "nothing gives it"),
+            ("test:loom: {met_by: [host]}", "no probe finds it"),
+            ("test:weave: {met_by: [image], takes: test:loom}", "not declared"),
+            ("{test:weave: {met_by: [image], takes: test:dye}, test:dye: {met_by: [image]}}", "does not take itself"),
+            ("test:loom@2: {met_by: [image]}", "no version"),
+            ("loom: {met_by: [image]}", "invalid namespaced"),
+        ] {
+            let error = CapabilityDeclarations::parse(refused).expect_err(refused);
+            assert!(error.contains(why), "{refused}: {error}");
+        }
+    }
+
+    // Two names for one thing hold one unit, not two, and the probe of either's taker shows both.
+    #[test]
+    fn needs_for_one_thing_share_its_unit_and_its_finding() {
+        let declared = CapabilityDeclarations::parse(LOOM).expect("declarations");
+        let need = |name: &str| name.parse::<CapabilityNeed>().expect("need");
+        let both = [need("test:loom"), need("test:weave"), need("test:dye"), need("test:undeclared")];
+        assert_eq!(declared.units(&both), BTreeMap::from([("test:loom".to_owned(), 1)]));
+        for value in [ConditionValue::True, ConditionValue::False, ConditionValue::Unknown] {
+            let found = declared.with_units(BTreeMap::from([("test:weave".to_owned(), finding(value, "Jacquard"))]));
+            assert_eq!(found["test:loom"], found["test:weave"]);
+        }
+    }
+}

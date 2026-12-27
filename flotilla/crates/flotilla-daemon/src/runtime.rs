@@ -1029,6 +1029,7 @@ fn spawn_controller_loops(
             flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
                 std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
                     state.daemon.lifecycle_reads(),
+                    Arc::clone(&state.daemon.discovery_runtime().capabilities),
                 )),
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
