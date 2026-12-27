@@ -102,10 +102,20 @@ pub(super) enum Event {
     },
     Moved {
         id: String,
-        result: Result<TransferResult, String>,
+        result: Result<TransferResult, NotMoved>,
     },
     /// The older process no longer has the session: look again.
     Again(PendingHttpRequest),
+}
+
+/// Why a process did not hand over a session.
+pub(super) enum NotMoved {
+    /// It is still handing it to a process that has died since. Its directory
+    /// says when that has ended, and how.
+    Busy,
+    /// It no longer has it: the session ended, or went to such a process.
+    Left(Option<String>),
+    Refused(String),
 }
 
 #[derive(Default)]
@@ -122,6 +132,10 @@ pub(super) struct OlderProcesses {
     rx: Receiver<Event>,
     pass: Option<Pass>,
     moving: HashMap<String, u64>,
+    /// Of those, the ones to ask for again when their process reports a change,
+    /// and the ones it reported a change of since it was last asked.
+    busy: HashSet<String>,
+    changed: HashSet<String>,
     /// The outcome of the last pass, until an update command has read it.
     unread: Option<UpdateReport>,
     waiting: Vec<SessionStream>,
@@ -160,7 +174,8 @@ impl OlderProcesses {
         let pass = (!processes.is_empty()).then(Pass::default);
         let next_process = processes.len() as u64 + 1;
         let (moving, waiting, parked) = (HashMap::new(), Vec::new(), Vec::new());
-        Self { processes, tx, rx, pass, moving, unread: None, waiting, parked, warnings, next_process }
+        let (busy, changed) = (HashSet::new(), HashSet::new());
+        Self { processes, tx, rx, pass, moving, busy, changed, unread: None, waiting, parked, warnings, next_process }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -300,6 +315,13 @@ impl OlderProcesses {
                 process.entries = Some(entries);
             }
             Event::Changed { process, delta } => {
+                for id in delta.upserted.iter().map(|entry| &entry.session_id).chain(&delta.removed_session_ids) {
+                    if self.moving.contains_key(id) && !self.busy.remove(id) {
+                        self.changed.insert(id.clone());
+                    } else if self.moving.contains_key(id) {
+                        self.request_move(layout, id.clone());
+                    }
+                }
                 let Some(process) = self.processes.iter_mut().find(|known| known.id == process) else { return };
                 let Some(entries) = process.entries.as_mut() else { return };
                 for entry in delta.upserted {
@@ -325,6 +347,7 @@ impl OlderProcesses {
                 }
             }
             Event::Unfollowed { process, sessions, reason } => {
+                self.ask_again_of(layout, process);
                 if let Some(process) = self.processes.iter_mut().find(|known| known.id == process) {
                     eprintln!("cleat: cannot follow an older process at {}: {reason}", process.socket.display());
                     process.unfollowed = Some(reason);
@@ -336,6 +359,7 @@ impl OlderProcesses {
             Event::Exited { process } => {
                 let Some(index) = self.processes.iter().position(|known| known.id == process) else { return };
                 let process = self.processes.remove(index);
+                self.ask_again_of(layout, process.id);
                 let ids = process.entries.into_iter().flatten().map(|(id, _)| id);
                 changes.removed.extend(ids.filter(|id| !is_local(id)));
                 let _ = std::fs::remove_file(&process.socket);
@@ -343,7 +367,19 @@ impl OlderProcesses {
                     self.warnings = numbered_layout::absorb_dead(layout);
                 }
             }
+            Event::Moved { id, result: Err(NotMoved::Busy) } => {
+                let followed = |process: &&Process| process.unfollowed.is_none() && Some(&process.id) == self.moving.get(&id);
+                if self.changed.remove(&id) {
+                    self.request_move(layout, id);
+                } else if self.processes.iter().any(|process| followed(&process)) {
+                    self.busy.insert(id);
+                } else {
+                    let reason = "its process is handing it over already, and cannot be followed";
+                    let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Refused(reason.into())) });
+                }
+            }
             Event::Moved { id, result } => {
+                self.changed.remove(&id);
                 let source = self.moving.remove(&id);
                 let process = self.processes.iter_mut().find(|process| Some(process.id) == source);
                 let pass = self.pass.as_mut();
@@ -359,7 +395,19 @@ impl OlderProcesses {
                             pass.report.moved.push(moved);
                         }
                     }
-                    Err(reason) => {
+                    Err(NotMoved::Busy) => unreachable!("handled above"),
+                    Err(NotMoved::Left(whereto)) => {
+                        if let Some(entries) = process.and_then(|process| process.entries.as_mut()) {
+                            entries.remove(&id);
+                        }
+                        if let (Some(whereto), Some(pass)) = (whereto, pass) {
+                            pass.report.warnings.push(format!("{whereto}, which is gone; its recording is kept"));
+                        }
+                        if !is_local(&id) {
+                            changes.removed.push(id);
+                        }
+                    }
+                    Err(NotMoved::Refused(reason)) => {
                         eprintln!("cleat: session {id} stays with its process: {reason}");
                         if let Some(process) = process {
                             if let Some(numbered) = &process.numbered {
@@ -393,34 +441,17 @@ impl OlderProcesses {
                 pass.queue.extend(ids.into_iter().map(|(id, _)| (process.id, id.clone())));
             }
         }
-        while self.moving.len() < CONCURRENT_MOVES {
+        let mut starting = Vec::new();
+        while self.moving.len() + starting.len() < CONCURRENT_MOVES {
             let Some((process, id)) = pass.queue.pop_front() else { break };
             changes.did_work = true;
-            let Some(process) = self.processes.iter().find(|known| known.id == process) else { continue };
-            self.moving.insert(id.clone(), process.id);
-            let daemon = match &process.numbered {
-                None => Ok(layout.daemon_name().to_string()),
-                Some(_) => {
-                    // Its process moves the directory to exactly this path.
-                    numbered_layout::unlink_session(layout, &id);
-                    numbered_layout::transfer_name(layout)
-                }
-            };
-            let request = daemon.map(|daemon| http_uds::SessionTransferRequest {
-                runtime_root: layout.root().to_string_lossy().into_owned(),
-                daemon,
-                drop_incompatible: pass.drop_incompatible,
-                timeout_ms: MOVE_TIMEOUT_MS,
-            });
-            let (socket, tx, session) = (process.socket.clone(), self.tx.clone(), id.clone());
-            let spawned = thread::Builder::new().name(format!("cleat-move:{id}")).spawn(move || {
-                let result = request.and_then(|request| request_move(&socket, &session, &request));
-                let _ = tx.send(Event::Moved { id: session, result });
-            });
-            if let Err(err) = spawned {
-                let _ = self.tx.send(Event::Moved { id, result: Err(format!("start the move: {err}")) });
-            }
+            starting.push((id, process));
         }
+        for (id, process) in starting.drain(..) {
+            self.moving.insert(id.clone(), process);
+            self.request_move(layout, id);
+        }
+        let Some(pass) = self.pass.as_ref() else { return };
         if pass.queue.is_empty() && self.moving.is_empty() {
             let Some(mut pass) = self.pass.take() else { return };
             changes.did_work = true;
@@ -436,6 +467,47 @@ impl OlderProcesses {
             pass.report.warnings.append(&mut self.warnings);
             self.unread = Some(pass.report);
             self.answer_updates();
+        }
+    }
+
+    /// Ask the process that has `id`, which is in `moving`, to hand it over.
+    fn request_move(&mut self, layout: &RuntimeLayout, id: String) {
+        self.changed.remove(&id);
+        let process = self.moving.get(&id).and_then(|source| self.processes.iter().find(|known| known.id == *source));
+        let Some(process) = process else {
+            let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Left(None)) });
+            return;
+        };
+        let daemon = match &process.numbered {
+            None => Ok(layout.daemon_name().to_string()),
+            Some(_) => {
+                // Its process moves the directory to exactly this path.
+                numbered_layout::unlink_session(layout, &id);
+                numbered_layout::transfer_name(layout)
+            }
+        };
+        let request = daemon.map(|daemon| http_uds::SessionTransferRequest {
+            runtime_root: layout.root().to_string_lossy().into_owned(),
+            daemon,
+            drop_incompatible: self.pass.as_ref().is_some_and(|pass| pass.drop_incompatible),
+            timeout_ms: MOVE_TIMEOUT_MS,
+        });
+        let (socket, tx, session) = (process.socket.clone(), self.tx.clone(), id.clone());
+        let spawned = thread::Builder::new().name(format!("cleat-move:{id}")).spawn(move || {
+            let result = request.map_err(NotMoved::Refused).and_then(|request| request_move(&socket, &session, &request));
+            let _ = tx.send(Event::Moved { id: session, result });
+        });
+        if let Err(err) = spawned {
+            let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Refused(format!("start the move: {err}"))) });
+        }
+    }
+
+    /// No more changes will be reported by `process`.
+    fn ask_again_of(&mut self, layout: &RuntimeLayout, process: u64) {
+        let ids: Vec<_> = self.busy.iter().filter(|id| self.moving.get(*id) == Some(&process)).cloned().collect();
+        for id in ids {
+            self.busy.remove(&id);
+            self.request_move(layout, id);
         }
     }
 
@@ -515,14 +587,22 @@ fn exchange(socket: &Path, method: Method, path: &str, body: &[u8]) -> Result<ht
     http_uds::read_response(&mut stream).map_err(failed)
 }
 
-fn request_move(socket: &Path, id: &str, request: &http_uds::SessionTransferRequest) -> Result<TransferResult, String> {
-    let body = serde_json::to_vec(request).map_err(|err| err.to_string())?;
+fn request_move(socket: &Path, id: &str, request: &http_uds::SessionTransferRequest) -> Result<TransferResult, NotMoved> {
+    let body = serde_json::to_vec(request).map_err(|err| NotMoved::Refused(err.to_string()))?;
     let path = format!("/sessions/{}/transfer", crate::session_name::path_segment(id));
-    let response = exchange(socket, Method::POST, &path, &body)?;
-    if response.status != StatusCode::OK {
-        return Err(super::http_error_message(response));
+    let response = exchange(socket, Method::POST, &path, &body).map_err(|err| match running(socket) {
+        Some(_) => NotMoved::Refused(err),
+        None => NotMoved::Left(None),
+    })?;
+    match response.status {
+        StatusCode::OK => {
+            serde_json::from_slice(&response.body).map_err(|err| NotMoved::Refused(format!("read the move's outcome: {err}")))
+        }
+        StatusCode::NOT_FOUND => Err(NotMoved::Left(None)),
+        StatusCode::MISDIRECTED_REQUEST => Err(NotMoved::Left(Some(super::http_error_message(response)))),
+        status if has_left(status, &response.body) => Err(NotMoved::Busy),
+        _ => Err(NotMoved::Refused(super::http_error_message(response))),
     }
-    serde_json::from_slice(&response.body).map_err(|err| format!("read the move's outcome: {err}"))
 }
 
 fn list_sessions(socket: &Path) -> Result<Vec<InspectResult>, String> {
@@ -941,5 +1021,65 @@ mod tests {
         let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
         older.list(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
         assert_eq!(http_uds::read_response(&mut client).unwrap().status, StatusCode::BAD_GATEWAY);
+    }
+
+    // An update that died left its older process handing over a session. The
+    // next update asks again when that has ended, and not before.
+    #[test]
+    fn a_session_still_being_handed_over_is_asked_for_again_when_that_ends() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let socket = temp.path().join("older");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (asked, requests) = mpsc::channel();
+        thread::spawn(move || {
+            for (stream, answer) in listener.incoming().zip([StatusCode::CONFLICT, StatusCode::NOT_FOUND]) {
+                let mut stream = stream.unwrap();
+                http_uds::read_http_request_for_test(&mut stream);
+                let _ = http_uds::write_error(&mut stream, answer, &format!("session moving{}", super::super::TRANSFERRING_SUFFIX));
+                asked.send(answer).unwrap();
+            }
+        });
+        let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+        let entry = DirectoryEntry {
+            session_id: "moving".into(),
+            tags: Vec::new(),
+            state: "running".into(),
+            controller_count: 0,
+            watcher_count: 0,
+            controller: None,
+            recreatable: false,
+            cols: 80,
+            rows: 24,
+        };
+        older.processes.push(Process {
+            id: 1,
+            socket,
+            numbered: None,
+            pid: None,
+            entries: Some(HashMap::from([("moving".into(), entry)])),
+            unfollowed: None,
+            retire_at: None,
+            retired: false,
+        });
+        older.pass = Some(Pass::default());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while older.busy.is_empty() {
+            assert!(Instant::now() < deadline);
+            older.service(&layout, |_| false);
+        }
+        assert_eq!(requests.try_iter().count(), 1);
+        for _ in 0..100 {
+            older.service(&layout, |_| false);
+        }
+        assert_eq!(requests.try_iter().count(), 0, "nothing has changed");
+
+        let delta = DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec!["moving".into()] };
+        older.tx.send(Event::Changed { process: 1, delta }).unwrap();
+        while older.pass.is_some() {
+            assert!(Instant::now() < deadline);
+            older.service(&layout, |_| false);
+        }
+        assert!(older.unread.unwrap().stayed.is_empty(), "it has left");
     }
 }

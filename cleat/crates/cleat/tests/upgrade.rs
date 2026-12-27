@@ -69,7 +69,8 @@ impl Root {
 
     fn new_cleat(&self, args: &[&str]) -> String {
         let output = self.run(&env!("CARGO_BIN_EXE_cleat").into(), args, &[]);
-        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let [stdout, stderr] = [&output.stdout, &output.stderr].map(|text| String::from_utf8_lossy(text));
+        assert!(output.status.success(), "{args:?}: {stdout}{stderr}");
         String::from_utf8(output.stdout).unwrap()
     }
 
@@ -231,8 +232,12 @@ fn finish_an_import_cut_after(delay: u64) {
     }
     root.new_cleat(&["server", "handover"]);
     wait_until("the numbered directories to go", || root.entries() == ["default"]);
-    let kept: Vec<_> = root.sessions().into_iter().filter(|(_, lost)| !lost).map(|(id, _)| id).collect();
-    assert_eq!(kept, running, "after {delay} ms");
+    // The older process may only have found out since that it had handed one
+    // over just before. That one is lost too, and not forgotten.
+    let sessions = root.sessions();
+    assert_eq!(sessions.len(), 15, "after {delay} ms: {sessions:?}");
+    let mut kept = sessions.iter().filter(|(_, lost)| !lost);
+    assert!(kept.all(|(id, _)| running.contains(id)), "after {delay} ms: {sessions:?} of {running:?}");
     assert!(listens(&root.path("default/socket")));
     assert_eq!(std::fs::read_dir(root.path("default/sessions")).unwrap().count(), 15);
 }
