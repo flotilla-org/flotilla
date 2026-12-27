@@ -14,7 +14,7 @@ serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 smallvec.workspace = true
 unicode-width.workspace = true
-wheelhouse-stream.workspace = true
+stream.workspace = true
 
 [dev-dependencies]
 hegeltest = {workspace = true}

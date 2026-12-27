@@ -1,0 +1,14 @@
+[package]
+name = "fearnought-wasm-host"
+version = "0.1.0"
+description = "A fixture: a host's own wasm module that links the conversation's binding, for web/consumer"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+fearnought-wasm = {path = "../fearnought-wasm"}
+wasm-bindgen.workspace = true

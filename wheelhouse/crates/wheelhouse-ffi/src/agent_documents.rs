@@ -1,8 +1,8 @@
 //! A watched thread's state documents (#692, #777): what a View Dock's "+"
 //! menu lists, and the typed checklist and tasks their Renderers read.
 use super::*;
+use ::rich_text::{RichText, Typed};
 use conversation_events::{AgentTask, ChecklistItem, ChecklistStatus, TaskKind, TaskStatus};
-use wheelhouse_rich_text::{RichText, Typed};
 
 use crate::rich_text::WheelhouseRichText;
 

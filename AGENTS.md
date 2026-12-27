@@ -79,7 +79,7 @@ The projects' own workflows keep what is not a Rust gate:
 | binnacle | `binnacle-ci.yml` | `web/`'s end-to-end tests in Firefox and WebKit, on main, nightly and with `full-e2e`; the rest of `web/` is Buck targets |
 | cleat | none | the Ghostty terminfo check is `//cleat:terminfo` |
 | drydock | `drydock-tools-image.yml` | the tools image; the TypeScript host and OpenAPI checks are Buck tests |
-| fearnought | none | the feeders are `//fearnought:feeder-tests` |
+| fearnought | none | the feeders are `//fearnought:feeder-tests`; `web/` is Buck targets |
 | flotilla | `ci.yml`, `compose-integration.yml`, `coverage.yml` | script contracts and repository checks; compose integration; coverage and benchmarks (Cargo); the Quint tiers and the other script tests are Buck targets; see `flotilla/CLAUDE.md` |
 | jackstay | none | the viewers and ABI checks are Buck tests |
 | katzensteg | none | no Cargo packages: `katzensteg/BUCK` runs `zig build`, its tests and the Python tests |

@@ -6455,24 +6455,24 @@ third_party.rust_library(
 )
 
 http_archive(
-    name = "dashu-base-0.6.2.crate",
-    sha256 = "8b6683aa09e806b01f80e106d54304e6e2cfa8d435761765ee6bedbf4f1c0d38",
-    size_bytes = 33299,
-    strip_prefix = "dashu-base-0.6.2",
-    urls = ["https://static.crates.io/crates/dashu-base/0.6.2/download"],
+    name = "dashu-base-0.6.3.crate",
+    sha256 = "663d518a344b9ac2210272b9e81457def629e20a35c8cd99054fa30f006b3eba",
+    size_bytes = 45717,
+    strip_prefix = "dashu-base-0.6.3",
+    urls = ["https://static.crates.io/crates/dashu-base/0.6.3/download"],
     visibility = [],
 )
 
 third_party.rust_library(
     name = "dashu-base-0.6",
-    srcs = [":dashu-base-0.6.2.crate"],
+    srcs = [":dashu-base-0.6.3.crate"],
     crate = "dashu_base",
-    crate_root = "dashu-base-0.6.2.crate/src/lib.rs",
+    crate_root = "dashu-base-0.6.3.crate/src/lib.rs",
     edition = "2021",
     env = {
         "CARGO_BIN_NAME": "dashu_base",
         "CARGO_CRATE_NAME": "dashu_base",
-        "CARGO_MANIFEST_DIR": "dashu-base-0.6.2.crate",
+        "CARGO_MANIFEST_DIR": "dashu-base-0.6.3.crate",
         "CARGO_PKG_AUTHORS": "Jacob Zhong <cmpute@gmail.com>",
         "CARGO_PKG_DESCRIPTION": "Common trait definitions, error types, and utilities shared by the dashu math crates (integers, floats, rationals, and complex numbers). Defines the core abstractions the library builds on — Approximation, AbsOrd, Signed, SquareRoot, CubicRoot, EstimatedLog2, BitTest, and FloatEncoding — plus the Sign type and conversion errors.",
         "CARGO_PKG_HOMEPAGE": "https://github.com/cmpute/dashu/tree/master/base",
@@ -6480,10 +6480,10 @@ third_party.rust_library(
         "CARGO_PKG_README": "README.md",
         "CARGO_PKG_REPOSITORY": "https://github.com/cmpute/dashu",
         "CARGO_PKG_RUST_VERSION": "1.68",
-        "CARGO_PKG_VERSION": "0.6.2",
+        "CARGO_PKG_VERSION": "0.6.3",
         "CARGO_PKG_VERSION_MAJOR": "0",
         "CARGO_PKG_VERSION_MINOR": "6",
-        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PATCH": "3",
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
@@ -6497,24 +6497,24 @@ third_party.rust_library(
 )
 
 http_archive(
-    name = "dashu-int-0.6.4.crate",
-    sha256 = "b86aeafa409cdad9e685d6288db306bae232e4b5820ddae30bd4ad0a2df5fa01",
-    size_bytes = 481311,
-    strip_prefix = "dashu-int-0.6.4",
-    urls = ["https://static.crates.io/crates/dashu-int/0.6.4/download"],
+    name = "dashu-int-0.6.5.crate",
+    sha256 = "47bbd4bbbec5ef449eda2efd726aed44f7abe1f644131c286e56f19d6fd807a5",
+    size_bytes = 536896,
+    strip_prefix = "dashu-int-0.6.5",
+    urls = ["https://static.crates.io/crates/dashu-int/0.6.5/download"],
     visibility = [],
 )
 
 third_party.rust_library(
     name = "dashu-int-0.6",
-    srcs = [":dashu-int-0.6.4.crate"],
+    srcs = [":dashu-int-0.6.5.crate"],
     crate = "dashu_int",
-    crate_root = "dashu-int-0.6.4.crate/src/lib.rs",
+    crate_root = "dashu-int-0.6.5.crate/src/lib.rs",
     edition = "2021",
     env = {
         "CARGO_BIN_NAME": "dashu_int",
         "CARGO_CRATE_NAME": "dashu_int",
-        "CARGO_MANIFEST_DIR": "dashu-int-0.6.4.crate",
+        "CARGO_MANIFEST_DIR": "dashu-int-0.6.5.crate",
         "CARGO_PKG_AUTHORS": "Jacob Zhong <cmpute@gmail.com>:Tomek Czajka <tczajka@gmail.com>",
         "CARGO_PKG_DESCRIPTION": "Arbitrary-precision integer math library for Rust, balancing ergonomics and efficiency. Provides UBig and IBig (unsigned and signed), with small values inlined on the stack. Efficient arithmetic, modular arithmetic, and number theory (pow, ilog, gcd, gcd_ext); two's-complement bit operations; parsing and formatting in base 2-36; optional serde, rand, num-traits, rkyv, and zeroize.",
         "CARGO_PKG_HOMEPAGE": "https://github.com/cmpute/dashu/tree/master/integer",
@@ -6522,10 +6522,10 @@ third_party.rust_library(
         "CARGO_PKG_README": "README.md",
         "CARGO_PKG_REPOSITORY": "https://github.com/cmpute/dashu",
         "CARGO_PKG_RUST_VERSION": "1.68",
-        "CARGO_PKG_VERSION": "0.6.4",
+        "CARGO_PKG_VERSION": "0.6.5",
         "CARGO_PKG_VERSION_MAJOR": "0",
         "CARGO_PKG_VERSION_MINOR": "6",
-        "CARGO_PKG_VERSION_PATCH": "4",
+        "CARGO_PKG_VERSION_PATCH": "5",
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {

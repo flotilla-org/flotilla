@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
-use wheelhouse_stream::{apply_list, list_ops};
-pub use wheelhouse_stream::{ListOp, SubscriptionId, UnknownSubscription};
+use stream::{apply_list, list_ops};
+pub use stream::{ListOp, SubscriptionId, UnknownSubscription};
 
 use crate::lifecycle::CloseKind;
 use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section};

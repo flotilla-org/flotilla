@@ -1,8 +1,21 @@
 """fearnought's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
 load("//buck2/script_test:defs.bzl", "script_test")
+load(":web.bzl", "web")
 
 def targets():
+    # The web package (web.bzl).
+    web()
+
+    # What Wheelhouse's C client of Rich Text reads (//wheelhouse:ffi-rich-text).
+    for fixture in ["blocks.md", "gfm.md", "extensions.md", "conversation.jsonl"]:
+        native.export_file(
+            name = "rich-text-" + fixture,
+            src = "crates/rich-text/src/fixtures/" + fixture,
+            mode = "reference",
+            visibility = ["PUBLIC"],
+        )
+
     # Each feeder's own tests, then fearnought-client against the real server
     # running each feeder: the feeders integration test's ignored cases, which
     # need Node and Python (ci/test-feeders.sh).

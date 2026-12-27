@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: light-dark(#fff, #17181a); color: light-dark(#1f2328, #e6e6e3); }
+body > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; padding: 0.5rem 1rem; border-bottom: 1px solid light-dark(#d5d9dd, #3a3d41); font-size: 0.875rem; }
+body > header :is(select, button) { font: inherit; min-height: 2rem; }
+body > header output { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main { flex: 1; min-height: 0; }
