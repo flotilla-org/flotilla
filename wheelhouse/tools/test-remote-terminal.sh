@@ -5,14 +5,17 @@
 #
 #   tools/test-remote-terminal.sh WHEELHOUSE [CLEAT [-- RUNNER...]]
 #
-# Without CLEAT, native/build.sh builds this tree's.
+# Without CLEAT, $WHEELHOUSE_CLEAT_BIN is used (a Buck test sets it: it cannot run Buck
+# itself), and without that, native/build.sh builds this tree's.
 #
 # By default `ssh` is a PATH shim that runs the remote command here, so no
 # sshd is needed. WH_REMOTE_HOST=<destination> uses the real ssh instead; that
 # host must reach the same runtime root (e.g. localhost).
 set -euo pipefail
 wheelhouse=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-if [ "$#" -eq 1 ]; then
+if [ "$#" -eq 1 ] && [ -n "${WHEELHOUSE_CLEAT_BIN:-}" ]; then
+  set -- "$1" "$WHEELHOUSE_CLEAT_BIN"
+elif [ "$#" -eq 1 ]; then
   native="$(cd "$(dirname "$0")/.." && pwd)"
   "$native/native/build.sh" cleat
   set -- "$1" "$native/build/cleat"
