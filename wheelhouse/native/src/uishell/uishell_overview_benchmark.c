@@ -568,6 +568,13 @@ uishell_overview_benchmark_end(void)
     // A final update can leave the app idle before the capture gets a
     // drawable. Only the screenshot run requests extra presentation ticks.
     drained = drained && ws->render_ready;
+#if WH_PRISM_PAGES
+    if(drained && getenv("WH_BENCH_LIVE_PAGES"))
+    {
+      UIShell_SidebarState *s = uishell_sidebar_init(ws);
+      drained = s->page_draw_frame == b->frame && s->page_source >= s->page_dirty_frame;
+    }
+#endif
     U32 final_phase = b->resize_cycle ? 7 : 6;
     if(drained) { phase = final_phase; }
     else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<final_phase)) &&

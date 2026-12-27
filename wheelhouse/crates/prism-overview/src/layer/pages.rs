@@ -339,6 +339,7 @@ fn run(
             trace(format_args!("World pose frame={frame} page={} rebuild={rebuild} dynamic={bytes}", anchor.page));
             layout = Some(next);
         }
+        renderer.set_display_linear_output(foreground);
         renderer.display_changed();
         if foreground {
             let [width, height] = view.extent;
