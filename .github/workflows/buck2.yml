@@ -604,6 +604,38 @@ jobs:
         if: ${{ !cancelled() }}
         run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The shared cache as crew vessels read it (`buck2/cache.sh crew`). A vessel's
+  # compilers, packages and checkout path are not a runner's, and the salt names
+  # them, so this builds every target in the crew image's own layers
+  # (buck2/crew_image.py) at a vessel's path. Nothing waits for it.
+  crew-cache:
+    name: 'Buck2: crew cache'
+    needs: select
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 120
+    env:
+      SHARED: ${{ secrets.BUCK2_CACHE_AUTHORIZATION != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Build the crew image
+        if: env.SHARED == 'true'
+        run: buck2/crew_image.py --tag crew
+      # The password reaches only this container, by name.
+      - name: Build every target in it
+        if: env.SHARED == 'true'
+        env:
+          BUCK2_CACHE_AUTHORIZATION: ${{ secrets.BUCK2_CACHE_AUTHORIZATION }}
+        run: |
+          mkdir "$RUNNER_TEMP/home"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/home/run -e BUCK2_CACHE_AUTHORIZATION -e BUCK2_CACHE_WRITES=true \
+            -v "$RUNNER_TEMP/home:/home/run" -v "$PWD:/workspace/flotilla" -w /workspace/flotilla crew buck2/fill_crew_cache.sh \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
   wheelhouse-macos:
     name: 'Buck2: macOS'
     needs: select

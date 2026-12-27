@@ -261,7 +261,8 @@ work; this command does not restore a lost conversation or unpushed files.
 
 `buck-out/` holds a checkout's build. rustc's incremental state for the tree's own crates is part of
 it on desks and in crews, because both iterate on one checkout; CI and candidate builds turn it off
-(`flotilla.incremental` in `.buckconfig`). Three things remove what is no longer needed:
+(`flotilla.incremental` in `.buckconfig`). In a crew that reads the shared cache only the crates it
+names keep that state ("In a crew vessel" in `buck2/README.md`). Three things remove what is no longer needed:
 
 - Buck2's daemon removes outputs no build has used for three days, or for one day when a tenth of
   the disk or less is free (`clean_stale_*` in the tree's `.buckconfig`). `buck2 clean --stale` does

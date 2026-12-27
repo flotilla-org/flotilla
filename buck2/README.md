@@ -9,6 +9,7 @@ only for coverage and benchmarks (`coverage.yml`), and in the tests whose subjec
 
 ```sh
 buck2/fetch-tools.sh                      # pinned buck2, reindeer and rust-project into .tools/bin
+buck2/cache.sh crew                       # in a crew vessel: read what main has built
 export PATH="$PWD/.tools/bin:$PATH"
 buck2 build //...                        # everything that builds on this platform
 buck2 test //cleat/... //flotilla/...    # tests, by project or target
@@ -423,7 +424,7 @@ What a trial on `//flotilla/...` (827 crates; about a second to generate) showed
 - `incremental = true`: rustc's incremental cache for first-party crates, as Cargo's dev
   profile uses. Such actions run only locally and are not cached remotely; a
   remote-execution build sets `-c flotilla.incremental=false`. The action cache below turns
-  it off as well.
+  it off as well, but for the crates in `incremental_crates` (`buck2/cache.sh editing`).
 - `action_cache` and `cache_salt`: set by `buck2/cache.sh`, below.
 
 Remote execution is not configured; actions run on the host.
@@ -450,7 +451,8 @@ An action's key is its command line, environment and inputs; the host's rustc, C
 system libraries are not inputs. So the cache's owner passes them as a salt (`--salt`,
 `--salt-file`: the toolchain pin, the image, its packages), which goes into every action's key:
 another toolchain misses instead of reusing a different compiler's output. Under the cache,
-rustc's incremental mode is off, as its actions are never cached.
+rustc's incremental mode is off, as its actions are never cached, except for the crates
+`buck2/cache.sh editing` names.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
 directory, and its server runs in the build's container. CI's Linux test jobs, where they have no
@@ -513,6 +515,25 @@ A genrule's output is uploaded only with a label that prefers local execution
 (`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` and the Quint graphs and
 traces have. A C compile is uploaded only with `allow_cache_upload`, which `third_party.bzl` sets for
 the crates' C (SQLite). Set either only where the inputs are declared, or named by the salt.
+
+#### In a crew vessel
+
+`buck2/cache.sh crew` turns the shared cache on in a vessel, for reading; it needs no password. The
+`Buck2: crew cache` job fills it on each push to main: it builds `//...` in the crew image's own
+layers (`buck2/crew_image.py`) at a vessel's path, `/workspace/flotilla`, so both reach the same salt
+from the same inputs, and marks the salt when the build passes. A vessel whose image is older or
+newer than main's layers has another salt, finds no mark, and builds as it would without the cache.
+
+A crate that comes from the cache was compiled without rustc's incremental state, and so is one
+compiled after an edit. Name the crates you edit, and the one whose tests you run after each edit:
+
+```bash
+buck2/cache.sh editing flotilla-daemon flotilla-crew   # replaces the last list; none clears it
+```
+
+An edit to `flotilla-daemon` then rebuilds in about 30 seconds rather than three minutes. When a build
+fails for want of an output it cannot fetch, `buck2/cache.sh stop && buck2 kill` goes on without the
+cache.
 
 The salt names the checkout's path because outputs name it: the prelude compiles
 `CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's

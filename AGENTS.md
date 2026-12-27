@@ -45,6 +45,8 @@ Build, lint and test with Buck2, from the tree's root. Fetch its pinned tools on
 ```bash
 buck2/fetch-tools.sh
 export PATH="$PWD/.tools/bin:$PATH"
+buck2/cache.sh crew                      # in a crew vessel: take what main has built from the shared cache
+buck2/cache.sh editing flotilla-daemon   # then name the crates you edit: they rebuild incrementally
 
 buck2 build //cleat:                     # a project's targets; //cleat/... with its nested packages
 buck2 run //cleat:cleat-bin-cleat -- --help
