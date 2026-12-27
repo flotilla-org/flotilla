@@ -67,7 +67,7 @@ async fn ssh_sessions_end_when_drydockd_is_killed() {
         .filter(|value| !value.is_empty())
         .map(|host| std::path::absolute(host).unwrap())
         .unwrap_or_else(|| Path::new(env!("CARGO_BIN_EXE_drydockd")).with_file_name("drydock-host"));
-    assert!(host.is_file(), "build drydock-host first: cargo test --workspace builds it");
+    assert!(host.is_file(), "{} is missing: run this test with Buck, which builds it", host.display());
     let socket = dir.path().join("run/drydock.sock");
     let mut drydockd = tokio::process::Command::new(env!("CARGO_BIN_EXE_drydockd"))
         .arg("--config")
