@@ -543,7 +543,7 @@ mod tests {
         let block = super::child_environment_block(&session, Some(&coordinates)).unwrap();
         let entries: Vec<_> = block.split(|c| *c == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf16(s).unwrap()).collect();
         assert!(block.ends_with(&[0, 0]));
-        assert_eq!(entries.len(), 9); // two declarations, three identity defaults, four coordinates
+        assert_eq!(entries.len(), 8); // two declarations, three identity defaults, three coordinates
         for entry in
             ["Empty=", "agent=last", "TERM=xterm-256color", "TERM_PROGRAM=ghostty", "COLORTERM=truecolor", "CLEAT_SESSION=declared"]
         {
