@@ -3,7 +3,7 @@
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
 //!   [--title-env VAR] [--ignore-term] [--start-after MS] [--no-withdraw]
-//!   [--resume]
+//!   [--resume] [--undeclared]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `hang`, which leaves its run open until
@@ -248,7 +248,7 @@ fn title(thread: &str, env: Option<&str>) -> String {
 
 fn main() {
     let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
-    let (mut start_after, mut withdraw) = (0, true);
+    let (mut start_after, mut withdraw, mut undeclared) = (0, true, false);
     let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -259,6 +259,8 @@ fn main() {
             "--title-env" => title_env = args.next(),
             "--ignore-term" => ignore_term = true,
             "--no-withdraw" => withdraw = false,
+            // Tells its threads' history and never declares them, as one still telling it.
+            "--undeclared" => undeclared = true,
             // It keeps no transcript, so continuing its threads is declaring them again.
             "--resume" => {}
             // Writes nothing for this long, as a feeder loading its harness's SDK.
@@ -297,12 +299,15 @@ fn main() {
         );
     }
     for thread in &threads {
-        emit(thread, "Hello", json!({"contract": 2, "title": title(thread, title_env.as_deref()), "cwd": "/w"}));
         for turn in 1..=history {
             emit(thread, "RunStarted", json!({"runId": format!("h{turn}")}));
             message(thread, &format!("h{turn}-u"), "user", &format!("question {turn}"));
             message(thread, &format!("h{turn}-a"), "assistant", &format!("answer {turn}"));
             emit(thread, "RunFinished", json!({"runId": format!("h{turn}")}));
+        }
+        // After its history, by which the server knows a repeated prompt.
+        if !undeclared {
+            emit(thread, "Hello", json!({"contract": 2, "title": title(thread, title_env.as_deref()), "cwd": "/w"}));
         }
         status(thread, "idle");
     }

@@ -4,7 +4,7 @@
 mod common;
 
 use std::env::temp_dir;
-use std::fs::{copy, create_dir_all, read_dir, read_to_string, remove_dir_all, OpenOptions};
+use std::fs::{copy, create_dir_all, read_dir, read_to_string, remove_dir_all, write, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{id, Child, Command, Stdio};
@@ -80,17 +80,94 @@ fn first_answer_wins(served: &Served, thread: &str, answers: [Value; 2]) -> usiz
     won
 }
 
+/// A message's id as Flotilla sends one: the Claude feeder keeps no other in its log.
+const ONCE: &str = "0f0e0d0c-0b0a-4908-8706-050403020100";
+
+/// Offers `served`'s thread the prompt `once` over and over, then the prompt `then`: the thread shows
+/// `once` and its answer one time.
+fn offered_again(served: &Served, thread: &str, then: &str) {
+    let run = |id: &str, text: &str| {
+        let body = json!({"messages": [{"id": id, "role": "user", "content": text}]});
+        assert_eq!(served.post(&format!("/threads/{thread}/run"), body).0, 202, "{text}");
+    };
+    served.until("/feeders", "the thread declared", |feeders| feeders[0]["threads"][0]["threadId"] == thread);
+    let mut watcher = Watcher::open(&served.endpoint(), thread);
+    run(ONCE, "once");
+    run(ONCE, "once");
+    watcher.until_event("the prompt's answer", is_text("echo: once"));
+    watcher.until_event("the run's end", |e| e["type"] == "RunFinished");
+    run(ONCE, "once");
+    run(then, then);
+    let echo = format!("echo: {then}");
+    watcher.until_event("the next prompt's answer", is_text(&echo));
+    let events = watcher.events();
+    let count = |matches: &dyn Fn(&Value) -> bool| events.iter().filter(|event| matches(event)).count();
+    assert_eq!(count(&|e| e["type"] == "TextMessageStart" && e["messageId"] == ONCE), 1, "{events:#?}");
+    assert_eq!(count(&is_text("echo: once")), 1, "{events:#?}");
+}
+
+// Behaviour (#5561): a run offered again with an id its thread has is accepted and not given to the
+// agent again, as its first try is still under way, once it is over, and by a server started since
+// whose feeder resumed the thread.
 #[test]
 #[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
-fn the_codex_feeder_serves_through_the_client() {
-    let codex = feeders().join("codex");
-    let mut app = Command::new("node").arg(codex.join("fake-app-server.mjs")).stdout(Stdio::piped()).spawn().expect("node");
+fn the_codex_feeder_is_given_a_repeated_prompt_once() {
+    let (_app, url) = codex_app_server();
+    offered_again(&codex_feeder(&url, &["--new"]), "th-main", "after");
+    offered_again(&codex_feeder(&url, &["--thread", "th-main"]), "th-main", "resumed");
+}
+
+// Behaviour (#5561): as the Codex feeder's.
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_claude_sdk_feeder_is_given_a_repeated_prompt_once() {
+    let sdk = feeders().join("claude-sdk");
+    let (fake, feeder) = (sdk.join("fake-sdk.mjs"), sdk.join("claude-sdk-feeder.mjs"));
+    let config = Removed(temp_dir().join(format!("fn-once-{}", id())));
+    let _ = remove_dir_all(&config.0);
+    let env = [("FEARNOUGHT_CLAUDE_SDK", fake.to_str().unwrap()), ("CLAUDE_CONFIG_DIR", config.0.to_str().unwrap())];
+    let thread = "55555555-5555-4555-8555-555555555555";
+    let start = |session: &[&str]| {
+        let words = [&["node", feeder.to_str().unwrap()], session, &["--cwd", "/w"]].concat();
+        Served::start_with(&[line(&words)], &[], &env)
+    };
+    offered_again(&start(&["--new", "--session-id", thread]), thread, "after");
+
+    // What Claude Code logs of it, which the scripted one does not.
+    let project = config.0.join("projects/synthetic");
+    create_dir_all(&project).unwrap();
+    let logged = |uuid: &str, kind: &str, message: Value| {
+        json!({"type": kind, "uuid": uuid, "sessionId": thread, "isSidechain": false, "timestamp": "2026-10-31T12:00:00.000Z", "message": message})
+    };
+    let log = [
+        logged(ONCE, "user", json!({"role": "user", "content": "once"})),
+        logged("u2", "assistant", json!({"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "echo: once"}], "stop_reason": "end_turn"})),
+    ];
+    write(project.join(format!("{thread}.jsonl")), log.map(|record| format!("{record}\n")).concat()).unwrap();
+    offered_again(&start(&["--session", thread]), thread, "resumed");
+}
+
+/// The scripted app-server, and where it listens.
+fn codex_app_server() -> (Killed, String) {
+    let mut app = Command::new("node").arg(feeders().join("codex/fake-app-server.mjs")).stdout(Stdio::piped()).spawn().expect("node");
     let mut url = String::new();
     BufReader::new(app.stdout.take().unwrap()).read_line(&mut url).unwrap();
     assert!(url.starts_with("ws://"), "the fake app-server didn't say where it listens: {url:?}");
-    let _app = Killed(app);
-    let feeder = codex.join("codex-feeder.mjs");
-    let served = Served::start(&[line(&["node", feeder.to_str().unwrap(), "--url", url.trim(), "--new", "--cwd", "/w"])], &[]);
+    (Killed(app), url.trim().to_owned())
+}
+
+/// The server running the Codex feeder on the app-server at `url`, for `thread`.
+fn codex_feeder(url: &str, thread: &[&str]) -> Served {
+    let feeder = feeders().join("codex/codex-feeder.mjs");
+    let words = [&["node", feeder.to_str().unwrap(), "--url", url], thread, &["--cwd", "/w"]].concat();
+    Served::start(&[line(&words)], &[])
+}
+
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_codex_feeder_serves_through_the_client() {
+    let (_app, url) = codex_app_server();
+    let served = codex_feeder(&url, &["--new"]);
     let listed = served.until("/threads", "the main thread", |v| v[0]["title"] == "Main");
     assert_eq!(listed, json!([{"threadId": "th-main", "title": "Main", "cwd": "/w"}]));
     let endpoint = served.endpoint();

@@ -270,7 +270,8 @@ impl Server {
             }
         }
         let feeder = thread.controller()?;
-        if message.is_some() && !thread.capability("input").as_bool().unwrap_or(false) {
+        // One its feeder has yet to declare may have this message in the history still being told.
+        if message.is_some() && !(feeder.has_declared(id) && thread.capability("input").as_bool().unwrap_or(false)) {
             return Err(Refused::NoInput);
         }
         for entry in resume {

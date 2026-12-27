@@ -1206,7 +1206,7 @@ impl MessageDelivery {
     /// A graceful stop (d8): waits for each turn being typed to settle, then records the receipts
     /// of those confirmed and of held turns the agent's record confirms, so a restart does not
     /// leave a turn the agent already took to a hold.
-    async fn settle_turns(&mut self) {
+    pub(super) async fn settle_turns(&mut self) {
         self.collect_turns(true).await;
         self.confirm_held_turns().await;
         // The next daemon could not tell a waiting turn from one never typed, and would type it again.

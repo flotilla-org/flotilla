@@ -69,6 +69,9 @@ write({ type: 'Hello', contract: 2, capabilities: { input: true } });
 // The served thread first, then its subagents' as Codex spawns them.
 const threads = new Map();
 let main = null;
+// While the main thread's history is told no thread is declared, so none is given a prompt: the
+// server knows a repeat by the history.
+let telling = false;
 
 function addThread(id, parent) {
   const thread = { id, parent, status: null,
@@ -104,6 +107,7 @@ const route = (thread, ...parts) => ['', 'threads', thread.id, ...parts].map(enc
 // approvals are answered. Its root's search is the server's route to this
 // feeder's `search`.
 function declare(thread) {
+  if (telling) return;
   const title = thread.title ?? thread.listed;
   write({ type: 'Hello', contract: 2, threadId: thread.id, cwd,
     capabilities: !thread.parent
@@ -712,6 +716,10 @@ async function history(thread) {
     emit(thread, 'RunFinished', { runId: t.id, ...outcome(t) });
   }
   setStatus(thread, thread.turnId ? 'running' : 'idle');
+  if (telling) {
+    telling = false;
+    for (const told of threads.values()) declare(told);
+  }
   for (const child of [...threads.values()].filter((c) => !known.has(c.id))) {
     await history(child).catch((err) => say(`\n[history of ${child.id}] ${err.message}\n`));
   }
@@ -743,6 +751,7 @@ ws.addEventListener('open', async () => {
     setStatus(main, 'idle');
   } else {
     await request('thread/resume', { threadId: opt('--thread'), excludeTurns: true, ...(model ? { model } : {}) });
+    telling = true;
     main = addThread(opt('--thread'), null);
     // A new thread has no history until its first prompt.
     turns = await history(main);

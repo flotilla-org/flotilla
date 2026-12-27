@@ -404,6 +404,15 @@ fn given(served: &Served) -> Value {
     given["messages"].clone()
 }
 
+// Behaviour (#5561): a thread takes no prompt before its feeder declares it, which one resuming it does
+// once its history is told: until then the server cannot tell a prompt it was given before.
+#[test]
+fn a_thread_takes_no_prompt_while_its_history_is_told() {
+    let served = Served::start(&[test_feeder("--thread t1 --history 1 --undeclared")], &[]);
+    served.until("/threads", "the thread", |v| v[0]["threadId"] == "t1");
+    assert_eq!(served.post("/threads/t1/run", run_of("early", "hello")), (409, json!({"error": "thread t1 takes no input"})));
+}
+
 // Behaviour (#5561): a message offered again under its id reaches the agent
 // once, whether its first run is still to be answered, waits in the queue or is
 // in the thread, there from this server or from the history its feeder read
@@ -412,8 +421,7 @@ fn given(served: &Served) -> Value {
 fn a_message_offered_again_is_given_once() {
     const RUN: &str = "/threads/t1/run";
     let served = Served::start(&[test_feeder("--thread t1 --history 1")], &[]);
-    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
-    served.until("/threads/t1/events?before=99999999999999999", "its history", |v| v["events"].as_array().is_some_and(|e| e.len() == 9));
+    served.until("/feeders", "the thread declared", |v| !v[0]["threads"].as_array().unwrap().is_empty());
     let accepted = (202, json!({"accepted": true}));
 
     assert_eq!(served.post(RUN, run_of("h1-u", "question 1")), accepted, "it is in the history");
