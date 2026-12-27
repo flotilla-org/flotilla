@@ -53,7 +53,6 @@ wh_ensure_prism(UIShell_SidebarState *s)
   {
     if(s->prism_requested)
     {
-      s->prism_trace = getenv("WHEELHOUSE_PRISM_TRACE") != 0;
       char *limit=getenv("WH_PRISM_SILENCE_MS");
       if(limit && *limit)
       {

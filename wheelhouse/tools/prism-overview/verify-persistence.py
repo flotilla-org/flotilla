@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 root = Path(sys.argv[1]).resolve()
+native = ['--without-prism'] if '--without-prism' in sys.argv else []
 subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
 root.mkdir(parents=True, exist_ok=True)
 fixture = json.loads(Path('crates/wheelhouse-core/examples/fourth.json').read_text())
@@ -31,7 +32,7 @@ def replay(name, seed, clicks, operations):
     events = ';'.join(f'{105 + i * 15 + delta} {kind} {x} {y} 0'
                       for i, (x, y) in enumerate(clicks)
                       for delta, kind in [(0, 'p'), (2, 'r')])
-    subprocess.run(args, env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
+    subprocess.run(args + native, env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
     log = (run / 'output.log').read_text()
     ops = re.findall(r'^Presentation op=(\d+) row=0 applied=1$', log, re.M)
     if list(map(int, ops)) != operations or 'panicked' in log:
@@ -61,18 +62,23 @@ if third != second:
     raise ValueError('Saving after Revert changed a presentation')
 print('Verified Save copy, reload, Update and Revert across three launches')
 
-# A fresh user has neither an injected book nor a saved one. Open Adjust
+# A fresh user has neither an injected book nor a saved one. Open Presentations
 # inside the overview region, then use the same chooser as a saved book.
 fresh = root / 'fresh'
-clicks = [(105, 445, 54), (140, 870, 58), (148, 960, 207), (380, 870, 58), (388, 960, 173)]
+clicks = [(105, 445, 54), (148, 960, 207), (380, 870, 58), (388, 960, 173)]
 events = ';'.join(f'{frame + delta} {kind} {x} {y} 0'
                   for frame, x, y in clicks for delta, kind in [(0, 'p'), (2, 'r')])
-subprocess.run([sys.executable, Path(__file__).with_name('demo.py'), fresh, '--builtins'],
+subprocess.run([sys.executable, Path(__file__).with_name('demo.py'), fresh, '--builtins'] + native,
                env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
 log = (fresh / 'output.log').read_text()
 assert re.findall(r'Presentation op=14 row=(\d+) applied=1', log) == ['2', '1']
 triage, roles = log.split('Presentation op=14 row=2 applied=1')[1].split('Presentation op=14 row=1 applied=1')
-assert 'card=110 chip=0 closed=0' in triage
-assert 'closed=14 flying=0' in roles
+if native:
+    assert 'Prism frame=' not in log
+    assert 'Native overview cards=110 closed=0' in triage
+    assert 'closed=14 flying=0' in roles
+else:
+    assert 'card=110 chip=0 closed=0' in triage
+    assert 'closed=14 flying=0' in roles
 assert 'overview_documents' not in (fresh / 'user').read_text()
-print('Fresh Adjust loaded the bundled profiles, switched Triage → Roles and left settings unsaved')
+print('Fresh chooser loaded the bundled profiles, switched Triage → Roles and left settings unsaved')
