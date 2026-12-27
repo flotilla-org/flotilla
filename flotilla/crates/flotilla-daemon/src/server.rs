@@ -291,7 +291,8 @@ impl EnvironmentFrontDoor {
             serve_until_drained(serving, shutdown, "environment socket").await;
             return;
         }
-        let claims = match tokio::task::spawn_blocking(move || caller::claims_from_peer(peer)).await {
+        let own = Arc::clone(&daemon.discovery_runtime().env);
+        let claims = match tokio::task::spawn_blocking(move || caller::claims_from_peer(peer, &*own)).await {
             Ok(claims) => Some(claims),
             Err(error) => {
                 warn!(%error, "environment peer evidence unavailable");
@@ -1064,8 +1065,9 @@ async fn handle_client_session_with_identity(
                 let (caller, transport_bound) = match identity {
                     CallerIdentity::UnixPeer { peer } => {
                         let namespace = daemon.provisioning_namespace().await;
+                        let own = Arc::clone(&daemon.discovery_runtime().env);
                         let evidence = tokio::task::spawn_blocking(move || {
-                            let claims = caller::claims_from_peer(peer);
+                            let claims = caller::claims_from_peer(peer, &*own);
                             let caller = caller::caller_from_peer(peer, &namespace)?;
                             let mounts = caller
                                 .process

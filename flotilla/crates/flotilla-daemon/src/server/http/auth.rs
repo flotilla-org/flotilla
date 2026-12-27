@@ -2,7 +2,8 @@
 //! request before routing; routes read it and never inspect the transport (ADR 0065).
 
 #[cfg(test)]
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use axum::{
     extract::FromRequestParts,
@@ -195,7 +196,8 @@ async fn command_caller_claiming(
             let crews =
                 environment_connection::environment_crews(daemon, environment).await.map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let peer = *peer;
-            let claims = tokio::task::spawn_blocking(move || caller::claims_from_peer(peer))
+            let own = Arc::clone(&daemon.discovery_runtime().env);
+            let claims = tokio::task::spawn_blocking(move || caller::claims_from_peer(peer, &*own))
                 .await
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
             let claims = caller::combine_claims(claims, in_band).map_err(|error| (StatusCode::FORBIDDEN, error))?;
@@ -235,12 +237,13 @@ async fn main_socket_caller(
     #[cfg(test)]
     let injected_evidence = INJECTED_EVIDENCE.try_with(Arc::clone).ok();
     let namespace = namespace.to_owned();
+    let own = Arc::clone(&daemon.discovery_runtime().env);
     let evidence = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         if let Some(evidence) = injected_evidence {
             return Ok((evidence.caller.clone(), evidence.claims.clone(), evidence.mounts.clone()));
         }
-        let claims = caller::claims_from_peer(Some(peer));
+        let claims = caller::claims_from_peer(Some(peer), &*own);
         let caller = caller::caller_from_peer(Some(peer), &namespace)?;
         let mounts = caller.process.as_ref().filter(|p| p.container.is_some()).map(|p| caller::mountinfo(p.pid)).transpose()?;
         Ok::<_, String>((caller, claims, mounts))
