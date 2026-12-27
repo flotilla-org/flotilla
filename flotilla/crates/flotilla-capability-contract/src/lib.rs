@@ -10,6 +10,9 @@ pub struct CredentialCapability {
     pub name: String,
     pub repositories: Vec<String>,
     pub permissions: Option<BTreeMap<String, String>>,
+    /// Whether it authenticates to GitHub.
+    #[builder(default)]
+    pub github: bool,
 }
 
 /// Reports delivered credentials, rather than desired grants or token contents.
@@ -55,6 +58,14 @@ pub fn endpoint_for_env(key: &str, value: &str) -> Option<(String, String)> {
     Some((destination.to_string(), address))
 }
 
+const NO_GITHUB_ACCESS: &str = "You have no access to GitHub: no credential for it is delivered to you. Do not look for a token. If the work needs an issue, pull request or anything else there that your brief does not carry, stall with `--reason access` and name what you need.\n";
+const READ_ONLY_GITHUB_ACCESS: &str = "Your access to GitHub is read-only: use `gh` and `git fetch` to read what the permissions above name. You cannot push, comment, open or merge anything there.\n";
+
+/// Whether every permission of `credential` is known and none writes.
+fn reads_only(credential: &CredentialCapability) -> bool {
+    credential.permissions.as_ref().is_some_and(|permissions| permissions.values().all(|level| level == "read"))
+}
+
 pub fn credential_card(credentials: &[CredentialCapability]) -> String {
     let mut text = String::new();
     for credential in credentials {
@@ -66,6 +77,16 @@ pub fn credential_card(credentials: &[CredentialCapability]) -> String {
             None => text.push_str("not reported by the credential adapter"),
         }
         text.push('\n');
+    }
+    let github = credentials.iter().filter(|credential| credential.github).collect::<Vec<_>>();
+    if github.is_empty() {
+        text.push_str(NO_GITHUB_ACCESS);
+        if credentials.is_empty() {
+            return text;
+        }
+    } else if github.iter().all(|credential| reads_only(credential)) {
+        text.push_str(READ_ONLY_GITHUB_ACCESS);
+        return text;
     }
     let writable = credentials
         .iter()
@@ -122,11 +143,12 @@ mod tests {
     // Unreported permissions remain unknown, including alongside known read permissions.
     #[test]
     fn unknown_permissions_do_not_claim_workflow_authority() {
-        let unknown = CredentialCapability::builder().name("unknown".into()).repositories(vec!["repo".into()]).build();
+        let unknown = CredentialCapability::builder().name("unknown".into()).repositories(vec!["repo".into()]).github(true).build();
         let known = CredentialCapability::builder()
             .name("known".into())
             .repositories(vec!["other".into()])
             .permissions(BTreeMap::from([("contents".into(), "read".into())]))
+            .github(true)
             .build();
         for credentials in [vec![unknown.clone()], vec![unknown, known]] {
             let card = credential_card(&credentials);
@@ -154,11 +176,24 @@ mod tests {
             .name("github".into())
             .repositories(vec!["flotilla-org/flotilla".into()])
             .permissions(permissions)
+            .github(true)
             .build();
         let text = credential_card(&[credential]);
         let can_push = workflow == 2 && contents_write;
         assert_eq!(text.contains("You can push `.github/workflows`"), can_push);
-        assert_eq!(text.contains("the operator applies it"), !can_push);
+        let read_only = workflow < 2 && !contents_write;
+        assert_eq!(text.contains("Your access to GitHub is read-only"), read_only);
+        assert_eq!(text.contains("the operator applies it"), !can_push && !read_only);
         assert!(text.contains("flotilla-org/flotilla"));
+    }
+
+    // #5468: a crew with no GitHub credential is told so, whatever else it holds.
+    #[test]
+    fn a_card_without_a_github_credential_says_there_is_no_access() {
+        let forgejo = CredentialCapability::builder().name("lab-forgejo".into()).repositories(vec!["repo".into()]).build();
+        let github = CredentialCapability::builder().name("github".into()).repositories(vec!["repo".into()]).github(true).build();
+        assert_eq!(credential_card(&[]), NO_GITHUB_ACCESS);
+        assert!(credential_card(std::slice::from_ref(&forgejo)).contains(NO_GITHUB_ACCESS));
+        assert!(!credential_card(&[forgejo, github]).contains(NO_GITHUB_ACCESS));
     }
 }
