@@ -237,13 +237,13 @@ jobs:
           python3 buck2/test_shards.py packages --check
       - name: Test the timing report and the split of the Linux tests
         run: python3 -m unittest discover -s buck2 -p 'test_*.py'
-      # The tree's dependency rules, over Cargo's resolution (which Cargo
-      # still makes): production graphs free of testkits, the C-free bases
-      # (flotilla/ci/build-graph), and rigging free of other projects' crates.
-      - name: Check the workspace build graph
+      # The tree's dependency rules: flotilla's, over Buck's graph
+      # (flotilla/ci/boundaries), and rigging free of other projects' crates.
+      - name: Check flotilla's dependency rules
         run: |
-          python3 -m unittest discover -s flotilla/ci/build-graph -p test_check.py
-          python3 flotilla/ci/build-graph/check.py
+          export PATH="$PWD/.tools/bin:$PATH"
+          (cd flotilla/ci/boundaries && python3 -m unittest test_check)
+          python3 flotilla/ci/boundaries/check.py
       - name: No project dependencies in rigging
         working-directory: rigging
         run: python3 ci/no_project_deps.py

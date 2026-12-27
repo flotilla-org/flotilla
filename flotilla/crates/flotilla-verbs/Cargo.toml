@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Native verbs: declarations, the handler trait, presentation and the registry declaring crates fill (#4267)"
 
-# Light by rule (ci/build-graph/check.py): a crate declaring verbs takes this without reaching
+# Light by rule (ci/boundaries/check.py): a crate declaring verbs takes this without reaching
 # storage, the daemon or any capability crate.
 license = "Apache-2.0 OR MIT"
 [dependencies]
