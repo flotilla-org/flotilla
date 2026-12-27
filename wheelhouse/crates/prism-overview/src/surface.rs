@@ -1,5 +1,8 @@
 //! Spatial arrangements of rectangular patches. No workspace or GPU dependencies.
+pub mod chart;
+pub mod space;
 use glam::{Mat4, Vec2, Vec3, Vec4};
+use space::Band;
 use std::f32::consts::PI;
 
 #[derive(Clone, Copy)]
@@ -15,11 +18,23 @@ pub struct Lens {
     pub pitch: f32,
     pub zoom: f32,
 }
+
+fn globe_span(count: usize) -> f32 {
+    (2.65 / (count as f32).sqrt()).min(1.65)
+}
+
+fn page_width(span: f32, aspect: f32) -> f32 {
+    span * aspect.min(1.35) / 1.35
+}
+
 impl Lens {
+    pub(crate) const GLOBE_DISTANCE: f32 = 3.6;
+    pub(crate) const GLOBE_FOCAL: f32 = 2.55;
+
     pub fn globe_transform(self) -> Mat4 {
-        let k = 2.55 * self.zoom;
+        let k = Self::GLOBE_FOCAL * self.zoom;
         Mat4::from_cols(Vec4::X * (k / self.aspect), Vec4::Y * k, Vec4::new(0., 0., -0.9, -1.), Vec4::new(0., 0., -0.025, 0.))
-            * Mat4::from_translation(-Vec3::Z * 3.6)
+            * Mat4::from_translation(-Vec3::Z * Self::GLOBE_DISTANCE)
             * Mat4::from_rotation_x(self.pitch)
             * Mat4::from_rotation_y(-self.yaw)
     }
@@ -41,23 +56,20 @@ impl Lens {
                 (Vec3::new(s, self.pitch, -c), Vec3::new(c, 0., s), Vec3::Y, 1.9 * (0.5 * step).tan())
             }
             Surface::Globe => {
-                let y = 1. - 2. * (i as f32 + 0.5) / n as f32;
-                let theta = i as f32 * PI * (3. - 5f32.sqrt());
-                let basis = Mat4::from_rotation_x(self.pitch) * Mat4::from_rotation_y(theta - self.yaw) * Mat4::from_rotation_x(-y.asin());
+                let basis = Band::GLOBE.slot(i, n).page(Mat4::from_rotation_x(self.pitch), self.yaw);
                 let normal = basis.z_axis.truncate();
-                let centre = normal - Vec3::Z * 3.6;
+                let centre = normal - Vec3::Z * Self::GLOBE_DISTANCE;
                 if normal.dot(-centre) <= 0.02 {
                     return None;
                 }
-                let span = (2.65 / (n as f32).sqrt()).min(1.65);
-                (centre, basis.x_axis.truncate(), basis.y_axis.truncate(), span)
+                (centre, basis.x_axis.truncate(), basis.y_axis.truncate(), globe_span(n))
             }
         };
-        let width = span * aspect.min(1.35) / 1.35;
+        let width = page_width(span, aspect);
         let k = self.zoom
             * match self.surface {
                 Surface::Wall => 1.32,
-                Surface::Globe => 2.55,
+                Surface::Globe => Self::GLOBE_FOCAL,
             };
         let clip = |v: Vec3| Vec4::new(v.x * k / self.aspect, v.y * k, -v.z * 0.9, -v.z);
         let mut origin = clip(p);
