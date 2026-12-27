@@ -46,13 +46,13 @@ use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_recor
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::unreadable;
 use flotilla_resources::{
-    capped_github_app_permissions, is_prepared_snapshot, normalize_issue_source, AllocationDecision, BoundChangeRequest, CapabilityNeed,
-    ChangeRequest as ResourceChangeRequest, Clock, ConvoyEnsure, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, CredentialConsumer,
-    CredentialGrant, CredentialSpec, CrewSource, CrewSpec, Forge, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec,
-    FulfilmentRealisation, Host as ResourceHost, InputValue, IssueSnapshot, IssueSourceResolution, IssueSourceUnavailable,
-    ObservedChangeRequestState, Platform, Project, ProjectSpec, Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject,
-    RoleHandoff, SupervisionTarget, TerminalCrewContext, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
-    CODEX_CENTRAL_LOGIN_CAPABILITY, PLACEMENT_SNAPSHOT_KIND,
+    capped_github_app_permissions, is_prepared_snapshot, normalize_issue_source, promises::PromiseKind, read_only_github_app_permissions,
+    AllocationDecision, BoundChangeRequest, CapabilityNeed, ChangeRequest as ResourceChangeRequest, Clock, ConvoyEnsure, ConvoyIssue,
+    ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialGrant, CredentialSpec, CrewSource, CrewSpec, Forge, FulfilmentGrant,
+    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, InputValue, IssueSnapshot, IssueSourceResolution,
+    IssueSourceUnavailable, ObservedChangeRequestState, Platform, Project, ProjectSpec, Repository, RepositoryKey, RepositoryTrust,
+    ResourceError, ResourceObject, RoleHandoff, SupervisionTarget, TerminalCrewContext, VesselRequirement, WorkflowTemplate,
+    WorkflowTemplateSpec, CODEX_CENTRAL_LOGIN_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, TASK_WORKFLOW,
 };
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
@@ -96,6 +96,28 @@ struct PlacementContext<'a> {
     repositories: &'a [ConvoyRepositorySpec],
     intent: &'a flotilla_protocol::ConvoyStartIntent,
     purpose: PlacementPurpose,
+}
+
+/// How far a convoy's grants reach on GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubAccess {
+    /// As its grants say.
+    AsGranted,
+    /// Reading alone, whatever its grants say.
+    ReadOnly,
+}
+
+impl GithubAccess {
+    /// A `task` crew delivers a report, so it reads GitHub and writes nothing there (#5468), unless
+    /// its start promises a pull request.
+    pub fn of(workflow_ref: &str, promises: &[flotilla_protocol::DispatchPromiseRequest]) -> Self {
+        let pull_request = PromiseKind::Pr.as_str();
+        if workflow_ref == TASK_WORKFLOW && promises.iter().all(|promise| promise.kind != pull_request) {
+            Self::ReadOnly
+        } else {
+            Self::AsGranted
+        }
+    }
 }
 
 #[derive(bon::Builder)]
@@ -3392,6 +3414,7 @@ impl AdmissionReadContext<'_> {
         &self,
         context: &PlacementContext<'_>,
         workflow: &mut WorkflowTemplateSpec,
+        github: GithubAccess,
     ) -> Result<
         (
             PlacementResolution,
@@ -3480,6 +3503,7 @@ impl AdmissionReadContext<'_> {
                         repositories,
                         resolution.selected.as_ref(),
                         &mut one,
+                        github,
                     )
                     .await?;
                     let (images, builds) = self.runtime.builds.compose_placement_images(namespace, project_ref, &one, &resolution).await?;
@@ -3527,6 +3551,7 @@ impl AdmissionReadContext<'_> {
                     repositories,
                     result.0.selected.as_ref(),
                     workflow,
+                    github,
                 )
                 .await?;
                 let (images, builds) = self.runtime.builds.compose_placement_images(namespace, project_ref, workflow, &result.0).await?;
@@ -3762,11 +3787,13 @@ impl AdmissionReadContext<'_> {
         let mut allocation_roles = expand_allocation_roles(&mut workflow, &project.spec)?;
         self.compose_convoy_needs(namespace, &project.spec, &issues, intent, &mut workflow).await?;
         refresh_allocation_role_crews(&workflow, &mut allocation_roles)?;
+        let github = GithubAccess::of(&workflow_ref, &intent.promises);
         let grant_sets =
             allocation_credential_grants(&self.account_access(), namespace, project_ref, &repositories_snapshot, &workflow.vessels).await?;
         for ((role, vessel), grant_set) in allocation_roles.iter_mut().zip(&workflow.vessels).zip(grant_sets) {
             let mut one = WorkflowTemplateSpec { vessels: vec![vessel.clone()], ..workflow.clone() };
-            resolve_workflow_credentials(&self.account_access(), namespace, Some(project_ref), &repositories_snapshot, &mut one).await?;
+            resolve_workflow_credentials(&self.account_access(), namespace, Some(project_ref), &repositories_snapshot, &mut one, github)
+                .await?;
             let resolved = &one.vessels[0];
             role.credential_signature = serde_json::to_string(&(
                 grant_set,
@@ -3867,6 +3894,7 @@ impl AdmissionReadContext<'_> {
                     purpose: PlacementPurpose::Admission,
                 },
                 &mut workflow,
+                github,
             )
             .await?;
         refresh_crossed_handoffs(&mut workflow);
@@ -4660,6 +4688,7 @@ pub async fn resolve_workflow_credentials(
     project_ref: Option<&str>,
     repositories: &[ConvoyRepositorySpec],
     workflow: &mut WorkflowTemplateSpec,
+    github: GithubAccess,
 ) -> Result<(), String> {
     let grants = reads
         .grants
@@ -4779,6 +4808,8 @@ pub async fn resolve_workflow_credentials(
         let account_access = flotilla_agent::account_access::AccountProvisioners::seeded();
         granted.retain(|name| {
             specs.get(name).is_some_and(|consumer| !account_access.supplies_any(consumer))
+                // Nothing narrows such a token to reading, so a crew that only reads is not given it.
+                && !(github == GithubAccess::ReadOnly && specs.get(name).is_some_and(CredentialConsumer::is_unscoped_github))
                 && specs.get(name).and_then(CredentialConsumer::harness_adapter).is_none_or(|adapter| vessel_adapters.contains(adapter))
         });
         let mut credential_scopes = BTreeMap::<String, BTreeSet<_>>::new();
@@ -4813,6 +4844,10 @@ pub async fn resolve_workflow_credentials(
         for name in &granted {
             if let Some(CredentialConsumer::GithubApp { permissions: declaration, .. }) = specs.get(name) {
                 let resolved = capped_github_app_permissions(credential_permissions.get(name), declaration.as_ref())?;
+                let resolved = match github {
+                    GithubAccess::ReadOnly => Some(read_only_github_app_permissions(resolved.as_ref())),
+                    GithubAccess::AsGranted => resolved,
+                };
                 if let Some(resolved) = resolved {
                     credential_permissions.insert(name.clone(), resolved);
                 }
@@ -4832,8 +4867,9 @@ pub async fn resolve_and_validate_workflow_credentials(
     repositories: &[ConvoyRepositorySpec],
     placement: Option<&ResourceObject<FulfilmentKind>>,
     workflow: &mut WorkflowTemplateSpec,
+    github: GithubAccess,
 ) -> Result<(), String> {
-    resolve_workflow_credentials(reads, namespace, project_ref, repositories, workflow).await?;
+    resolve_workflow_credentials(reads, namespace, project_ref, repositories, workflow, github).await?;
     validate_workflow_credentials(&*reads.hosts, namespace, workflow, placement).await?;
     crate::account_access::validate_account_access(reads, namespace, project_ref, repositories, workflow, placement).await.map(|_| ())
 }
@@ -4845,8 +4881,9 @@ pub async fn resolve_and_validate_workflow_credentials_for_capability_admission(
     repositories: &[ConvoyRepositorySpec],
     placement: Option<&ResourceObject<FulfilmentKind>>,
     workflow: &mut WorkflowTemplateSpec,
+    github: GithubAccess,
 ) -> Result<(), String> {
-    resolve_workflow_credentials(reads, namespace, project_ref, repositories, workflow).await?;
+    resolve_workflow_credentials(reads, namespace, project_ref, repositories, workflow, github).await?;
     validate_workflow_credentials_for_admission(&*reads.hosts, namespace, workflow, placement, true).await?;
     crate::account_access::validate_account_access(reads, namespace, project_ref, repositories, workflow, placement).await.map(|_| ())
 }
@@ -6936,7 +6973,7 @@ mod tests {
                 purpose: PlacementPurpose::Admission,
             };
             let reads = fixture.owner.reads(crate::test_support::home_kinds(&fixture.engine));
-            let (_, _, placements, _) = reads.decide_vessel_placements(&context, &mut workflow).await.unwrap();
+            let (_, _, placements, _) = reads.decide_vessel_placements(&context, &mut workflow, GithubAccess::AsGranted).await.unwrap();
             for platform in ["linux", "macos"] {
                 assert_eq!(placements[platform].1.provider_instance.as_deref(), Some(format!("{platform}-instance").as_str()));
                 assert_eq!(placements[platform].1.target_host.reference.as_str(), platform);

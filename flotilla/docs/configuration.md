@@ -1748,6 +1748,43 @@ repository scopes re-resolve during refresh. Spec edits are read during fresh
 credential preparation, while periodic token refresh retains the snapshot or
 prepared request's permissions.
 
+### A task crew's access to GitHub
+
+A convoy of the `task` workflow delivers a report, so its crew, role `worker`,
+reads GitHub and cannot write to it. Admission lowers what its grants give to
+`actions`, `checks`, `contents`, `issues`, `metadata`, `pull_requests` and
+`statuses`, each at `read`. A `gh` login, or a Git token for github.com, cannot be
+lowered and is withheld. A start that promises a pull request (`--promise pr:LABEL`)
+keeps what its grants give, as every other workflow does.
+
+A grant still has to cover the crew. One without `roles` covers `worker` already;
+where a project's grants name roles, add one for it with the credential its other
+crews use:
+
+```yaml
+apiVersion: flotilla.work/v1
+kind: CredentialGrant
+metadata:
+  name: github-task-read
+spec:
+  selector:
+    projects: [my-project]
+    roles: [worker]
+  credentials: [github-app]
+  permissions:
+    github-app:
+      checks: read
+      contents: read
+      issues: read
+      metadata: read
+      pull_requests: read
+      statuses: read
+```
+
+A crew no grant covers is told in its brief that it has no access to GitHub. Crews
+that share one environment need the same permissions on a credential, so a task crew
+and a crew that writes cannot share one with the same App credential.
+
 ## Dependencies
 
 Flotilla auto-detects available tools. Nothing is strictly required beyond git, but more tools unlock more features.
@@ -1799,7 +1836,8 @@ A crew's issue can live in a GitHub repository its code token does not reach: a
 convoy dispatched with `--issue-scope flotilla-org/wheelhouse` for a project whose
 code is in `flotilla-org/flotilla`. Beside the code token, such a crew then holds
 an issues-only token: minted by the same App installation for those trackers
-alone, with `issues: write` and nothing else (GitHub adds `metadata: read`). It
+alone, with `issues` at the level the code token holds it, `write` or `read`, and
+nothing else (GitHub adds `metadata: read`). It
 is written as `issues-token` next to the code token, with the trackers it reaches
 listed in `issues-repositories`, and refreshed and withdrawn with it. The crew's
 `gh` wrapper uses it for a call that names one of those repositories (`-R`,
@@ -1807,7 +1845,7 @@ listed in `issues-repositories`, and refreshed and withdrawn with it. The crew's
 code token for every other call; Git only ever has the code token. The tracker
 comes from the convoy's issue, so a convoy with no issue, or whose issue's
 repository the code token already reaches, gets nothing extra. None is minted
-when the credential's permissions leave out `issues: write`, when the tracker
+when the credential's permissions leave out `issues`, when the tracker
 belongs to another account than the code repositories (one installation token
 names only its own account's repositories), or for a vessel whose credentials an
 egress proxy holds. Forgejo credentials are user tokens that flotilla does not
