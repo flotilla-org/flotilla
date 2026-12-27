@@ -192,7 +192,9 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                     spec(),
                     flotilla_engine_convoys_testkit::single_agent("governor"),
                 );
-                generation.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+                Arc::make_mut(&mut generation.admission)
+                    .provenance
+                    .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
                 let launch = home.convoys.launch(generation).await;
                 let standing = EnsureWake::Standing(NAMESPACE.into(), "governor".into());
                 assert_eq!(next_wake(&mut wakes, "a generation's admission").await, std::slice::from_ref(&standing));

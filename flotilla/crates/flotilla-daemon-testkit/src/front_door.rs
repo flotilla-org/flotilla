@@ -110,14 +110,16 @@ async fn serve_connection(mut stream: tokio::net::UnixStream, daemon: Arc<InProc
 /// machine's user. Its connections close with it, as a daemon's do when it exits.
 pub async fn serve_http(listener: tokio::net::UnixListener, http: MainHttp) {
     let mut connections = tokio::task::JoinSet::new();
-    while let Ok((mut stream, _)) = listener.accept().await {
+    while let Ok((stream, _)) = listener.accept().await {
         while connections.try_join_next().is_some() {}
-        let http = http.clone();
-        connections.spawn(async move {
-            let Some(first_byte) = connection_preface(&mut stream).await else { return };
-            let _ = http.serve(stream, first_byte, MainSocketCaller::Local).await;
-        });
+        connections.spawn(serve_http_stream(stream, http.clone()));
     }
+}
+
+/// Serves one HTTP connection to a daemon's main socket with `http`, its caller this machine's user.
+pub(crate) async fn serve_http_stream(mut stream: tokio::net::UnixStream, http: MainHttp) {
+    let Some(first_byte) = connection_preface(&mut stream).await else { return };
+    let _ = http.serve(stream, first_byte, MainSocketCaller::Local).await;
 }
 
 /// Serves a home's HTTP front door, its main socket's router `http`, on `listener` to `caller`'s

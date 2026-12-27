@@ -150,7 +150,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
     assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_str()), ("fix-it", "fleet", "single"));
-    assert_eq!(record.admission, document());
+    assert_eq!(record.admission, Arc::new(document()));
     assert_eq!(record.admitted_at, time(1));
     assert_eq!(record.ended, None);
     assert_eq!(record.seats["work"]["coder"], SeatRecord::default());
@@ -183,6 +183,17 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
             "fix-it",
             Link { subject: change.clone(), source: LinkSource::Claim, by: by.clone(), authority: Ref::new("granted") },
             Timestamp(3_000_000),
+        )
+        .expect("linked");
+    // Read between the two links: a reader that has the first link's time still finds the second's.
+    settled(&service).await;
+    assert_eq!(records.get(&launch, None).expect("read").expect("held").subjects[0].sources[0].at, time(3));
+    let second = stored_change_request_address("github.com", "flotilla-org/flotilla", 13, &[]).expect("change request");
+    convoys
+        .apply(
+            "fix-it",
+            Link { subject: second, source: LinkSource::Claim, by: by.clone(), authority: Ref::new("granted") },
+            Timestamp(3_500_000),
         )
         .expect("linked");
     convoys
@@ -220,7 +231,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
             relaunches: 0,
         }
     );
-    assert_eq!(record.subjects.len(), 1);
+    let at: Vec<i64> = record.subjects.iter().map(|linked| linked.sources[0].at.timestamp_millis()).collect();
+    assert_eq!(at, [3_000, 3_500]);
     let linked = &record.subjects[0];
     assert_eq!(linked.subject, subject_for(&change).expect("subject"));
     assert_eq!(linked.relationship, Relationship::Produces);
@@ -326,6 +338,40 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
     let ended = convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned").0;
     assert_eq!(convoys.retire(launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
     ended
+}
+
+// Behaviour: a launch's admission document is decoded once for every reader while the launch is open.
+// Once it has retired no read of it keeps the document, the search for a role's newest launch, which
+// reads every launch's, among them.
+#[tokio::test]
+async fn no_read_keeps_a_retired_launchs_admission() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service_at(&dir, HOME);
+    let convoys = Convoys::open(HOME, &service).expect("open");
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
+    let launch = admitted(&convoys);
+    settled(&service).await;
+    let read = || records.get(&launch, None).expect("read").expect("held").admission;
+    let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission;
+    let open = {
+        let document = read();
+        assert!(Arc::ptr_eq(&document, &newest()));
+        Arc::downgrade(&document)
+    };
+    assert!(open.upgrade().is_some(), "kept while it is open");
+
+    failed_and_retired(&convoys, &launch);
+    settled(&service).await;
+    assert!(open.upgrade().is_none(), "let go of once it retired");
+    for reader in [&read as &dyn Fn() -> Arc<AdmissionDocument>, &newest] {
+        let retired = {
+            let read = reader();
+            assert_eq!(*read, document());
+            Arc::downgrade(&read)
+        };
+        assert!(retired.upgrade().is_none(), "a retired launch's is not kept");
+    }
 }
 
 // Behaviour (#3108): a replica given a retired launch by a snapshot reads how it ended, and when,
