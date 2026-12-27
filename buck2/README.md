@@ -1,11 +1,9 @@
 # Buck2 over the tree's Rust crates
 
-Stage 2 of the monorepo plan (#4791, #4884, #5004): Buck2 builds and tests every Rust crate in
-the tree, and CI's Rust gates (format, Clippy, tests on Linux, macOS and Windows) and the
-fleet candidates run under it. Cargo resolves and fetches: the root `Cargo.toml` and
-`Cargo.lock` stay the source of truth, and the Buck files are generated from them. Cargo still
-builds for coverage and benchmarks (`coverage.yml`), for a candidate of a commit older than
-Buck's release settings, and for whoever prefers it locally.
+Buck2 builds, lints and tests the tree, in CI, in crews and at desks, and builds the fleet
+candidates (#4791, #4884, #5004). Cargo resolves and fetches: the root `Cargo.toml` and
+`Cargo.lock` stay the source of truth, and the Buck files are generated from them. Cargo builds
+only for coverage and benchmarks (`coverage.yml`), and in the tests whose subject is Cargo.
 
 ## Quick start
 
@@ -17,7 +15,7 @@ buck2 test //cleat/... //flotilla/...    # tests, by project or target
 buck2 run //flotilla:flotillad-bin-flotillad -- --help
 ```
 
-Building needs what the Cargo build needs: rustup (the toolchain comes from
+Building needs rustup (the toolchain comes from
 `rust-toolchain.toml`), `gcc`/`g++` in `/usr/bin`, `python3`, and for `jackstay`'s Linux
 backend the PipeWire headers (`libpipewire-0.3-dev`). Buck fetches crates, Zig, Slang and
 spirv-cross's source itself. Wheelhouse's native app also needs what `wheelhouse/native/build.sh`
@@ -165,7 +163,7 @@ undeclared read fails rather than going stale.
 
 What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 
-| Script | Under Cargo | Under Buck |
+| Script | Under Cargo (coverage) | Under Buck |
 |---|---|---|
 | `flotilla`, `flotilla-tui`, `flotilla-table`, `flotilla-mcp`, `flotilla-vessel` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
@@ -213,7 +211,7 @@ Cargo, it gets from Buck as a dependency, its path in a variable (`TEST_RUN_ENV`
 `buck2/gen_first_party.py`); under Cargo the variable is unset and the test falls back to
 Cargo's way:
 
-| Test needs | Under Cargo | Under Buck |
+| Test needs | Under Cargo (coverage) | Under Buck |
 |---|---|---|
 | another package's binary (drydock's agent and host, Fearnought) | `cargo build -p`, or beside the test | `DRYDOCK_TEST_AGENT_BIN`, `DRYDOCK_TEST_HOST_BIN`, `FEARNOUGHT_TEST_BIN`, ... |
 | an example (`binnacle-tables`) | `cargo build --example` | `BINNACLE_TABLES_EXAMPLE`, a `<package>-example-<name>` target (every example and bench has one) |
@@ -231,10 +229,9 @@ A program that must fail to compile is a target compatible only with
 `//buck2:compile-fail-case`; `compile_fail_diagnostics` in `defs.bzl` builds its `[diag.txt]`
 in a configuration that adds that constraint, so `buck2 build //...` skips the program itself.
 
-A few tests use Cargo as the program under test rather than to reach the tree: flotilla's
-contained Cargo profile (`environment_tools`), cleat's build identity across Git ref updates
-(`build_metadata`), and porthole's bundler (`xtask`). They run the toolchain's `cargo` on
-throwaway crates of their own, offline, as other tests run `git` or `python3`.
+cleat's build identity across Git ref updates (`build_metadata`) uses Cargo as the program under test
+rather than to reach the tree: it runs the toolchain's `cargo` on throwaway crates of its own, offline,
+as other tests run `git` or `python3`.
 
 [remote-steps.md](remote-steps.md) says, for every test target, whether it could run as a
 remote execution step, and what each one that cannot needs.
@@ -264,7 +261,7 @@ it an input: `toolchains//:cxx` takes `wasm32/wasm-ld` that way, and `toolchains
 `rust-toolchain.toml`'s channel.
 
 Inside a Cleat session, run Buck from an environment without the session's `CLEAT_*`
-variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
+variables (a new daemon inherits them; `cleat/CLAUDE.md`):
 `buck2 kill; env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test ...`.
 
 ## CI gates
@@ -272,7 +269,7 @@ variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
 `buck2.yml` runs these; each runs locally as written.
 
 ```sh
-buck2/lint.py fmt                                  # rustfmt, one cached check per crate
+buck2/lint.py fmt                                  # rustfmt, one cached check per crate; --fix rewrites
 buck2/lint.py clippy //cleat: //flotilla:flotilla-core  # Clippy, -D warnings; Buck patterns or @file
 buck2/lint.py graph                                # what Clippy would build; fails if it links anything
 buck2/affected_tests.py --rust "$(git merge-base origin/main HEAD)" HEAD   # what Clippy checks on a PR
@@ -311,8 +308,8 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   narrowed on a pull request to what the change can affect. A `(target, [filters])` entry runs
   only the named tests. Give a new entry a reason it differs by system, and keep the system
   code in a small crate low in the graph: an entry that builds the daemon costs macOS ten minutes.
-- **Repository checks**: the Git boundary (Format), and the build graph and rigging's
-  project dependencies (generated files).
+- **Repository checks**: the Git boundary (Format), and flotilla's crate boundaries
+  (`flotilla/ci/boundaries/check.py`) and rigging's project dependencies (generated files).
 
 ## The Linux test jobs
 

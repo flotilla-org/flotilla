@@ -1,4 +1,4 @@
-//! Run with cargo run --release --example workspace -- <output dir>
+//! Run with buck2 run -c flotilla.release=true //prism:prism-world-example-workspace -- <output dir>
 mod gallery;
 use gallery::{Gallery, Raster, H, W};
 use glam::Vec3;

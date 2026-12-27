@@ -101,7 +101,7 @@ the admission reservation. Build the viewer into `build/viewer/` first, as above
 
 ```sh
 JACKSTAY_VIEWER_TEST_BINARY="$PWD/build/viewer/capture-viewer-sdl" \
-  cargo test -p jackstay --locked --features backend-macos --test native_arena_xpc_process \
+  buck2 run //jackstay:jackstay-test-native_arena_xpc_process \
   -- --ignored --exact reference_viewer_completes_bgra_and_rgba_frames_and_returns_admission --nocapture
 ```
 

@@ -45,7 +45,7 @@ Exit codes:
 
 ## Dev bundle signing
 
-`scripts/dev-bundle.sh` delegates to `cargo xtask bundle --platform macos`,
+`scripts/dev-bundle.sh` delegates to `buck2 run //porthole:xtask-bin-xtask -- bundle --platform macos`,
 which builds the Rust binaries, has Buck build the Swift helper
 (`buck2 build //porthole:PortholeHelper`, so `buck2` must be on `PATH`), assembles
 `Porthole.app`, and signs it with a local Apple Development identity when one
@@ -92,7 +92,7 @@ Two options:
 ```
 
 The second command copies the refreshed bundle to `~/Applications/Porthole.app`
-and restarts the LaunchAgent. Or just `cargo build` and run the binary from
+and restarts the LaunchAgent. Or just `buck2 build //porthole:portholed-bin-portholed` and run the binary from
 `../target/<profile>/portholed` directly — but that's a *different* path from
 TCC's perspective and terminal-launched processes may be attributed to the
 terminal. Prefer the installed bundle.
@@ -229,9 +229,9 @@ KDE/Wayland desktop session:
 
 ```sh
 PORTHOLE_LIVE_KDE_NATIVE_SMOKE=1 \
-  cargo test -p portholed --locked \
+  buck2 run //porthole:portholed-unittest -- \
     live_kde_pipewire_native_session_attaches_and_acquires_one_dmabuf_frame \
-    -- --ignored --nocapture
+    --ignored --nocapture
 ```
 
 Select a continuously updating window in the chooser. For the lease-release

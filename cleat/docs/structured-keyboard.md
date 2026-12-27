@@ -137,8 +137,8 @@ Validation commands on macOS:
 
 ```sh
 cargo +nightly-2026-03-12 fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+buck2/lint.py clippy //cleat:
+buck2 test //cleat:
 ./tools/prepare-ghostty-vt.sh
 buck2 build //cleat:cleat-bin-cleat
 buck2 run //cleat:cleat-unittest -- ghostty_key

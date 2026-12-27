@@ -3,7 +3,7 @@
 Run from prism/crates/world on a machine with a Metal or Vulkan adapter.
 
 ```sh
-cargo run --release --locked --example workspace -- /tmp/prism-workspace
+buck2 run -c flotilla.release=true //prism:prism-world-example-workspace -- /tmp/prism-workspace
 ```
 
 Each 1600 × 900 RGBA8 capture ends in 0 for the wide camera or 1 for the pinned terminal. Compare initial, live, regroup and final in order. Both views read the same snapshot. Terminal 5 appears in its group and in a separate detailed instance. Changing its group preserves the detail image. A subsequent traffic event still updates both instances.
@@ -13,7 +13,7 @@ The source is a fixed synthetic hierarchy with three groups of three terminals. 
 To compare separate renderer lifetimes on one device, run both modes and compare all eight images.
 
 ```sh
-PRISM_TRACE=1 cargo run --release --locked --example workspace -- /tmp/prism-independent --independent
+PRISM_TRACE=1 buck2 run -c flotilla.release=true //prism:prism-world-example-workspace -- /tmp/prism-independent --independent
 diff -qr /tmp/prism-workspace /tmp/prism-independent
 ```
 

@@ -34,12 +34,9 @@ input and presentation targets.
 ## Verify from the repository root
 
 ```sh
-cargo check --locked -p prism-core --target wasm32-unknown-unknown
-buck2 test //prism:prism-world-unittest
-cargo check --locked -p prism-world --all-targets --features performance
-buck2 test //prism:prism-world-unittest
-buck2 test //prism:prism-panels-unittest
-buck2 test //prism:panel-pick-allocations
+buck2 build //prism:
+buck2/lint.py clippy //prism:
+buck2 test //prism:
 SLANGC=/path/to/slangc bash prism/crates/world/compile.sh
 git diff --exit-code -- prism/crates/world/src
 ```
@@ -70,7 +67,7 @@ To see what the renderer draws, and compare it with a reference set, run the
 [visual fixtures](crates/world/examples/visual/README.md).
 
 ```sh
-cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-visual
+buck2 run -c flotilla.release=true //prism:prism-world--performance-example-visual -- /tmp/prism-visual
 ```
 
 ## Host ownership

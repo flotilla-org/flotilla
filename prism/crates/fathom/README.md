@@ -33,10 +33,10 @@ and above the glowing colony, run these commands from the repository root.
 ```sh
 out=$(mktemp -d)
 for depth in forward reverse; do
-  cargo run --release --locked -p prism-fathom --example fathom-film -- \
+  buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- \
     "$out/$depth" at=5,21,46,95 size=1280x720 depth="$depth"
 done
-cargo test --release --locked -p prism-fathom --test metal \
+buck2 run -c flotilla.release=true //prism:prism-fathom-test-metal \
   -- --ignored --nocapture --test-threads=1 dive_switches_lens_depth submerged_crest
 ```
 

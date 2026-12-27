@@ -347,8 +347,8 @@ fn input_stays_off_unless_both_halves_allow_it() {
 }
 
 /// Measures a 1280x720 synthetic at 60 frames a second through the link.
-/// Run it optimised: `buck2 test -c flotilla.release=true //jackstay:jackstay-net-unittest
-/// --test loopback -- --ignored --nocapture`.
+/// Run it optimised: `buck2 run -c flotilla.release=true //jackstay:jackstay-net-test-loopback
+/// -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]
 fn loopback_1280x720_numbers() {

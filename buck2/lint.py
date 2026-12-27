@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """rustfmt and Clippy over the tree's first-party crates under Buck (#5004).
 
-    buck2/lint.py fmt [PATTERN...]      # `cargo fmt --check`
-    buck2/lint.py clippy [PATTERN...]   # `cargo clippy --all-targets -- -D warnings`
-    buck2/lint.py graph [PATTERN...]    # what clippy would build; fails if it would link
+    buck2/lint.py fmt [--fix] [PATTERN...]   # rustfmt: check, or with --fix rewrite
+    buck2/lint.py clippy [PATTERN...]        # Clippy on every target, warnings refused
+    buck2/lint.py graph [PATTERN...]         # what clippy would build; fails if it would link
 
 PATTERN is any Buck target pattern (`//cleat:`, `//jackstay:jackstay-net`)
 or `@FILE`, a file of target labels; the default is `//...`.
 
 fmt builds each crate's `<package>-rustfmt[check]` (buck2/defs.bzl), which
-fails with rustfmt's diff when a file would change. clippy builds
+fails with rustfmt's diff when a file would change; --fix runs the same rustfmt
+over the same roots in the checkout instead. clippy builds
 `[clippy.txt]` of every first-party Rust target compatible with the host
 (libraries, binaries, tests, examples, benches, build scripts) and fails if
 any has a diagnostic, warnings included, printing them; programs that must
@@ -80,7 +81,30 @@ def build(targets):
     return status, outputs
 
 
+def fix(patterns):
+    """Format the crates' sources in place."""
+    query = "kind('rustfmt_check', %s)" % " + ".join(expand(patterns))
+    crates = json.loads(buck("uquery", query, "--json", "--output-attribute", "^(roots|config)$"))
+    status = 0
+    for target, attributes in sorted(crates.items()):
+        package = target.split("//", 1)[1].split(":")[0]
+
+        def path(source):
+            cell, _, name = source.rpartition("//")
+            return name.replace(":", "/") if cell else os.path.join(package, source.lstrip(":"))
+
+        config = attributes.get("config")
+        for edition, roots in sorted(attributes["roots"].items()):
+            status |= subprocess.run(["rustfmt", "--edition", edition,
+                                      *(["--config-path", path(config)] if config else []),
+                                      *map(path, roots)], cwd=ROOT).returncode
+    print(f"lint.py fmt --fix: {len(crates)} crates formatted" + ("" if status == 0 else "; rustfmt failed on some"))
+    return status
+
+
 def fmt(patterns):
+    if patterns[:1] == ["--fix"]:
+        return fix(patterns[1:])
     targets = [t + "[check]" for t in configured("rustfmt_check", expand(patterns))]
     if not targets:
         print("lint.py fmt: no crates selected")

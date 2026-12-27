@@ -138,7 +138,7 @@ capture data. The cache is dropped after evaluation.
 buck2 test //cleat:terminal-screen-unittest
 buck2 run -c flotilla.release=true //cleat:terminal-screen-unittest -- adversarial_plus_budget --ignored --nocapture
 # With the pinned Ghostty prefix:
-cargo test -p cleat --locked --test graph_segmentation_casts --test terminal_screen_cast
+buck2 test //cleat:cleat-test-graph_segmentation_casts //cleat:cleat-test-terminal_screen_cast
 ```
 
 Pure tests generate partition/layout, style, position, sibling and absent-value

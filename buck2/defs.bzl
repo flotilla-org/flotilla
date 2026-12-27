@@ -95,7 +95,7 @@ def _rustfmt_check_impl(ctx: AnalysisContext) -> list[Provider]:
     return [DefaultInfo(sub_targets = {"check": [DefaultInfo(default_output = stamp)]})]
 
 rustfmt_check = rule(
-    doc = """`cargo fmt --check` for one crate: `[check]` runs rustfmt over
+    doc = """The format check of one crate: `[check]` runs rustfmt over
     the crate's target roots (`roots`, by edition), with the project's
     rustfmt.toml (`config`), and fails if any file would change. `srcs` are
     every file rustfmt may reach from the roots.""",
