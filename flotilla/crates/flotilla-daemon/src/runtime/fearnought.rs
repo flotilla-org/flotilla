@@ -68,7 +68,7 @@ use super::{
     environment_waits::EnvironmentWaits,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
-    given_turns::{Before, Given, Unshown},
+    given_turns::{Again, Given, Unshown},
     last_output::last_output,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
@@ -1086,8 +1086,8 @@ pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &Feeder
 }
 
 /// Gives a turn to `thread` as a run with `id` as its message's, in `mode` where the feeder takes one.
-/// `taken` is set once the thread shows the run, which a queued one does later. One given `before` is
-/// offered only to a server that has it.
+/// `taken` is set once the thread shows the run, which a queued one does later. One offered `again`
+/// that the thread shows is taken already.
 pub(super) async fn run_turn(
     (runs, taken): (&FeederRuns, Arc<AtomicBool>),
     socket: &Path,
@@ -1095,9 +1095,9 @@ pub(super) async fn run_turn(
     id: &str,
     text: &str,
     mode: Option<&str>,
-    before: Option<Before>,
+    again: Option<Again>,
 ) -> TerminalDeliveryOutcome {
-    if before == Some(Before::Shown) {
+    if again.as_ref().is_some_and(|again| again.shown) {
         taken.store(true, Ordering::SeqCst);
         return TerminalDeliveryOutcome::Confirmed;
     }
@@ -1110,7 +1110,7 @@ pub(super) async fn run_turn(
     let why = match respond(socket, Method::POST, &path, Some(input)).await {
         Ok((status, _)) if status.is_success() => {
             // Shown before this run was followed, it is not shown again.
-            if before.is_some() && !taken.load(Ordering::SeqCst) && Given::read(socket, thread).await.is_ok_and(|given| given.shows(id)) {
+            if again.is_some() && !taken.load(Ordering::SeqCst) && Given::read(socket, thread).await.is_ok_and(|given| given.shows(id)) {
                 taken.store(true, Ordering::SeqCst);
                 runs.refused(thread, id);
             }

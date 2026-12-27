@@ -191,7 +191,8 @@ async fn a_supervisors_old_crew_id_is_refused_once_its_session_is_launched_again
             assert!(daemon.end_crew(&ruling.convoy, "worker"), "{way}: the supervisor runs");
         } else {
             let listed = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
-            let feeder = daemon.wait_row("the supervisor's feeder", "process", "", |row| text(row, "resource.name") == ruling.session).await;
+            let feeder =
+                daemon.wait_row("the supervisor's feeder", "process", "", |row| text(row, "resource.name") == ruling.session).await;
             stop_feeder(listed[0].endpoint.as_ref().expect("a socket"), text(&feeder, "identity")).await;
         }
         daemon

@@ -284,6 +284,11 @@ async fn an_older_server_is_not_offered_again_a_turn_it_did_not_answer_for() {
             assert_eq!(told.iter().filter(|item| item.body.contains("older")).count(), 1, "{case}: {told:?}");
         } else {
             received(&daemon, "first").await;
+            // Tried again as the same turn, without the message sent since.
+            let tries = proxy.posted().into_iter().filter(|(_, content)| content.contains("The first message."));
+            let mut tries: Vec<_> = tries.collect();
+            tries.dedup();
+            assert_eq!(tries.len(), 1, "{case}: {tries:?}");
             given_once(&fed.socket, &fed.thread, &["The first message.", "The second message."], &case).await;
         }
     }

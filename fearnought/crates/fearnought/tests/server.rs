@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use common::{is_text, prompt, settle, test_feeder, test_feeder_path, waker, Served, Watcher, WITHIN};
 use conversation_events::{Capabilities, FileKind, Hello, Root, TaskOutput};
-use fearnought_client::{Connection, Output, PostStatus, Update};
 #[cfg(unix)]
 use fearnought::{serve, Options};
+use fearnought_client::{Connection, Output, PostStatus, Update};
 use reqwest::Method;
 #[cfg(unix)]
 use reqwest::Request;

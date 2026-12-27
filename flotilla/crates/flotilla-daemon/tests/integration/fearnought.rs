@@ -446,7 +446,12 @@ impl Drop for Server {
     }
 }
 
-pub(crate) async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+pub(crate) async fn ask(
+    socket: &std::path::Path,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> serde_json::Value {
     let (status, answer) = answered(socket, method, path, body).await;
     assert!(status.is_success(), "{path}: {status} {}", String::from_utf8_lossy(&answer));
     serde_json::from_slice(&answer).expect("a JSON answer")

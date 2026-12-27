@@ -7,7 +7,11 @@
 //!
 //! An older server lists nothing, and gives an id offered again to the agent again.
 
-use std::{collections::BTreeMap, future::Future, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    future::Future,
+    path::Path,
+};
 
 use conversation_events::{Event, Page, Role, StateSnapshot, STATUS, STATUS_IDLE};
 use serde::Deserialize;
@@ -40,13 +44,12 @@ pub(super) struct Given {
     pub(super) idle: bool,
 }
 
-/// How a turn given before is offered again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Before {
-    /// The thread shows it: nothing is offered.
-    Shown,
-    /// The server has it, and gives it no second time.
-    Unshown,
+/// A turn offered before, and offered again as the same one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Again {
+    pub(super) id: String,
+    /// The thread shows it: there is nothing to offer.
+    pub(super) shown: bool,
 }
 
 /// How many choices of messages are tried for one prompt, past which it is taken for another's.
@@ -69,14 +72,38 @@ impl Given {
         self.shown.iter().any(|prompt| prompt.id == id)
     }
 
-    /// The earliest turn given of the messages `due`, each a name and its text in the order they
-    /// were admitted: which of them it carried.
-    pub(super) fn turn(&self, due: &[(String, String)]) -> Option<(Before, Vec<usize>)> {
-        let due: Vec<_> = due.iter().map(|(name, text)| (name.as_str(), kept(text))).collect();
-        let find = |prompts: &[Prompt]| prompts.iter().find_map(|prompt| carried(prompt, &due));
-        let shown = find(&self.shown).map(|members| (Before::Shown, members));
-        shown.or_else(|| find(self.unshown.as_deref().unwrap_or_default()).map(|members| (Before::Unshown, members)))
+    /// The turn given as `id`, if one was.
+    pub(super) fn again(&self, id: &str) -> Option<Again> {
+        let unshown = || self.unshown.iter().flatten().any(|prompt| prompt.id == id);
+        let shown = self.shows(id);
+        (shown || unshown()).then(|| Again { id: id.to_owned(), shown })
     }
+
+    /// A turn given of the messages `due`, each a name and its text in the order they were admitted:
+    /// which of them it carried.
+    pub(super) fn turn(&self, due: &[(String, String)]) -> Option<(Again, Vec<usize>)> {
+        let names: Vec<String> = due.iter().map(|(name, _)| name.clone()).collect();
+        let due: Vec<_> = due.iter().map(|(name, text)| (name.as_str(), kept(text))).collect();
+        [(true, self.shown.as_slice()), (false, self.unshown.as_deref().unwrap_or_default())].into_iter().find_map(|(shown, prompts)| {
+            let (id, members) = neighbours(prompts, &names)
+                .or_else(|| prompts.iter().find_map(|prompt| Some((prompt.id.clone(), carried(prompt, &due)?))))?;
+            Some((Again { id, shown }, members))
+        })
+    }
+}
+
+/// The turn among `prompts` that carried neighbours of the messages `names`, as most do: a turn takes
+/// all that is due. Found by id alone, since a message's header may be spelled anew since.
+fn neighbours(prompts: &[Prompt], names: &[String]) -> Option<(String, Vec<usize>)> {
+    let ids: HashSet<&str> = prompts.iter().map(|prompt| prompt.id.as_str()).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let runs = (0..names.len()).flat_map(|start| (start..names.len()).map(move |end| start..=end));
+    runs.take(TRIES).find_map(|run| {
+        let id = run_id(&names[run.clone()]);
+        ids.contains(id.as_str()).then(|| (id, run.collect()))
+    })
 }
 
 fn kept(text: &str) -> String {
@@ -169,6 +196,18 @@ mod tests {
         let text = members.iter().map(|index| due[*index].1.as_str()).collect::<Vec<_>>().join(joint);
         let prompt = Prompt { id: run_id(&names), text };
         let given = Given { shown: Vec::new(), unshown: Some(vec![prompt]), idle: true };
-        assert_eq!(given.turn(&due), ours.then_some((Before::Unshown, members)));
+        let again = Again { id: run_id(&names), shown: false };
+        assert_eq!(given.turn(&due), ours.then_some((again, members)));
+    }
+
+    // Behaviour (#5561): a turn is known by its id though its messages' headers are spelled anew since,
+    // among messages that came due before and after it.
+    #[test]
+    fn a_turn_is_found_though_its_messages_are_spelled_anew() {
+        let names: Vec<String> = (0..4).map(|index| format!("m{index}")).collect();
+        let due: Vec<_> = names.iter().map(|name| (name.clone(), "as spelled now".to_owned())).collect();
+        let id = run_id(&names[1..3]);
+        let given = Given { shown: vec![Prompt { id: id.clone(), text: "as spelled then".into() }], unshown: None, idle: true };
+        assert_eq!(given.turn(&due), Some((Again { id, shown: true }, vec![1, 2])));
     }
 }

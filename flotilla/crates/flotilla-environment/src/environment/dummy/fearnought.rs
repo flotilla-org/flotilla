@@ -328,10 +328,12 @@ impl Feeders {
             (Serves::Control, "POST", ["feeders"]) => self.start(body),
             (Serves::Control, "DELETE", ["feeders", id]) => self.stop(id),
             (Serves::Conversations, "POST", ["threads", thread, "run"]) => self.run(thread, body),
-            (Serves::Conversations, "GET", ["threads", thread, "given"]) => match self.entries().iter().rfind(|feeder| feeder.thread == *thread) {
-                Some(feeder) => Ok(json!({ "repeats": true, "messages": feeder.queued })),
-                None => Err(format!("no thread {thread}")),
-            },
+            (Serves::Conversations, "GET", ["threads", thread, "given"]) => {
+                match self.entries().iter().rfind(|feeder| feeder.thread == *thread) {
+                    Some(feeder) => Ok(json!({ "repeats": true, "messages": feeder.queued })),
+                    None => Err(format!("no thread {thread}")),
+                }
+            }
             _ => return (404, json!({ "error": format!("a dummy vessel's Fearnought serves no {method} {path}") })),
         };
         match answered {

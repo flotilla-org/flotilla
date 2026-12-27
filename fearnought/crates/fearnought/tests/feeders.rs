@@ -136,12 +136,14 @@ fn the_claude_sdk_feeder_is_given_a_repeated_prompt_once() {
     // What Claude Code logs of it, which the scripted one does not.
     let project = config.0.join("projects/synthetic");
     create_dir_all(&project).unwrap();
-    let logged = |uuid: &str, kind: &str, message: Value| {
-        json!({"type": kind, "uuid": uuid, "sessionId": thread, "isSidechain": false, "timestamp": "2026-10-31T12:00:00.000Z", "message": message})
-    };
+    let logged = |uuid: &str, kind: &str, message: Value| json!({"type": kind, "uuid": uuid, "sessionId": thread, "isSidechain": false, "timestamp": "2026-10-31T12:00:00.000Z", "message": message});
     let log = [
         logged(ONCE, "user", json!({"role": "user", "content": "once"})),
-        logged("u2", "assistant", json!({"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "echo: once"}], "stop_reason": "end_turn"})),
+        logged(
+            "u2",
+            "assistant",
+            json!({"id": "msg_1", "role": "assistant", "content": [{"type": "text", "text": "echo: once"}], "stop_reason": "end_turn"}),
+        ),
     ];
     write(project.join(format!("{thread}.jsonl")), log.map(|record| format!("{record}\n")).concat()).unwrap();
     offered_again(&start(&["--session", thread]), thread, "resumed");

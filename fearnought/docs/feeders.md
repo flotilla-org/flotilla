@@ -120,6 +120,19 @@ to one interrupt are refused there. The first answer wins, whichever watcher
 sends it, and the feeder sees only that one. An answer the feeder refuses can
 be given again.
 
+A run whose user message has an `id` the thread was given before is accepted
+and not passed on, so a caller that lost an answer can offer the run again.
+If the feeder has yet to answer the first try, the repeat waits for the same
+answer; if the feeder refuses it, the message was not given and may be offered
+again. The server knows an `id` by the events it keeps, and by a list of the
+prompts it gave that the thread doesn't show yet, such as queued ones.
+`GET /threads/{id}/given` answers that list as
+`{"repeats": true, "messages": [{"id", "content"}]}`. A server that doesn't
+recognise repeats answers it 404.
+
+So a feeder that resumes a thread tells its history, with the ids its prompts
+were given under, before it declares the thread.
+
 ## stderr
 
 Diagnostics only. The server passes it through to its own.
