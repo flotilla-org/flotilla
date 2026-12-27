@@ -133,7 +133,7 @@ button {
 }
 .table {
   display: grid;
-  grid-template-rows: auto 1fr;
+  grid-template: auto 1fr / minmax(0, 1fr);
   min-width: 0;
   border-inline: 1px solid var(--line);
 }
@@ -142,6 +142,10 @@ button {
   gap: 12px;
   align-items: center;
   padding: 8px 12px;
+}
+.table header > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .grid {
   position: relative;
