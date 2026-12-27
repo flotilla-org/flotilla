@@ -21,7 +21,7 @@ extern "C" {
  * consumer needs the stability promise.
  */
 #define FT_ABI_VERSION_MAJOR 0
-#define FT_ABI_VERSION_MINOR 19
+#define FT_ABI_VERSION_MINOR 20
 #define FT_ABI_VERSION ((uint32_t)((FT_ABI_VERSION_MAJOR << 16) | FT_ABI_VERSION_MINOR))
 
 uint32_t ft_abi_version(void);
@@ -648,6 +648,8 @@ typedef struct ft_native_attach ft_native_attach;
 #define FT_NATIVE_HANDLE_DMABUF 2
 /* NT handle of a shared (SHARED_NTHANDLE) BGRA8 ID3D11Texture2D. */
 #define FT_NATIVE_HANDLE_D3D11_TEXTURE 3
+/* ABI 0.20: an id<MTLTexture> in one process (jackstay_linked.h). */
+#define FT_NATIVE_HANDLE_MTL_TEXTURE 4
 #define FT_NATIVE_MAX_PLANES 4
 
 #define FT_NATIVE_SYNC_NONE 0
