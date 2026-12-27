@@ -62,7 +62,7 @@ python3 ci/test_tools_runtime.py --arch arm64 "$(cat target/tools-image/platform
 python3 ci/tools_image.py --revision "$GITHUB_SHA" --publish \
   --assemble "$AMD64_IMAGE" "$ARM64_IMAGE"
 DRYDOCK_TOOLS_IMAGE="$(cat target/tools-image/tools-image.txt)" \
-  cargo build --locked --release -p drydock -p drydock-host
+  scripts/build-binaries.sh --release drydock drydockd drydock-host
 ```
 
 A platform image (`platform-<arch>.txt`) is only an input to `--assemble`, never
@@ -180,11 +180,11 @@ Container-free checks:
 
 ```sh
 python3 -m unittest discover -s ci -p 'test_tools_*.py'
-cargo test --workspace --locked
+buck2 test //drydock:   # from the tree's root
 ```
 
 Run the CLI tests again with a test-only published reference in the pin or a
-build-time `DRYDOCK_TOOLS_IMAGE` to cover prepare/launch. Before first publication
+`-c drydock.tools_image=<reference>` to cover prepare/launch. Before first publication
 the default run covers the explicit unpublished refusal. Selection properties
 cover pin fallback and override precedence; real-process tests prove hello from
 an older pin upgrades automatically. Fixture references are test data, never a

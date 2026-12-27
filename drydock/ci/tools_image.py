@@ -10,7 +10,6 @@ never user launch config.
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -80,17 +79,8 @@ def export(revision, context, root=ROOT):
     return prefix
 
 
-def target_dir():
-    """Cargo's target directory: this script's outputs sit beside cargo's.
-
-    CARGO_TARGET_DIR is relative to the working directory, as cargo reads it
-    (CI sets target under drydock/); otherwise cargo metadata says where the
-    workspace builds (the tree's root target/, or drydock's own).
-    """
-    if configured := os.environ.get("CARGO_TARGET_DIR"):
-        return Path(configured).resolve()
-    metadata = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT)
-    return Path(json.loads(metadata)["target_directory"])
+# This script's outputs, beside the programs scripts/build-binaries.sh builds.
+OUTPUT = ROOT / "target/tools-image"
 
 
 def toolchain_version(context):
@@ -147,7 +137,7 @@ def main():
     parser.add_argument("--revision", required=True, help="exact Git revision to archive, never the working tree")
     parser.add_argument("--registry", default=DEFAULT_REGISTRY)
     parser.add_argument("--publish", action="store_true", help="only revisions reachable from origin/main may publish")
-    parser.add_argument("--output", type=Path, help="default: tools-image/ in cargo's target directory")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="default: drydock/target/tools-image")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--platform", choices=PLATFORMS, help="build one platform image; CI runs one per native runner")
     mode.add_argument("--assemble", nargs="+", metavar="IMAGE", help="combine published platform images (name@sha256) into the tools index")
@@ -167,7 +157,7 @@ def main():
     if args.name_inputs:
         name_inputs(name, *args.name_inputs)
         return
-    output = (args.output or target_dir() / "tools-image").resolve()
+    output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     for stale in ["metadata.json", "tools-image.txt", "revision.txt", *map(platform_file, PLATFORMS)]:
         (output / stale).unlink(missing_ok=True)

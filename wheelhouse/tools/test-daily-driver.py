@@ -6,7 +6,6 @@ for a subscription, so these check what it passes.
 """
 import importlib.util
 import itertools
-import json
 import os
 from pathlib import Path
 import shutil

@@ -233,6 +233,9 @@ BUILDSCRIPT_ENV = {
     "flotilla-mcp": BUILD_ID_ENV,
     "flotilla-resources": {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
 }
+# Variables a crate's build script gets only when a setting names them. `-c drydock.tools_image=<ref>`
+# stamps the tools image of a release; without it the script reads the checked-in address.
+BUILDSCRIPT_ENV_IF_SET = {"drydock": {"DRYDOCK_TOOLS_IMAGE": ("drydock", "tools_image")}}
 # The binaries that share one build id (flotilla/crates/build_identity.rs).
 BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
 
@@ -719,6 +722,11 @@ for pid, variant in jobs:
         for i in inputs:
             if not i.startswith(proj + "/"):
                 manifest += f' | {{{q(i)}: "//:{i}"}}'
+        # A dict of the setting's variable, empty when the setting is.
+        env_if_set = "".join(
+            f' | ({{{q(var)}: read_config({q(section)}, {q(key)})}} if read_config({q(section)}, {q(key)}, "") else {{}})'
+            for var, (section, key) in BUILDSCRIPT_ENV_IF_SET.get(pkg, {}).items()
+            if var not in spec.get("buildscript_env", {}))
         bs_srcs = lib_srcs
         if local_inputs:
             bs_srcs += " + glob(" + json.dumps([i[len(proj) + 1:] for i in local_inputs]) + ")"
@@ -751,7 +759,7 @@ buildscript_run(
     buildscript_rule = {q(':' + name + '-build-script-in-crate')},
     manifest_files = {manifest},
     features = {features},
-    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)},
+    env = {fmt_dict({k: q(v) for k, v in env.items() if k != 'CARGO_MANIFEST_DIR'} | BUILDSCRIPT_ENV.get(pkg, {}) | {k: q(v) for k, v in spec.get("buildscript_env", {}).items()}, raw=True)}{env_if_set},
     version = {q(p['version'])},
     rustc_link_lib = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},
     rustc_link_search = {pkg not in BUILDSCRIPT_LINKS_BY_BUCK},{variant_compat}

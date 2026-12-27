@@ -64,19 +64,6 @@ class ToolsImage(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--file") + 1], dockerfile)
             self.assertEqual(cmd[-1], "context")
 
-    # Outputs land in cargo's target directory: CARGO_TARGET_DIR relative to the
-    # working directory, else the one cargo metadata reports.
-    def test_outputs_follow_cargo_target_dir(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(image.os.environ, {"CARGO_TARGET_DIR": "target"}), patch.object(image.os, "getcwd", return_value=tmp):
-            self.assertEqual(image.target_dir(), Path(tmp) / "target")
-        unset = {k: v for k, v in image.os.environ.items() if k != "CARGO_TARGET_DIR"}
-        with patch.dict(image.os.environ, unset, clear=True), patch.object(image.subprocess, "check_output", return_value=json.dumps({"target_directory": "/ws/target"})):
-            self.assertEqual(image.target_dir(), Path("/ws/target"))
-        # The real layout: where cargo builds this workspace.
-        with patch.dict(image.os.environ, unset, clear=True):
-            workspace = Path(subprocess.check_output(["cargo", "locate-project", "--workspace", "--message-format", "plain"], cwd=image.ROOT, text=True).strip()).parent
-            self.assertEqual(image.target_dir(), workspace / "target")
-
     # A native per-architecture build names exactly one platform; the default
     # (local) build still produces both.
     def test_single_platform_build(self):

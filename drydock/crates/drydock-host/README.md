@@ -46,7 +46,7 @@ streams and unlink the managed socket.
 
 ```sh
 mkdir -m 700 /tmp/drydock-example
-cargo run -p drydock-host -- --unix /tmp/drydock-example/host.sock
+buck2 run //drydock:drydock-host-bin-drydock-host -- --unix /tmp/drydock-example/host.sock
 # Existing loopback TCP: --tcp 127.0.0.1:9280 --token-file /tmp/drydock-example/token
 ```
 

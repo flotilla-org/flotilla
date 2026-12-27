@@ -15,7 +15,6 @@ import argparse
 import os
 from pathlib import Path
 import queue
-import shutil
 import subprocess
 import sys
 import tempfile

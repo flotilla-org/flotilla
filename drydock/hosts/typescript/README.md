@@ -19,7 +19,7 @@ corepack pnpm pack:companion
 Build generates `src/generated/protocol.ts` and `schema.json` from canonical
 `/openapi.json` host-tagged paths. Rust declarations and the actual shared handlers
 in `crates/drydock-client/src/api.rs` own the document; export it with
-`cargo run --locked -p drydock-client --bin generate-openapi > openapi.json`.
+`buck2 run //drydock:drydock-client-bin-generate-openapi`.
 Generated outputs are untracked, marked GENERATED and verified by
 `check:generated`. Rust's drift test verifies the canonical document. The package
 includes compiled bindings and runtime schemas; no repository files are needed at

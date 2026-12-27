@@ -67,7 +67,7 @@ buildscript_run(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
-    },
+    } | ({"DRYDOCK_TOOLS_IMAGE": read_config("drydock", "tools_image")} if read_config("drydock", "tools_image", "") else {}),
     version = "0.1.0",
     rustc_link_lib = True,
     rustc_link_search = True,
