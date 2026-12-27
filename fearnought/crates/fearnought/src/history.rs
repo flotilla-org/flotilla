@@ -4,7 +4,7 @@ use std::sync::Arc;
 use conversation_events::Snapshot;
 use conversation_events::ITEM_STARTS;
 use serde::Serialize;
-use serde_json::{to_string, Value};
+use serde_json::{to_string, Map, Value};
 
 #[derive(Debug, Clone)]
 struct Record {
@@ -50,6 +50,12 @@ pub struct Page {
     pub oldest_seq: u64,
 }
 
+/// The id of the prompt `event` shows, if it is a user message's start.
+pub fn prompt_id(event: &Map<String, Value>) -> Option<&str> {
+    let text = |key: &str| event.get(key).and_then(Value::as_str);
+    (text("type")? == "TextMessageStart" && text("role")? == "user").then(|| text("messageId"))?
+}
+
 impl History {
     pub fn new(base: u64, limit: usize) -> History {
         History { base, limit: limit.max(1), records: VecDeque::new(), offset: 0, items: 0, documents: BTreeMap::new() }
@@ -76,6 +82,11 @@ impl History {
             self.offset += 1;
         }
         event
+    }
+
+    /// Whether an event it keeps shows the prompt given as `id`.
+    pub fn shows_prompt(&self, id: &str) -> bool {
+        self.records.iter().rev().any(|record| record.event.as_object().and_then(prompt_id) == Some(id))
     }
 
     fn seq(&self, at: usize) -> u64 {

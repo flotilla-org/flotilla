@@ -3,7 +3,7 @@
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
 //!   [--title-env VAR] [--ignore-term] [--start-after MS] [--no-withdraw]
-//!   [--resume]
+//!   [--resume] [--undeclared]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `hang`, which leaves its run open until
@@ -12,7 +12,8 @@
 //! `spawn`, which declares a subagent's thread; one with a line `fail JSON`,
 //! which ends its run in a `RunError` of those fields; one with a line
 //! `exit STATUS`, which exits with it mid-run; `flood`, which writes
-//! thousands of events; and `exit`, which exits mid-run with 3. An answer of `slow`
+//! thousands of events; `late` and `late no`, taken and refused only as the
+//! next control comes; and `exit`, which exits mid-run with 3. An answer of `slow`
 //! is refused after a second, and task `cut`'s output fails after its first
 //! part.
 use std::collections::{HashMap, HashSet};
@@ -36,6 +37,9 @@ struct Feeder {
     hanging: HashMap<String, String>,
     /// Prompts queued behind a hanging run, as (thread, message id).
     queued: Vec<(String, String)>,
+    /// The run to answer as the next control comes: its control's id, its
+    /// thread and its input.
+    late: Option<(String, String, Value)>,
 }
 
 fn write(line: &impl Serialize) {
@@ -65,6 +69,23 @@ impl Feeder {
     fn run_id(&mut self) -> String {
         self.runs += 1;
         format!("r{}", self.runs)
+    }
+
+    fn is_late(&mut self, control: &Control) -> bool {
+        let ControlKind::Run { thread_id, input } = &control.kind else { return false };
+        let late = input["messages"][0]["content"].as_str().is_some_and(|text| matches!(text, "late" | "late no"));
+        if late {
+            self.late = Some((control.id.clone(), thread_id.clone(), input.clone()));
+        }
+        late
+    }
+
+    fn answer_late(&mut self) {
+        let Some((id, thread, input)) = self.late.take() else { return };
+        write(&match input["messages"][0]["content"] == "late no" {
+            true => Reply::refused(&id, RefusalKind::Refused, "too late"),
+            false => self.run(&id, &thread, &input),
+        });
     }
 
     fn answer(&mut self, control: Control) -> Reply {
@@ -227,7 +248,7 @@ fn title(thread: &str, env: Option<&str>) -> String {
 
 fn main() {
     let (mut threads, mut history, mut watch_only, mut title_env, mut ignore_term) = (vec![], 0, false, None, false);
-    let (mut start_after, mut withdraw) = (0, true);
+    let (mut start_after, mut withdraw, mut undeclared) = (0, true, false);
     let mut args = args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -238,6 +259,8 @@ fn main() {
             "--title-env" => title_env = args.next(),
             "--ignore-term" => ignore_term = true,
             "--no-withdraw" => withdraw = false,
+            // Tells its threads' history and never declares them, as one still telling it.
+            "--undeclared" => undeclared = true,
             // It keeps no transcript, so continuing its threads is declaring them again.
             "--resume" => {}
             // Writes nothing for this long, as a feeder loading its harness's SDK.
@@ -276,16 +299,19 @@ fn main() {
         );
     }
     for thread in &threads {
-        emit(thread, "Hello", json!({"contract": 2, "title": title(thread, title_env.as_deref()), "cwd": "/w"}));
         for turn in 1..=history {
             emit(thread, "RunStarted", json!({"runId": format!("h{turn}")}));
             message(thread, &format!("h{turn}-u"), "user", &format!("question {turn}"));
             message(thread, &format!("h{turn}-a"), "assistant", &format!("answer {turn}"));
             emit(thread, "RunFinished", json!({"runId": format!("h{turn}")}));
         }
+        // After its history, by which the server knows a repeated prompt.
+        if !undeclared {
+            emit(thread, "Hello", json!({"contract": 2, "title": title(thread, title_env.as_deref()), "cwd": "/w"}));
+        }
         status(thread, "idle");
     }
-    let mut feeder = Feeder { runs: 0, waiting: HashSet::new(), hanging: HashMap::new(), queued: vec![] };
+    let mut feeder = Feeder { runs: 0, waiting: HashSet::new(), hanging: HashMap::new(), queued: vec![], late: None };
     for line in stdin().lock().lines() {
         let Ok(line) = line else { break };
         if watch_only {
@@ -293,7 +319,12 @@ fn main() {
         }
         let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
         match serde_json::from_value::<Control>(value.clone()) {
-            Ok(control) => write(&feeder.answer(control)),
+            Ok(control) => {
+                feeder.answer_late();
+                if !feeder.is_late(&control) {
+                    write(&feeder.answer(control));
+                }
+            }
             // A control this feeder doesn't know is answered all the same.
             Err(_) => write(&Reply::refused(value["id"].as_str().unwrap_or_default(), RefusalKind::NotFound, "no such control")),
         }

@@ -122,19 +122,20 @@ impl DeliveryRefusals {
     /// Why the session's messages wait, and, where it runs in terminal `terminal`, what a person can
     /// do about it.
     pub fn describe(&self, terminal: Option<&str>) -> String {
-        let refused = format!(
-            "refused {} turn{} in a row since {}, sending nothing: {}",
+        let turns = format!(
+            "{} turn{} in a row since {}",
             self.attempts,
             if self.attempts == 1 { "" } else { "s" },
             self.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            self.reason,
         );
+        let reason = &self.reason;
         match terminal {
             Some(session) => format!(
-                "its terminal {refused}; something on the screen keeps the composer from reading empty (a survey, a dialog or \
+                "its terminal refused {turns}, sending nothing: {reason}; something on the screen keeps the composer from reading empty (a survey, a dialog or \
                  unsent text): attach with `cleat attach {session}` and clear it"
             ),
-            None => format!("its agent {refused}"),
+            // A turn whose answer was lost may have been given to it.
+            None => format!("its agent refused or did not answer {turns}: {reason}"),
         }
     }
 }

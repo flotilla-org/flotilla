@@ -165,6 +165,12 @@ impl Feeder {
         self.emit("TextMessageEnd", json!({ "messageId": message["id"] }));
     }
 
+    /// Whether a message with this `id` was given it: a repeat is given once, as by the real server.
+    fn given(&self, id: &Value) -> bool {
+        self.queued.iter().any(|message| message["id"] == *id)
+            || self.events.iter().any(|event| event["type"] == "TextMessageStart" && event["messageId"] == *id)
+    }
+
     fn end_turn(&mut self) {
         self.working = false;
         self.emit("RunFinished", json!({ "runId": "run" }));
@@ -240,7 +246,8 @@ impl Feeders {
     fn run(self: &Arc<Self>, thread: &str, body: &Value) -> Result<Value, String> {
         let index = self.entries().iter().position(|feeder| feeder.thread == thread && !feeder.stopped);
         let index = index.ok_or_else(|| format!("no running feeder declared {thread}"))?;
-        let messages: Vec<Value> = body["messages"].as_array().cloned().unwrap_or_default();
+        let mut messages: Vec<Value> = body["messages"].as_array().cloned().unwrap_or_default();
+        messages.retain(|message| !self.entries()[index].given(&message["id"]));
         let done = messages.iter().any(|message| message["content"] == DONE);
         let steered = body["mode"] == "steer" && self.entries()[index].working;
         if steered {
@@ -321,6 +328,12 @@ impl Feeders {
             (Serves::Control, "POST", ["feeders"]) => self.start(body),
             (Serves::Control, "DELETE", ["feeders", id]) => self.stop(id),
             (Serves::Conversations, "POST", ["threads", thread, "run"]) => self.run(thread, body),
+            (Serves::Conversations, "GET", ["threads", thread, "given"]) => {
+                match self.entries().iter().rfind(|feeder| feeder.thread == *thread) {
+                    Some(feeder) => Ok(json!({ "repeats": true, "messages": feeder.queued })),
+                    None => Err(format!("no thread {thread}")),
+                }
+            }
             _ => return (404, json!({ "error": format!("a dummy vessel's Fearnought serves no {method} {path}") })),
         };
         match answered {

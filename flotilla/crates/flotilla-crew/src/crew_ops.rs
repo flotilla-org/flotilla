@@ -2312,10 +2312,15 @@ impl CrewService {
         Ok(ResumeSession { session, queue_until_boundary })
     }
 
-    /// The session of `role` in work `work` of convoy `convoy`, this home's where it holds one.
+    /// The session of `role` in work `work` of convoy `convoy`: the one on the work's newest vessel
+    /// launch that has one, this home's where that launch has several.
     fn resumed_seat(&self, convoy: &str, work: &str, role: &str) -> Result<Option<CrewSession>, String> {
         let sessions = crew_sessions::of_convoy(self.lifecycle_reads.as_ref(), convoy)?;
-        Ok(sessions.into_iter().filter(|session| session.seats(work, role)).min_by_key(|session| !session.here()))
+        let seated = sessions.into_iter().filter(|session| session.seats(work, role));
+        Ok(seated.max_by_key(|session| {
+            let vessel = session.holder().map(|vessel| (vessel.requested_at, vessel.launch_number()));
+            (vessel, session.here(), session.launch().requested_at())
+        }))
     }
 
     /// Whether a resume of a crew member in `crew_phase` waits for its turn boundary, logged.

@@ -848,6 +848,7 @@ async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_pu
         fearnought::{channel, run_turn, FearnoughtServers},
         health::RuntimeHealth,
         primitives::Channel,
+        terminal::TerminalDeliveryOutcome,
     };
     use flotilla_daemon_testkit::fearnought::{binaries, control_socket, older_fearnought, stop_server, OneSocket};
     use flotilla_provisioning::engine::{
@@ -914,7 +915,8 @@ async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_pu
     };
     let tell = async |record: &FeederRecord, text: &str| {
         let Channel::Fearnought { socket, thread, mode } = held(channel(state, record)).await? else { panic!("a feeder's channel") };
-        held(run_turn((&state.feeder_runs, Arc::default()), &socket, &thread, text, text, mode)).await?;
+        let told = held(run_turn((&state.feeder_runs, Arc::default()), &socket, &thread, text, text, mode, None)).await;
+        assert!(matches!(told, TerminalDeliveryOutcome::Confirmed), "{told:?}");
         let page = format!("/threads/{thread}/events?before={}&limit=500", u64::MAX);
         settled("its agent answers", || async { ask(&socket, Method::GET, &page, None).await.1.contains(&format!("echo: {text}")) }).await;
         Ok::<_, String>(thread)

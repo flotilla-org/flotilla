@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::{
     crew_away_from_home::{convoy_address, crew_on},
-    fearnought::servers_until,
+    fearnought::{servers_until, stop_feeder},
     message_delivery::operator_message,
     text,
 };
@@ -38,9 +38,14 @@ struct Seat {
 
 impl Seat {
     async fn start(daemon: &TestDaemon, name: &str, way: &str) -> Self {
+        Self::start_in(daemon, FLEET_PROJECT, name, way).await
+    }
+
+    async fn start_in(daemon: &TestDaemon, project: &str, name: &str, way: &str) -> Self {
         let kind = if way == "tui" { DUMMY_FULFILMENT_KIND } else { DUMMY_FEEDER_FULFILMENT_KIND };
         let mut start = flotilla_dummy_fleet::catalog::dispatch(name, TASK_WORKFLOW, kind);
         let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+        intent.project_ref = project.to_owned();
         intent.agent_overrides = vec![format!("code=dummy:{way}").parse().expect("the dummy harness declares it")];
         intent.instruction = Some(format!("Wait to be told.\n{SCRIPT_LINE_PREFIX} {WAITING}"));
         let started = daemon.execute(start).await;
@@ -135,6 +140,14 @@ async fn a_message_waiting_for_a_live_crew_holds_its_convoys_landing() {
     }
 }
 
+/// Has the fleet's project name the worker of its convoy `ruling` as its supervisor.
+async fn supervised_by_ruling(daemon: &TestDaemon) {
+    let mut project = daemon.get::<Project>(FLEET_PROJECT).await.expect("the project").spec;
+    let supervisor = SupervisionTarget::ProjectCrew { convoy_role: "ruling".into(), vessel: String::new(), role: "worker".into() };
+    project.supervision = Some(vec![supervisor]);
+    daemon.apply::<Project>(FLEET_PROJECT, project).await;
+}
+
 // Behaviour: the crew its project names as its supervisor may use a supervisor's verbs on that
 // project, a crew in any other seat of it may not, and neither reaches another project.
 #[tokio::test(start_paused = true)]
@@ -142,10 +155,7 @@ async fn a_supervising_crew_may_use_its_verbs_and_no_other_crew_may() {
     let fleet = format!("project:{FLEET_PROJECT}");
     for way in WAYS {
         let daemon = TestDaemon::builder().tender(true).start().await;
-        let mut project = daemon.get::<Project>(FLEET_PROJECT).await.expect("the project").spec;
-        let supervisor = SupervisionTarget::ProjectCrew { convoy_role: "ruling".into(), vessel: String::new(), role: "worker".into() };
-        project.supervision = Some(vec![supervisor]);
-        daemon.apply::<Project>(FLEET_PROJECT, project).await;
+        supervised_by_ruling(&daemon).await;
         let ruling = Seat::start(&daemon, "ruling", way).await;
         let other = Seat::start(&daemon, "other", way).await;
         // A daemon taking up a vessel forwards its own socket there, which the crews call through.
@@ -161,6 +171,38 @@ async fn a_supervising_crew_may_use_its_verbs_and_no_other_crew_may() {
         worker
             .refused("convoy.abandon", &convoy_address(&ruling.convoy), json!({ "reason": "not mine" }), "not started by this crew")
             .await;
+    }
+}
+
+// Behaviour: a supervisor's authority is its session's newest launch's: once the session has been
+// launched again, the crew id it had is refused what its new one may do.
+#[tokio::test(start_paused = true)]
+async fn a_supervisors_old_crew_id_is_refused_once_its_session_is_launched_again() {
+    let fleet = format!("project:{FLEET_PROJECT}");
+    for way in WAYS {
+        let daemon = TestDaemon::builder().tender(true).start().await;
+        supervised_by_ruling(&daemon).await;
+        let ruling = Seat::start(&daemon, "ruling", way).await;
+        let daemon = daemon.restart().await;
+        let old = crew_on(&daemon, &ruling.convoy, "worker").await;
+        old.done("project.explain", &fleet, json!({})).await;
+
+        if way == "tui" {
+            assert!(daemon.end_crew(&ruling.convoy, "worker"), "{way}: the supervisor runs");
+        } else {
+            let listed = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+            let feeder =
+                daemon.wait_row("the supervisor's feeder", "process", "", |row| text(row, "resource.name") == ruling.session).await;
+            stop_feeder(listed[0].endpoint.as_ref().expect("a socket"), text(&feeder, "identity")).await;
+        }
+        daemon
+            .wait_row("the supervisor launched again", "agent_session", "", |row| {
+                text(row, "convoy") == ruling.convoy && text(row, "resource.name") != ruling.session && !text(row, "thread_id").is_empty()
+            })
+            .await;
+        let new = crew_on(&daemon, &ruling.convoy, "worker").await;
+        new.done("project.explain", &fleet, json!({})).await;
+        old.refused("project.explain", &fleet, json!({}), "claims disagree with placed crew identity").await;
     }
 }
 
@@ -225,23 +267,28 @@ async fn a_crew_that_keeps_refusing_its_turns_is_told_to_a_person_with_the_reaso
     }
 }
 
-// Behaviour: a crew has its row in the fleet, which names its session, and is found by its crew id.
+// Behaviour: each crew has its row in the fleet, which names its session, and a crew's id finds the rows
+// of its own project and no other's.
 #[tokio::test(start_paused = true)]
 async fn a_crew_has_its_fleet_row_and_is_found_by_its_crew_id() {
     for way in WAYS {
         let daemon = TestDaemon::builder().tender(true).start().await;
-        let seat = Seat::start(&daemon, "listed", way).await;
+        let project = daemon.get::<Project>(FLEET_PROJECT).await.expect("the project").spec;
+        daemon.apply::<Project>("beside", project).await;
+        let seats = [Seat::start(&daemon, "listed", way).await, Seat::start_in(&daemon, "beside", "listed-beside", way).await];
         let listed = async |crew_id: Option<String>| {
             let listed = daemon.execute(CommandAction::QueryFleetList { project: None, crew_id, convoy: None }).await;
             let CommandValue::FleetList(listed) = listed else { panic!("{way}: {listed:?}") };
-            let ours = |row: &FleetListRow| row.convoy_ref.as_deref() == Some(&seat.convoy);
+            let ours = |row: &FleetListRow| seats.iter().any(|seat| row.convoy_ref.as_deref() == Some(&seat.convoy));
             listed.rows.into_iter().filter(ours).collect::<Vec<_>>()
         };
-        for rows in [listed(None).await, listed(Some(seat.session.clone())).await] {
-            let [row] = rows.as_slice() else { panic!("{way}: one row for its one crew: {rows:?}") };
+        assert_eq!(listed(None).await.len(), 2, "{way}: a row for each crew");
+        for seat in &seats {
+            let rows = listed(Some(seat.session.clone())).await;
+            let [row] = rows.as_slice() else { panic!("{way}: one row for one crew id: {rows:?}") };
             assert_eq!(
-                (row.crew.as_str(), row.session.is_some(), row.attention),
-                ("work/worker", true, Some(CrewAttention::Idle)),
+                (row.convoy_ref.as_ref(), row.crew.as_str(), row.session.is_some(), row.attention),
+                (Some(&seat.convoy), "work/worker", true, Some(CrewAttention::Idle)),
                 "{way}: {row:?}"
             );
             assert_eq!(row.crew_state, "running", "{way}: {row:?}");
