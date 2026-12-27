@@ -82,3 +82,27 @@ exhaustion, final read completion and idle disconnect. The previous signed worke
 terminating worker. Its driver and matching renderer are preserved at
 `58fd4fa` for comparison. The current adapter has no worker-exit switch.
 The automated disconnect check stops at the layer. It does not start the client.
+
+## Observing one performance from two windows
+
+Use `Layer::observe` with the same `Arc<ObserverGroup>` when both windows
+follow the same presentation. In a Prism build on macOS, set
+`WH_WORLD_SCENE=1` before opening the windows to try it. The native opt-in
+shares one slot in the process. The last worker to leave releases the slot.
+Ordinary `Layer::open` keeps its own slot.
+
+The slot remembers one spatial pose. The provider, model choice, projection,
+branch motion, departure, hierarchy and tiles must agree. A change of camera,
+viewport or window-local revision can reuse that pose. Each observer derives
+its own snapshot and hit map from the posed boxes. A late observer can apply
+a vertex patch only to its exact predecessor. Otherwise it uploads the full
+mesh. The worker releases the CPU lock before drawing and waiting on Metal.
+The flat atlas, devices, renderers, GPU buffers, targets and leases remain
+private. Two unrelated scenes can evict each other and cost more than two
+private slots. Use separate groups in that case.
+
+From wheelhouse, run `python3 -B tools/prism-overview/verify-observers.py OUT`
+against a signed Prism build. It moves two cameras in opposite directions,
+counts distinct poses consumed and uploads, and compares the primary
+window's captures against independent preparation. The layer tests also
+hold a displayed image across skipped versions and close a peer.
