@@ -28,7 +28,7 @@ if not args.audit:
     # Use the close-up pin footprint from verify-mount. Mouse press/release
     # should reach the same occurrence as the keyboard cursor below it.
     events = '128 s 815 450 -420;150 k 1 0 0;163 m 1160 810 0;165 p 1160 810 0;171 r 1160 810 0'
-    env.update(WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1',
+    env.update(WH_BENCH_PANEL_PROBES='1', WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1',
                WH_GLOBE_MAPPING='surface', WH_GLOBE_FOCUS='1', WH_SPATIAL_INPUT=events)
     for mode in ['native', *worlds] + (['solid'] if args.occlusion else []):
         if mode == 'solid':
