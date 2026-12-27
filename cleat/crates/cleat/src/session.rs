@@ -2572,11 +2572,28 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
             let held = |_: &str| false;
             let is_local = |id: &str| sessions.contains_key(id) || held(id);
             let Some(mut pending) = route_to_older(&mut older, pending, is_local) else { continue };
-            let mut retry = false;
+            if matches!(http_uds::route(&pending.request), http_uds::Route::Sessions) {
+                let mut listed: HashSet<&str> = sessions.keys().map(String::as_str).collect();
+                #[cfg(unix)]
+                listed.extend(transfers.all_held().map(|held| held.record.session.id.as_str()));
+                listed.extend(pending.older_sessions.iter().flatten().map(|session| session.session.id.as_str()));
+                // A session between two processes is in neither's list. Its
+                // move ends with an event; then the list is taken afresh.
+                if older.missed_in(&listed) {
+                    pending.older_sessions = None;
+                    older.park(pending);
+                    continue;
+                }
+                #[cfg(unix)]
+                if transfers.adopting_unlisted(&layout, &listed) {
+                    pending.older_sessions = None;
+                    transfers.park(pending);
+                    continue;
+                }
+            }
             let mut http_state = HttpRequestState {
                 older: &mut older,
                 older_sessions: &mut pending.older_sessions,
-                retry: &mut retry,
                 #[cfg(unix)]
                 pending_terminations: &mut pending_terminations,
                 layout: &layout,
@@ -2594,7 +2611,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
                     let _ = http_uds::write_error(&mut pending.stream, StatusCode::INTERNAL_SERVER_ERROR, &err);
                 }
             }
-            if retry || !pending.admission.ready() {
+            if !pending.admission.ready() {
                 http_requests.push_back(pending);
             }
             if !sessions.is_empty() {
@@ -2605,6 +2622,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Resu
         #[cfg(unix)]
         {
             did_work |= transfers.service(&layout, &mut sessions, &mut packet_clients)?;
+            http_requests.extend(transfers.released.drain(..));
         }
         did_work |= service_older(
             &layout,
@@ -3675,8 +3693,6 @@ pub fn run_session_daemon(_root: &Path, _session: &SessionMetadata) -> Result<()
 
 struct HttpRequestState<'a> {
     older: &'a mut older_processes::OlderProcesses,
-    /// Set by a handler that has to be called again.
-    retry: &'a mut bool,
     older_sessions: &'a mut Option<Vec<cleat_protocol::protocol::InspectResult>>,
     #[cfg(unix)]
     pending_terminations: &'a mut Vec<PendingTermination>,
@@ -4008,14 +4024,6 @@ fn handle_http_request(
                 if known.insert(session.session.id.clone()) {
                     sessions.push(session);
                 }
-            }
-            #[cfg(unix)]
-            let adopting = state.transfers.adopting_unlisted(state.layout, &known);
-            #[cfg(not(unix))]
-            let adopting = false;
-            if adopting || state.older.missed_in(&known) {
-                *state.retry = true;
-                return Ok(());
             }
             sessions.sort_by(|a, b| a.session.id.cmp(&b.session.id));
             http_uds::write_json(stream, StatusCode::OK, &http_uds::SessionListResponse { sessions })

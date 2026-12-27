@@ -20,7 +20,7 @@ use http::StatusCode;
 
 use super::{
     announce_seat_state, broadcast_directory_remove, broadcast_directory_upsert, default_vt_engine, directory_entry_for_session,
-    inspect_hosted_session, sync_packet_geometry, HostedSession, PacketClient,
+    inspect_hosted_session, sync_packet_geometry, HostedSession, PacketClient, PendingHttpRequest,
 };
 use cleat_protocol::{
     packet::{ChannelRole, ControlError, DirectoryEntry, MSG_CONTROL_ERROR},
@@ -46,6 +46,9 @@ pub(super) struct TransferHub {
     commits_tx: Sender<CommitOutcome>,
     commits_rx: Receiver<CommitOutcome>,
     pending_adoptions: HashMap<String, PendingAdoption>,
+    /// Requests held back until an adoption ends, and those that one released.
+    waiting: Vec<PendingHttpRequest>,
+    pub(super) released: Vec<PendingHttpRequest>,
     /// Highest hosting epoch this daemon has seen per session id. An adoption
     /// must exceed it, so a stale or replayed manifest can never win.
     seen_epochs: HashMap<String, u64>,
@@ -149,6 +152,8 @@ impl TransferHub {
             commits_tx,
             commits_rx,
             pending_adoptions: HashMap::new(),
+            waiting: Vec::new(),
+            released: Vec::new(),
             seen_epochs: HashMap::new(),
             held: HashMap::new(),
             expected: HashSet::new(),
@@ -201,10 +206,15 @@ impl TransferHub {
 
     /// Whether a session that `listed` lacks has left its old process and is
     /// about to be this one's.
-    pub(super) fn adopting_unlisted(&self, layout: &RuntimeLayout, listed: &HashSet<String>) -> bool {
+    pub(super) fn adopting_unlisted(&self, layout: &RuntimeLayout, listed: &HashSet<&str>) -> bool {
         self.pending_adoptions.iter().any(|(id, pending)| {
-            !listed.contains(id) && crate::hosting_epoch::read(&layout.session_dir(id)).is_ok_and(|epoch| epoch == pending.epoch)
+            !listed.contains(id.as_str()) && crate::hosting_epoch::read(&layout.session_dir(id)).is_ok_and(|epoch| epoch == pending.epoch)
         })
+    }
+
+    /// Hold a request back until an adoption that is under way ends.
+    pub(super) fn park(&mut self, request: PendingHttpRequest) {
+        self.waiting.push(request);
     }
 
     pub(super) fn transfer_pending(&self, id: &str) -> bool {
@@ -639,6 +649,7 @@ impl TransferHub {
         let Some(mut pending) = self.pending_adoptions.remove(id) else {
             return Ok(());
         };
+        self.released.append(&mut self.waiting);
         let session_dir = layout.session_dir(id);
         let tail = match outcome {
             Ok(Some(tail)) => tail,
@@ -973,4 +984,49 @@ fn test_manifest_version() -> Option<u16> {
 #[cfg(not(debug_assertions))]
 fn test_manifest_version() -> Option<u16> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_waits_for_an_adoption_to_end_and_is_not_asked_again_before() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let metadata = SessionMetadata {
+            id: "moving".into(),
+            vt_engine: cleat_protocol::vt::VtEngineKind::Passthrough,
+            cwd: None,
+            cmd: Some("cat".into()),
+            argv: None,
+            tags: Vec::new(),
+            environment_policy: Default::default(),
+            environment: Vec::new(),
+            record: false,
+            initial_size: Default::default(),
+            colors: Default::default(),
+        };
+        let directory = layout.session_dir("moving");
+        std::fs::create_dir_all(&directory).unwrap();
+        let hosted = HostedSession::spawn(directory.clone(), metadata, layout.session_coordinates("moving").unwrap()).unwrap();
+        let (stream, _source) = UnixStream::pair().unwrap();
+        let mut transfers = TransferHub::new();
+        transfers.pending_adoptions.insert("moving".into(), PendingAdoption { hosted, stream, epoch: 2, created_dir: false });
+
+        assert!(!transfers.adopting_unlisted(&layout, &HashSet::new()), "its old process still has it");
+        std::fs::write(directory.join(crate::hosting_epoch::EPOCH_FILE_NAME), "2\n").unwrap();
+        assert!(!transfers.adopting_unlisted(&layout, &HashSet::from(["moving"])));
+        assert!(transfers.adopting_unlisted(&layout, &HashSet::new()));
+
+        let (stream, _client) = UnixStream::pair().unwrap();
+        let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
+        transfers.park(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
+        let (mut sessions, mut clients) = (HashMap::new(), Vec::new());
+        transfers.service(&layout, &mut sessions, &mut clients).unwrap();
+        assert!(transfers.released.is_empty(), "nothing has ended yet");
+        transfers.commits_tx.send(("moving".into(), Ok(Some(Vec::new())))).unwrap();
+        transfers.service(&layout, &mut sessions, &mut clients).unwrap();
+        assert_eq!(transfers.released.len(), 1);
+    }
 }

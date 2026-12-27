@@ -502,8 +502,8 @@ impl OlderProcesses {
 
     /// Whether a list that lacks these ids was taken while they were between
     /// two processes.
-    pub(super) fn missed_in(&self, listed: &HashSet<String>) -> bool {
-        self.moving.keys().any(|id| !listed.contains(id))
+    pub(super) fn missed_in(&self, listed: &HashSet<&str>) -> bool {
+        self.moving.keys().any(|id| !listed.contains(id.as_str()))
     }
 }
 
