@@ -27,6 +27,9 @@ input and presentation targets.
 * [`prism-fathom`](crates/fathom/README.md) renders an ocean dive with
   a simulated school and multiple lenses. See the [pod study](docs/pod.md)
   for a moving camera and a seek through a mesh detail change.
+* [Vesper](tools/vesper/README.md) follows a flower through pollen release
+  and flight. Its viewer and film exporter share the same camera and
+  support three [focus treatments](docs/vesper.md).
 * [Small Hours](tools/small-hours/README.md) animates five nested worlds
   in a single layer. The [film viewer](tools/shot-viewer/README.md)
   and offline exporter use the same scene and camera. Window dependencies
