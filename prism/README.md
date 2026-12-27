@@ -37,6 +37,9 @@ input and presentation targets.
 * [Lampway](tools/lampway/README.md) is a playable descent in a separate
   Cargo workspace. Replay the same steering inputs in a window or render
   them offline from three cameras. Only the window build needs SDL3.
+* [Bellwake](tools/bellwake/README.md) is a playable paper boat journey.
+  Replay a steering tape in a window or render it offline. SDL2 is only
+  required for the live build.
 
 ## Verify from the repository root
 
