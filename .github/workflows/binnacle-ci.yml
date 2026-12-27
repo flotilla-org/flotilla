@@ -20,40 +20,13 @@ concurrency:
   group: binnacle-ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  select:
-    name: 'binnacle: select'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read  # the ci:macos label, read live
-    outputs:
-      selected: ${{ steps.gate.outputs.selected }}
-      macos: ${{ steps.gate.outputs.macos }}
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - id: gate
-        env:
-          EVENT: ${{ github.event_name }}
-          PR: ${{ github.event.pull_request.number }}
-          GH_TOKEN: ${{ github.token }}
-        run: bash flotilla/ci/affected/select-project.sh binnacle
-
   # The end-to-end tests in Firefox and WebKit (binnacle/web.bzl), as the e2e
   # job ran them: on pushes, nightly, and on pull requests labelled
   # full-e2e. Chromium runs on every pull request in buck2.yml.
   all-browsers:
     name: 'binnacle: Firefox and WebKit'
-    needs: select
-    if: needs.select.outputs.selected == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-e2e'))
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-e2e')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

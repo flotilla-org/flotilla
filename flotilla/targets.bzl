@@ -231,6 +231,31 @@ def targets():
         target_compatible_with = ["prelude//os:linux"],
     )
 
+    # flotilla's launches through the Cleat of this tree: the environment a session gets, by the
+    # same contract the unit tests check against a stand-in (#2827).
+    script_test(
+        name = "cleat-launch-contracts",
+        cmd = ["$(location :flotilla-terminal-unittest)", "--ignored", "real_launch_environment_contract"],
+        env = {"FLOTILLA_TEST_CLEAT_NEW": "$(location //cleat:cleat-bin-cleat)"},
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # The fleet candidate workflow, its builder's helpers and a generation's validation.
+    script_test(
+        name = "fleet-candidate-workflow",
+        cmd = ["ci/fleet-candidates/test-workflow.sh"],
+        srcs = native.glob(["ci/fleet-candidates/**"]) + ["ci/toolchain/pin.sh", "//:.forgejo/workflows/fleet-candidates.yml"],
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
+    # The one compiler pin: how it is read, and the refusal of another compiler.
+    script_test(
+        name = "rust-pin",
+        cmd = ["ci/toolchain/test-pin.sh"],
+        srcs = native.glob(["ci/toolchain/*.sh"]) + ["//:rust-toolchain.toml"],
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
     # The crew-utilities tea wrapper and the Codex harness pin's hook contract.
     script_test(
         name = "crew-image-contracts",

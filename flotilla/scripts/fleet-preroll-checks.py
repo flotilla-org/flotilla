@@ -10,10 +10,6 @@ import shlex
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'ci/fleet-candidates'))
-import cleat_pairing  # noqa: E402
-import source_layout  # noqa: E402
-
 SHA = re.compile(r'[0-9a-f]{40}')
 
 # Executed by the remote Python, never by a remote shell with interpolated paths.
@@ -66,36 +62,27 @@ def check_files(host, sources, paths, run):
     return errors
 
 
-def check_cleat_pairing(root, generation, manifest, git):
-    """The generation's Cleat must be the Cleat its Flotilla pairs with.
-
-    `root` is the generation's source checkout, so its layout is the
-    generation's (see "Automatic pre-roll refusals" in docs/fleet-install.md).
-    In flotilla's own repository the Cleat must contain the Cleat its Flotilla
-    declares (#4051). In the tree (#4791) one commit builds both, so the
-    manifest must record that tree commit as its Cleat source too.
+def check_cleat_pairing(generation, manifest):
+    """One tree commit builds Flotilla and Cleat (#4791), so the generation's manifest
+    must record that commit as the source of both.
     """
     try:
         document = json.loads(Path(manifest).read_text())
         if document.get('generation') != generation:
             return [f'{manifest}: manifest is for generation {document.get("generation")}, not {generation}']
-        if source_layout.tree_of(root) is not None:
-            flotilla, cleat = document['sources']['flotilla'], document['sources']['cleat']
-            if not isinstance(flotilla, str) or not SHA.fullmatch(flotilla):
-                return [f'cleat pairing: flotilla source must be an exact 40-character commit: {flotilla!r}']
-            if cleat != flotilla:
-                return [f'cleat pairing: the generation pins cleat {cleat}, not the tree commit {flotilla} '
-                        'its flotilla is built from']
-            return []
-        cleat_pairing.require_pairing(cleat_pairing.declared_revision(root),
-                                      cleat_pairing.normalize_pin(document['sources']['cleat']), git)
-    except (cleat_pairing.PairingError, OSError, ValueError, KeyError, TypeError) as error:
+        flotilla, cleat = document['sources']['flotilla'], document['sources']['cleat']
+        if not isinstance(flotilla, str) or not SHA.fullmatch(flotilla):
+            return [f'cleat pairing: flotilla source must be an exact 40-character commit: {flotilla!r}']
+        if cleat != flotilla:
+            return [f'cleat pairing: the generation pins cleat {cleat}, not the tree commit {flotilla} '
+                    'its flotilla is built from']
+    except (OSError, ValueError, KeyError, TypeError) as error:
         return [f'cleat pairing: {error}']
     return []
 
 
-def check(root, generation, run, manifest=None, git=cleat_pairing.git_run):
-    errors = check_cleat_pairing(root, generation, manifest, git) if manifest else []
+def check(root, generation, run, manifest=None):
+    errors = check_cleat_pairing(generation, manifest) if manifest else []
     for host, names, directory in [
         ('raclette', ['lab-release-bootstrap', 'lab-fleet-promote-follow', 'generation_validation.py'], '/usr/local/sbin/'),
         ('comte', ['lab-release-bootstrap'], '~/.local/libexec/'),

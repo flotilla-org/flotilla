@@ -1,4 +1,5 @@
-//! #2827: one launch contract at the fake and actual CLI/process boundary.
+//! #2827: one launch contract at the fake and actual CLI/process boundary. The real cases are
+//! ignored here: `//flotilla:cleat-launch-contracts` runs them against the Cleat of this tree.
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
@@ -20,38 +21,6 @@ struct Harness {
     daemon_pids: Mutex<Vec<i32>>,
 }
 
-/// The tree root (#4791) when `project`, flotilla's directory, sits in a tree: flotilla's code
-/// under `flotilla/` beside `cleat/` in one root workspace. A project with its own `.git` is
-/// flotilla's own repository, even beside a cleat clone. The rule of
-/// `ci/fleet-candidates/source_layout.py`.
-fn tree_root(project: &Path) -> Option<std::path::PathBuf> {
-    let tree = project.parent()?;
-    (project.file_name()? == "flotilla"
-        && !project.join(".git").exists()
-        && tree.join("Cargo.toml").is_file()
-        && tree.join("flotilla/Cargo.toml").is_file()
-        && tree.join("cleat").is_dir())
-    .then(|| tree.to_path_buf())
-}
-
-#[test]
-fn the_cleat_under_contract_follows_the_source_layout() {
-    let root = tempfile::tempdir().expect("layout root");
-    let project = root.path().join("flotilla");
-    std::fs::create_dir_all(project.join("crates")).expect("project");
-    std::fs::create_dir_all(root.path().join("cleat/crates/cleat")).expect("cleat");
-    for file in ["Cargo.toml", "flotilla/Cargo.toml"] {
-        std::fs::write(root.path().join(file), "").expect("manifest");
-    }
-    assert_eq!(tree_root(&project).as_deref(), Some(root.path()), "a tree pairs with its own cleat");
-    assert_eq!(tree_root(root.path()), None, "the tree root is not flotilla's directory");
-    std::fs::create_dir(project.join(".git")).expect("own repository");
-    assert_eq!(tree_root(&project), None, "flotilla's own repository pairs with its pinned cleat");
-    std::fs::remove_dir(project.join(".git")).expect("tree again");
-    std::fs::remove_file(root.path().join("Cargo.toml")).expect("no root workspace");
-    assert_eq!(tree_root(&project), None, "side-by-side checkouts are not a tree");
-}
-
 impl Harness {
     async fn new(scenario: Scenario, real: bool) -> Self {
         // SUN_LEN-safe private root, independent of the caller's TMPDIR.
@@ -71,11 +40,10 @@ impl Harness {
         std::fs::write(&probe, script).expect("write first-exec probe");
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).expect("executable probe");
         if real {
-            #[cfg(feature = "cleat-environment-contract")]
             {
                 let variable = "FLOTILLA_TEST_CLEAT_NEW";
                 let binary =
-                    std::env::var(variable).unwrap_or_else(|_| panic!("{variable} must select a pinned binary; see ci/cleat-environment"));
+                    std::env::var(variable).unwrap_or_else(|_| panic!("run //flotilla:cleat-launch-contracts, which sets {variable}"));
                 assert!(Path::new(&binary).is_absolute(), "binary must be absolute");
                 assert_eq!(
                     Path::new(&binary).file_name().and_then(|name| name.to_str()),
@@ -88,26 +56,6 @@ impl Harness {
                     .await
                     .expect("real launch contract requires /usr/bin/python3 for the first-exec probe");
                 let harness = Self { runner, fake: None, binary, root, daemon_pids: Mutex::new(Vec::new()) };
-                let version = harness.raw(&["version", "--json"]).await.expect("real version");
-                let version: serde_json::Value = serde_json::from_str(&version).expect("version JSON");
-                let project = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("project directory");
-                let revision = match tree_root(&project) {
-                    // The tree's own cleat (#4791): ci/cleat-environment/build.sh records the
-                    // binary's path-scoped build identity beside it.
-                    Some(_) => {
-                        let recorded = Path::new(&harness.binary).with_file_name("revision");
-                        std::fs::read_to_string(&recorded)
-                            .unwrap_or_else(|error| panic!("{}: the tree's cleat revision: {error}", recorded.display()))
-                            .trim()
-                            .to_owned()
-                    }
-                    // Flotilla's own repository: the pinned flotilla-org/cleat commit.
-                    None => {
-                        let pins = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/cleat-environment/revisions.sh"));
-                        pins.lines().find_map(|line| line.strip_prefix("CLEAT_NEW_REVISION=")).expect("revision pin").to_owned()
-                    }
-                };
-                assert_eq!(version["client"]["git_sha"].as_str(), Some(revision.as_str()), "wrong binary source revision");
                 if matches!(scenario, Scenario::PollutedDaemon) {
                     // Inventory does not start an idle daemon in real Cleat. Seed a
                     // live daemon with an additive launch before the controlled client.
@@ -121,8 +69,6 @@ impl Harness {
                 }
                 return harness;
             }
-            #[cfg(not(feature = "cleat-environment-contract"))]
-            panic!("real contract requires cleat-environment-contract");
         }
         let fake = Arc::new(CleatProcessFake {
             daemon_from_client: !matches!(scenario, Scenario::PollutedDaemon),
@@ -343,16 +289,17 @@ async fn contract(real: bool, scenario: Scenario) {
 }
 
 macro_rules! launch_cases {
-    ($real:expr; $( $name:ident: $scenario:ident; )*) => {
+    ($real:expr, $(#[$attribute:meta])*; $( $name:ident: $scenario:ident; )*) => {
         $(
             #[tokio::test]
+            $(#[$attribute])*
             async fn $name() {
                 contract($real, Scenario::$scenario).await;
             }
         )*
     };
-    ($real:expr) => {
-        launch_cases!($real;
+    ($real:expr $(, #[$attribute:meta])*) => {
+        launch_cases!($real, $(#[$attribute])*;
             new_host_baseline: HostBaseline;
             new_vessel: Vessel;
             new_empty_vessel: EmptyVessel;
@@ -367,26 +314,26 @@ mod fake_launch_environment_contract {
     launch_cases!(false);
 }
 
-#[cfg(feature = "cleat-environment-contract")]
 mod real_launch_environment_contract {
     use super::*;
-    launch_cases!(true);
+    launch_cases!(true, #[ignore = "//flotilla:cleat-launch-contracts runs it"]);
 
     #[tokio::test]
+    #[ignore = "//flotilla:cleat-launch-contracts runs it"]
     async fn new_declared_session_runs_without_a_login_profile() {
         declared_session_contract().await;
     }
 
     #[tokio::test]
+    #[ignore = "//flotilla:cleat-launch-contracts runs it"]
     async fn new_launch_named_session_goes_through_real_cleat() {
         launch_named_session_contract().await;
     }
 }
 
-// An engine launch's session name carries `#`. Through the pinned cleat, the pool launches, finds,
+// An engine launch's session name carries `#`. Through the real cleat, the pool launches, finds,
 // sends to, captures and kills the session under that name, and cleat lists it so, with the
 // directory it keeps the session in.
-#[cfg(feature = "cleat-environment-contract")]
 async fn launch_named_session_contract() {
     const NAME: &str = "terminal-convoy-2d327f85c7a64b039d4a2734c7900e86-work#52-coder";
     use crate::TerminalSessionLiveness;
@@ -424,7 +371,6 @@ async fn launch_named_session_contract() {
 // #4173: a declared session runs its script with exactly the declared
 // environment. A login profile that resets PATH, as Debian's /etc/profile does,
 // never runs: the program found only on the declared PATH starts and sees it.
-#[cfg(feature = "cleat-environment-contract")]
 async fn declared_session_contract() {
     let harness = Harness::new(Scenario::HostBaseline, true).await;
     let root = harness.root.path();
@@ -488,10 +434,8 @@ async fn bare_list_uses_controlled_client_environment() {
     }
 }
 
-#[cfg(feature = "cleat-environment-contract")]
 struct RealProcessRunner;
 
-#[cfg(feature = "cleat-environment-contract")]
 #[async_trait]
 impl CommandRunner for RealProcessRunner {
     async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
