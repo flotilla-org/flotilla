@@ -521,8 +521,9 @@ the crates' C (SQLite). Set either only where the inputs are declared, or named 
 `buck2/cache.sh crew` turns the shared cache on in a vessel, for reading; it needs no password. The
 `Buck2: crew cache` job fills it on each push to main: it builds `//...` in the crew image's own
 layers (`buck2/crew_image.py`) at a vessel's path, `/workspace/flotilla`, so both reach the same salt
-from the same inputs, and marks the salt when the build passes. A vessel whose image is older or
-newer than main's layers has another salt, finds no mark, and builds as it would without the cache.
+from the same inputs, and marks the salt when the build passes. A vessel that differs, with its
+checkout at another path (a convoy of one repository may have it at `/workspace`) or an image older or
+newer than main's layers, has another salt, finds no mark, and builds as it would without the cache.
 
 A crate that comes from the cache was compiled without rustc's incremental state, and so is one
 compiled after an edit. Name the crates you edit, and the one whose tests you run after each edit:
