@@ -103,8 +103,8 @@ pub(super) struct CredentialEvents {
     /// The deliveries of the controller built over this state; none before it is built or after
     /// it is dropped.
     deliveries: StdMutex<Weak<Deliveries>>,
-    /// Whether a controller has been built over this state.
-    built: tokio::sync::watch::Sender<bool>,
+    /// Whether a controller over this state has made its start pass: from then it holds the grants.
+    started: tokio::sync::watch::Sender<bool>,
     /// The environments a request was answered for before this daemon had taken them up again
     /// (#5559). What the request went on to send waits for that delivery.
     owed: StdMutex<BTreeSet<String>>,
@@ -141,10 +141,10 @@ impl CredentialEvents {
     }
 
     /// [`Self::deliver`], on a host with a credential store: a request that comes after a restart
-    /// before the controller is built waits for it (#5559).
-    pub(super) async fn deliver_once_built(&self, environment: &str) -> Result<(), String> {
-        // The sender is held here, so the wait ends only once one is built.
-        let _ = self.built.subscribe().wait_for(|built| *built).await;
+    /// before the controller has made its start pass waits for it (#5559).
+    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<(), String> {
+        // The sender is held here, so the wait ends only once one has started.
+        let _ = self.started.subscribe().wait_for(|started| *started).await;
         self.deliver(environment).await
     }
 
@@ -278,7 +278,6 @@ impl CredentialDelivery {
             grants: AsyncMutex::new(None),
         });
         *locked(&events.deliveries) = Arc::downgrade(&deliveries);
-        events.built.send_replace(true);
         Some(Self {
             deliveries,
             namespace: state.namespace.clone(),
@@ -301,6 +300,7 @@ impl CredentialDelivery {
         }
         let result = self.deliveries.deliver_every(Occasion::TakenUp).instrument(info_span!("credential_delivery.start")).await;
         self.tell_refresh_failures().await;
+        self.events.started.send_replace(true);
         result
     }
 
@@ -308,6 +308,8 @@ impl CredentialDelivery {
     /// come through here: they deliver in their own tasks and record their cards for the next
     /// pass, which coalesces everything recorded since the last.
     pub(super) async fn run(mut self, metrics: Arc<flotilla_store::load_metrics::ControllerLoadMetrics>) {
+        // One run without a start pass answers its requests from here.
+        self.events.started.send_replace(true);
         let mut sources = tokio::task::JoinSet::new();
         let reads = self.state.daemon.resource_reads();
         // Each source's reads count for delivery.
@@ -620,7 +622,6 @@ impl Deliveries {
         let runner = match self.state.daemon.command_runner_for_environment_ref(environment) {
             Some(runner) => runner,
             None => {
-                locked(&self.events.owed).remove(environment);
                 let found = self.state.environment(environment).await;
                 let found = found.map_err(|error| (format!("read environment {environment}: {error}"), true))?;
                 // A live record not registered here has yet to be made or taken up, which names it again.
@@ -639,8 +640,15 @@ impl Deliveries {
                         Ok(())
                     }
                     // The environment and its filesystem are gone: forget its registrations and material.
-                    _ if running.is_empty() => self.store.forget_environment(environment).await.map_err(|error| (error, true)),
-                    _ => Err((format!("command runner unavailable for credential delivery to environment {environment}"), true)),
+                    // Nothing is left to deliver there, so nothing is owed.
+                    _ if running.is_empty() => {
+                        locked(&self.events.owed).remove(environment);
+                        self.store.forget_environment(environment).await.map_err(|error| (error, true))
+                    }
+                    _ => {
+                        locked(&self.events.owed).remove(environment);
+                        Err((format!("command runner unavailable for credential delivery to environment {environment}"), true))
+                    }
                 };
             }
         };
