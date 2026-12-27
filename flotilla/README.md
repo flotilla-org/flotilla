@@ -111,8 +111,8 @@ Or from source:
 ```
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla
-cargo build -p flotilla -p flotillad -p flotilla-tui
-cargo run -p flotilla
+buck2 build //flotilla:flotilla-tui-bin-flotilla-tui
+buck2 run //flotilla:flotilla-bin-flotilla
 ```
 
 Repo root is auto-detected from the current directory. Multiple repos can be managed as tabs.

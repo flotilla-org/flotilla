@@ -17,7 +17,7 @@ Porthole's macOS adapter needs **Accessibility** and **Screen Recording** system
 ```sh
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla/porthole
-cargo build -p porthole -p portholed --release --locked
+buck2 build -c flotilla.release=true //porthole:portholed-bin-portholed
 ./scripts/dev-bundle.sh --release      # includes jackstay-bridge for exports
 # The tree has one target directory, at its root: from porthole/ it is ../target.
 open -R ../target/release/Porthole.app    # reveal in Finder
@@ -132,7 +132,7 @@ They're separate TCC identities. If you switch frequently, grant both. Or stick 
 Tests marked `#[ignore]` in `porthole-adapter-macos` run against a real desktop session. Execute with:
 
 ```sh
-cargo test -p porthole-adapter-macos -- --ignored
+buck2 run //porthole:porthole-adapter-macos-unittest -- --ignored
 ```
 
 These tests use whatever daemon is currently running (or spawn their own from `CARGO_BIN_EXE_portholed` — a different path and thus a different TCC identity). Run the installed bundled daemon for the realistic path.
@@ -145,7 +145,7 @@ commit's Jackstay) and copies it to `../target/capture-viewer-sdl/` (or under
 `CARGO_TARGET_DIR`), where the manual smoke scripts look for it.
 
 ```sh
-cargo build -p porthole -p portholed --locked
+buck2 build //porthole:portholed-bin-portholed
 python3 scripts/build-jackstay-viewer.py
 SDL_VIDEODRIVER=dummy ../target/capture-viewer-sdl/capture-viewer-sdl --frames 30
 ```

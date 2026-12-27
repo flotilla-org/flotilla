@@ -10,7 +10,7 @@
 //! ```sh
 //! FLOTILLA_LOAD_RUNNING=1000 FLOTILLA_LOAD_DAEMONS=1 FLOTILLA_LOAD_WINDOW_SECS=1800 \
 //! FLOTILLA_LOAD_REPORT=/tmp/load-1000 \
-//!   cargo test --release -p flotilla-daemon --locked --test dummy_fleet_load load_baseline -- --ignored --nocapture
+//!   buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- load_baseline --ignored --nocapture
 //! ```
 //!
 //! `FLOTILLA_LOAD_WARMUP_ENDED` defaults to the running count; `MAX_RAMP_SECS`

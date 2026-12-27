@@ -80,8 +80,8 @@ Workspace tests require Python 3.9+ and Cargo on PATH (`python` on Windows, `pyt
 The daemon `daemon_allocations` target stays separate because it installs a process-wide counting allocator.
 `flotilla-daemon` uses that target for general integration tests and `tests/request_session_pair/main.rs` for routing scenarios.
 Run `cargo test -p <package> --locked --test integration` for the integration target, and
-`cargo test -p flotilla-daemon --locked --test request_session_pair` for routing scenarios. Append a former target's module name or a test name
-(for example, `cargo test -p flotilla-daemon --locked --test request_session_pair generated_partition_heal_restart_preserves_tombstones`) to select that area.
+`buck2 test //flotilla:flotilla-daemon-test-request_session_pair` for routing scenarios. Append a former target's module name or a test name
+(for example, `buck2 run //flotilla:flotilla-daemon-test-request_session_pair -- generated_partition_heal_restart_preserves_tombstones`) to select that area.
 The workspace CI commands still run all of these tests. Fixtures and shared harnesses remain in `tests/fixtures/` and `tests/common/`.
 Register each new integration module in its `main.rs`; each suite checks this with the shared `test_module_registration` test.
 Tests in a shared binary must isolate state: avoid changing process-wide environment variables, working directories, or global tracing
@@ -509,7 +509,7 @@ Note: `{repo}` in `cwd` fields is a **mask placeholder** (see Masks section). It
 Capture real interactions:
 
 ```bash
-REPLAY=record cargo test -p flotilla-core test_my_provider
+REPLAY=record buck2 run //flotilla:flotilla-core-unittest -- test_my_provider
 ```
 
 This runs your test against real systems (git, GitHub, Claude API, HTTP endpoints). The test must succeed. On exit, the fixture file is written with all interactions masked.
@@ -521,7 +521,7 @@ This runs your test against real systems (git, GitHub, Claude API, HTTP endpoint
 Validate tests against live execution without writing fixtures:
 
 ```bash
-REPLAY=passthrough cargo test -p flotilla-core test_my_provider
+REPLAY=passthrough buck2 run //flotilla:flotilla-core-unittest -- test_my_provider
 ```
 
 This is useful on properly-equipped CI runners (e.g. macOS for cmux/claude) to verify that replay fixtures haven't drifted from real behavior.

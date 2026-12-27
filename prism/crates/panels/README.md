@@ -40,8 +40,8 @@ unmounted and compares the remounted geometry with a direct build.
 Run it headless and with CPU mesh extraction separately.
 
 ```sh
-cargo test --locked -p prism-panels change_appearance_and_source
-cargo test --locked -p prism-panels --features render change_appearance_and_source
+buck2 run //prism:prism-panels-unittest -- change_appearance_and_source
+buck2 run //prism:prism-panels-unittest -- change_appearance_and_source
 ```
 
 ## Retained material updates
@@ -71,9 +71,9 @@ Run separate Cargo invocations to avoid feature unification.
 
 ```sh
 cargo tree --locked -p prism-panels -e normal
-cargo test --locked -p prism-panels
-cargo test --locked -p prism-panels --features study
-cargo test --locked -p prism-world --features performance --lib dense_reference_matches_resident_table_after_edits -- --ignored
+buck2 test //prism:prism-panels-unittest
+buck2 test //prism:prism-panels-unittest
+buck2 run //prism:prism-world-unittest -- dense_reference_matches_resident_table_after_edits --ignored
 ```
 
 ## One extraction, multiple observers
@@ -146,7 +146,7 @@ through motion. A stale key, new layout allocation or missing observation
 yields None. Drop the selection on removal, disconnection or loss of
 authority. A hit alone grants no input rights.
 
-Run `cargo run --release --locked -p prism-panels --example pick_cost`
+Run `buck2 run -c flotilla.release=true //prism:prism-panels-example-pick_cost`
 for the CPU cost of sampling the 21-control study, picking a prior frame
 and resolving the result against two occurrence keys. It excludes layout
 preparation, rendering, world occlusion and any host event handling.

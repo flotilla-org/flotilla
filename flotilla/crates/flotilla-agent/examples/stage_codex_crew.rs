@@ -1,5 +1,5 @@
 //! Stage a real contained Codex launch through the production adapter.
-//! Usage: cargo run -p flotilla-agent --example stage_codex_crew -- /absolute/probe-root /absolute/codex [--restricted]
+//! Usage: buck2 run //flotilla:flotilla-agent-example-stage_codex_crew -- /absolute/probe-root /absolute/codex [--restricted]
 use std::{path::PathBuf, sync::Arc};
 
 use flotilla_agent::adapter::{AgentAdapterRegistry, AgentLaunchRequest};

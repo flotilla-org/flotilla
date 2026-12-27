@@ -194,9 +194,9 @@ For an isolated Unix preview, without desktop permissions:
 
 ```sh
 mkdir -p /tmp/porthole-approval-demo
-cargo run -p portholed --example approval_inbox -- /tmp/porthole-approval-demo/porthole.sock
+buck2 run //porthole:portholed-example-approval_inbox -- /tmp/porthole-approval-demo/porthole.sock
 # In another terminal:
-PORTHOLE_RUNTIME_DIR=/tmp/porthole-approval-demo cargo run -p porthole -- agents review
+PORTHOLE_RUNTIME_DIR=/tmp/porthole-approval-demo buck2 run //porthole:porthole-bin-porthole -- agents review
 ```
 
 The fixture uses the real daemon router with the in-memory adapter and policy

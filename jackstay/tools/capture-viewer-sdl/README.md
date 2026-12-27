@@ -115,7 +115,7 @@ The viewer selects tracks through the [track handshake](../../docs/design/track-
 example and connect to its user endpoint:
 
 ```sh
-cargo run -p jackstay-producer --example minimal &
+buck2 run //jackstay:jackstay-producer-example-minimal -- &
 # After the source starts (the example runs for ten seconds):
 ./build/viewer/capture-viewer-sdl --source-endpoint minimal-producer --log-affordances
 ```
@@ -283,7 +283,7 @@ the click. Each verb is gated by the corresponding published capability. Drag
 updates coalesce to one command per presented frame. Scrollbar pointer gestures
 stay in the host; wheel/trackpad input still travels through the input channel.
 
-Run `cargo run -p jackstay-producer --example scroll`, then attach using
+Run `buck2 run //jackstay:jackstay-producer-example-scroll`, then attach using
 `capture-viewer-sdl --source-endpoint scroll-producer --affordances required` to
 try both axes. Pass `-- --read-only` to the example to disable both scroll verbs. The example applies
 scroll verbs and input wheel deltas and republishes state. CTest's
@@ -309,7 +309,7 @@ frame rectangle; presentation size hints exclude the strip. The original
 embedded 5x7 ASCII bitmap font needs no SDL_ttf or other new dependency; non-ASCII
 bytes display as `?`, while typed UTF-8 is preserved for the producer to interpret.
 
-Try `cargo run -p jackstay-producer --example navigation`, then attach with
+Try `buck2 run //jackstay:jackstay-producer-example-navigation`, then attach with
 `--source-endpoint navigation-producer --affordances required`. The example
 publishes synthetic history/loading state and prints each received verb; it does
 not access the network. `navigation_toolkit_processes` drives all five verbs

@@ -43,14 +43,14 @@ pass/fail check, so they cannot rot unnoticed; PR CI does not run them. Run one 
 release, with `--ignored --nocapture`:
 
 ```bash
-cargo test -p flotilla-engine-store --release --locked --test convoy_bench -- --ignored --nocapture
-cargo test -p flotilla-provisioning --release --locked --test provisioning_bench provisioning:: -- --ignored --nocapture
-cargo test -p flotilla-schema-sqlite --release --locked --test integration bench_message_events -- --ignored --nocapture
-cargo test -p flotilla-schema-sqlite --release --locked --test integration workload_ceiling_resource_frames -- --ignored --nocapture
-cargo test -p flotilla-engine-messages --release --locked --test integration awaiting_bench:: -- --ignored --nocapture
-cargo test -p flotilla-provisioning --release --locked --test provisioning_bench crew_bench:: -- --ignored --nocapture
-cargo test -p flotilla-engine-convoys --release --locked --test convoy_write_bench -- --ignored --nocapture
-cargo test -p flotilla-daemon --release --locked --test dummy_fleet_load -- --ignored --nocapture --test-threads=1
+buck2 run -c flotilla.release=true //flotilla:flotilla-engine-store-test-convoy_bench -- --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-provisioning-test-provisioning_bench -- provisioning:: --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-schema-sqlite-test-integration -- bench_message_events --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-schema-sqlite-test-integration -- workload_ceiling_resource_frames --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-engine-messages-test-integration -- awaiting_bench:: --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-provisioning-test-provisioning_bench -- crew_bench:: --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-engine-convoys-test-convoy_write_bench -- --ignored --nocapture
+buck2 run -c flotilla.release=true //flotilla:flotilla-daemon-test-dummy_fleet_load -- --ignored --nocapture --test-threads=1
 ```
 
 | Test | Load variable (full load) | Nightly |

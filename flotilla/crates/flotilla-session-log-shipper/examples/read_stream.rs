@@ -4,7 +4,7 @@
 //! ```text
 //! AWS_ENDPOINT=https://rustfs.lab AWS_BUCKET_NAME=flotilla-artifacts AWS_REGION=us-east-1 \
 //! AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=… \
-//! cargo run -p flotilla-session-log-shipper --example read_stream -- <prefix> <harness> <thread> [out-dir]
+//! buck2 run //flotilla:flotilla-session-log-shipper-example-read_stream -- <prefix> <harness> <thread> [out-dir]
 //! ```
 //!
 //! `<prefix>` is the `[[blob_stores]]` entry's `prefix` (`""` for none). With `out-dir`, each

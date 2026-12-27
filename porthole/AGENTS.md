@@ -48,4 +48,4 @@ Porthole is pre-release. Wire contracts, error shapes, and public types can chan
 
 - **Core tests (`porthole-core`)** run against the `InMemoryAdapter` — fully deterministic, no OS dependency.
 - **Daemon tests (`portholed`)** use oneshot `axum::Router` calls with the in-memory adapter. No real daemon spawned except in `tests/*_e2e.rs` integration tests that spawn on a tempfile UDS.
-- **macOS adapter integration tests** are `#[ignore]`'d by default and run with `cargo test -p porthole-adapter-macos -- --ignored`. They require a real desktop session and the two permissions granted.
+- **macOS adapter integration tests** are `#[ignore]`'d by default and run with `buck2 run //porthole:porthole-adapter-macos-unittest -- --ignored`. They require a real desktop session and the two permissions granted.

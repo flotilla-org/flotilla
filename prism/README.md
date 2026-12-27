@@ -35,10 +35,10 @@ input and presentation targets.
 
 ```sh
 cargo check --locked -p prism-core --target wasm32-unknown-unknown
-cargo test --locked -p prism-core -p prism-world
+buck2 test //prism:prism-world-unittest
 cargo check --locked -p prism-world --all-targets --features performance
-cargo test --locked -p prism-world --features performance
-cargo test --locked -p prism-panels --features study --lib
+buck2 test //prism:prism-world-unittest
+buck2 test //prism:prism-panels-unittest
 buck2 test //prism:panel-pick-allocations
 SLANGC=/path/to/slangc bash prism/crates/world/compile.sh
 git diff --exit-code -- prism/crates/world/src
@@ -55,7 +55,7 @@ checks separately on a machine with a graphics adapter, including the
 optional display and equipment bindings together.
 
 ```sh
-cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib -- render:: meter::gpu_meter --ignored --test-threads=1
+buck2 run //prism:prism-world-unittest -- render:: meter::gpu_meter --ignored --test-threads=1
 ```
 
 They need no window or display server, and fail when there is no adapter. On
@@ -136,7 +136,7 @@ or the passes a scene may use.
 Run the first-use and race image comparisons with
 
 ```sh
-cargo test --locked -p prism-world --features performance,surface-map --lib -- render::pipeline:: render::race_test:: --ignored --test-threads=1
+buck2 run //prism:prism-world-unittest -- render::pipeline:: render::race_test:: --ignored --test-threads=1
 ```
 
 ### Preparing a later scene
@@ -246,7 +246,7 @@ self.blur.apply(lens, encoder, source, moves, target);
   applying the stock course shutter. Draw pre-streaked particles afterwards.
 
 Run the Metal or Vulkan overlap and camera test with
-`cargo test --locked -p prism-world --lib motion_test -- --ignored`.
+`buck2 run //prism:prism-world-unittest -- motion_test --ignored`.
 It reads field values. Check final filtered pixels in the consuming scene.
 
 ## Local point lights
@@ -269,7 +269,7 @@ point on a single opaque rectangle. Set `PRISM_OPTICS_DIR` to an existing
 directory to save five 512 × 256 RGBA8 sRGB frames.
 
 ```sh
-cargo test --locked -p prism-world --features performance --lib -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
+buck2 run //prism:prism-world-unittest -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
 ```
 
 See [Pictures in a custom material](LAYERS.md#pictures-in-a-custom-material) for texture arrays and cut-out coverage.

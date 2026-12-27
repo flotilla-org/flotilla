@@ -340,8 +340,8 @@ Windows 11 rounded corners so its client area is uniform. They need an
 interactive desktop:
 
 ```
-cargo test -p jackstay --locked --features backend-windows --test native_arena_windows_process -- --include-ignored --test-threads=1 --nocapture
-cargo test -p jackstay --locked --features backend-windows --test wgc_capture_windows -- --ignored --test-threads=1 --nocapture
+buck2 run //jackstay:jackstay-test-native_arena_windows_process -- --include-ignored --test-threads=1 --nocapture
+buck2 run //jackstay:jackstay-test-wgc_capture_windows -- --ignored --test-threads=1 --nocapture
 ```
 
 CI runs build, test and clippy with `backend-windows`. On CI the process and
@@ -370,7 +370,7 @@ loss with `simulate_device_loss`. No real lock, RDP disconnect or device removal
 was performed: a person is using Beaufort. A human-coordinated check should:
 
 1. On Beaufort, in the RDP session that will be tested, run:
-   `cargo run -p jackstay --features backend-windows --example wgc_session_watch -- --seconds 900 --log %TEMP%\wgc-watch.log`.
+   `buck2 run //jackstay:jackstay-example-wgc_session_watch -- --seconds 900 --log %TEMP%\wgc-watch.log`.
    It opens and captures only its own 320×200 window, recolours it every 0.5 s,
    verifies frames through an in-process consumer, and logs each status change.
    Each log line includes the raw WTS session state; each start and each new

@@ -1,6 +1,6 @@
 //! How long a rows stream of a 10,000-row table takes to decode in each
 //! encoding, fed whole and in 16 KiB chunks. Run with
-//! `cargo run --release -p binnacle-described --example decode_speed`.
+//! `buck2 run -c flotilla.release=true //binnacle:binnacle-described-example-decode_speed`.
 
 use std::time::{Duration, Instant};
 

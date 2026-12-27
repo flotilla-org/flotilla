@@ -1,4 +1,4 @@
-# The build context is flotilla/, which holds the binaries tests/integration/build-binaries.sh
+# The build context is flotilla/, which holds the binaries scripts/build-binaries.sh
 # builds in target/integration.
 
 FROM debian:trixie-slim AS runtime-base

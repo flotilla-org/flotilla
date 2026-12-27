@@ -137,18 +137,14 @@ CPU-only builds need no native backend feature; use `--features backend-macos`
 when native capture is required. This uses the existing `cdylib` output and
 avoids adding a static archive to every platform's builds.
 
-Run `scripts/smoke-swift.sh` for the macOS CI check: a Rust producer exports a
+`buck2 test //jackstay:smoke-swift` is the macOS CI check: a Rust producer exports a
 payload object and reserves a slot, the Swift child calls `ft_cpu_writer_import`,
 `ft_cpu_writer_slot_view` and `ft_cpu_writer_destroy`, and Rust verifies the
 written bytes after the child exits. Keep the export and reservation alive until
 delegate writes finish; never reuse a slot while the delegate is writing it.
 The check also verifies the dylib install name and executable rpath, requires
 loading to fail when the packaged dylib is removed, and requires Swift to reject
-a disposable header copy with a broken handshake include. On macOS, `cargo test`
-runs this script through the `swift_bindings` integration test with an isolated
-Cargo target directory. Each invocation builds the CPU library and exporter
-again in that fresh directory, adding a debug build to both the CPU-only and
-native-feature CI test passes.
+a disposable header copy with a broken handshake include.
 
 ## Origin and license
 

@@ -347,7 +347,7 @@ fn input_stays_off_unless_both_halves_allow_it() {
 }
 
 /// Measures a 1280x720 synthetic at 60 frames a second through the link.
-/// Run it optimised: `cargo test -p jackstay-net --features vp9 --release
+/// Run it optimised: `buck2 test -c flotilla.release=true //jackstay:jackstay-net-unittest
 /// --test loopback -- --ignored --nocapture`.
 #[test]
 #[ignore = "a measurement, not a check"]

@@ -120,7 +120,7 @@ scenarios. The fixture uses disposable loopback sshd, host keys and identity key
 with no external SSH server or ambient credentials.
 
 On Linux install `openssh-client` and `openssh-server`. Root sshd also requires
-`/run/sshd`. Run `cargo test -p rigging-ssh`; set `RIGGING_TEST_SSHD` to an absolute
+`/run/sshd`. Run `buck2 test //rigging:rigging-ssh-unittest`; set `RIGGING_TEST_SSHD` to an absolute
 sshd path if it is not `/usr/sbin/sshd`. CI provisions the server and runs the suite
 as part of the workspace gates. Tests fail if sshd is unavailable; they never skip
 acceptance silently. The fixture runs as the current user and uses an ephemeral

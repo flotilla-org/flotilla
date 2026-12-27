@@ -1,7 +1,7 @@
 //! A live bar chart in the terminal: jobs counted by phase, over the
 //! testkit's fake described tables, as a script upserts and deletes rows.
 //!
-//! `cargo run -p binnacle-ratatui --example bar-chart`. The arrows move
+//! `buck2 run //binnacle:binnacle-ratatui-example-bar-chart`. The arrows move
 //! focus across the bars, Space picks a slice, Enter drills down, Esc
 //! clears; `t` turns the chart into the next type (bar, stat, gauge, bar
 //! gauge); `q` quits.

@@ -15,7 +15,7 @@ Build from a Windows PowerShell with Rust/MSVC installed:
 
 ```powershell
 cargo build --workspace --locked
-cargo build -p porthole-adapter-windows --example desktop_fixture --locked
+buck2 build //porthole:porthole-adapter-windows-example-desktop_fixture
 Get-Process -Id $PID | Select-Object Id, SessionId
 Get-Process explorer | Select-Object Id, SessionId
 powershell -NoProfile -File scripts\manual-windows-smoke.ps1

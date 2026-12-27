@@ -1,22 +1,12 @@
 param([string]$EvidenceDir = (Join-Path $PSScriptRoot '..\target\windows-117-evidence'))
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-# Cargo's target directory: <repo>\target standalone, the workspace root's
-# target in the monorepo, or CARGO_TARGET_DIR when set.
-function Get-CargoTargetDirectory([string]$Directory) {
-    Push-Location -LiteralPath $Directory
-    try { $metadata = (cargo metadata --format-version 1 --no-deps) -join "`n" } finally { Pop-Location }
-    if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed in $Directory" }
-    # Parse only this field: the full workspace document is large.
-    if ($metadata -notmatch '"target_directory":("(?:[^"\\]|\\.)*")') { throw 'cargo metadata has no target_directory' }
-    return ('{"t":' + $Matches[1] + '}' | ConvertFrom-Json).t
-}
-$target = Get-CargoTargetDirectory $repo
+$target = Join-Path $repo 'target'
 $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
 $cli = Join-Path $target 'debug\porthole.exe'
 $daemonExe = Join-Path $target 'debug\portholed.exe'
 $fixture = Join-Path $target 'debug\examples\desktop_fixture.exe'
-foreach ($file in @($cli, $daemonExe, $fixture)) { if (!(Test-Path -LiteralPath $file)) { throw "Build first: missing $file" } }
+foreach ($file in @($cli, $daemonExe, $fixture)) { if (!(Test-Path -LiteralPath $file)) { throw "Build first (scripts\build-windows.ps1): missing $file" } }
 $session = (Get-Process -Id $PID).SessionId
 if ($session -eq 0 -or !(Get-Process explorer | Where-Object SessionId -EQ $session)) { throw 'Run inside the existing explorer GUI session.' }
 if (Get-Process portholed -ErrorAction SilentlyContinue) { throw 'An existing portholed is running; stop only your own daemon before this isolated smoke.' }

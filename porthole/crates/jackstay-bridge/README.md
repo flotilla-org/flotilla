@@ -14,7 +14,7 @@ and joins its threads. The separate executable remains available for
 `porthole publications export/republish/attach --worker` and standalone probes.
 
 ```sh
-cargo build -p jackstay-bridge
+buck2 build //porthole:jackstay-bridge-bin-jackstay-bridge
 target/debug/jackstay-bridge probe                 # capability probe as JSON
 target/debug/jackstay-bridge loopback --frames 120 # both halves in one process, self-verifying
 target/debug/jackstay-bridge loopback --viewer-service work.flotilla.jackstay.bridge.demo --viewer-token demo

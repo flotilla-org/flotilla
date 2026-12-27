@@ -33,7 +33,7 @@ history and withdrawal. Keep collision shapes independent of render detail.
 The adapter does not promise cross-platform bit identity or expose a
 portable solver checkpoint.
 
-Run `cargo test --locked -p prism-dynamics` from the repository root.
+Run `buck2 test //prism:prism-dynamics-unittest` from the repository root.
 The tests cover collision momentum, additional observers, independent
 loads, and handle isolation across live and replaced worlds.
 

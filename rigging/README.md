@@ -162,7 +162,7 @@ cargo fmt "${pkgs[@]}" --check
 cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
 cargo test "${pkgs[@]}" --locked
 cargo clippy -p rigging-http-client --no-default-features --all-targets --locked -- -D warnings
-cargo test -p rigging-http-client --no-default-features --locked
+buck2 test //rigging:rigging-http-client-unittest
 ```
 
 `rigging-ssh`'s contract tests start a loopback `sshd`, so they need OpenSSH's server installed.

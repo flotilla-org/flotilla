@@ -146,16 +146,16 @@ Use the repo-local helper to fetch the pinned Ghostty ref and build a local inst
 
 On **Linux** and **macOS**:
 ```bash
-cargo build -p cleat --locked --features ghostty-vt
-cargo test -p cleat --locked --features ghostty-vt
+buck2 build //cleat:cleat-bin-cleat
+buck2 test //cleat:cleat-unittest
 ```
 
 On **Windows**:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\prepare-ghostty-vt.ps1
 $env:CLEAT_GHOSTTY_PREFIX = (Resolve-Path .tools\ghostty-install).Path
-cargo build -p cleat --locked --features ghostty-vt
-cargo test -p cleat --locked --features ghostty-vt
+buck2 build //cleat:cleat-bin-cleat
+buck2 test //cleat:cleat-unittest
 ```
 
 The helpers read pinned inputs from [`tools/ghostty-toolchain.toml`](tools/ghostty-toolchain.toml), verify or install Zig `0.16.0`, clone or refresh Ghostty into `.tools/ghostty-src`, and install the Ghostty VT headers and libraries into `.tools/ghostty-install`.

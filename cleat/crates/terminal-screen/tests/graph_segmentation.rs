@@ -409,7 +409,7 @@ fn generated_partition_and_switchable_producer_contract() {
 // must segment in less than 5ms per frame in an optimized build. Run explicitly
 // to avoid making ordinary debug tests or shared CI scheduling a timing gate.
 #[test]
-#[ignore = "release acceptance: cargo test --release -p terminal-screen adversarial_plus_budget -- --ignored --nocapture"]
+#[ignore = "release acceptance: buck2 run -c flotilla.release=true //cleat:terminal-screen-unittest -- adversarial_plus_budget --ignored --nocapture"]
 fn adversarial_plus_budget() {
     if cfg!(debug_assertions) {
         panic!("this budget is for release builds");

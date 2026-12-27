@@ -77,7 +77,7 @@ unchanged base while the unfiltered CI suites passed:
   historical failure should no longer require exclusion on the current base.
 
 Run the named test alone to inspect a recurrence, for example:
-`cargo test -p cleat --locked --test lifecycle daemon_provider_ffi_attach_roles_directory_and_close -- --exact --nocapture`.
+`buck2 run //cleat:cleat-test-lifecycle -- daemon_provider_ffi_attach_roles_directory_and_close --exact --nocapture`.
 If it fails, compare against the unchanged base in the same container. Only for a
 confirmed baseline/environment failure may a supplemental local run use
 `-- --skip daemon_provider_ffi_attach_roles_directory_and_close`; report the

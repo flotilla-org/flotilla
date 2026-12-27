@@ -102,19 +102,17 @@ it lacks the parser needed to suppress effects safely.
 
 ## Validation and desktop acceptance
 
-`cargo test -p cleat --locked --features ghostty-vt --lib clipboard` exercises
+`buck2 run //cleat:cleat-unittest -- clipboard` exercises
 BEL/ST, every two-chunk boundary, one-byte output parsing, Unicode/destinations,
 clear, query separation, invalid/binary/oversized input, bounded queues,
 terminal progress and actual packet -> attach serialization -> enclosing VT.
-`cargo test -p cleat --locked --features ghostty-vt --test clipboard --test replay`
+`buck2 test //cleat:cleat-test-clipboard //cleat:cleat-test-replay`
 uses real ephemeral daemons, PTYs, providers and attach consumers for ownership,
 effect-only wakes, withheld render credit, takeover/watchers, late subscribers,
 disconnect, slow consumers, views/resize/snapshots, hosting transfer, recorded
 replay and nested local attachment. The C caller fixture is
-`crates/cleat/tests/fixtures/clipboard_abi.c`; run it with
-`./tools/test-clipboard-abi.sh` against a fresh temporary runtime. On shared-library
-builds, explicitly select the pinned Ghostty library path so an ambient installed
-library cannot shadow it.
+`crates/cleat/tests/fixtures/clipboard_abi.c`; `buck2 test //cleat:clipboard-abi` runs it
+against a fresh temporary runtime.
 
 Human acceptance uses an isolated runtime and the PR build, not production
 session daemons or Wheelhouse's daily driver:

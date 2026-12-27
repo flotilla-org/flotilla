@@ -44,7 +44,7 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
       - run: buck2/fetch-tools.sh
       - name: Build flotilla, flotilla-table, flotillad and tender
-        run: flotilla/tests/integration/build-binaries.sh
+        run: flotilla/scripts/build-binaries.sh --out "$PWD/flotilla/target/integration" flotilla flotillad flotilla-table tender
       - uses: actions/upload-artifact@v4
         with:
           name: flotilla-binaries
