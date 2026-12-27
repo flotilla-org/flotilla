@@ -380,6 +380,21 @@ describe("views", () => {
   });
 });
 
+test("what a host carries can end the table, which is then left alone", () => {
+  const d = fromDescribed("crews", { namespace: "flotilla" }, { actions: true });
+  let changed = 0;
+  d.onChange(() => changed++);
+  d.pollRequest();
+  d.open(NDJSON);
+  d.source.gridActions!.attach((act) => act(undefined as never));
+  const came = d.exchange((source) => {
+    const fed = source.feed(CREWS);
+    d.destroy();
+    return fed;
+  });
+  expect([came, changed]).toEqual([true, 0]);
+});
+
 describe("find", () => {
   const query = (text: string) => ({ query: { text, caseSensitive: false, regex: false, searches: "shown" as const }, by: "rows" as const });
 

@@ -56,7 +56,7 @@ Rust types are the source.
 
 - **Rust (TUI):** the types directly.
 - **C (native):** cbindgen. A delta is a handle with accessors, as the snapshot is now: operation count, operation *i*, and text that borrows the handle's buffers until release. The header check in CI covers it.
-- **wasm (browser):** a `wheelhouse-wasm` crate, with the SolidJS app beside it in `web/`, with TypeScript types generated from the Rust (tsify). Deltas cross as JS objects, not JSON text. The wasm check of `wheelhouse-core` in CI already keeps the core building.
+- **wasm (browser):** a `wheelhouse-wasm` crate, with the page beside it in `web/`, with TypeScript types generated from the Rust (tsify). Deltas cross as JS objects, not JSON text. The wasm check of `wheelhouse-core` in CI already keeps the core building.
 
 ## Tests
 

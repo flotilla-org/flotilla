@@ -17,7 +17,7 @@ use std::{
     future::Future,
     num::NonZeroUsize,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use flotilla_resources::RepositoryVcsSpec;
@@ -353,7 +353,7 @@ impl HostsConfig {
 /// `daemon.toml` is the source of truth for execution environments.
 /// Peer-daemon mesh config stays in `hosts.toml`.
 /// Loaded from `~/.config/flotilla/daemon.toml`.
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DaemonConfig {
     /// The fleet this host belongs to (#4980). A start refuses a file without it: the host follows
     /// only its own fleet's front doors, and publishes its own under the fleet's name.
@@ -1010,6 +1010,8 @@ pub struct ConfigStore {
     observation_roots: Mutex<()>,
     project_bootstraps: Mutex<()>,
     checkout_configs: Mutex<HashMap<PathBuf, RepositoryVcsSpec>>,
+    /// `daemon.toml` as last read, with what it parsed to.
+    daemon_config: Arc<Mutex<Option<(String, DaemonConfig)>>>,
 }
 
 impl ConfigStore {
@@ -1023,6 +1025,7 @@ impl ConfigStore {
             observation_roots: Mutex::new(()),
             project_bootstraps: Mutex::new(()),
             checkout_configs: Mutex::new(HashMap::new()),
+            daemon_config: Arc::default(),
         }
     }
 
@@ -1240,13 +1243,20 @@ impl ConfigStore {
     /// An owned `daemon.toml` read, for callers that run it off the async runtime.
     pub fn daemon_config_read(&self) -> impl FnOnce() -> Result<DaemonConfig, String> + Send + 'static {
         let path = self.base_path().join("daemon.toml");
+        let parsed = Arc::clone(&self.daemon_config);
         move || {
-            if path.as_path().exists() {
-                let content = std::fs::read_to_string(path.as_path()).map_err(|err| format!("failed to read {path}: {err}"))?;
-                toml::from_str(&content).map_err(|err| format!("failed to parse {path}: {err}"))
-            } else {
-                Ok(DaemonConfig::default())
+            if !path.as_path().exists() {
+                return Ok(DaemonConfig::default());
             }
+            let content = std::fs::read_to_string(path.as_path()).map_err(|err| format!("failed to read {path}: {err}"))?;
+            // The file is read each time, so an edit is seen at once; the same text is parsed once.
+            let mut parsed = parsed.lock().expect("daemon config mutex poisoned");
+            if let Some((_, config)) = parsed.as_ref().filter(|(text, _)| *text == content) {
+                return Ok(config.clone());
+            }
+            let config: DaemonConfig = toml::from_str(&content).map_err(|err| format!("failed to parse {path}: {err}"))?;
+            *parsed = Some((content, config.clone()));
+            Ok(config)
         }
     }
 

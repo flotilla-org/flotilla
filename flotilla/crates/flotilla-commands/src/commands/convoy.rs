@@ -209,8 +209,8 @@ pub struct ConvoyStartArgs {
     /// dispatch weights' default applies without it
     #[arg(long = "surface", value_parser = ["cli", "agent-view", "any"])]
     pub surface: Option<String>,
-    /// What people call the convoy; `convoy rename` changes it later. The name and address
-    /// never change
+    /// What people call the convoy; without it, its issue's title and number, else the
+    /// instruction cut short. `convoy rename` changes it later. The name and address never change
     #[arg(long)]
     pub title: Option<String>,
     /// Create the convoy without attaching the caller to its first crew session

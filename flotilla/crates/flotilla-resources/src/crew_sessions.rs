@@ -907,6 +907,8 @@ fn session(launch: impl Into<CrewLaunch>) -> CrewSession {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost};
 
     use super::*;
@@ -927,7 +929,7 @@ mod tests {
             provider_workspace_root: None,
         });
         let mut convoy = convoy_reads::sample("c#1", sample_workflow(&["coder"]));
-        convoy.launch.admission.placement_decision = decision;
+        Arc::make_mut(&mut convoy.launch.admission).placement_decision = decision;
         convoy
     }
 

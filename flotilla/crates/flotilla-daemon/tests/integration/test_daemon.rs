@@ -577,10 +577,11 @@ fn entered(log: &[Row], name: &str, state: &str) -> u64 {
         .unwrap_or_else(|| panic!("no entry of {name} into {state}: {log:?}"))
 }
 
-// A convoy's terminal sessions and environment hold it as its checkouts and vessel do: it retires
-// only once they are gone.
+// A convoy ends in order. Its checkout is released only once its crew's terminal session is gone, so
+// no crew writes to it after its work is judged. Its terminal sessions and environment hold it as
+// its checkouts and vessel do: it retires only once they are gone.
 #[tokio::test(start_paused = true)]
-async fn a_convoy_retires_only_after_its_terminal_sessions_and_environment_are_gone() {
+async fn a_convoy_ends_its_sessions_then_its_checkout_and_environment_then_retires() {
     let fleet = TestDaemon::builder().start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait_logged("convoy", &name, "Retired").await;
@@ -588,21 +589,6 @@ async fn a_convoy_retires_only_after_its_terminal_sessions_and_environment_are_g
     let environment = fleet.wait_row("its environment released", "environment", "", of_convoy(&name, "Gone")).await;
     let gone = entered(&fleet.rows("environment.log", "").await, text(&environment, "resource.name"), "Gone");
     assert!(gone < retired, "its environment was gone ({gone}) before it retired ({retired})");
-    let sessions: Vec<Row> = fleet.rows("terminal_session", "").await.into_iter().filter(|row| text(row, "convoy") == name).collect();
-    assert!(!sessions.is_empty(), "its crew ran in a terminal session");
-    let log = fleet.rows("terminal_session.log", "").await;
-    for session in &sessions {
-        let gone = entered(&log, text(session, "resource.name"), "Gone");
-        assert!(gone < retired, "its terminal session was gone ({gone}) before it retired ({retired})");
-    }
-}
-
-// A convoy's checkout is released only once its crew's terminal session is gone, so no crew
-// writes to it after its work is judged.
-#[tokio::test(start_paused = true)]
-async fn a_checkout_is_released_only_after_its_crews_terminal_session_is_gone() {
-    let fleet = TestDaemon::builder().start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     // Its one checkout, the fleet's only one.
     let checkout = fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
     let releasing = entered(&fleet.rows("checkout.log", "").await, text(&checkout, "resource.name"), "Releasing");
@@ -611,7 +597,8 @@ async fn a_checkout_is_released_only_after_its_crews_terminal_session_is_gone() 
     let log = fleet.rows("terminal_session.log", "").await;
     for session in &sessions {
         let gone = entered(&log, text(session, "resource.name"), "Gone");
-        assert!(gone < releasing, "its crew's session was gone ({gone}) before its checkout was released ({releasing})");
+        assert!(gone < retired, "its terminal session was gone ({gone}) before it retired ({retired})");
+        assert!(gone < releasing, "its terminal session was gone ({gone}) before its checkout was released ({releasing})");
     }
 }
 

@@ -609,7 +609,6 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal",
  "prism-loom",
- "prism-world",
  "wgpu",
 ]
 
