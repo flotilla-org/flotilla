@@ -19,9 +19,11 @@
 #       CARGO_MANIFEST_DIR and OUT_DIR as absolute paths, so a test built in
 #       another checkout would read that checkout's fixtures. A caller building
 #       another checkout than this script's passes that one's path as a --salt.
-#       With --host it also names the Ubuntu release, the toolchain pin and the
+#       With --host it also names the Linux release, the toolchain pin and the
 #       versions of the installed compilers and -dev packages: what a crew
-#       vessel and CI's crew cache job (buck2/crew_image.py) both pass
+#       vessel and CI's crew cache job (buck2/crew_image.py) both pass. On macOS
+#       it names the system's, Xcode's, its SDK's and clang's versions, the pin
+#       and Homebrew's packages
 #   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
 #       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache,
@@ -57,16 +59,21 @@
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
 # Start it before the first buck2 command, or `buck2 kill` after: a Buck2
-# daemon reads the cache's address when it starts. Linux x86_64 only. The
+# daemon reads the cache's address when it starts. Linux x86_64 and macOS arm64. The
 # server's binary is fetched, checked against its SHA-256, into .tools/bin
 # (or $BUCK2_CACHE_TOOLS).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 die() { echo "buck2/cache.sh: $*" >&2; exit 1; }
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 BAZEL_REMOTE_RELEASE=2.6.4
-BAZEL_REMOTE_SHA256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
+case "$(uname -sm)" in
+  "Linux x86_64") BAZEL_REMOTE=linux-amd64 BAZEL_REMOTE_SHA256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876 ;;
+  "Darwin arm64") BAZEL_REMOTE=darwin-arm64 BAZEL_REMOTE_SHA256=ebde44a9dd6fd645b1ee36b6bf5fe141c3e5aa193ae59f031b50cc390cd1a0a2 ;;
+  *) BAZEL_REMOTE="" BAZEL_REMOTE_SHA256="" ;;
+esac
 config="$HOME/.buckconfig.d/flotilla-action-cache"
 tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
@@ -101,13 +108,22 @@ salt() {
     if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | sed -n 1p; fi
     if command -v ldd >/dev/null; then ldd --version 2>&1 | sed -n 1p; fi
     echo "$root"
-    if [[ $host == true ]]; then
+    if [[ $host == true && $(uname -s) == Darwin ]]; then
+      # Homebrew's packages are the ones a build can find besides Xcode's.
+      sw_vers
+      xcode-select --print-path
+      xcrun --show-sdk-path
+      xcrun --show-sdk-build-version
+      xcrun clang --version
+      cat "$root/rust-toolchain.toml"
+      if command -v brew >/dev/null; then brew list --versions; fi
+    elif [[ $host == true ]]; then
       # shellcheck disable=SC1091
       (. /etc/os-release && echo "$ID $VERSION_ID")
       cat "$root/rust-toolchain.toml"
       # shellcheck disable=SC2016
       dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' | sed -n 's/^ii *//p' | LC_ALL=C sort \
-        | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? '
+        | grep -E -- '-dev |^(gcc|g\+\+|cpp|clang|binutils|libc6|libstdc\+\+6)(-[0-9]+)? '
     fi
     for item in ${salts[@]+"${salts[@]}"}; do
       case "$item" in
@@ -115,11 +131,11 @@ salt() {
         file:*) [[ -r ${item#file:} ]] || die "cannot read ${item#file:}"; cat "${item#file:}" ;;
       esac
     done
-  } | sha256sum | cut -c1-16
+  } | sha256 | cut -c1-16
 }
 
 bazel_remote() {
-  [[ "$(uname -sm)" == "Linux x86_64" ]] || die "bazel-remote is pinned for Linux x86_64 only"
+  [[ -n $BAZEL_REMOTE ]] || die "bazel-remote is pinned for Linux x86_64 and macOS arm64 only"
   local bin="$tools/bazel-remote"
   local stamp="$tools/.bazel-remote.sha256"
   if [[ ! -x $bin || ! -f $stamp || "$(cat "$stamp")" != "$BAZEL_REMOTE_SHA256" ]]; then
@@ -127,8 +143,8 @@ bazel_remote() {
     local tmp
     tmp="$(mktemp -d)"
     curl --fail --location --silent --show-error --output "$tmp/bazel-remote" \
-      "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-linux-amd64"
-    echo "$BAZEL_REMOTE_SHA256  $tmp/bazel-remote" | sha256sum --check --quiet -
+      "https://github.com/buchgr/bazel-remote/releases/download/v$BAZEL_REMOTE_RELEASE/bazel-remote-$BAZEL_REMOTE_RELEASE-$BAZEL_REMOTE"
+    echo "$BAZEL_REMOTE_SHA256  $tmp/bazel-remote" | sha256 --check --status -
     chmod +x "$tmp/bazel-remote"
     mv "$tmp/bazel-remote" "$bin"
     echo "$BAZEL_REMOTE_SHA256" > "$stamp"
@@ -199,7 +215,7 @@ probe_write="\\0\\0\\0\\0\\x52\\x12\\x50\\x0a\\x44$probe_digest\\x12\\x08flotill
 # whole build is stored. `digest TEXT` prints TEXT's digest message.
 digest() {
   local text="flotilla crew cache $1"
-  printf '\\x0a\\x40%s\\x10\\x%02x' "$(printf %s "$text" | sha256sum | cut -c1-64)" "${#text}"
+  printf '\\x0a\\x40%s\\x10\\x%02x' "$(printf %s "$text" | sha256 | cut -c1-64)" "${#text}"
 }
 mark_lookup() { printf '\\0\\0\\0\\0\\x46\\x12\\x44%s' "$(digest "$1")"; }
 # The result's one field is `stdout_raw`, since a server may refuse an empty one.
@@ -230,7 +246,8 @@ case "$command" in
     key="$(salt)"
     bin="$(bazel_remote)"
     # Its own session, so it outlives the calling step and nothing it inherits holds the step open.
-    setsid "$bin" --dir "$dir/cas" --max_size "$max_size" --grpc_address "127.0.0.1:$port" \
+    # (macOS has no setsid command.)
+    python3 -c 'import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' "$bin" --dir "$dir/cas" --max_size "$max_size" --grpc_address "127.0.0.1:$port" \
       --http_address "127.0.0.1:$((port + 1))" >"$dir/bazel-remote.log" 2>&1 </dev/null &
     echo $! > "$dir/bazel-remote.pid"
     for _ in $(seq 1 60); do

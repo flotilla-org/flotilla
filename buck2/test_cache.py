@@ -82,6 +82,19 @@ class Salt(unittest.TestCase):
             self.assertEqual(len(set(salts)), len(salts), salts)
             self.assertEqual(salt("a", "--host"), salts[3])
 
+    # A candidate's cache is kept under this salt: another checkout or pin must not find it.
+    def test_a_candidate_s_salt_names_its_tree_and_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def salt(checkout, pin):
+                tree = Path(directory) / checkout
+                tree.mkdir(exist_ok=True)
+                (tree / "rust-toolchain.toml").write_text(pin)
+                wrapper = BUCK2.parent / "flotilla/ci/fleet-candidates/with-buck-cache.sh"
+                return subprocess.run([wrapper, "salt", tree], check=True, capture_output=True, text=True).stdout
+            salts = [salt("a", "1.0"), salt("b", "1.0"), salt("a", "2.0")]
+            self.assertEqual(len(set(salts)), len(salts), salts)
+            self.assertEqual(salt("a", "1.0"), salts[0])
+
 
 class Remote(unittest.TestCase):
     @classmethod

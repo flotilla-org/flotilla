@@ -50,25 +50,31 @@ jobs:
           git -C orchestration checkout --detach FETCH_HEAD
 
       - name: Fetch the commit and name its caches
-        id: dependency-inputs
+        id: caches
         shell: bash
         run: |
           set -euo pipefail
           source "$FLEET_SCRIPTS/build-candidate.sh"
           fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/tree"
-          digest="$(cat sources/tree/Cargo.lock sources/tree/rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)"
-          echo "key=fleet-linux-v5-$digest" >>"$GITHUB_OUTPUT"
+          tools="$(cat orchestration/rust-toolchain.toml "$FLEET_SCRIPTS/setup-linux-toolchain.sh" | sha256sum | cut -d ' ' -f 1)"
+          echo "tools=fleet-linux-tools-v1-$tools" >>"$GITHUB_OUTPUT"
+          echo "buck=fleet-linux-buck-v1-$("$FLEET_SCRIPTS/with-buck-cache.sh" salt sources/tree)-" >>"$GITHUB_OUTPUT"
 
-      - name: Restore dependency and compiler caches
-        id: dependency-cache
+      - name: Restore the toolchains
+        id: tools
         uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
         with:
-          path: |
-            .fleet-cache
-            sources/tree/.tools
-            sources/tree/buck-out
-          key: ${{ steps.dependency-inputs.outputs.key }}
-          restore-keys: fleet-linux-v5-
+          path: .fleet-cache
+          key: ${{ steps.caches.outputs.tools }}
+
+      # The last candidate's Buck outputs (with-buck-cache.sh).
+      - name: Restore Buck's action cache
+        id: buck
+        uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
+        with:
+          path: buck-cache/cas
+          key: ${{ steps.caches.outputs.buck }}${{ inputs.flotilla_sha }}
+          restore-keys: ${{ steps.caches.outputs.buck }}
 
       - name: Build and verify the coordinated candidate
         env:
@@ -78,7 +84,7 @@ jobs:
         run: |
           set -euo pipefail
           source "$FLEET_SCRIPTS/setup-linux-toolchain.sh"
-          "$FLEET_SCRIPTS/build-candidate.sh"
+          "$FLEET_SCRIPTS/with-buck-cache.sh" run buck-cache sources/tree "$FLEET_SCRIPTS/build-candidate.sh"
 
       - name: Validate project-map manifests against the Linux candidate
         shell: bash
@@ -113,26 +119,19 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      # A cache restored from an older lock would otherwise carry its outputs on.
-      - name: Remove the outputs this build did not use
-        if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$FLEET_SCRIPTS/setup-linux-toolchain.sh"
-          cd sources/tree
-          .tools/bin/buck2 clean --stale=1d
-          .tools/bin/buck2 kill
-
-      - name: Save dependency and compiler caches
-        if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
+      - name: Save the toolchains
+        if: success() && steps.tools.outputs.cache-hit != 'true'
         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
         with:
-          path: |
-            .fleet-cache
-            sources/tree/.tools
-            sources/tree/buck-out
-          key: ${{ steps.dependency-inputs.outputs.key }}
+          path: .fleet-cache
+          key: ${{ steps.caches.outputs.tools }}
+
+      - name: Save Buck's action cache
+        if: success() && steps.buck.outputs.cache-hit != 'true'
+        uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
+        with:
+          path: buck-cache/cas
+          key: ${{ steps.caches.outputs.buck }}${{ inputs.flotilla_sha }}
 
   darwin:
     name: Darwin arm64 candidate
@@ -159,6 +158,24 @@ jobs:
           test -z "${FLEET_CODESIGN_IDENTITY:-}"
           test -z "${FORGEJO_ADMIN_TOKEN:-}"
 
+      - name: Fetch the commit and name its cache
+        id: caches
+        shell: /bin/bash -e {0}
+        run: |
+          set -euo pipefail
+          source "$FLEET_SCRIPTS/build-candidate.sh"
+          fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/tree"
+          echo "buck=fleet-darwin-buck-v1-$("$FLEET_SCRIPTS/with-buck-cache.sh" salt sources/tree)-" >>"$GITHUB_OUTPUT"
+
+      # The last candidate's Buck outputs (with-buck-cache.sh): each job has a fresh VM.
+      - name: Restore Buck's action cache
+        id: buck
+        uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
+        with:
+          path: buck-cache/cas
+          key: ${{ steps.caches.outputs.buck }}${{ inputs.flotilla_sha }}
+          restore-keys: ${{ steps.caches.outputs.buck }}
+
       - name: Build and verify the coordinated candidate
         env:
           # Read-only access to private pinned skill sources; no project write scope.
@@ -166,7 +183,7 @@ jobs:
         shell: /bin/bash -e {0}
         run: |
           set -euo pipefail
-          "$FLEET_SCRIPTS/build-candidate.sh"
+          "$FLEET_SCRIPTS/with-buck-cache.sh" run buck-cache sources/tree "$FLEET_SCRIPTS/build-candidate.sh"
 
       - name: Upload seven-day Darwin candidate
         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32
@@ -175,3 +192,10 @@ jobs:
           path: dist/
           retention-days: 7
           if-no-files-found: error
+
+      - name: Save Buck's action cache
+        if: success() && steps.buck.outputs.cache-hit != 'true'
+        uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
+        with:
+          path: buck-cache/cas
+          key: ${{ steps.caches.outputs.buck }}${{ inputs.flotilla_sha }}

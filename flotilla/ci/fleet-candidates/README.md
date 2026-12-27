@@ -668,12 +668,16 @@ for the runner's configuration, Docker requirements and retained failure logs.
 The canary replaces the operator's manual fresh-crew post-roll launch check;
 real-host acceptance is performed after merge.
 
-### Linux build cache
+### Build caches
 
-The Linux job keeps the tree's tools (`.tools`), its `buck-out` and `.fleet-cache` under a
-`fleet-linux-v5-` key: a digest of the tree's `Cargo.lock` and `rust-toolchain.toml`. A run with
-a new key starts from the newest `v5` cache, builds, has Buck2 remove the outputs it did not use
-(`buck2 clean --stale=1d`), and saves once. Only a successful run saves. Darwin has no cache.
+Each platform's job keeps Buck2's action cache between candidates (`with-buck-cache.sh`), so a build
+runs only the actions that changed since the last one. A kept `buck-out` would not do that: a new
+Buck2 daemon runs every action again, whatever is on disk. The cache's name holds its salt, a digest
+of the system, the compilers and libraries (on macOS Xcode, its SDK and Homebrew's packages), the
+toolchain pin and the checkout's path, and every action's key holds it too, so a worker that differs
+in any of them builds afresh. A run starts from the newest cache of its salt and saves its own under
+its commit; only a successful run saves. Linux also keeps `.fleet-cache`, the pinned Rust and Node,
+under a digest of what installs them. Porthole's candidate does the same as the Mac's.
 
 Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
 (`cleat/ghostty/BUCK`).

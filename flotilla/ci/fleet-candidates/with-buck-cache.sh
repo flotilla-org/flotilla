@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Runs a candidate's build over an action cache the workflow keeps between builds, so that Buck2
+# rebuilds only what changed since the last candidate. A kept buck-out does not do that: a new Buck2
+# daemon runs every action again. (The staging lane keeps a cache of its own: build-generation.)
+#
+#   with-buck-cache.sh salt TREE               print the salt, which goes in the kept cache's name
+#   with-buck-cache.sh run DIR TREE COMMAND... run COMMAND with the cache in DIR
+#
+# The salt is buck2/cache.sh's --host one (the system, compilers and libraries; on macOS Xcode and its
+# SDK) with TREE's path and toolchain pin. A worker that differs in any of them builds afresh.
+set -euo pipefail
+
+cache="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/buck2/cache.sh"
+command="$1"
+shift
+if [[ "$command" == run ]]; then
+  dir="$1"
+  shift
+fi
+tree="$(cd "$1" && pwd)"
+shift
+salted=(--host --salt "$tree" --salt-file "$tree/rust-toolchain.toml")
+
+case "$command" in
+  salt) "$cache" salt "${salted[@]}" ;;
+  run)
+    # LRU: a build's own entries are its newest, so the cap evicts older candidates' first.
+    "$cache" start --dir "$dir" --max-size "${FLEET_BUCK_CACHE_GIB:-8}" "${salted[@]}"
+    trap '"$cache" stop --dir "$dir"' EXIT
+    since=$(date +%s)
+    "$@"
+    # The hits, for the job's log.
+    (cd "$tree" && python3 "$(dirname "$cache")/timing.py" --cache --since "$since") || true
+    ;;
+  *)
+    echo "with-buck-cache.sh: salt or run, not $command" >&2
+    exit 2
+    ;;
+esac

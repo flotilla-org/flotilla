@@ -34,32 +34,37 @@ jobs:
           test "$(git -C source rev-parse FETCH_HEAD)" = "$PORTHOLE_SHA"
           git -C source checkout --detach FETCH_HEAD
 
-      - name: Restore build caches
+      # The last candidate's Buck outputs (flotilla/ci/fleet-candidates/with-buck-cache.sh).
+      - name: Name Buck's action cache
+        id: caches
+        shell: /bin/bash -e {0}
+        run: |
+          set -euo pipefail
+          salt="$(source/flotilla/ci/fleet-candidates/with-buck-cache.sh salt source)"
+          echo "buck=porthole-darwin-buck-v1-$salt-" >>"$GITHUB_OUTPUT"
+
+      - name: Restore Buck's action cache
+        id: buck
         uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
         with:
-          path: |
-            source/.tools
-            source/buck-out
-          key: porthole-darwin-v2-${{ inputs.porthole_sha }}-${{ forgejo.run_id }}
-          restore-keys: |
-            porthole-darwin-v2-${{ inputs.porthole_sha }}-
-            porthole-darwin-v2-
+          path: buck-cache/cas
+          key: ${{ steps.caches.outputs.buck }}${{ inputs.porthole_sha }}
+          restore-keys: ${{ steps.caches.outputs.buck }}
 
       - name: Build unsigned candidate
         shell: /bin/bash -e {0}
-        run: python3 "source/porthole/scripts/fleet/build_candidate.py" --source-sha "$PORTHOLE_SHA" --output "$PWD/dist"
+        run: |
+          set -euo pipefail
+          source/flotilla/ci/fleet-candidates/with-buck-cache.sh run buck-cache source \
+            python3 "source/porthole/scripts/fleet/build_candidate.py" --source-sha "$PORTHOLE_SHA" --output "$PWD/dist"
+          (cd source && .tools/bin/buck2 kill)
 
-      - name: Drop build outputs unused for a day
-        shell: /bin/bash -e {0}
-        run: cd source && .tools/bin/buck2 clean --stale=1d && .tools/bin/buck2 kill
-
-      - name: Save build caches
+      - name: Save Buck's action cache
+        if: success() && steps.buck.outputs.cache-hit != 'true'
         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
         with:
-          path: |
-            source/.tools
-            source/buck-out
-          key: porthole-darwin-v2-${{ inputs.porthole_sha }}-${{ forgejo.run_id }}
+          path: buck-cache/cas
+          key: ${{ steps.caches.outputs.buck }}${{ inputs.porthole_sha }}
 
       - name: Upload candidate for seven days
         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32

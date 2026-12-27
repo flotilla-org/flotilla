@@ -49,7 +49,7 @@ fallback before recording digests, then checks all runtime linkage. Other
 nonportable search paths remain build errors. Central signing covers the
 resulting bytes.
 
-Cargo dependencies and release outputs are cached. Swift's scratch directory
+Buck2's action cache is kept between builds (`flotilla/ci/fleet-candidates/README.md`, "Build caches"). Swift's scratch directory
 and Clang/Swift module caches are fresh per build to avoid stale serialized
 module paths from another checkout. Toolchain versions are recorded in the
 manifest. The runner image controls installed toolchains; this does not claim
