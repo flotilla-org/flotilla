@@ -1004,6 +1004,11 @@ fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, metadata: &Meta
     if !observed(facts) && metadata.listed(&subject.provider).is_some_and(|listed| listed.all_of(&subject.kind)) {
         return SubjectLifecycle::Ended;
     }
+    stated_lifecycle(subject, facts)
+}
+
+/// What a subject's facts say of its life, however old they are.
+fn stated_lifecycle(subject: &EntityRef, facts: &ResolvedFacts) -> SubjectLifecycle {
     let declared = facts.contains_key(KEY_ENTITY_ID) && facts.contains_key(KEY_ENTITY_KIND);
     // What its provider's description calls its state, whatever its kind: one
     // still listed is live unless that says it ended. A failed one is too, as
@@ -4861,7 +4866,9 @@ impl ControllerState {
         let convoy = parent.filter(|_| shown.kind != "convoy").unwrap_or(shown);
         let ended = |subject: &EntityRef| {
             let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
-            subject_lifecycle(subject, &facts, &self.metadata) == SubjectLifecycle::Ended
+            // One that had finished still has while its fleet is out of reach.
+            stated_lifecycle(subject, &facts) == SubjectLifecycle::Ended
+                || subject_lifecycle(subject, &facts, &self.metadata) == SubjectLifecycle::Ended
         };
         let facts = self.entity_facts(convoy);
         // One its fleet no longer lists is what it was when last seen.

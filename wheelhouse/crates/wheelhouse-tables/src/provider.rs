@@ -189,10 +189,8 @@ pub struct Provider {
     /// Why the first line of Tender's feed that couldn't be read was skipped.
     skipped: Option<String>,
     runs: Runs,
-    /// What it last said it lists whole, and whether anything has changed
-    /// since that could change it.
+    /// What it last said it lists whole.
     listed: Option<Listed>,
-    moved: bool,
 }
 
 impl Provider {
@@ -215,7 +213,6 @@ impl Provider {
             skipped: None,
             runs: Runs::new(random),
             listed: None,
-            moved: true,
         }
     }
 
@@ -250,7 +247,6 @@ impl Provider {
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         while let Some((slot, came)) = self.port.take() {
-            self.moved = true;
             if Runs::holds(slot) {
                 self.runs.came(slot, came, &mut self.port);
                 continue;
@@ -324,9 +320,6 @@ impl Provider {
             self.port.read_after(LISTING, "/tables", RELIST);
         }
         let mut patches = self.subjects.changes();
-        if !std::mem::take(&mut self.moved) {
-            return patches;
-        }
         let listed = if self.connected() { self.subjects.listed() } else { Listed::nothing() };
         // One that has given nothing yet has nothing to say it of.
         if self.listed.is_none() && patches.is_empty() && listed == Listed::nothing() {
@@ -410,7 +403,6 @@ impl Provider {
     }
 
     fn reopen(&mut self, which: impl Fn(&Watch) -> bool) {
-        self.moved = true;
         for (&table, watch) in &mut self.watches {
             if which(watch) {
                 *watch = Watch::Retrying;
