@@ -281,11 +281,12 @@ fn a_late_frame_is_never_shown() {
     assert!(viewer.poll().is_none());
 
     // From before a resize: one published and not yet taken, one drawn late.
-    let (untaken, late) = (draw(generation, 3, 1), draw(generation, 4, 1));
+    let (untaken, late) = (draw(generation, 3, 1), host.begin(generation).unwrap());
     untaken.0.publish(untaken.1, 0).unwrap();
     show(&viewer, 2, 2);
     assert!(viewer.poll().is_none(), "an old size after the resize");
-    assert_eq!(late.0.publish(late.1, 0), Err(FT_STATUS_STALE));
+    fill(&late, 1, 1, 4);
+    assert_eq!(late.publish(4, 0), Err(FT_STATUS_STALE));
     assert!(viewer.poll().is_none());
     assert_eq!(host.begin(generation).unwrap_err(), FT_STATUS_STALE);
 

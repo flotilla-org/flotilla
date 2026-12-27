@@ -187,13 +187,13 @@ impl Viewer {
     }
 
     pub fn linked(source: LinkedSource, images: Memory, reads: Arc<Reads>, capacity: usize) -> Self {
-        let linked = Linked::with_capacity(
+        let linked = Linked::new(
             source,
             Box::new(images),
+            capacity.try_into().unwrap(),
             PixelFormat::Rgba8Unorm,
             ColorSpace::Srgb,
             Some(reads),
-            capacity,
         );
         Self::open(String::new(), Route::Linked(linked))
     }

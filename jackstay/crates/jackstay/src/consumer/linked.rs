@@ -4,6 +4,7 @@
 
 use std::{
     ffi::{CStr, c_char, c_void},
+    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex},
 };
@@ -26,10 +27,6 @@ use crate::{
     model::host_time_ns,
 };
 
-/// One shown, one in the mailbox, one drawn, and one whose last reading the
-/// viewer's GPU has not finished.
-const IMAGES: usize = 4;
-
 /// The largest side, as for CPU frames.
 const SIDE_MAX: f64 = 16384.0;
 
@@ -41,34 +38,25 @@ pub struct Linked {
 }
 
 impl Linked {
-    /// `images` come from the viewer's device. `release` is the viewer's own
+    /// `images` come from the viewer's device, at most `capacity` of each
+    /// size. Four let a viewer that holds one frame draw without waiting: one
+    /// shown, one in the mailbox, one being drawn, and one whose last reading
+    /// the viewer's GPU has not finished. `release` is the viewer's own
     /// timeline: [`Session::release`](super::Session::release) names values on
     /// it. A viewer without one can only release frames it has finished with.
     pub fn new(
         source: LinkedSource,
         images: Box<dyn Images>,
+        capacity: NonZeroUsize,
         pixel_format: PixelFormat,
         color_space: ColorSpace,
         release: Option<Arc<dyn ReleaseTimeline>>,
-    ) -> Self {
-        Self::with_capacity(source, images, pixel_format, color_space, release, IMAGES)
-    }
-
-    /// As [`Self::new`], with at most `capacity` images of the present size.
-    /// A viewer that holds more frames at once needs more.
-    pub fn with_capacity(
-        source: LinkedSource,
-        images: Box<dyn Images>,
-        pixel_format: PixelFormat,
-        color_space: ColorSpace,
-        release: Option<Arc<dyn ReleaseTimeline>>,
-        capacity: usize,
     ) -> Self {
         let pool = Pool::new(
             images,
             pixel_format,
             color_space,
-            capacity.max(1),
+            capacity.get(),
             release,
             Arc::new(Bell::default()),
         );

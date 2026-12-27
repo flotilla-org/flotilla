@@ -246,13 +246,13 @@ fn check(arrangement: Arrangement, format: PixelFormat) {
     let session = Session::start(Config {
         media: String::new(),
         input: String::new(),
-        route: Route::Linked(Linked::with_capacity(
+        route: Route::Linked(Linked::new(
             source,
             Box::new(images),
+            3.try_into().unwrap(),
             format,
             ColorSpace::Srgb,
             Some(Arc::new(reads)),
-            3,
         )),
         native: None,
         wake: Some(Box::new(move || {
