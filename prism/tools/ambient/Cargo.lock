@@ -302,7 +302,6 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "flotilla-cbor",
- "jackstay-frame",
  "libc",
  "serde",
  "serde_json",
@@ -311,27 +310,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "jackstay-frame"
-version = "0.1.0"
-
-[[package]]
 name = "jackstay-producer"
 version = "0.1.0"
 dependencies = [
  "jackstay",
-]
-
-[[package]]
-name = "jackstay-wgpu"
-version = "0.1.0"
-dependencies = [
- "jackstay",
- "jackstay-frame",
- "objc2",
- "objc2-io-surface",
- "objc2-metal",
- "pollster",
- "wgpu",
 ]
 
 [[package]]
@@ -598,12 +580,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "pollster"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
-
-[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -630,7 +606,8 @@ version = "0.1.0"
 dependencies = [
  "jackstay",
  "jackstay-producer",
- "jackstay-wgpu",
+ "objc2-io-surface",
+ "objc2-metal",
  "prism-loom",
  "wgpu",
 ]

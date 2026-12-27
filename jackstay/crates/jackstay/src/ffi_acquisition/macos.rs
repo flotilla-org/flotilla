@@ -176,11 +176,12 @@ pub unsafe extern "C" fn ft_acquired_frame_macos_resources(
     let Some(frame) = (unsafe { frame.as_ref() }) else {
         return FT_STATUS_INVALID_ARGUMENT;
     };
-    // A linked source's frame is not a transport's surface.
-    let Some(lease) = frame.arena() else {
-        return FT_STATUS_UNSUPPORTED;
-    };
-    match lease.native_resources::<IoSurface, SharedEventHandle>() {
+    match frame
+        .0
+        .as_ref()
+        .expect("live C frame")
+        .native_resources::<IoSurface, SharedEventHandle>()
+    {
         Ok(resources) => {
             *out_surface = resources.surface.as_raw();
             *out_readiness = resources.sync_handle.as_raw();

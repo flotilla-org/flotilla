@@ -1,5 +1,7 @@
 #![cfg(target_os = "macos")]
 
+mod metal_target;
+
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -14,7 +16,6 @@ use jackstay::{
         macos::{ConsumerFence, IoSurface, MacosFrameBackend, MetalContext, RenderPipeline, SharedEventHandle},
     },
 };
-use jackstay_wgpu::slots;
 use wgpu::{Color, Instance, LoadOp, Operations, RenderPassColorAttachment, RenderPassDescriptor, StoreOp};
 
 #[test]
@@ -47,9 +48,9 @@ fn check_pair(compute: bool, mode: Mode) -> Result<(), Box<dyn std::error::Error
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
     let mut targets = if compute {
-        slots::Targets::new(&device, &queue)
+        metal_target::Targets::new(&device, &queue)
     } else {
-        slots::Targets::render_attachments(&device, &queue)
+        metal_target::Targets::render_attachments(&device, &queue)
     };
     let mut writer = NativeArenaProducer::new(
         MacosFrameBackend::new()?,
@@ -76,7 +77,7 @@ fn check_pair(compute: bool, mode: Mode) -> Result<(), Box<dyn std::error::Error
     let mut pipeline = matches!(mode, Mode::Pipeline)
         .then(|| RenderPipeline::new(writer.clone()))
         .transpose()?;
-    let mut budget = matches!(mode, Mode::Early).then(|| slots::Budget::new(std::num::NonZeroUsize::MIN));
+    let mut budget = matches!(mode, Mode::Early).then(|| metal_target::Budget::new(std::num::NonZeroUsize::MIN));
     for (stamp, color) in [(101, Color::GREEN), (102, Color::WHITE)] {
         let kernel = compute.then(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -174,7 +175,12 @@ fn check_pair(compute: bool, mode: Mode) -> Result<(), Box<dyn std::error::Error
         if compute {
             assert_eq!(actual.len(), 16 * 16 * 4);
             for (i, &rgba) in actual.as_chunks::<4>().0.iter().enumerate() {
-                let expected = [(i % 16 * 17) as u8, (i / 16 * 17) as u8, if cursor == 1 { 0 } else { 255 }, 255];
+                let expected = [
+                    (i % 16 * 17) as u8,
+                    (i / 16 * 17) as u8,
+                    if cursor == 1 { 0 } else { 255 },
+                    255,
+                ];
                 assert_eq!(rgba, expected, "cursor {cursor} at pixel {i}");
             }
         } else {

@@ -2,7 +2,7 @@ use std::ffi::{CStr, c_char};
 
 use crate::daemon;
 
-pub use jackstay_frame::status::*;
+pub type FtStatus = i32;
 
 /// ABI version of this library, as `(major << 16) | minor`. Mirror of
 /// `FT_ABI_VERSION` in `capture_transfer.h`; consumers compare their header's
@@ -12,7 +12,7 @@ pub use jackstay_frame::status::*;
 /// pre-stabilization: layouts may still change freely, with a minor bump as
 /// the only signal; 1.0 waits until an external consumer needs the promise.
 pub const FT_ABI_VERSION_MAJOR: u32 = 0;
-pub const FT_ABI_VERSION_MINOR: u32 = 20;
+pub const FT_ABI_VERSION_MINOR: u32 = 19;
 pub const FT_ABI_VERSION: u32 = (FT_ABI_VERSION_MAJOR << 16) | FT_ABI_VERSION_MINOR;
 
 /// Report the linked library's ABI version.
@@ -20,6 +20,34 @@ pub const FT_ABI_VERSION: u32 = (FT_ABI_VERSION_MAJOR << 16) | FT_ABI_VERSION_MI
 pub extern "C" fn ft_abi_version() -> u32 {
     FT_ABI_VERSION
 }
+
+pub const FT_STATUS_OK: FtStatus = 0;
+pub const FT_STATUS_EMPTY: FtStatus = 1;
+pub const FT_STATUS_INVALID_ARGUMENT: FtStatus = 2;
+pub const FT_STATUS_ERROR: FtStatus = 3;
+pub const FT_STATUS_TIMEOUT: FtStatus = 4;
+pub const FT_STATUS_CLOSED: FtStatus = 5;
+pub const FT_STATUS_UNSUPPORTED: FtStatus = 6;
+pub const FT_STATUS_INVALID_STATE: FtStatus = 7;
+pub const FT_STATUS_HOLDING_LIMIT: FtStatus = 8;
+pub const FT_STATUS_RECONFIGURATION: FtStatus = 9;
+pub const FT_STATUS_MISS: FtStatus = 10;
+pub const FT_STATUS_GAP: FtStatus = 11;
+pub const FT_STATUS_CANCELLED: FtStatus = 12;
+pub const FT_STATUS_STALE: FtStatus = 13;
+pub const FT_STATUS_DRAINING: FtStatus = 14;
+pub const FT_STATUS_DROPPED: FtStatus = 15;
+pub const FT_STATUS_PAUSED_CAPACITY: FtStatus = 16;
+pub const FT_STATUS_CAPACITY: FtStatus = 17;
+pub const FT_STATUS_RECOVERY_REQUIRED: FtStatus = 18;
+/// A Local Endpoint is already served; it is never shared or taken over.
+pub const FT_STATUS_ADDRESS_IN_USE: FtStatus = 19;
+/// A server or peer failed identity verification (owner or session).
+pub const FT_STATUS_UNTRUSTED_PEER: FtStatus = 20;
+/// A D3D11 producer refused a consumer whose device is on another adapter.
+/// Nothing was admitted; attach again on the producer's adapter, or use a CPU
+/// publication.
+pub const FT_STATUS_ADAPTER_MISMATCH: FtStatus = 21;
 
 pub const FT_SOURCE_KIND_WINDOW: u32 = 1;
 pub const FT_SOURCE_KIND_DISPLAY: u32 = 2;
@@ -130,6 +158,6 @@ mod tests {
         assert_eq!(define("FT_ABI_VERSION_MAJOR"), super::FT_ABI_VERSION_MAJOR);
         assert_eq!(define("FT_ABI_VERSION_MINOR"), super::FT_ABI_VERSION_MINOR);
         assert_eq!(super::ft_abi_version(), super::FT_ABI_VERSION);
-        assert_eq!(super::FT_ABI_VERSION, 0x0000_0014);
+        assert_eq!(super::FT_ABI_VERSION, 0x0000_0013);
     }
 }

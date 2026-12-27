@@ -5,7 +5,6 @@ module Jackstay {
     header "jackstay_handshake.h"
     header "jackstay_audio.h"
     header "jackstay_affordances.h"
-    header "jackstay_linked.h"
     link "jackstay"
     export *
 }

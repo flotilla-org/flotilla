@@ -27,13 +27,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::{AdmissionBook, AdmissionError, AdmissionLimits, AllocationId, HoldingRequest, IncarnationId};
-use crate::{
-    CaptureTransferError,
-    audio::VideoBell,
-    frame::{ColorSpace, Damage, DamageKind, FrameInfo, PixelFormat, Readiness},
-    model::host_time_ns,
-    shm::SharedMemorySegment,
-};
+use crate::{CaptureTransferError, audio::VideoBell, model::host_time_ns, shm::SharedMemorySegment};
 
 mod writer;
 pub use writer::{CpuReservation, DelegatedWriter, WriterDescriptor, WriterExport, WriterSlot};
@@ -121,32 +115,6 @@ pub struct FrameDescriptor {
     pub dropped_before_publish: u32,
     pub flags: u32,
     pub reserved: u32,
-}
-
-impl FrameDescriptor {
-    /// What a viewer needs to know of the frame. The rest is this transport's:
-    /// where its pool, slot, bytes and fence are.
-    #[must_use]
-    pub fn info(&self) -> FrameInfo {
-        FrameInfo {
-            width: self.width,
-            height: self.height,
-            pixel_format: PixelFormat::from_u32(self.pixel_format),
-            color_space: ColorSpace::from_u32(self.color_space),
-            generation: self.config_generation,
-            sequence: self.sequence,
-            source_time_ns: self.timestamp_ns,
-            readiness: if self.fence_value == 0 {
-                Readiness::Ready
-            } else {
-                Readiness::Signal(self.fence_value)
-            },
-            damage: Damage {
-                kind: DamageKind::from_u32(self.damage_kind),
-                base_sequence: self.damage_base_sequence,
-            },
-        }
-    }
 }
 
 fn stamp(descriptor: &mut FrameDescriptor) {

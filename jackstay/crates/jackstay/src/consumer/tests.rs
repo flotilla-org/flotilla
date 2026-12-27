@@ -2,19 +2,8 @@ use super::{
     Attach, AttachError, Publication, Route, Session, State, Taken,
     session::{reconnects_for_control, wait_ready_for_test},
 };
-use crate::ffi::{FT_STATUS_CLOSED, FT_STATUS_OK, FT_STATUS_TIMEOUT};
-use crate::frame::{FrameInfo, PixelFormat};
+use crate::ffi::{FT_PIXEL_FORMAT_BGRA8_UNORM, FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_CLOSED, FT_STATUS_OK, FT_STATUS_TIMEOUT};
 use crate::local::Stream;
-
-fn info(width: u32, height: u32, pixel_format: PixelFormat, source_time_ns: u64) -> FrameInfo {
-    FrameInfo {
-        width,
-        height,
-        pixel_format,
-        source_time_ns,
-        ..FrameInfo::default()
-    }
-}
 
 fn cpu(taken: Taken) -> Option<super::CpuFrame> {
     match taken {
@@ -28,12 +17,12 @@ fn cpu(taken: Taken) -> Option<super::CpuFrame> {
 fn the_mailbox_keeps_format_and_stride_moves_ownership_and_filters_by_version() {
     let session = Session::detached();
     let mut padded = [1, 2, 3, 255, 0, 0, 0, 0, 4, 5, 6, 255, 0, 0, 0, 0];
-    assert!(session.post_pixels(&info(1, 2, PixelFormat::Bgra8Unorm, 123), &padded, 8, 7));
+    assert!(session.post_pixels(1, 2, &padded, 8, FT_PIXEL_FORMAT_BGRA8_UNORM, 123, 7));
     let mut state = State::default();
     let first = cpu(session.snapshot(&mut state, true, 0)).expect("first frame");
-    assert_eq!(first.info.pixel_format, PixelFormat::Bgra8Unorm);
-    assert_eq!((first.info.source_time_ns, first.cursor), (123, 7));
-    assert_eq!((first.info.width, first.info.height, first.version), (1, 2, 1));
+    assert_eq!(first.pixel_format, FT_PIXEL_FORMAT_BGRA8_UNORM);
+    assert_eq!((first.timestamp_ns, first.cursor), (123, 7));
+    assert_eq!((first.width, first.height, first.version), (1, 2, 1));
     assert_eq!(first.pixels.as_slice(), &[1, 2, 3, 255, 4, 5, 6, 255]);
     assert!(!state.frame_pending);
     assert!(
@@ -41,16 +30,16 @@ fn the_mailbox_keeps_format_and_stride_moves_ownership_and_filters_by_version() 
         "the same image cannot be taken twice"
     );
     padded[0] = 9;
-    assert!(session.post_pixels(&info(1, 2, PixelFormat::Rgba8Unorm, 456), &padded, 8, 8));
+    assert!(session.post_pixels(1, 2, &padded, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 456, 8));
     assert!(
         cpu(session.snapshot(&mut state, true, 2)).is_none(),
         "filtering leaves the pending image owned"
     );
     assert!(state.frame_pending);
     let second = cpu(session.snapshot(&mut state, true, 1)).expect("second frame");
-    assert_eq!((second.version, second.info.pixel_format), (2, PixelFormat::Rgba8Unorm));
+    assert_eq!((second.version, second.pixel_format), (2, FT_PIXEL_FORMAT_RGBA8_UNORM));
     assert_eq!((first.pixels.as_slice()[0], second.pixels.as_slice()[0]), (1, 9));
-    assert_eq!((second.info.source_time_ns, second.cursor), (456, 8));
+    assert_eq!((second.timestamp_ns, second.cursor), (456, 8));
     assert!(state.stopped, "a detached session has no workers to wait for");
 }
 
@@ -59,19 +48,16 @@ fn the_mailbox_refuses_images_that_do_not_fit() {
     let session = Session::detached();
     let row = [0_u8; 8];
     assert!(
-        !session.post_pixels(&info(2, 2, PixelFormat::Rgba8Unorm, 0), &row, 8, 0),
+        !session.post_pixels(2, 2, &row, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0),
         "short buffer"
     );
     assert!(
-        !session.post_pixels(&info(2, 1, PixelFormat::Rgba8Unorm, 0), &row, 4, 0),
+        !session.post_pixels(2, 1, &row, 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0),
         "stride below a row"
     );
+    assert!(!session.post_pixels(2, 1, &row, 8, 99, 0, 0), "unknown format");
     assert!(
-        !session.post_pixels(&info(2, 1, PixelFormat::Unknown, 0), &row, 8, 0),
-        "unknown format"
-    );
-    assert!(
-        !session.post_pixels(&info(0, 1, PixelFormat::Rgba8Unorm, 0), &row, 8, 0),
+        !session.post_pixels(0, 1, &row, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0),
         "empty image"
     );
     let mut state = State::default();
@@ -134,7 +120,7 @@ mod demand {
         acquisition::arena::{ArenaConfig, ArenaConsumer, ArenaProducer, FrameDescriptor},
         affordances::{Event, Snapshot},
         consumer::{Config, Incarnation, Link, NativeMedia, Path},
-        ffi::{FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_ERROR, FtStatus},
+        ffi::{FT_STATUS_ERROR, FtStatus},
         ffi_acquisition::{FT_ACQUIRE_LATEST, FtAcquisitionConsumer, ft_acquired_frame_describe, ft_acquisition_acquire},
         handshake::{self, Direction, Kind, Offer, Track},
         local::{Endpoint, Listener, Scope, Transport},
@@ -327,7 +313,7 @@ mod demand {
             panic!("no native image")
         };
         session.release(frame.frame, frame.incarnation, 0);
-        (frame.version, frame.info.source_time_ns)
+        (frame.version, frame.descriptor.timestamp_ns)
     }
 
     #[test]
@@ -345,7 +331,7 @@ mod demand {
                     }
                     1 => {
                         run.setup(FT_STATUS_OK, Path::Cpu, None, None);
-                        assert!(run.post_pixels(&info(1, 1, PixelFormat::Rgba8Unorm, 123), &[0; 4], 4, 7));
+                        assert!(run.post_pixels(1, 1, &[0; 4], 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 123, 7));
                         FT_STATUS_CLOSED
                     }
                     _ => panic!("reopened an established attachment"),
@@ -439,7 +425,7 @@ fn a_late_candidate_never_reaches_the_viewer() {
     let mut state = State::default();
     session.require_frame_progress(Duration::ZERO, Duration::from_secs(60));
     for timestamp in [0, u64::MAX] {
-        assert!(session.post_pixels(&info(1, 1, PixelFormat::Rgba8Unorm, timestamp), &[1, 2, 3, 255], 4, 1));
+        assert!(session.post_pixels(1, 1, &[1, 2, 3, 255], 4, FT_PIXEL_FORMAT_RGBA8_UNORM, timestamp, 1));
         let (frame, remaining) = session.snapshot_with_timeout(&mut state, true, 0);
         assert!(matches!(frame, Taken::None));
         assert_eq!(remaining, Some(Duration::ZERO));
@@ -453,7 +439,7 @@ fn the_first_mailbox_post_switches_to_the_inter_frame_allowance() {
     let session = Session::detached();
     let mut state = State::default();
     session.require_frame_progress(Duration::from_secs(600), Duration::from_secs(60));
-    assert!(session.post_pixels(&info(1, 1, PixelFormat::Rgba8Unorm, 0), &[1, 2, 3, 255], 4, 1));
+    assert!(session.post_pixels(1, 1, &[1, 2, 3, 255], 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 1));
     let (frame, remaining) = session.snapshot_with_timeout(&mut state, true, 0);
     assert!(matches!(frame, Taken::Cpu(_)));
     let left = remaining.unwrap();

@@ -98,9 +98,7 @@ pub mod ffi_local;
     all(target_os = "linux", feature = "backend-linux")
 ))]
 pub mod ffi_native;
-pub use jackstay_frame::frame;
 pub mod input;
-pub mod linked;
 pub mod local;
 pub mod model;
 pub mod native;

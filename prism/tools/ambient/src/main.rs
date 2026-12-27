@@ -1,7 +1,8 @@
 //! Local Loom study. Fixed composition, no input or access to host state.
 mod live;
+#[path = "../../../../jackstay/tools/wgpu-metal/metal_target.rs"]
+mod metal_target;
 mod surface;
-use jackstay_wgpu::slots as metal_target;
 use prism_loom::{
     ambient::{Ambient, AmbientTime},
     block_on,

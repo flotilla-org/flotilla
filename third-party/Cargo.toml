@@ -229,14 +229,11 @@ path = "lib.rs"
 "core-foundation" = {version = "=0.10.1"}
 "core-graphics" = {version = "=0.24.0", features = ["elcapitan", "highsierra"]}
 "errno" = {version = "=0.3.15"}
-"objc2" = {version = "=0.6.5"}
-"objc2-0_5" = {version = "=0.5.3", package = "objc2"}
+"objc2" = {version = "=0.5.3"}
 "objc2-app-kit" = {version = "=0.2.2", features = ["NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "block2", "libc"]}
 "objc2-core-foundation" = {version = "=0.3.2", default-features = false, features = ["CFBase", "CFCGTypes", "CFString", "CFURL", "std"]}
 "objc2-core-text" = {version = "=0.3.2", default-features = false, features = ["CTFont", "CTFontDescriptor", "std"]}
 "objc2-foundation" = {version = "=0.2.2"}
-"objc2-io-surface" = {version = "=0.3.2"}
-"objc2-metal" = {version = "=0.3.2", default-features = false, features = ["MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLEvent", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface", "std"]}
 
 [target."cfg(target_os = \"windows\")".dependencies]
 "windows" = {version = "=0.62.2", features = ["Foundation", "Graphics", "Graphics_Capture", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Security_Authorization_AppCapabilityAccess", "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Direct3D_Fxc", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Performance", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"]}

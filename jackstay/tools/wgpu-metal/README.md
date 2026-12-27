@@ -1,32 +1,9 @@
-# Drawing a Jackstay source's frames with wgpu
+# Writing directly into a Jackstay slot
 
-`jackstay-wgpu` draws into a frame's own memory, with no copy, for both forms of
-source. It uses wgpu 31.0.1 and Metal; on other systems it is empty so far.
-Jackstay itself has no wgpu dependency. Scenes, pacing and connection setup are
-the source's.
-
-- [`linked`](src/linked.rs): a source linked into its viewer's program draws into
-  the host's images.
-- [`slots`](src/slots.rs): a source in a process of its own draws into its
-  transport's slots.
-
-## A linked source
-
-1. In the closure given to `LinkedSource::new`, open wgpu with `Gpu::open(&host, ..)`.
-   It uses the host's device, and its queue when it shares one.
-   `Gpu::arrangement` says which queue the source got. A device wgpu does not
-   offer is an error: there is no fall back to another device.
-2. Keep one `Images` for that `Gpu`. In `Source::draw`, call `Images::draw` with
-   a closure that encodes the whole frame and returns its command buffers. It
-   submits them with the image's ready signal, and the wrapper then publishes.
-3. Draw every pixel, and keep no view of the texture after the closure.
-
-On a shared queue, submission order takes the place of a signal: the viewer
-submits its reading after it has taken the frame. Metal gives a queue room for
-64 command buffers unless its maker asks for more. wgpu assumes 4096, so a
-source that keeps many in flight on a small queue can wait inside Metal.
-
-## A separate source
+This Mac adapter is a Rust source module for clients using wgpu 31.0.1.
+Include [metal_target.rs](metal_target.rs) as a sibling module of your
+renderer. The standalone test below lists the client dependencies. Jackstay
+itself has no wgpu dependency.
 
 1. Create the existing NativeArenaProducer with MacosFrameBackend and
    single-plane Rgba8Unorm surfaces. Set the colour space for the pixels
@@ -74,24 +51,49 @@ Do expensive preparation outside publish. The closure runs under the
 producer lock. Keep connection setup, scheduling, visibility, scene state
 and recovery outside this adapter.
 
-## Tests
+## Check publication without a host
+
+On macOS with Metal, run this from the repository root. It builds a
+temporary client against this checkout with its own dependency resolution.
+The [tests](publication.rs) cover pipelined attachment clears and compute
+writes, synchronous completion, and budgeted immediate publication with
+a reader fence wait. Each checks two timestamps, samples every pixel of
+both 16×16 frames through a consumer and checks shutdown. They use no capture,
+display, audio or external publisher.
 
 ```bash
-cargo test --locked -p jackstay-wgpu
-```
+(
+  set -eu
+  client=$(mktemp -d)
+  trap 'rm -rf "$client"' EXIT
+  cat > "$client/Cargo.toml" <<EOF
+[workspace]
 
-These need macOS with Metal, and use no capture, display or audio.
-[tests/linked.rs](tests/linked.rs) shows a linked source on both queue
-arrangements. The GPU holds its drawing until the viewer has submitted its
-reading, so the pixels prove the order.
-[tests/publication.rs](tests/publication.rs) covers pipelined attachment clears
-and compute writes into slots, synchronous completion, and budgeted immediate
-publication with a reader fence wait. Each checks two timestamps, samples every
-pixel of both 16×16 frames through a consumer and checks shutdown.
+[package]
+name = "jackstay-metal-smoke"
+edition = "2024"
+version = "0.1.0"
+publish = false
+
+[[test]]
+name = "publication"
+path = "$PWD/jackstay/tools/wgpu-metal/publication.rs"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+jackstay = { path = "$PWD/jackstay/crates/jackstay", features = ["backend-macos"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice", "MTLTexture", "MTLPixelFormat", "MTLResource", "objc2-io-surface"] }
+objc2-io-surface = "0.3.2"
+pollster = "0.4.0"
+EOF
+  cargo generate-lockfile --manifest-path "$client/Cargo.toml"
+  cargo test --locked --manifest-path "$client/Cargo.toml"
+)
+```
 
 In the compute test, red and green encode the column and row. Blue
 distinguishes the two frames. This detects swapped axes, stale data and
-partially written images. No test exercises physical device loss. The transport tests also run on a
+partially written images. Neither test exercises physical device loss. The transport tests also run on a
 CPU without wgpu. They inject cancellation and a failed write, reject stale
 and out-of-order tickets, and exercise the last representable cursor.
 

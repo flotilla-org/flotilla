@@ -3,16 +3,14 @@
 //! docs/design/consumer-session.md.
 
 pub mod link;
-pub mod linked;
 mod session;
 pub mod state;
 #[cfg(test)]
 mod tests;
 
 pub use link::{Link, Tracks, Want, select_tracks};
-pub use linked::Linked;
 pub use session::{
-    Attach, AttachError, Config, CpuFrame, CpuLimits, ImageKey, Incarnation, NativeFrame, NativeMedia, Pixels, Publication, Route, Session,
-    Taken, Wake,
+    Attach, AttachError, Config, CpuFrame, CpuLimits, Incarnation, NativeFrame, NativeMedia, Pixels, Publication, Route, Session, Taken,
+    Wake,
 };
 pub use state::{Path, State, Text};

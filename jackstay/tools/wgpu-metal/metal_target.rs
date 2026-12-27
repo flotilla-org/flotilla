@@ -1,16 +1,19 @@
-//! Draws into a separate source's slots: an RGBA8 storage or render target on
-//! each IOSurface. The caller supplies a full-frame encoder.
-use crate::Result;
+//! Reusable wgpu Metal adapter for an RGBA8 storage or render target.
+//! The caller supplies a full-frame encoder. No scene or cadence dependencies.
 use jackstay::acquisition::arena::PublishOutcome;
 use jackstay::native::{
     arena::NativeArenaProducer,
     macos::{IoSurface, MacosFrameBackend},
 };
-use objc2_metal::{MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTextureDescriptor, MTLTextureType, MTLTextureUsage};
 use wgpu::*;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+use objc2_metal::{
+    MTLDevice, MTLPixelFormat, MTLStorageMode, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage,
+};
 
 // The returned texture is write-only. Publish only after its submission completes.
-pub fn output(device: &Device, surface: &IoSurface) -> Result<Texture> {
+pub(super) fn output(device: &Device, surface: &IoSurface) -> Result<Texture> {
     wrap(device, surface, false)
 }
 
@@ -32,7 +35,11 @@ fn wrap(device: &Device, surface: &IoSurface, attachment: bool) -> Result<Textur
         if storage.lock(options, std::ptr::null_mut()) != 0 {
             return Err("cannot initialize IOSurface".into());
         }
-        storage.base_address().cast::<u8>().as_ptr().write_bytes(0, storage.alloc_size());
+        storage
+            .base_address()
+            .cast::<u8>()
+            .as_ptr()
+            .write_bytes(0, storage.alloc_size());
         if storage.unlock(options, std::ptr::null_mut()) != 0 {
             return Err("cannot finish initializing IOSurface".into());
         }
@@ -51,11 +58,23 @@ fn wrap(device: &Device, surface: &IoSurface, attachment: bool) -> Result<Textur
         });
         let raw = hal
             .raw_device()
-            .newTextureWithDescriptor_iosurface_plane(&desc, &*surface.as_raw().cast::<objc2_io_surface::IOSurfaceRef>(), 0)
+            .newTextureWithDescriptor_iosurface_plane(
+                &desc,
+                &*surface.as_raw().cast::<objc2_io_surface::IOSurfaceRef>(),
+                0,
+            )
             .ok_or("IOSurface texture unavailable")?;
         drop(hal);
         let format = TextureFormat::Rgba8Unorm;
-        let texture = hal::metal::Device::texture_from_raw(raw, format, MTLTextureType::Type2D, 1, 1, size.into(), None);
+        let texture = hal::metal::Device::texture_from_raw(
+            raw,
+            format,
+            MTLTextureType::Type2D,
+            1,
+            1,
+            size.into(),
+            None,
+        );
         Ok(device.create_texture_from_hal::<hal::api::Metal>(
             texture,
             &TextureDescriptor {
@@ -181,19 +200,19 @@ impl Targets {
                 }
                 let entry = &mut self.slots[i];
                 // Keep a retain, so a pool replacement cannot alias a stale address.
-                if entry.as_ref().is_none_or(|(old, _)| old.as_raw() != surface.as_raw()) {
+                if entry
+                    .as_ref()
+                    .is_none_or(|(old, _)| old.as_raw() != surface.as_raw())
+                {
                     *entry = Some((
                         surface.clone(),
-                        if self.attachment {
-                            wrap(&self.device, surface, true)?
-                        } else {
-                            output(&self.device, surface)?
-                        },
+                        if self.attachment { wrap(&self.device, surface, true)? } else { output(&self.device, surface)? },
                     ));
                 }
                 submit(&entry.as_ref().unwrap().1)?;
                 // Take the HAL guard only after submission, never across wgpu calls.
-                let queue = unsafe { self.queue.as_hal::<hal::api::Metal>() }.ok_or("requires Metal")?;
+                let queue =
+                    unsafe { self.queue.as_hal::<hal::api::Metal>() }.ok_or("requires Metal")?;
                 Ok(std::ptr::from_ref(queue.as_raw()).cast_mut().cast())
             };
             write_one().map_err(|err| jackstay::CaptureTransferError::NativeBackend {

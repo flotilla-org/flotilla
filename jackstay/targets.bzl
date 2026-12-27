@@ -83,7 +83,7 @@ WARNINGS = ["-Wall", "-Wextra", "-Werror"]
 
 UNIX = ["prelude//os:linux", "prelude//os:macos"]
 
-HEADERS = ["capture_transfer.h", "jackstay_ring.h", "jackstay_input.h", "jackstay_handshake.h", "jackstay_audio.h", "jackstay_linked.h"]
+HEADERS = ["capture_transfer.h", "jackstay_ring.h", "jackstay_input.h", "jackstay_handshake.h", "jackstay_audio.h"]
 
 # The viewer's headers by name, with its Objective-C sources, which the
 # wrappers below include.
@@ -147,20 +147,6 @@ def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = Fa
     )
 
 def targets():
-    # The frame description and the linked hand-over, as a browser and an
-    # iPhone client build them. The iOS one is a library only, so any host can
-    # build it.
-    native.configured_alias(
-        name = "frame-wasm32",
-        actual = ":jackstay-frame[static]",
-        platform = "toolchains//wasm32:wasm32",
-    )
-    native.configured_alias(
-        name = "frame-ios",
-        actual = ":jackstay-frame[static]",
-        platform = "toolchains//ios:ios",
-    )
-
     # The C ABI Wheelhouse's native app links: the headers beside the library.
     native.cxx_library(
         name = "jackstay-c",
@@ -388,10 +374,6 @@ def targets():
         _check("abi-cc-" + stem, ["cc", "-std=c11", "-fsyntax-only", include + h], 60, srcs = headers, compatible = linux)
     smoke = "crates/jackstay/src/native/c_abi_header_smoke.c"
     _check("abi-cc-header-smoke", ["cc", "-std=c11", "-I", include, "-fsyntax-only", smoke], 60, srcs = headers + [smoke], compatible = linux)
-
-    # A linked source needs the header alone.
-    linked = "crates/jackstay/src/native/c_linked_source.c"
-    _check("abi-cc-linked-source", ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", include, "-c", linked, "-o", "{tmp}/linked.o"], 60, srcs = headers + [linked], compatible = linux)
 
     zig = "$(location toolchains//:zig-dist)/zig"
     windows_cc = [zig, "cc", "-target", "x86_64-windows-gnu", "-std=c11"]

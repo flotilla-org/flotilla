@@ -191,18 +191,6 @@ link framing, clock mapping and input relay, moved from Porthole's bridge. Its
 codecs, sender and receiver are still to come; see
 [its README](crates/jackstay-net/README.md).
 
-## A source inside the viewer's program
-
-A source linked into its viewer's program needs no endpoint, shared memory or
-copy: it draws into images on the viewer's GPU device, through two versioned C
-tables in [`jackstay_linked.h`](crates/jackstay/include/jackstay_linked.h). The
-consumer session shows it as it shows a source in another process. See
-[the design](docs/design/linked-handover.md). The **`jackstay-frame`** crate
-holds the frame description both forms share and the Rust wrapper of the
-tables; it has no dependencies and builds for a browser and iOS. The
-**`jackstay-wgpu`** crate [draws with wgpu](crates/jackstay-wgpu/README.md) for
-either form, on macOS so far.
-
 Affordances are an offered track kind and the ABI 0.12 typed
 [`jackstay_affordances.h`](crates/jackstay/include/jackstay_affordances.h) surface.
 

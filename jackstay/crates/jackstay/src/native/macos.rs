@@ -13,7 +13,6 @@
 //! references. They cross a process boundary only over a live XPC connection
 //! (ADR-0007); the XPC transport encodes them as objects, never as bytes.
 
-pub mod linked;
 pub mod xpc;
 
 use std::{
@@ -94,17 +93,6 @@ mod ffi {
             destroy: unsafe extern "C" fn(*mut c_void),
         );
         pub fn porthole_native_event_wait(event: *mut c_void, value: u64, timeout_ms: u64) -> i32;
-
-        pub fn porthole_native_object_retain(object: *mut c_void) -> *mut c_void;
-        pub fn porthole_native_queue_device(queue: *mut c_void) -> *mut c_void;
-        pub fn porthole_native_linked_texture(
-            device: *mut c_void,
-            width: u32,
-            height: u32,
-            mtl_pixel_format: u64,
-            out_texture: *mut *mut c_void,
-        ) -> *mut c_char;
-        pub fn porthole_native_linked_event(device: *mut c_void, out_event: *mut *mut c_void, out_handle: *mut *mut c_void) -> *mut c_char;
 
         pub fn porthole_native_stage_blit(
             metal: *mut c_void,
@@ -912,19 +900,6 @@ impl ConsumerFence {
         Ok(Self {
             raw: NonNull::new(raw).expect("shim returned NULL event without error"),
         })
-    }
-
-    /// Observe a live `id<MTLSharedEvent>` of this process, e.g. the one a
-    /// viewer signals after its last use of a frame. The event is retained.
-    ///
-    /// # Safety
-    /// `event` must be a valid `id<MTLSharedEvent>` for this call's duration.
-    #[must_use]
-    pub unsafe fn from_event(event: NonNull<c_void>) -> Self {
-        // SAFETY: the caller's guarantee; retaining never returns null for it.
-        Self {
-            raw: unsafe { NonNull::new_unchecked(ffi::porthole_native_object_retain(event.as_ptr())) },
-        }
     }
 
     /// Block until the timeline reaches `value`; false on timeout. This is a

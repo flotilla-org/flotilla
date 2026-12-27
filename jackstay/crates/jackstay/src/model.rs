@@ -1,5 +1,3 @@
-pub use jackstay_frame::frame::{ColorSpace, DamageKind, PixelFormat};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SourceId(u64);
 
@@ -146,6 +144,21 @@ impl PayloadKind {
     }
 }
 
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    Unknown = 0,
+    Bgra8Unorm = 1,
+    Rgba8Unorm = 2,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorSpace {
+    Unknown = 0,
+    Srgb = 1,
+}
+
 /// A publication's one clock domain, declared in its offer (#99).
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -192,6 +205,16 @@ pub enum FrameSyncKind {
     CpuCopyComplete = 1,
     SckSampleReady = 2,
     NativeTimeline = 3,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DamageKind {
+    Unknown = 0,
+    FullFrame = 1,
+    None = 2,
+    InlineRects = 3,
+    SidecarRects = 4,
 }
 
 #[cfg(test)]

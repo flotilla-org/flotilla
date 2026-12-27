@@ -16,7 +16,6 @@ use std::{
 
 use super::{
     link::{self, Link, Want},
-    linked::{self, Linked},
     state::{Path, State},
 };
 use crate::{
@@ -29,11 +28,8 @@ use crate::{
     ffi_acquisition::{self, FtAcquiredFrame, FtAcquisitionReleaseTimeline},
     ffi_affordances::{NAV, bits},
     ffi_input::{self, FtInputEvent},
-    frame::{FrameInfo, PixelFormat},
     input::{self, Event, Status, transport::Client},
-    linked::{LinkedLease, Pool},
     local::{ShutdownHandle, Stream},
-    model::host_time_ns,
 };
 
 const MAX_FRAME: usize = 64 * 1024 * 1024;
@@ -98,9 +94,6 @@ pub enum Route {
     /// The input address, when set, names a control link for input and
     /// affordance tracks.
     Service,
-    /// A source linked into this program. There is no address: the session
-    /// starts it, asks it for frames and stops it.
-    Linked(Linked),
 }
 
 /// A platform GPU acquisition loop for one incarnation. It reports setup with
@@ -179,36 +172,24 @@ impl Drop for Pixels {
 
 pub struct CpuFrame {
     pub pixels: Pixels,
-    pub info: FrameInfo,
+    pub width: u32,
+    pub height: u32,
+    pub pixel_format: u32,
     pub version: u64,
-    /// The publication's count of its frames.
+    /// Producer host clock and publication cursor.
+    pub timestamp_ns: u64,
     pub cursor: u64,
 }
 
-/// Names a GPU image within one incarnation, so that a viewer can keep what
-/// it imported: the same key is the same image.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ImageKey {
-    pub pool: u64,
-    pub image: u64,
-}
-
-/// A GPU frame, from another process or from a source linked into this one.
-/// The texture and readiness handles are borrowed from `frame` until it is
-/// released with [`Session::release`].
+/// A GPU frame for import. The texture and readiness handles are borrowed
+/// from `frame` until it is released with [`Session::release`].
 pub struct NativeFrame {
     pub frame: Box<FtAcquiredFrame>,
-    /// What `texture` is (`FT_NATIVE_HANDLE_*`): a surface to import, or a
-    /// texture already on the viewer's device.
-    pub handle_kind: u32,
-    pub image: ImageKey,
     pub texture: *mut c_void,
-    /// The signal that reaches `info.readiness`'s value, in the form that
-    /// crosses processes. Null when there is none to wait for.
     pub readiness: *mut c_void,
     pub incarnation: u64,
     pub version: u64,
-    pub info: FrameInfo,
+    pub descriptor: FrameDescriptor,
 }
 
 // SAFETY: the handles are process-wide OS handles owned by the lease.
@@ -286,7 +267,7 @@ impl FrameTimeout {
 }
 
 #[derive(Default)]
-pub(super) struct Inner {
+struct Inner {
     frame_timeout: Option<FrameTimeout>,
     stop: bool,
     stop_on_disconnect: bool,
@@ -305,8 +286,6 @@ pub(super) struct Inner {
     presentation: Presentation,
     presented: bool,
     presentation_dirty: bool,
-    /// What the viewer last asked of a linked source.
-    pub(super) demand: linked::Demand,
     /// A navigation waiting to be sent on the affordances track (verb 0: none).
     navigate_verb: u32,
     navigate_url: Option<String>,
@@ -325,17 +304,6 @@ impl Inner {
         if let Some(timeout) = &mut self.frame_timeout {
             timeout.admitted(Instant::now());
         }
-    }
-
-    /// Hand the viewer a GPU frame, giving back those it never took.
-    #[must_use]
-    fn post_native(&mut self, mut frame: NativeFrame) -> (Option<NativeFrame>, Option<CpuFrame>) {
-        self.frame_admitted();
-        self.state.width = frame.info.width;
-        self.state.height = frame.info.height;
-        self.state.frame_version += 1;
-        frame.version = self.state.frame_version;
-        (self.native.replace(frame), self.pixels.take())
     }
 
     fn clear_pending(&mut self) {
@@ -417,7 +385,7 @@ impl Inner {
     }
 }
 
-pub(super) struct Shared {
+struct Shared {
     media_changed: Condvar,
     inner: Mutex<Inner>,
     wake: Option<Wake>,
@@ -426,12 +394,10 @@ pub(super) struct Shared {
     /// Control is requested on the media link's track handshake rather than a
     /// separate input link.
     control_on_media: bool,
-    /// The images of a linked source, on a [`Route::Linked`].
-    linked: Option<Arc<Pool>>,
 }
 
 impl Shared {
-    pub(super) fn lock(&self) -> MutexGuard<'_, Inner> {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -441,37 +407,9 @@ impl Shared {
         }
     }
 
-    /// Put a linked source's frame in the mailbox if `accept` takes it. The
-    /// two are one step, so frames published at once stay in order and none
-    /// from before a resize follows it in.
-    pub(super) fn post_linked(&self, incarnation: u64, accept: impl FnOnce() -> Result<LinkedLease, FtStatus>) -> Result<(), FtStatus> {
-        let superseded = {
-            let mut inner = self.lock();
-            let lease = accept()?;
-            let info = *lease.info();
-            let (handle_kind, texture, readiness) = (lease.handle_kind(), lease.texture(), lease.readiness());
-            inner.post_native(NativeFrame {
-                handle_kind,
-                image: ImageKey {
-                    pool: info.generation,
-                    image: lease.image_id(),
-                },
-                texture,
-                readiness,
-                incarnation,
-                version: 0,
-                info,
-                frame: Box::new(FtAcquiredFrame::linked(lease)),
-            })
-        };
-        drop(superseded);
-        self.wake();
-        Ok(())
-    }
-
     // Copy into the latest-frame mailbox, keeping the producer's pixel format.
-    fn post_pixels(&self, info: &FrameInfo, bytes: &[u8], stride: usize, cursor: u64) -> bool {
-        let (width, height) = (info.width, info.height);
+    #[allow(clippy::too_many_arguments)]
+    fn post_pixels(&self, width: u32, height: u32, bytes: &[u8], stride: usize, pixel_format: u32, timestamp_ns: u64, cursor: u64) -> bool {
         let row = width as usize * 4;
         let size = row * height as usize;
         let valid = width != 0
@@ -481,7 +419,7 @@ impl Shared {
             && size <= MAX_FRAME
             && stride >= row
             && (height as usize - 1) * stride + row <= bytes.len()
-            && info.pixel_format != PixelFormat::Unknown;
+            && (pixel_format == FT_PIXEL_FORMAT_RGBA8_UNORM || pixel_format == FT_PIXEL_FORMAT_BGRA8_UNORM);
         let Some(pixels) = valid.then(|| Pixels::copy_rows(bytes, width, height, stride)).flatten() else {
             return false;
         };
@@ -494,8 +432,11 @@ impl Shared {
             let version = inner.state.frame_version;
             inner.pixels.replace(CpuFrame {
                 pixels,
-                info: *info,
+                width,
+                height,
+                pixel_format,
                 version,
+                timestamp_ns,
                 cursor,
             })
         };
@@ -547,10 +488,6 @@ impl Session {
         inner.state.media_status.set("Not connected");
         inner.state.input_status.set("Observation only");
         let control_on_media = reconnects_for_control(&route);
-        let linked = match &route {
-            Route::Linked(linked) => Some(linked.pool()),
-            _ => None,
-        };
         let shared = Arc::new(Shared {
             media_changed: Condvar::new(),
             inner: Mutex::new(inner),
@@ -558,7 +495,6 @@ impl Session {
             media,
             input,
             control_on_media,
-            linked,
         });
         let media_shared = shared.clone();
         let media = thread::Builder::new()
@@ -597,7 +533,6 @@ impl Session {
                 media: String::new(),
                 input: String::new(),
                 control_on_media: false,
-                linked: None,
             }),
             workers: None,
         }
@@ -625,8 +560,7 @@ impl Session {
     }
 
     /// Connect, or reconnect for control. Recovery after a disconnect never
-    /// reacquires control without another request. A linked source that has
-    /// failed is started again by this call alone.
+    /// reacquires control without another request.
     pub fn connect(&self, control: bool) {
         {
             let mut inner = self.shared.lock();
@@ -657,8 +591,7 @@ impl Session {
     /// How the viewer shows the producer: its size in logical units, the
     /// display's pixels per unit, whether it is shown and whether it has
     /// focus. Sent to a producer that takes affordances when it changes, and
-    /// after reconnecting. A linked source draws at this size in pixels, from
-    /// this call on, and nothing while it is not shown.
+    /// after reconnecting.
     pub fn present(&self, width: u32, height: u32, scale: f64, visible: bool, focused: bool) {
         let next = Presentation {
             visible,
@@ -676,29 +609,6 @@ impl Session {
         if changed && inner.state.affordances {
             inner.presentation_dirty = true;
             self.shared.media_changed.notify_one();
-        }
-        let passed = self.shared.linked.as_ref().and_then(|pool| {
-            let Inner {
-                demand,
-                presentation,
-                native,
-                ..
-            } = &mut *inner;
-            linked::present(pool, demand, presentation).then(|| native.take()).flatten()
-        });
-        drop(inner);
-        // A frame of the old size, which the viewer never took.
-        drop(passed);
-    }
-
-    /// Ask for a frame of the moment `source_time_ns`, in host time, on which
-    /// the source may spend `budget_ns` (0 for no limit). A linked source
-    /// draws when asked, so its viewer calls this for each frame it wants; a
-    /// source in another process keeps its own time and is not told.
-    pub fn request_frame(&self, source_time_ns: u64, budget_ns: u64) {
-        if let Some(pool) = &self.shared.linked {
-            self.shared.lock().demand.ask(source_time_ns, budget_ns);
-            pool.bell().ring();
         }
     }
 
@@ -786,10 +696,6 @@ impl Session {
     /// Return a GPU frame. `release_value` names the viewer's release fence
     /// value signalled after every GPU use of it; 0 means no GPU work used it.
     pub fn release(&self, frame: Box<FtAcquiredFrame>, incarnation: u64, release_value: u64) {
-        if frame.as_linked().is_some() {
-            self.release_linked(frame, release_value);
-            return;
-        }
         let mut inner = self.shared.lock();
         let owner = inner.timelines.iter().position(|t| t.incarnation == incarnation);
         let mut raw = Box::into_raw(frame);
@@ -817,25 +723,6 @@ impl Session {
             timeline.outstanding = timeline.outstanding.saturating_sub(1);
         }
         inner.prune_timelines();
-    }
-
-    // A linked frame is released on the timeline its route named.
-    fn release_linked(&self, frame: Box<FtAcquiredFrame>, release_value: u64) {
-        let result = if release_value == 0 {
-            drop(frame);
-            Ok(())
-        } else {
-            frame.release_linked_at(release_value)
-        };
-        if let Err(frame) = result {
-            // As above: nothing proves the GPU has finished with it.
-            std::mem::forget(frame);
-            self.shared
-                .lock()
-                .state
-                .path_status
-                .set("Frame release failed; its image stays held");
-        }
     }
 
     /// The viewer could not import this producer's frames: reconnect and
@@ -879,8 +766,19 @@ impl Session {
     }
 
     /// Post pixels as a producer would. For a [`Session::detached`] session.
-    pub fn post_pixels(&self, info: &FrameInfo, bytes: &[u8], stride: usize, cursor: u64) -> bool {
-        self.shared.post_pixels(info, bytes, stride, cursor)
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+        stride: usize,
+        pixel_format: u32,
+        timestamp_ns: u64,
+        cursor: u64,
+    ) -> bool {
+        self.shared
+            .post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
     }
 
     /// Report affordances as a producer would. For viewer diagnostics.
@@ -958,7 +856,7 @@ impl<'a> Incarnation<'a> {
     /// clocks need conversion to this clock domain before using this policy.
     #[must_use]
     pub fn require_live_presentation(&mut self) -> bool {
-        self.live_since_ns = Some(host_time_ns());
+        self.live_since_ns = Some(crate::model::host_time_ns());
         self.affordances.is_some()
     }
 
@@ -995,8 +893,19 @@ impl<'a> Incarnation<'a> {
     }
 
     /// Copy a CPU image into the mailbox. False when it is not a valid image.
-    pub fn post_pixels(&self, info: &FrameInfo, bytes: &[u8], stride: usize, cursor: u64) -> bool {
-        self.shared.post_pixels(info, bytes, stride, cursor)
+    #[allow(clippy::too_many_arguments)]
+    pub fn post_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+        stride: usize,
+        pixel_format: u32,
+        timestamp_ns: u64,
+        cursor: u64,
+    ) -> bool {
+        self.shared
+            .post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
     }
 
     /// Hand a held GPU frame to the viewer, replacing one it has not taken.
@@ -1012,20 +921,20 @@ impl<'a> Incarnation<'a> {
             {
                 return;
             }
-            inner.post_native(NativeFrame {
+            inner.frame_admitted();
+            inner.state.width = descriptor.width;
+            inner.state.height = descriptor.height;
+            inner.state.frame_version += 1;
+            let version = inner.state.frame_version;
+            let next = NativeFrame {
                 frame,
-                // The transports' payload kinds are numbered as the handles.
-                handle_kind: descriptor.payload_kind,
-                image: ImageKey {
-                    pool: descriptor.pool_id,
-                    image: u64::from(descriptor.slot_id),
-                },
                 texture,
                 readiness,
                 incarnation: self.id,
-                version: 0,
-                info: descriptor.info(),
-            })
+                version,
+                descriptor: *descriptor,
+            };
+            (inner.native.replace(next), inner.pixels.take())
         };
         drop((superseded, pixels));
         self.shared.wake();
@@ -1326,7 +1235,17 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
                 if limits.is_some() {
                     last_copy = Some(Instant::now());
                 }
-                let posted = allowed && d.height != 0 && incarnation.post_pixels(&d.info(), lease.bytes(), d.stride as usize, d.cursor);
+                let posted = allowed
+                    && d.height != 0
+                    && incarnation.post_pixels(
+                        d.width,
+                        d.height,
+                        lease.bytes(),
+                        d.stride as usize,
+                        d.pixel_format,
+                        d.timestamp_ns,
+                        d.cursor,
+                    );
                 cursor = d.cursor;
                 drop(lease);
                 if !posted {
@@ -1405,10 +1324,7 @@ fn attach(shared: &Shared, attach: &mut dyn Attach, link: &mut Link) -> Result<P
     Ok(publication)
 }
 
-fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn NativeMedia>>, limits: Option<CpuLimits>) {
-    // A separate source is reconnected to. A linked one that failed would fail
-    // inside this program again, so it waits for `connect`.
-    let linked = matches!(route, Route::Linked(_));
+fn media_worker(shared: &Shared, mut route: Route, native: Option<Box<dyn NativeMedia>>, limits: Option<CpuLimits>) {
     loop {
         let (stop, start, want_input, request) = {
             let mut inner = shared.lock();
@@ -1430,7 +1346,6 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
         shared.wake();
         let result = match &mut route {
             Route::Service => native_run(shared, native.as_deref(), None, want_input, request),
-            Route::Linked(linked) => linked.run(shared, Incarnation::new(shared, request, want_input)),
             route => {
                 let session = matches!(route, Route::Attach(_));
                 link::open(&shared.media, session)
@@ -1438,7 +1353,7 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
                         let (publication, handshake) = match route {
                             Route::Link { publication, handshake } => (*publication, *handshake),
                             Route::Attach(preface) => (attach(shared, preface.as_mut(), &mut link)?, true),
-                            Route::Service | Route::Linked(_) => unreachable!(),
+                            Route::Service => unreachable!(),
                         };
                         Ok((link, publication, handshake))
                     })
@@ -1462,10 +1377,6 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
                 inner.clear_pending();
                 inner.pixels = None;
                 inner.state.media_status.set("Disconnected");
-            } else if !inner.stop && linked {
-                // A request made meanwhile has set `connect` itself.
-                let stage = if setup_failed { "setup" } else { "video" };
-                inner.state.media_status.set_fmt(format_args!("Stopped ({stage} {result})"));
             } else if !inner.stop {
                 if result != FT_STATUS_OK && result != FT_STATUS_CLOSED {
                     let stage = if setup_failed { "setup" } else { "video" };
@@ -1487,9 +1398,6 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
             }
         }
         shared.wake();
-        if linked {
-            continue;
-        }
         for _ in 0..200 {
             if shared.lock().stop {
                 break;

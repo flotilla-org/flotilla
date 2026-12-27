@@ -2007,13 +2007,10 @@ dependencies = [
  "num-integer",
  "num-traits",
  "objc2 0.5.3",
- "objc2 0.6.5",
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-core-text",
  "objc2-foundation 0.2.2",
- "objc2-io-surface",
- "objc2-metal 0.3.2",
  "object_store",
  "once_cell",
  "opentelemetry",
@@ -4165,10 +4162,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
- "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
- "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -4193,7 +4188,6 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
- "objc2-io-surface",
 ]
 
 [[package]]

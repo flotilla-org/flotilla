@@ -114,11 +114,9 @@ members = [
     "flotilla/crates/flotilla-vessel-delivery",
     "flotilla/crates/flotillad",
     "jackstay/crates/jackstay",
-    "jackstay/crates/jackstay-frame",
     "jackstay/crates/jackstay-graph",
     "jackstay/crates/jackstay-net",
     "jackstay/crates/jackstay-producer",
-    "jackstay/crates/jackstay-wgpu",
     "luchs/crates/luchs",
     "porthole/crates/jackstay-bridge",
     "porthole/crates/porthole",
@@ -356,7 +354,6 @@ ipnet = "2"
 itertools = "0.14"
 jackstay = {path = "jackstay/crates/jackstay"}
 jackstay-bridge = {path = "porthole/crates/jackstay-bridge"}
-jackstay-frame = {path = "jackstay/crates/jackstay-frame"}
 jackstay-graph = {path = "jackstay/crates/jackstay-graph"}
 jackstay-net = {path = "jackstay/crates/jackstay-net"}
 jackstay-producer = {path = "jackstay/crates/jackstay-producer"}

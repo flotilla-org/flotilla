@@ -16,7 +16,8 @@ case "${1:-build}" in
 esac
 cargo build --offline --locked --release
 if [[ ${1:-} == check ]]; then
-  rustfmt --edition 2024 --check src/*.rs examples/*.rs
+  # The Jackstay adapter included by path belongs to its own tree.
+  rustfmt --edition 2024 --check --config skip_children=true src/*.rs examples/*.rs
   cargo clippy --release --offline --locked --all-targets -- -D warnings
   cargo test --release --offline --locked -- --include-ignored --test-threads=1 --nocapture
 elif [[ ${1:-} == deliver ]]; then

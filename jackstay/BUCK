@@ -140,7 +140,6 @@ rust_library(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -202,7 +201,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -272,7 +270,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -343,7 +340,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -414,7 +410,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -485,7 +480,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -556,7 +550,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -627,7 +620,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -698,7 +690,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -769,7 +760,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -840,7 +830,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -911,7 +900,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -982,7 +970,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1053,7 +1040,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1124,7 +1110,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1195,7 +1180,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1266,7 +1250,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1337,7 +1320,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1408,7 +1390,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1479,7 +1460,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1550,7 +1530,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1621,149 +1600,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
-        "//rigging:flotilla-cbor",
-        "//third-party:libc",
-        "//third-party:serde",
-        "//third-party:serde_json",
-        "//third-party:tempfile",
-        "//third-party:thiserror",
-        ":jackstay",
-    ] + select({
-        "prelude//os:macos": [],
-        "prelude//os:windows": [
-            "//third-party:windows",
-            "//third-party:windows-sys",
-        ],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay-test-linked",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
-    crate = "linked",
-    crate_root = "crates/jackstay/tests/linked.rs",
-    edition = "2024",
-    features = [
-        "backend-macos",
-    ] + select({
-        "prelude//os:macos": [],
-        "prelude//os:windows": [
-            "backend-windows",
-        ],
-        "DEFAULT": [
-            "backend-linux",
-        ],
-    }),
-    env = {
-        "CARGO_CRATE_NAME": "linked",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-        "CARGO_TARGET_TMPDIR": "/tmp",
-        "OUT_DIR": "$(location :jackstay-build-script-run[out_dir])",
-    },
-    rustc_flags = [
-        "@$(location :jackstay-build-script-run[rustc_flags])",
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
-    ],
-    deps = [
-        "//jackstay:jackstay-frame",
-        "//rigging:flotilla-cbor",
-        "//third-party:libc",
-        "//third-party:serde",
-        "//third-party:serde_json",
-        "//third-party:tempfile",
-        "//third-party:thiserror",
-        ":jackstay",
-    ] + select({
-        "prelude//os:macos": [],
-        "prelude//os:windows": [
-            "//third-party:windows",
-            "//third-party:windows-sys",
-        ],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay-test-linked_c",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
-    crate = "linked_c",
-    crate_root = "crates/jackstay/tests/linked_c.rs",
-    edition = "2024",
-    features = [
-        "backend-macos",
-    ] + select({
-        "prelude//os:macos": [],
-        "prelude//os:windows": [
-            "backend-windows",
-        ],
-        "DEFAULT": [
-            "backend-linux",
-        ],
-    }),
-    env = {
-        "CARGO_CRATE_NAME": "linked_c",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-        "CARGO_TARGET_TMPDIR": "/tmp",
-        "OUT_DIR": "$(location :jackstay-build-script-run[out_dir])",
-    },
-    rustc_flags = [
-        "@$(location :jackstay-build-script-run[rustc_flags])",
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
-    ],
-    deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1834,7 +1670,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1905,7 +1740,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -1976,7 +1810,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2047,7 +1880,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2118,7 +1950,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2189,7 +2020,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2260,7 +2090,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2331,7 +2160,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2402,7 +2230,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2473,7 +2300,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2544,7 +2370,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2615,7 +2440,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2685,7 +2509,6 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2752,7 +2575,6 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2816,7 +2638,6 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -2845,100 +2666,7 @@ rustfmt_check(
     name = "jackstay-rustfmt",
     srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/linked.rs", "crates/jackstay/tests/linked_c.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/swift_bindings.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
-    },
-    config = "rustfmt.toml",
-)
-
-export_file(
-    name = "jackstay-frame.Cargo.toml",
-    src = "crates/jackstay-frame/Cargo.toml",
-    mode = "reference",
-)
-
-rust_library(
-    name = "jackstay-frame",
-    srcs = glob(["crates/jackstay-frame/**"], exclude = ["crates/jackstay-frame/target/**", "crates/jackstay-frame/**/node_modules/**", "crates/jackstay-frame/tests/**", "crates/jackstay-frame/benches/**"]),
-    crate = "jackstay_frame",
-    crate_root = "crates/jackstay-frame/src/lib.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "jackstay_frame",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-frame.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "What a Jackstay viewer needs to know of a frame, and the table a source linked into its program shares with Jackstay",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay-frame",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    rustc_flags = [
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    deps = [],
-    named_deps = {},
-    doctests = False,
-    incremental_enabled = incremental(),
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay-frame-unittest",
-    srcs = glob(["crates/jackstay-frame/**"], exclude = ["crates/jackstay-frame/target/**", "crates/jackstay-frame/**/node_modules/**"]),
-    crate = "jackstay_frame",
-    crate_root = "crates/jackstay-frame/src/lib.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "jackstay_frame",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-frame.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "What a Jackstay viewer needs to know of a frame, and the table a source linked into its program shares with Jackstay",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay-frame",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    rustc_flags = [
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    deps = [],
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-frame",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rustfmt_check(
-    name = "jackstay-frame-rustfmt",
-    srcs = glob(["crates/jackstay-frame/**"], exclude = ["crates/jackstay-frame/target/**", "crates/jackstay-frame/**/node_modules/**"]),
-    roots = {
-        "2024": ["crates/jackstay-frame/src/lib.rs"],
+        "2024": ["crates/jackstay/build.rs", "crates/jackstay/examples/d3d11_source.rs", "crates/jackstay/examples/swift_writer_export.rs", "crates/jackstay/examples/wgc_session_watch.rs", "crates/jackstay/src/lib.rs", "crates/jackstay/tests/acquisition_admission.rs", "crates/jackstay/tests/acquisition_arena.rs", "crates/jackstay/tests/acquisition_cleanup.rs", "crates/jackstay/tests/acquisition_cpu_server_ffi.rs", "crates/jackstay/tests/acquisition_d3d11_ffi.rs", "crates/jackstay/tests/acquisition_ffi.rs", "crates/jackstay/tests/acquisition_producer_ffi.rs", "crates/jackstay/tests/acquisition_reconfiguration.rs", "crates/jackstay/tests/acquisition_release.rs", "crates/jackstay/tests/acquisition_retirement.rs", "crates/jackstay/tests/acquisition_session.rs", "crates/jackstay/tests/acquisition_socket.rs", "crates/jackstay/tests/acquisition_wait.rs", "crates/jackstay/tests/acquisition_writer.rs", "crates/jackstay/tests/affordances_ffi.rs", "crates/jackstay/tests/handshake.rs", "crates/jackstay/tests/handshake_ffi.rs", "crates/jackstay/tests/input_ffi.rs", "crates/jackstay/tests/input_sessions.rs", "crates/jackstay/tests/input_transport.rs", "crates/jackstay/tests/local_ffi_process.rs", "crates/jackstay/tests/native_arena_macos.rs", "crates/jackstay/tests/native_arena_windows.rs", "crates/jackstay/tests/native_arena_windows_process.rs", "crates/jackstay/tests/native_arena_xpc.rs", "crates/jackstay/tests/native_arena_xpc_process.rs", "crates/jackstay/tests/playback.rs", "crates/jackstay/tests/playback_ffi.rs", "crates/jackstay/tests/recording.rs", "crates/jackstay/tests/scroll_metadata.rs", "crates/jackstay/tests/swift_bindings.rs", "crates/jackstay/tests/wgc_capture_windows.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -3685,237 +3413,6 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
-export_file(
-    name = "jackstay-wgpu.Cargo.toml",
-    src = "crates/jackstay-wgpu/Cargo.toml",
-    mode = "reference",
-)
-
-rust_library(
-    name = "jackstay-wgpu",
-    srcs = glob(["crates/jackstay-wgpu/**"], exclude = ["crates/jackstay-wgpu/target/**", "crates/jackstay-wgpu/**/node_modules/**", "crates/jackstay-wgpu/tests/**", "crates/jackstay-wgpu/benches/**"]),
-    crate = "jackstay_wgpu",
-    crate_root = "crates/jackstay-wgpu/src/lib.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "jackstay_wgpu",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-wgpu.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "Draws a Jackstay source's frames with wgpu: into a transport's slots, or a linked source's images",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay-wgpu",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    rustc_flags = [
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    deps = select({
-        "prelude//os:macos": [
-            "//jackstay:jackstay",
-            "//jackstay:jackstay-frame",
-            "//third-party:objc2",
-            "//third-party:objc2-io-surface",
-            "//third-party:objc2-metal",
-            "//third-party:pollster",
-            "//third-party:wgpu",
-        ],
-        "prelude//os:windows": [],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    doctests = False,
-    incremental_enabled = incremental(),
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay-wgpu-unittest",
-    srcs = glob(["crates/jackstay-wgpu/**"], exclude = ["crates/jackstay-wgpu/target/**", "crates/jackstay-wgpu/**/node_modules/**"]),
-    crate = "jackstay_wgpu",
-    crate_root = "crates/jackstay-wgpu/src/lib.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "jackstay_wgpu",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-wgpu.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "Draws a Jackstay source's frames with wgpu: into a transport's slots, or a linked source's images",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay-wgpu",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-    },
-    rustc_flags = [
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    deps = select({
-        "prelude//os:macos": [
-            "//jackstay:jackstay",
-            "//jackstay:jackstay-frame",
-            "//third-party:objc2",
-            "//third-party:objc2-io-surface",
-            "//third-party:objc2-metal",
-            "//third-party:pollster",
-            "//third-party:wgpu",
-        ],
-        "prelude//os:windows": [],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-wgpu",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay-wgpu-test-linked",
-    srcs = glob(["crates/jackstay-wgpu/**"], exclude = ["crates/jackstay-wgpu/target/**", "crates/jackstay-wgpu/**/node_modules/**"]),
-    crate = "linked",
-    crate_root = "crates/jackstay-wgpu/tests/linked.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "linked",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-wgpu.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "Draws a Jackstay source's frames with wgpu: into a transport's slots, or a linked source's images",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay-wgpu",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-        "CARGO_TARGET_TMPDIR": "/tmp",
-    },
-    rustc_flags = [
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    deps = [
-        ":jackstay-wgpu",
-    ] + select({
-        "prelude//os:macos": [
-            "//jackstay:jackstay",
-            "//jackstay:jackstay-frame",
-            "//third-party:objc2",
-            "//third-party:objc2-io-surface",
-            "//third-party:objc2-metal",
-            "//third-party:pollster",
-            "//third-party:wgpu",
-        ],
-        "prelude//os:windows": [],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-wgpu",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay-wgpu-test-publication",
-    srcs = glob(["crates/jackstay-wgpu/**"], exclude = ["crates/jackstay-wgpu/target/**", "crates/jackstay-wgpu/**/node_modules/**"]),
-    crate = "publication",
-    crate_root = "crates/jackstay-wgpu/tests/publication.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "publication",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-wgpu.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "Draws a Jackstay source's frames with wgpu: into a transport's slots, or a linked source's images",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay-wgpu",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-        "CARGO_TARGET_TMPDIR": "/tmp",
-    },
-    rustc_flags = [
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
-    ],
-    deps = [
-        ":jackstay-wgpu",
-    ] + select({
-        "prelude//os:macos": [
-            "//jackstay:jackstay",
-            "//jackstay:jackstay-frame",
-            "//third-party:objc2",
-            "//third-party:objc2-io-surface",
-            "//third-party:objc2-metal",
-            "//third-party:pollster",
-            "//third-party:wgpu",
-        ],
-        "prelude//os:windows": [],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay-wgpu",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rustfmt_check(
-    name = "jackstay-wgpu-rustfmt",
-    srcs = glob(["crates/jackstay-wgpu/**"], exclude = ["crates/jackstay-wgpu/target/**", "crates/jackstay-wgpu/**/node_modules/**"]),
-    roots = {
-        "2024": ["crates/jackstay-wgpu/src/lib.rs", "crates/jackstay-wgpu/tests/linked.rs", "crates/jackstay-wgpu/tests/publication.rs"],
-    },
-    config = "rustfmt.toml",
-)
-
 rust_binary(
     name = "jackstay--no-backend-build-script-build",
     srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**", "crates/jackstay/tests/**", "crates/jackstay/benches/**"]),
@@ -4021,7 +3518,6 @@ rust_library(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4072,7 +3568,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4131,7 +3626,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4191,7 +3685,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4251,7 +3744,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4311,7 +3803,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4371,7 +3862,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4431,7 +3921,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4491,7 +3980,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4551,7 +4039,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4611,7 +4098,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4671,7 +4157,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4731,7 +4216,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4791,7 +4275,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4851,7 +4334,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4911,7 +4393,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -4971,7 +4452,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5031,7 +4511,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5091,7 +4570,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5151,7 +4629,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5211,7 +4688,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5271,127 +4747,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
-        "//rigging:flotilla-cbor",
-        "//third-party:libc",
-        "//third-party:serde",
-        "//third-party:serde_json",
-        "//third-party:tempfile",
-        "//third-party:thiserror",
-        ":jackstay--no-backend",
-    ] + select({
-        "prelude//os:macos": [],
-        "prelude//os:windows": [
-            "//third-party:windows-sys",
-        ],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay--no-backend-test-linked",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
-    crate = "linked",
-    crate_root = "crates/jackstay/tests/linked.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "linked",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-        "CARGO_TARGET_TMPDIR": "/tmp",
-        "OUT_DIR": "$(location :jackstay--no-backend-build-script-run[out_dir])",
-    },
-    rustc_flags = [
-        "@$(location :jackstay--no-backend-build-script-run[rustc_flags])",
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
-    ],
-    deps = [
-        "//jackstay:jackstay-frame",
-        "//rigging:flotilla-cbor",
-        "//third-party:libc",
-        "//third-party:serde",
-        "//third-party:serde_json",
-        "//third-party:tempfile",
-        "//third-party:thiserror",
-        ":jackstay--no-backend",
-    ] + select({
-        "prelude//os:macos": [],
-        "prelude//os:windows": [
-            "//third-party:windows-sys",
-        ],
-        "DEFAULT": [],
-    }),
-    named_deps = {},
-    incremental_enabled = incremental(),
-    run_env = {
-        "CARGO_MANIFEST_DIR": "jackstay/crates/jackstay",
-        "INSTA_WORKSPACE_ROOT": ".",
-        "RUST_MIN_STACK": "8388608",
-        "SHELL": "/bin/bash",
-    },
-    runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-rust_test(
-    name = "jackstay--no-backend-test-linked_c",
-    srcs = glob(["crates/jackstay/**", "scripts/smoke-swift.sh", "scripts/swift/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**"]),
-    crate = "linked_c",
-    crate_root = "crates/jackstay/tests/linked_c.rs",
-    edition = "2024",
-    features = [],
-    env = {
-        "CARGO_CRATE_NAME": "linked_c",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
-        "CARGO_PKG_AUTHORS": "",
-        "CARGO_PKG_DESCRIPTION": "",
-        "CARGO_PKG_HOMEPAGE": "",
-        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
-        "CARGO_PKG_NAME": "jackstay",
-        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/jackstay",
-        "CARGO_PKG_RUST_VERSION": "1.99",
-        "CARGO_PKG_VERSION": "0.1.0",
-        "CARGO_PKG_VERSION_MAJOR": "0",
-        "CARGO_PKG_VERSION_MINOR": "1",
-        "CARGO_PKG_VERSION_PATCH": "0",
-        "CARGO_PKG_VERSION_PRE": "",
-        "CARGO_TARGET_TMPDIR": "/tmp",
-        "OUT_DIR": "$(location :jackstay--no-backend-build-script-run[out_dir])",
-    },
-    rustc_flags = [
-        "@$(location :jackstay--no-backend-build-script-run[rustc_flags])",
-        "-Wclippy::all",
-        "-Wunsafe_op_in_unsafe_fn",
-        "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
-    ],
-    deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5451,7 +4806,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5511,7 +4865,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5571,7 +4924,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5631,7 +4983,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5691,7 +5042,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5751,7 +5101,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5811,7 +5160,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5871,7 +5219,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5931,7 +5278,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -5991,7 +5337,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -6051,7 +5396,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -6111,7 +5455,6 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
@@ -6170,7 +5513,6 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"backend-linux\",\"backend-macos\",\"backend-windows\"))",
     ],
     deps = [
-        "//jackstay:jackstay-frame",
         "//rigging:flotilla-cbor",
         "//third-party:libc",
         "//third-party:serde",
