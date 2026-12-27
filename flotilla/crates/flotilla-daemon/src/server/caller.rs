@@ -67,8 +67,10 @@ fn process_identity(pid: u32, uid: u32) -> Result<CallerProcess, String> {
         .build())
 }
 
+/// The variables `peer` runs with. A call from the daemon's own process claims none: only a test
+/// makes one, and the session that test runs in is not the caller it plays (#5530).
 pub(super) fn claims_from_peer(peer: Option<PeerCredential>) -> HashMap<String, String> {
-    peer.and_then(|peer| peer.pid).and_then(running::environment).unwrap_or_default()
+    peer.and_then(|peer| peer.pid).filter(|pid| *pid != std::process::id()).and_then(running::environment).unwrap_or_default()
 }
 
 /// The kernel peer evidence an environment socket may use. A forwarded

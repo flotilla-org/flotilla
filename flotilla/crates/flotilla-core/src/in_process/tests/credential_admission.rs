@@ -15,7 +15,7 @@ use super::support::{account_access, create_docker_placement, put_host, read_hos
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::account_access::validate_account_access;
-use flotilla_admission::convoy_admission::{resolve_workflow_credentials, validate_workflow_credentials};
+use flotilla_admission::convoy_admission::{resolve_workflow_credentials, validate_workflow_credentials, GithubAccess};
 
 #[tokio::test(start_paused = true)]
 async fn docker_placement_refuses_instance_readiness_before_selection() {
@@ -145,9 +145,16 @@ async fn grant_resolution_scopes_roles_trust_and_permissions_independently_of_is
                 .workspace_slug("flotilla".to_string())
                 .subpaths(Vec::new())
                 .build()];
-            resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &repositories, &mut workflow)
-                .await
-                .expect("resolve grants");
+            resolve_workflow_credentials(
+                &account_access(&resources),
+                "flotilla",
+                Some("flotilla"),
+                &repositories,
+                &mut workflow,
+                GithubAccess::AsGranted,
+            )
+            .await
+            .expect("resolve grants");
             workflow.vessels.remove(0)
         }
     };
@@ -232,7 +239,8 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
         let mut workflow = WorkflowTemplateSpec::builder()
             .vessels(vec![VesselRequirement::builder().name("work".into()).crew(Vec::new()).build()])
             .build();
-        let result = resolve_workflow_credentials(&account_access(&resources), "flotilla", None, &[], &mut workflow).await;
+        let result =
+            resolve_workflow_credentials(&account_access(&resources), "flotilla", None, &[], &mut workflow, GithubAccess::AsGranted).await;
         if matches!(mode, Mode::Mixed) {
             assert_eq!(
                 result.expect_err("mixed grant admission refused"),
@@ -252,6 +260,49 @@ async fn admission_refuses_mixed_grant_permissions_and_preserves_homogeneous_mod
             };
             assert_eq!(workflow.vessels[0].credential_permissions.get("app"), expected.as_ref(), "{mode:?}");
         }
+    }
+}
+
+// #5468: a crew that only reads GitHub keeps what a grant for its role lets it read, and is not given
+// a GitHub.com token nothing can narrow; another forge's is not GitHub's, and stays.
+#[tokio::test(start_paused = true)]
+async fn read_only_admission_narrows_the_app_and_withholds_what_it_cannot_narrow() {
+    let resources = EngineReads::open("root-a");
+    let app =
+        CredentialConsumer::GithubApp { actor_login: None, installation_id: Some(1), installation_repository: None, permissions: None };
+    let git = |host: &str| CredentialConsumer::GitHttpToken { host: host.into(), username: "crew".into() };
+    for (name, consumer) in [("app", app), ("gh", CredentialConsumer::Gh), ("hub", git("github.com")), ("lab", git("forgejo.example"))] {
+        let spec = CredentialSpecSpec::builder()
+            .consumer(consumer)
+            .source(CredentialSource::Env { name: "TOKEN".into() })
+            .lifecycle(CredentialLifecycle::Static)
+            .build();
+        resources.keyed::<CredentialSpec>().create("flotilla", &test_meta(name), spec).await.expect("spec");
+    }
+    let granted = [("actions", "write"), ("contents", "write"), ("issues", "read"), ("workflows", "write")];
+    let granted = granted.map(|(name, level)| (name.to_string(), level.to_string()));
+    let grant = CredentialGrantSpec::builder()
+        .selector(CredentialGrantSelector::builder().roles(BTreeSet::from(["worker".into()])).build())
+        .credentials(["app", "gh", "hub", "lab"].map(String::from).into())
+        .permissions(BTreeMap::from([("app".into(), BTreeMap::from(granted.clone()))]))
+        .build();
+    resources.keyed::<CredentialGrant>().create("flotilla", &test_meta("worker"), grant).await.expect("grant");
+    for (github, refs, permissions) in [
+        (GithubAccess::AsGranted, vec!["app", "gh", "hub", "lab"], BTreeMap::from(granted)),
+        (
+            GithubAccess::ReadOnly,
+            vec!["app", "lab"],
+            ["actions", "contents", "issues", "metadata"].map(|name| (name.to_string(), "read".to_string())).into(),
+        ),
+    ] {
+        let worker = CrewSpec::builder().role("worker".into()).source(CrewSource::Tool { command: "true".into() }).build();
+        let mut workflow = WorkflowTemplateSpec::builder()
+            .vessels(vec![VesselRequirement::builder().name("work".into()).crew(vec![worker]).build()])
+            .build();
+        resolve_workflow_credentials(&account_access(&resources), "flotilla", None, &[], &mut workflow, github).await.expect("admitted");
+        let vessel = &workflow.vessels[0];
+        assert_eq!(vessel.credential_refs.iter().map(String::as_str).collect::<Vec<_>>(), refs, "{github:?}");
+        assert_eq!(vessel.credential_permissions.get("app"), Some(&permissions), "{github:?}");
     }
 }
 
@@ -314,7 +365,7 @@ async fn contained_claude_requires_and_accepts_a_project_selected_oauth_grant() 
         .await
         .expect("create project-selected Claude grant");
     let mut with_grant = workflow;
-    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut with_grant)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut with_grant, GithubAccess::AsGranted)
         .await
         .expect("resolve matching Claude grant");
     assert!(with_grant.vessels[0].credential_refs.is_empty(), "a subscription credential is never vessel-wide");
@@ -383,7 +434,7 @@ async fn harness_bound_credential_reaches_only_vessels_running_that_harness() {
             .build()
     };
     let mut workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("claude", "claude-code"), vessel("codex", "codex")]).build();
-    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow, GithubAccess::AsGranted)
         .await
         .expect("resolve grants");
     // #3907: the Claude requirement is per requester, never vessel-wide; Codex declares none.
@@ -445,7 +496,7 @@ async fn docker_placement_selects_credentials_for_the_effective_contained_stance
         .vessels(vec![VesselRequirement::builder().name("work".to_string()).crew(Vec::new()).build()])
         .build();
 
-    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut workflow, GithubAccess::AsGranted)
         .await
         .expect("resolve credentials against effective stance");
 
@@ -492,12 +543,12 @@ async fn project_grant_entitlement_is_independent_of_vessel_stance() {
 
     let mut host_direct = workflow.clone();
 
-    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut host_direct)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut host_direct, GithubAccess::AsGranted)
         .await
         .expect("resolve host-direct grant");
 
     let mut contained = workflow;
-    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut contained)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut contained, GithubAccess::AsGranted)
         .await
         .expect("resolve contained grant");
     assert_eq!(host_direct.vessels[0].credential_refs, BTreeSet::from(["github-crew-pr".to_string()]));
@@ -626,7 +677,7 @@ async fn trusted_claude_requires_and_accepts_a_project_selected_oauth_grant() {
         .await
         .expect("create project-selected trusted Claude grant");
     let mut with_grant = workflow;
-    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut with_grant)
+    resolve_workflow_credentials(&account_access(&resources), "flotilla", Some("flotilla"), &[], &mut with_grant, GithubAccess::AsGranted)
         .await
         .expect("resolve matching trusted Claude grant");
     assert!(with_grant.vessels[0].credential_refs.is_empty(), "a subscription credential is never vessel-wide");

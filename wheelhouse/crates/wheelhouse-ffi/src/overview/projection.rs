@@ -261,7 +261,11 @@ pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, c
 }
 
 #[cfg(feature = "prism")]
-fn panel_index(projection: &WheelhouseProjection, clusters: &[WheelhouseOverviewCluster], tile: &WheelhouseOverviewTile) -> usize {
+pub(super) fn panel_index(
+    projection: &WheelhouseProjection,
+    clusters: &[WheelhouseOverviewCluster],
+    tile: &WheelhouseOverviewTile,
+) -> usize {
     if projection.uses_clusters == 0 {
         return tile.group;
     }

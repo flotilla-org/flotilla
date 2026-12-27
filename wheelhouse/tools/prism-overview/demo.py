@@ -113,6 +113,8 @@ if "--phase-frames" in sys.argv:
     if not 30 <= frames <= 600:
         raise ValueError("Expected 30 to 600 frames per phase")
     cmd[-1] = f"--overview_benchmark_phase_frames:{frames}"
+if '--unbudgeted' in sys.argv:
+    cmd.append('--no_preview_render_budget')
 if interactive:
     subprocess.run(cmd+['--overview_benchmark_interactive','--overview_benchmark_no_screenshots'],env=env,check=True)
     for line in (root/'user').read_text().splitlines():

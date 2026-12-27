@@ -22,7 +22,7 @@ use super::support::{
 use crate::in_process::{placement_actuator_host_ref, ConditionValue, InProcessDaemon};
 use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::convoy_admission::{
-    placement_agent_adapters, resolve_workflow_credentials, validate_workflow_agent_adapters, validate_workflow_credentials,
+    placement_agent_adapters, resolve_workflow_credentials, validate_workflow_agent_adapters, validate_workflow_credentials, GithubAccess,
     PlacementResolution,
 };
 use flotilla_admission::support::placement_target_host;
@@ -182,9 +182,16 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
         .await
         .expect("resolve admission workflow");
     let placement = resources.keyed::<FulfilmentKind>().get_read("flotilla", "docker-udder-id").await.expect("placement replica").object;
-    resolve_workflow_credentials(&super::support::account_access(&resources), "flotilla", Some("andamento"), &[], &mut resolved_workflow)
-        .await
-        .expect("resolve replicated credential grant");
+    resolve_workflow_credentials(
+        &super::support::account_access(&resources),
+        "flotilla",
+        Some("andamento"),
+        &[],
+        &mut resolved_workflow,
+        GithubAccess::AsGranted,
+    )
+    .await
+    .expect("resolve replicated credential grant");
     // #3907: a subscription credential reaches its requester only through a binding.
     assert!(resolved_workflow.vessels[0].credential_refs.is_empty());
     let alternatives = flotilla_admission::account_access::validate_account_access(

@@ -179,6 +179,16 @@ impl CredentialConsumer {
         }
     }
 
+    /// Whether this credential authenticates to GitHub.com with whatever its token was made with,
+    /// which nothing here can narrow, unlike a GitHub App's.
+    pub fn is_unscoped_github(&self) -> bool {
+        match self {
+            Self::Gh => true,
+            Self::GitHttpToken { host, .. } => host.split(':').next().is_some_and(|host| host.eq_ignore_ascii_case("github.com")),
+            _ => false,
+        }
+    }
+
     /// The agent adapter id whose harness consumes this credential, for
     /// harness-bound consumers. Delivery needs that harness's binary, so
     /// admission grants such a credential only to vessels running the agent.
@@ -234,6 +244,25 @@ pub fn capped_github_app_permissions(
             })
             .collect(),
     }))
+}
+
+/// What reading a project's GitHub needs, each at `read`.
+pub const GITHUB_READ_PERMISSIONS: [&str; 6] = ["checks", "contents", "issues", "metadata", "pull_requests", "statuses"];
+
+/// The part of `granted` that reads issues, pull requests, checks, runs and code, each at `read`.
+/// Without a list, which would ask for all the App has, it is [`GITHUB_READ_PERMISSIONS`].
+pub fn read_only_github_app_permissions(granted: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
+    let read = |name: &str| (name.to_owned(), "read".to_owned());
+    match granted {
+        None => GITHUB_READ_PERMISSIONS.map(read).into(),
+        // GitHub gives every token `metadata: read`.
+        Some(granted) => GITHUB_READ_PERMISSIONS
+            .into_iter()
+            .chain(["actions"])
+            .filter(|name| *name == "metadata" || granted.contains_key(*name))
+            .map(read)
+            .collect(),
+    }
 }
 
 pub fn permission_level_rank(level: &str) -> Result<u8, String> {

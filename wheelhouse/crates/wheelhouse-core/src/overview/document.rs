@@ -143,6 +143,10 @@ pub struct Metrics {
     pub size: f64,
 }
 impl Tree {
+    pub(super) fn root_layout(&self) -> Option<Arrangement> {
+        self.nodes.first()?.profile
+    }
+
     /// One membership snapshot. Selection, collapse and camera never change
     /// the partition or the aggregates computed by Binnacle.
     pub(super) fn resolve(doc: &Document, items: &OverviewItems) -> Self {
