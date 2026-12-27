@@ -61,8 +61,9 @@ async fn deliver(fleet: &TestDaemon, mix: CrewMix) -> (ConvoyRead, DummyFleetSna
 }
 
 // Behaviour: a lone coder's convoy has its environment and its crew's session made once, lands with
-// the coder's change request promise kept, and has its environment torn down after. It does so at
-// the production resync, so an event a controller misses is not hidden by the harness's 200 ms one.
+// the coder's change request promise kept, and has its environment torn down after. It runs at the
+// production resync, a minute, not the harness's second. A missed event would delay it by that
+// minute, well within the wait, so landing does not show that no event was missed.
 #[tokio::test(start_paused = true)]
 async fn a_lone_coder_keeps_its_change_request_promise_and_lands() {
     let fleet = TestDaemon::builder().resync(RuntimeOptions::default().controller_resync_interval).start().await;
