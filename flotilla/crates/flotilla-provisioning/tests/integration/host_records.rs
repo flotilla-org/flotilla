@@ -22,8 +22,8 @@ use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, WriteError},
-    Clock, CapabilityFinding, ConditionValue, FulfilmentFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, InputMeta, ResourceError,
-    ResourceObject, IMAGE_DIGESTS_CAPABILITY,
+    CapabilityFinding, Clock, ConditionValue, FulfilmentFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, InputMeta,
+    ResourceError, ResourceObject, IMAGE_DIGESTS_CAPABILITY,
 };
 use flotilla_schema::{Kind, KindCode};
 use flotilla_store_testkit::PausedClock;

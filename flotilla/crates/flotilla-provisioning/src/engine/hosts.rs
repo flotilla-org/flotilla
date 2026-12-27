@@ -33,10 +33,10 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     ownership::Ownership,
     unreadable::UnreadableRecord,
-    CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
-    AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
-    HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
-    TRANSPORT_CAPABILITY,
+    CapabilityFinding, CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus,
+    LocalImageInventories, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY,
+    ENVIRONMENT_PROVIDERS_CAPABILITY, HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY,
+    PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 use flotilla_schema::{reads, Kind, KindCode, NewChange, Text, Timestamp};
 use futures::stream::BoxStream;
