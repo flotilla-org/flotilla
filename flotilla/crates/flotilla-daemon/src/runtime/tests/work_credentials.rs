@@ -600,12 +600,14 @@ async fn a_handoffs_credential_delivery_does_not_wait_behind_other_environments(
     const STUCK: usize = 8;
     let fixture = KeyedDelivery::new("credential-keyed-handoff").await;
     fixture.work("handoff-work", "env-a").await;
+    // The start pass comes before the stuck environments: it would wait behind them.
+    let mut delivery = CredentialDelivery::new(Arc::clone(&fixture.state)).expect("a credential store");
+    delivery.start().await.expect("the handoff's environment is delivered at the start");
     for index in 0..STUCK {
         let environment = format!("env-stuck-{index}");
         fixture.register(&environment, fixture.stuck.clone());
         fixture.work(&format!("stuck-work-{index}"), &environment).await;
     }
-    let delivery = CredentialDelivery::new(Arc::clone(&fixture.state)).expect("a credential store");
     let _controller = AbortOnDropHandle::new(tokio::spawn(delivery.run(fixture.state.controller_metrics.for_kind("CredentialDelivery"))));
     let reconciler = fixture.reconciler();
     // Deliveries fail until the grant watch opens and holds the grants.

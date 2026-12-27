@@ -308,8 +308,6 @@ impl CredentialDelivery {
     /// come through here: they deliver in their own tasks and record their cards for the next
     /// pass, which coalesces everything recorded since the last.
     pub(super) async fn run(mut self, metrics: Arc<flotilla_store::load_metrics::ControllerLoadMetrics>) {
-        // One run without a start pass answers its requests from here.
-        self.events.started.send_replace(true);
         let mut sources = tokio::task::JoinSet::new();
         let reads = self.state.daemon.resource_reads();
         // Each source's reads count for delivery.
