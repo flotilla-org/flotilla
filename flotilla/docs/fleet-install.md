@@ -534,8 +534,7 @@ store as it first starts, before it serves anything:
 A start without the room, or that finds a difference, refuses and leaves the
 old store as it was. One stopped at any step begins again at the next. The
 daemon's log says how long each step took. Nothing removes the kept file:
-delete it by hand once the fleet has run on the log for as long as you want it
-kept.
+delete it by hand once every host has run on the log for a week.
 
 Roll it with `--no-rollback`: the previous generation cannot open the marker,
 and the kept file lacks what was written since. Rehearse it first on a copy of
