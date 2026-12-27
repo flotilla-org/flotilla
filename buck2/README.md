@@ -156,6 +156,12 @@ A crate whose new build script
 Reindeer cannot place stops it, naming the fixup to add under
 `third-party/fixups/<crate>/fixups.toml`; most are `buildscript.run = true`.
 
+A crate the root lock lacks keeps the version in the committed `third-party/Cargo.lock`, so a
+new release changes nothing here. These are hegel's engine, `hegeltest-c`, and what only it
+needs (`dashu-int`, `dashu-base`, `num-modular`): Buck links the engine as an ordinary
+dependency. To take a newer one, run
+`cargo update --manifest-path third-party/Cargo.toml -p <crate>`, then `buck2/regenerate.sh`.
+
 ## Build scripts
 
 Third-party build scripts run as Reindeer's fixups say. First-party build scripts run
