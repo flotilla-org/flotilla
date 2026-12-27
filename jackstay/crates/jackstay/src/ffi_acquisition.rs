@@ -15,6 +15,7 @@ use crate::{
         ConsumerGrant, ConsumerReleaseTimeline, FrameDescriptor, FrameLease, GrantDescriptor, WaitEvents, WaitInterest, WaitOutcome,
     },
     ffi::*,
+    linked::LinkedLease,
 };
 
 pub const FT_ACQUIRE_LATEST: u32 = 1;
@@ -84,7 +85,61 @@ impl FtAcquisitionConsumer {
     }
 }
 
-pub struct FtAcquiredFrame(Option<FrameLease>);
+/// A frame its holder must release: a transport's lease on a slot, or a linked
+/// source's on an image. C sees one opaque handle for both.
+pub struct FtAcquiredFrame(Option<Held>);
+
+enum Held {
+    Arena(FrameLease),
+    Linked(LinkedLease),
+}
+
+impl FtAcquiredFrame {
+    pub(crate) fn linked(lease: LinkedLease) -> Self {
+        Self(Some(Held::Linked(lease)))
+    }
+
+    pub(crate) fn as_linked(&self) -> Option<&LinkedLease> {
+        match self.held() {
+            Held::Linked(lease) => Some(lease),
+            Held::Arena(_) => None,
+        }
+    }
+
+    fn held(&self) -> &Held {
+        self.0.as_ref().expect("live C frame")
+    }
+
+    fn arena(&self) -> Option<&FrameLease> {
+        match self.held() {
+            Held::Arena(lease) => Some(lease),
+            Held::Linked(_) => None,
+        }
+    }
+
+    /// The transport's own record of the frame: its slot, fence and cursor.
+    /// None for a linked source's, which has no transport.
+    #[must_use]
+    pub fn descriptor(&self) -> Option<&FrameDescriptor> {
+        self.arena().map(FrameLease::descriptor)
+    }
+
+    /// Release a linked frame once the session's release timeline reaches
+    /// `value`. On failure the frame comes back, still held.
+    pub(crate) fn release_linked_at(mut self: Box<Self>, value: u64) -> Result<(), Box<Self>> {
+        match self.0.take().expect("live C frame") {
+            Held::Linked(lease) => lease.release_at(value).map_err(|lease| {
+                self.0 = Some(Held::Linked(lease));
+                self
+            }),
+            held => {
+                self.0 = Some(held);
+                Err(self)
+            }
+        }
+    }
+}
+
 pub struct FtAcquisitionCancellation(pub(crate) Cancellation);
 pub struct FtAcquisitionReleaseTimeline(ConsumerReleaseTimeline);
 
@@ -286,7 +341,7 @@ pub unsafe extern "C" fn ft_acquisition_acquire(
     };
     match result {
         Ok(AcquireOutcome::Frame(frame)) => {
-            *out = Box::into_raw(Box::new(FtAcquiredFrame(Some(frame))));
+            *out = Box::into_raw(Box::new(FtAcquiredFrame(Some(Held::Arena(frame)))));
             FT_STATUS_OK
         }
         Ok(AcquireOutcome::Empty) => FT_STATUS_EMPTY,
@@ -308,7 +363,8 @@ pub unsafe extern "C" fn ft_acquisition_acquire(
     }
 }
 
-/// Copy the full immutable descriptor, including producer readiness.
+/// Copy the full immutable descriptor, including producer readiness. A linked
+/// source's frame has none (`FT_STATUS_UNSUPPORTED`).
 ///
 /// # Safety
 /// `frame` must be live and not concurrently released. `out` must be a writable,
@@ -319,7 +375,10 @@ pub unsafe extern "C" fn ft_acquired_frame_describe(frame: *const FtAcquiredFram
     let (Some(frame), Some(out)) = (unsafe { frame.as_ref() }, unsafe { out.as_mut() }) else {
         return FT_STATUS_INVALID_ARGUMENT;
     };
-    *out = *frame.0.as_ref().expect("live C frame").descriptor();
+    let Some(descriptor) = frame.descriptor() else {
+        return FT_STATUS_UNSUPPORTED;
+    };
+    *out = *descriptor;
     FT_STATUS_OK
 }
 
@@ -335,7 +394,7 @@ pub unsafe extern "C" fn ft_acquired_frame_bytes(frame: *const FtAcquiredFrame, 
     let (Some(frame), Some(data), Some(len)) = (unsafe { frame.as_ref() }, unsafe { data.as_mut() }, unsafe { len.as_mut() }) else {
         return FT_STATUS_INVALID_ARGUMENT;
     };
-    let bytes = frame.0.as_ref().expect("live C frame").bytes();
+    let bytes = frame.arena().map_or(&[][..], FrameLease::bytes);
     *data = if bytes.is_empty() { ptr::null() } else { bytes.as_ptr() };
     *len = bytes.len();
     FT_STATUS_OK
@@ -380,7 +439,14 @@ pub unsafe extern "C" fn ft_acquired_frame_defer_release(
     let Some(owner) = (unsafe { frame.as_mut() }) else {
         return FT_STATUS_INVALID_ARGUMENT;
     };
-    let lease = owner.0.take().expect("live C frame");
+    let lease = match owner.0.take().expect("live C frame") {
+        Held::Arena(lease) => lease,
+        // Its session holds the timeline a linked frame is released on.
+        held @ Held::Linked(_) => {
+            owner.0 = Some(held);
+            return FT_STATUS_INVALID_ARGUMENT;
+        }
+    };
     match lease.defer_release(&timeline.0, value) {
         Ok(()) => {
             // SAFETY: the retirement owner now retains storage. Consume only
@@ -389,7 +455,7 @@ pub unsafe extern "C" fn ft_acquired_frame_defer_release(
             FT_STATUS_OK
         }
         Err(rejected) => {
-            owner.0 = Some(*rejected.frame);
+            owner.0 = Some(Held::Arena(*rejected.frame));
             status(rejected.error)
         }
     }

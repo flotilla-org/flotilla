@@ -6538,6 +6538,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "flotilla-cbor",
+ "jackstay-frame",
  "libc",
  "pkg-config",
  "serde",
@@ -6562,6 +6563,10 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "jackstay-frame"
+version = "0.1.0"
 
 [[package]]
 name = "jackstay-graph"
@@ -6593,6 +6598,19 @@ name = "jackstay-producer"
 version = "0.1.0"
 dependencies = [
  "jackstay",
+]
+
+[[package]]
+name = "jackstay-wgpu"
+version = "0.1.0"
+dependencies = [
+ "jackstay",
+ "jackstay-frame",
+ "objc2 0.6.5",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+ "pollster",
+ "wgpu",
 ]
 
 [[package]]
@@ -7589,8 +7607,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -7615,6 +7635,7 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]

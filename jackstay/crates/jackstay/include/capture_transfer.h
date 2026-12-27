@@ -312,6 +312,7 @@ ft_status ft_acquisition_relinquish_configuration(ft_acquisition_consumer *);
 ft_status ft_acquisition_acquire(const ft_acquisition_consumer *, uint32_t mode,
                                 uint64_t cursor, ft_acquired_frame **out,
                                 ft_acquisition_range *range);
+/* UNSUPPORTED for a linked source's frame, which no transport carried. */
 ft_status ft_acquired_frame_describe(const ft_acquired_frame *, ft_acquired_frame_descriptor *out);
 /* Borrow bytes through release or declared deferred completion. Satisfy producer
  * readiness before reading. Native frames return NULL,0; query native resources
