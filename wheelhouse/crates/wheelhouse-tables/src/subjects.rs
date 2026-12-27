@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use binnacle_core::Key;
 use binnacle_described::{decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
+use wheelhouse_core::listed::Listed;
 use wheelhouse_core::presentation::{
     KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER,
     KEY_SUBJECT_REPOSITORY,
@@ -213,6 +214,27 @@ impl Subjects {
     /// The tables, in the listing's order.
     pub fn tables(&self) -> impl Iterator<Item = (TableId, &str)> {
         self.tables.iter().map(|t| (t.id, t.name.as_str()))
+    }
+
+    /// The kinds these name every subject of, once every table is read: a
+    /// table over the row cap leaves some out, and one that names no kind
+    /// may hold any.
+    pub fn listed(&self) -> Listed {
+        let (mut whole, mut cut, mut any) = (BTreeSet::new(), BTreeSet::new(), false);
+        for table in &self.tables {
+            let Some(subject) = table.source.schema().and_then(|schema| schema.subject.as_ref()) else { continue };
+            match (&subject.kind, table.source.status().partial) {
+                (Some(kind), true) => drop(cut.insert(kind.clone())),
+                (Some(kind), false) => drop(whole.insert(kind.clone())),
+                (None, true) => return Listed::nothing(),
+                (None, false) => any = true,
+            }
+        }
+        if any {
+            Listed::AllBut(cut)
+        } else {
+            Listed::Only(&whole - &cut)
+        }
     }
 
     /// The watches the sources ask for.
