@@ -44,7 +44,14 @@ impl TenderEndpoint {
         let tender = Tender::at(&self.runtime)?;
         match tender.publication(self.door.clone()).connect().await {
             Ok(connection) => Ok(connection.stream),
-            Err(cannot) => Err(explained(&cannot, &tender.list().await.unwrap_or_default())),
+            Err(cannot) => {
+                // What else its home offers matters only when it doesn't offer this one.
+                let published = match cannot.reason {
+                    Reason::NotPublished | Reason::Refused { by: Refusal::Audience } => tender.list().await.unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                Err(explained(&cannot, &published))
+            }
         }
     }
 }
