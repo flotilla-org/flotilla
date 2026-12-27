@@ -177,7 +177,7 @@ fn text_of(value: &serde_json::Value) -> String {
 }
 
 /// The user messages the thread at `socket` shows.
-async fn prompts(socket: &Path, thread: &str) -> Vec<String> {
+pub(crate) async fn prompts(socket: &Path, thread: &str) -> Vec<String> {
     let page = ask(socket, reqwest::Method::GET, &format!("/threads/{thread}/events?before={}&limit=500", u64::MAX), None).await;
     let events = page["events"].as_array().expect("events");
     let users = events.iter().filter(|event| event["type"] == "TextMessageStart" && event["role"] == "user");
