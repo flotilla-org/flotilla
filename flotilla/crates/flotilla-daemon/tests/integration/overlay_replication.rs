@@ -49,58 +49,10 @@ async fn await_host_replica(at: &InProcessDaemon, home: &InProcessDaemon) -> flo
     host
 }
 
-// A host's self-report reaches its peers' fleet health. On the engine (ADR 0064) a Host keeps
-// what decisions read: its generation, and when its home was last heard as its heartbeat. Its
-// version, start time, free disk and memory are display figures and metrics, not recorded there.
-#[tokio::test(start_paused = true)]
-async fn daemons_expose_remote_host_self_report_in_fleet_health() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let kiwi = daemon(temp.path().join("kiwi"), "kiwi-root", "kiwi").await;
-    let feta = daemon(temp.path().join("feta"), "feta-root", "feta").await;
-    // Fleet health reads kiwi's engine records.
-    crate::engine(&kiwi);
-    let feta_host_id = feta.local_host_summary().await.environment_id.host_id().expect("feta host id").to_string();
-    let reported_at = flotilla_resources::clock::now();
-    let feta_hosts = feta.resource_reads().listed::<Host>();
-    let feta_host = feta_hosts
-        .create(
-            "flotilla",
-            &InputMeta::builder().name(feta_host_id.clone()).build(),
-            HostSpec { display_name: feta.host_name().to_string(), ..HostSpec::default() },
-        )
-        .await
-        .expect("create feta host self-report");
-    feta_hosts
-        .set_status(
-            "flotilla",
-            &feta_host_id,
-            &feta_host.metadata.resource_version,
-            &HostStatus {
-                description: Some(feta.local_host_description().await),
-                heartbeat_at: Some(reported_at),
-                ready: true,
-                daemon_generation: Some("feta-generation".to_string()),
-                ..HostStatus::default()
-            },
-        )
-        .await
-        .expect("publish feta host self-report");
-
-    // Feta is heard after it reported, not at the same instant.
-    tokio::time::advance(Duration::from_secs(1)).await;
-    let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect daemons");
-    let replicated = await_host_replica(&kiwi, &feta).await;
-    assert_eq!(replicated.status.as_ref().and_then(|status| status.daemon_generation.as_deref()), Some("feta-generation"));
-
-    let health = kiwi.fleet_health_internal().await.expect("query kiwi fleet health");
-    let row = health.hosts.into_iter().find(|row| row.host == HostName::new("feta")).expect("feta fleet health row");
-
-    assert_eq!(row.daemon_generation.as_deref(), Some("feta-generation"));
-    assert!(row.heartbeat_at.is_some_and(|heard| heard >= reported_at), "the heartbeat is when feta was last heard: {row:?}");
-    assert!(row.linked, "kiwi follows feta through its front door: {row:?}");
-    drop(topology);
-}
-
+// A crew and a host at another home are read here from what replicated. A host's self-report reaches
+// its peers' fleet health: on the engine (ADR 0064) a Host keeps what decisions read, its generation
+// and when its home was last heard as its heartbeat. Its version, start time, free disk and memory
+// are display figures and metrics, not recorded there.
 #[tokio::test(start_paused = true)]
 async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_fetch() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -110,6 +62,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     crate::engine_environments(&kiwi);
     crate::engine_environments(&feta);
     let feta_host_id = feta.local_host_id().expect("feta host id").to_string();
+    let reported_at = flotilla_resources::clock::now();
     let feta_hosts = feta.resource_reads().listed::<Host>();
     let host = feta_hosts
         .create(
@@ -126,7 +79,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
             &host.metadata.resource_version,
             &HostStatus {
                 description: Some(feta.local_host_description().await),
-                heartbeat_at: Some(flotilla_resources::clock::now()),
+                heartbeat_at: Some(reported_at),
                 daemon_generation: Some("feta-generation".to_string()),
                 ready: true,
                 ..HostStatus::default()
@@ -161,8 +114,11 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
         source: TerminalLaunchSource::Tool { command: "true".to_string() },
     });
 
+    // Feta is heard after it reported, not at the same instant.
+    tokio::time::advance(Duration::from_secs(1)).await;
     let topology = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("connect daemons");
-    await_host_replica(&kiwi, &feta).await;
+    let replicated = await_host_replica(&kiwi, &feta).await;
+    assert_eq!(replicated.status.as_ref().and_then(|status| status.daemon_generation.as_deref()), Some("feta-generation"));
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let list = kiwi.fleet_list_internal().await.expect("fleet list");
@@ -185,6 +141,12 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     assert_eq!(feta_health.crew_count, 1);
     assert_eq!(feta_health.convoy_count, 1);
     assert_eq!(feta_health.replica_generation.as_deref(), Some("feta-generation"));
+    assert_eq!(feta_health.daemon_generation.as_deref(), Some("feta-generation"));
+    assert!(
+        feta_health.heartbeat_at.is_some_and(|heard| heard >= reported_at),
+        "the heartbeat is when feta was last heard: {feta_health:?}"
+    );
+    assert!(feta_health.linked, "kiwi follows feta through its front door: {feta_health:?}");
     drop(topology);
 }
 

@@ -101,8 +101,7 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
         }
     }
 
-    let admission =
-        spec.admission.decoded(|bytes| AdmissionDocument::decode(name, bytes)).map_err(|error| unaddressable(error.to_string()))?;
+    let admission = convoy.admission(|bytes| AdmissionDocument::decode(name, bytes)).map_err(|error| unaddressable(error.to_string()))?;
     let id = ConvoyId::new(name, home);
     let mut vessels = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
@@ -173,7 +172,7 @@ fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) 
     // ensured one is the standing role's.
     let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
     Ok(open.found.iter().any(|run| {
-        let admission = run.value.spec().admission.decoded(|bytes| AdmissionDocument::decode(&run.name, bytes));
+        let admission = run.value.admission(|bytes| AdmissionDocument::decode(&run.name, bytes));
         admission.is_ok_and(|admission| admission.provenance.contains_key(ENSURED_FROM_ANNOTATION))
     }))
 }
@@ -209,9 +208,7 @@ pub fn crew_accesses(convoy: &Resource<Convoy>) -> Result<Vec<String>, StoreErro
     let name = convoy.name();
     let project = convoy.spec().project.get(AddressKind::Project).unwrap_or_default();
     let admission = convoy
-        .spec()
-        .admission
-        .decoded(|bytes| AdmissionDocument::decode(name, bytes))
+        .admission(|bytes| AdmissionDocument::decode(name, bytes))
         .map_err(|error| StoreError::Stream(format!("convoy {name}'s crew accesses: {error}")))?;
     Ok(admission
         .workflow_snapshot

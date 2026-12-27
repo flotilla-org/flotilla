@@ -60,11 +60,15 @@ async fn deliver(fleet: &TestDaemon, mix: CrewMix) -> (ConvoyRead, DummyFleetSna
     (landed, fleet.counts())
 }
 
+// Behaviour: a lone coder's convoy has its environment and its crew's session made once, lands with
+// the coder's change request promise kept, and has its environment torn down after. It does so at
+// the production resync, so an event a controller misses is not hidden by the harness's 200 ms one.
 #[tokio::test(start_paused = true)]
 async fn a_lone_coder_keeps_its_change_request_promise_and_lands() {
-    let fleet = TestDaemon::builder().start().await;
+    let fleet = TestDaemon::builder().resync(RuntimeOptions::default().controller_resync_interval).start().await;
     let (convoy, snapshot) = deliver(&fleet, CrewMix::Coder).await;
     assert_eq!((snapshot.crews_completed, snapshot.change_requests_opened, snapshot.crews_failed), (1, 1, 0));
+    assert_eq!((snapshot.environments_provisioned, snapshot.sessions_launched, snapshot.command_errors), (1, 1, 0), "{snapshot:?}");
     let promises = promises(&fleet, &convoy.launch.name, "coder", "coder").await;
     let promise = promises.iter().find(|p| p.kind == flotilla_resources::promises::PromiseKind::Pr).expect("pr promise");
     assert_eq!(promise.state, flotilla_resources::promises::PromiseState::Kept);
@@ -75,6 +79,8 @@ async fn a_lone_coder_keeps_its_change_request_promise_and_lands() {
     // A seat whose promises are kept is Done, finished when they were kept.
     assert_eq!(done.phase, flotilla_resources::CrewWorkPhase::Done);
     assert!(done.finished_at.is_some());
+    fleet.wait_convoy("the environment torn down", |_: &ConvoyRead| fleet.counts().live_environments == 0).await;
+    assert_eq!(fleet.counts().environments_destroyed, 1);
 }
 
 // Behaviour: a convoy's branch is scanned for its change request, and the one its crew opens there
@@ -154,19 +160,6 @@ async fn a_named_convoy_records_its_naming_and_has_its_project() {
     assert_eq!(explained.naming, Some(ConvoyNaming::Explicit));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_reviewed_coder_lands_after_its_reviewer_answers() {
-    let fleet = TestDaemon::builder().start().await;
-    let (convoy, snapshot) = deliver(&fleet, CrewMix::CoderReviewer).await;
-    assert_eq!(snapshot.crews_completed, 2, "{snapshot:?}");
-    assert_eq!(snapshot.turns_received, 2, "the review request and its answer are delivered turns: {snapshot:?}");
-    let promises = promises(&fleet, &convoy.launch.name, "coder", "coder").await;
-    let pr = promises.iter().find(|p| p.kind == flotilla_resources::promises::PromiseKind::Pr).unwrap();
-    assert_eq!(pr.id, "template/pr");
-    assert_eq!(pr.state, flotilla_resources::promises::PromiseState::Kept);
-    assert!(convoy.crew.values().flat_map(|crew| crew.values()).all(|work| work.phase == CrewWorkPhase::Done));
-}
-
 // Behaviour: a crew keeps its own role's promises through a handoff (#3574 decision 3). A
 // co-located coder and reviewer, with change requests merged at once, each settle their own
 // promises after the review exchange: none is refused, each delivers its two turns, and every
@@ -182,13 +175,19 @@ async fn co_located_reviewed_coders_settle_their_own_promises() {
         names.push(fleet.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await);
     }
     for name in &names {
-        fleet.wait_convoy("Landed", in_phase(name, ConvoyPhase::Landed)).await;
+        let landed = fleet.wait_convoy("Landed", in_phase(name, ConvoyPhase::Landed)).await;
+        assert!(
+            landed.crew.values().flat_map(|crew| crew.values()).all(|work| work.phase == CrewWorkPhase::Done),
+            "{name}: {:?}",
+            landed.crew
+        );
         // Each role's promises are its own and kept: the change request stays with the coder.
         for (role, holds_pr) in [("coder", true), ("reviewer", false)] {
             let held = promises(&fleet, name, "coder", role).await;
             assert!(held.iter().all(|promise| promise.state == PromiseState::Kept), "{name} {role}: {held:?}");
             assert!(held.iter().any(|promise| promise.kind == PromiseKind::DecisionLedger), "{name} {role}: {held:?}");
-            assert_eq!(held.iter().any(|promise| promise.kind == PromiseKind::Pr), holds_pr, "{name} {role}: {held:?}");
+            let prs: Vec<_> = held.iter().filter(|promise| promise.kind == PromiseKind::Pr).map(|promise| promise.id.as_str()).collect();
+            assert_eq!(prs, if holds_pr { vec!["template/pr"] } else { vec![] }, "{name} {role}: {held:?}");
         }
     }
     let snapshot = fleet.counts();
@@ -257,7 +256,7 @@ async fn a_crew_sees_the_convoys_other_vessels_crew() {
 }
 
 // An environment its provider cannot make fails its convoy, whose explanation gives the
-// provider's own reason.
+// provider's own reason, and launches no terminal session.
 #[tokio::test(start_paused = true)]
 async fn an_environment_that_fails_to_realise_fails_its_convoy() {
     let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
@@ -267,6 +266,7 @@ async fn an_environment_that_fails_to_realise_fails_its_convoy() {
             in_phase(&name, ConvoyPhase::Failed)(found) && found.message().is_some()
         })
         .await;
+    assert!(fleet.rows("terminal_session", "").await.is_empty(), "no terminal launches");
     assert_eq!(fleet.counts().sessions_launched, 0);
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name };
     let CommandValue::ConvoyExplanation(explanation) = fleet.execute(explain).await else { panic!("an explanation") };
@@ -284,40 +284,6 @@ fn supervise(convoy: &str, operation: CrewSupervisionAction) -> CommandAction {
         message: "Supervisor decision.".into(),
         actor_crew_id: None,
     }
-}
-
-// A crew cannot fail its own work; it stalls proposing failure, and a
-// supervisor's decision fails the convoy.
-#[tokio::test(start_paused = true)]
-async fn a_failing_crew_proposes_failure_and_its_supervisor_fails_the_convoy() {
-    let fleet = TestDaemon::builder().agent("fail_rate = 1.0").start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    // The crew publishes its stall before the script records its failure. Wait for
-    // accounting before supervision can tear down the crew session.
-    fleet.wait_convoy("failure accounting", |_: &ConvoyRead| fleet.counts().crews_failed > 0).await;
-    assert_eq!(fleet.counts().crews_failed, 1);
-    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
-    let failed = fleet.execute(supervise(&name, CrewSupervisionAction::Fail)).await;
-    assert!(!matches!(failed, CommandValue::Error { .. }), "{failed:?}");
-    let crew_failed = |status: &ConvoyRead| status.crew["coder"]["coder"].phase == CrewWorkPhase::Failed;
-    fleet.wait_convoy("coder Failed", convoy(&name, crew_failed)).await;
-    // A supervisor's failure decision ends the convoy, not just the crew.
-    let ended = fleet.wait_convoy("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
-    assert!(ended.stalled().is_none(), "terminal convoys have no stall");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_stalled_crew_resumes_on_supervision_and_lands() {
-    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    // The crew publishes its stall before recording accounting; wait for both
-    // before supervision resumes the script.
-    fleet.wait_convoy("stall accounting", |_: &ConvoyRead| fleet.counts().crews_stalled > 0).await;
-    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
-    assert_eq!(fleet.counts().crews_stalled, 1);
-    let resumed = fleet.execute(supervise(&name, CrewSupervisionAction::Resume)).await;
-    assert!(!matches!(resumed, CommandValue::Error { .. }), "{resumed:?}");
-    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
 }
 
 // An access delivered to a convoy's crew is removed when the convoy ends, and one delivered into
@@ -1008,6 +974,11 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
     let name = create_through_admission(&fleet, &role, "engine-supervised").await;
     let supervised = |status: &ConvoyRead| status.stalled().as_ref().is_some_and(|stall| stall.supervisor.is_some());
     fleet.wait_convoy("crew-supervised stall", convoy(&name, supervised)).await;
+    // The crew publishes its stall before its script records it: wait for the count before the ruling
+    // can end the crew's session.
+    let resumes = action == CrewSupervisionAction::Resume;
+    let faulted = || if resumes { fleet.counts().crews_stalled } else { fleet.counts().crews_failed };
+    fleet.wait_convoy("the coder's fault counted", |_: &ConvoyRead| faulted() > 0).await;
     let supervisor = crate::crew_terminal(&fleet, &name, "governor").await;
     let actor = text(&supervisor, "resource.name").to_owned();
     let mut ruling = supervise(&name, action);
@@ -1015,8 +986,13 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
         *actor_crew_id = Some(actor);
     }
     assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the named crew supervisor can rule");
-    let phase = if action == CrewSupervisionAction::Resume { ConvoyPhase::Landed } else { ConvoyPhase::Failed };
-    fleet.wait_convoy("the ruling's outcome", in_phase(&name, phase)).await;
+    let phase = if resumes { ConvoyPhase::Landed } else { ConvoyPhase::Failed };
+    // A supervisor's failure decision ends the convoy, not just the crew.
+    let ended = fleet.wait_convoy("the ruling's outcome", in_phase(&name, phase)).await;
+    let coder = if resumes { CrewWorkPhase::Done } else { CrewWorkPhase::Failed };
+    assert_eq!(ended.crew["coder"]["coder"].phase, coder);
+    assert!(ended.stalled().is_none(), "terminal convoys have no stall");
+    assert_eq!(faulted(), 1, "only the coder faulted");
 }
 
 // Behaviour: the load fleet's standing governor, kept by its ConvoyEnsure, receives a stalled
@@ -1450,21 +1426,11 @@ async fn a_long_runner_exchange_survives_a_daemon_restart() {
     assert_eq!(counts.command_errors, 0, "{counts:?}: {:?}", fleet.command_error_samples());
 }
 
-// A daemon restart between a coder's change request and its reviewer's answer, with the crews'
-// processes surviving, acts on each turn once: one change request, one launch of each crew, and
-// the convoy lands.
-#[tokio::test(start_paused = true)]
-async fn a_restart_mid_review_acts_on_each_turn_once_and_lands() {
-    let fleet = TestDaemon::builder().agent("turn_delay_ms = 3000").settings("host_name = \"restart-proof\"\n").start().await;
-    let name = fleet.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await;
-    mid_review(&fleet, &name).await;
-    let fleet = fleet.restart().await;
-    acted_on_each_turn_once(&fleet, &name).await;
-}
-
-// As above, but the daemon's process ends, and the dummy fleet with it: the next process's fleet
-// restores the vendor's backing, the sessions and their crews, and the forge from its state file,
-// as a real host's Docker, cleat and forge outlive flotillad. The crews resume where they were.
+// A restart between a coder's change request and its reviewer's answer acts on each turn once: one
+// change request, one launch of each crew, and the convoy lands. The daemon's process ends, and the
+// dummy fleet with it: the next process's fleet restores the vendor's backing, the sessions and
+// their crews, and the forge from its state file, as a real host's Docker, cleat and forge outlive
+// flotillad. The crews resume where they were.
 #[tokio::test(start_paused = true)]
 async fn a_process_restart_mid_review_acts_on_each_turn_once_and_lands() {
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 3000").settings("host_name = \"restart-proof\"\n").start().await;
@@ -1771,35 +1737,6 @@ async fn a_stall_ending_at_a_person_reaches_the_role_their_charter_declares() {
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
     let stall = fleet.convoy(&name).and_then(|convoy| convoy.stalled().cloned());
     assert!(!stall.expect("still stalled").evidence.contains("delivery failed"));
-}
-
-// A lone coder delivers its convoy after the daemon runtime realises its
-// environment and launches its crew, and tears the environment down after.
-#[tokio::test(start_paused = true)]
-async fn a_lone_coder_realises_its_resources_and_delivers() {
-    let fleet = TestDaemon::builder().start().await;
-    let (_, landed) = deliver(&fleet, CrewMix::Coder).await;
-    assert_eq!((landed.environments_provisioned, landed.sessions_launched, landed.crews_completed), (1, 1, 1), "{landed:?}");
-    fleet.wait_convoy("the environment torn down", |_: &ConvoyRead| fleet.counts().live_environments == 0).await;
-    assert_eq!(fleet.counts().environments_destroyed, 1);
-}
-
-// An environment that cannot realise fails its convoy and launches no terminal session.
-#[tokio::test(start_paused = true)]
-async fn an_unrealised_environment_records_failure_without_a_terminal() {
-    let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
-    assert!(fleet.rows("terminal_session", "").await.is_empty(), "no terminal launches");
-    assert_eq!(fleet.counts().sessions_launched, 0);
-}
-
-// A missed event must not be hidden by the harness's 200ms resync.
-#[tokio::test(start_paused = true)]
-async fn a_coder_lands_at_the_production_resync_interval() {
-    let fleet = TestDaemon::builder().resync(RuntimeOptions::default().controller_resync_interval).start().await;
-    let (_, snapshot) = deliver(&fleet, CrewMix::Coder).await;
-    assert_eq!(snapshot.command_errors, 0, "{snapshot:?}");
 }
 
 /// Replace `name`'s status with `patch` applied to what `get` read, as an

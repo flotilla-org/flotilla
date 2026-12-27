@@ -340,6 +340,40 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
     ended
 }
 
+// Behaviour: a launch's admission document is decoded once for every reader while the launch is open.
+// Once it has retired no read of it keeps the document, the search for a role's newest launch, which
+// reads every launch's, among them.
+#[tokio::test]
+async fn no_read_keeps_a_retired_launchs_admission() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service_at(&dir, HOME);
+    let convoys = Convoys::open(HOME, &service).expect("open");
+    let records = EngineConvoyRecords::new(HOME, Arc::clone(&service), Arc::default(), OpenAwaiting::open(&service).expect("open records"))
+        .expect("records");
+    let launch = admitted(&convoys);
+    settled(&service).await;
+    let read = || records.get(&launch, None).expect("read").expect("held").admission;
+    let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission;
+    let open = {
+        let document = read();
+        assert!(Arc::ptr_eq(&document, &newest()));
+        Arc::downgrade(&document)
+    };
+    assert!(open.upgrade().is_some(), "kept while it is open");
+
+    failed_and_retired(&convoys, &launch);
+    settled(&service).await;
+    assert!(open.upgrade().is_none(), "let go of once it retired");
+    for reader in [&read as &dyn Fn() -> Arc<AdmissionDocument>, &newest] {
+        let retired = {
+            let read = reader();
+            assert_eq!(*read, document());
+            Arc::downgrade(&read)
+        };
+        assert!(retired.upgrade().is_none(), "a retired launch's is not kept");
+    }
+}
+
 // Behaviour (#3108): a replica given a retired launch by a snapshot reads how it ended, and when,
 // as its home does, from the end entry the snapshot carries; the home's end event, sent to the
 // replica afterwards, is a duplicate there and changes nothing.

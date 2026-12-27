@@ -720,28 +720,54 @@ fn a_rolls_relaunch_replaces_the_configuration_in_place() {
     assert_eq!(branches, ["a", "b"]);
 }
 
-// Behaviour: a convoy's admission document is decoded once however often it is read, by any copy of
-// the convoy; a refusal is told each time and kept by none; and a convoy that has been read equals
-// one that has not.
+// Behaviour: until a convoy retires its admission document is decoded once, however often it is
+// read and by whichever version. As it retires the document is let go of, by the version it retired
+// from too, and each later read decodes its own. A refusal is told each time and kept by none.
 #[test]
-fn an_admission_document_is_decoded_once() {
-    use std::cell::Cell;
+fn an_admission_document_is_kept_until_its_convoy_retires() {
+    use std::{cell::Cell, sync::Arc};
 
-    use flotilla_state_machines::machines::convoy::AdmissionBytes;
-
+    let mut home = convoy(request(&[(0, PromiseSource::Template)]));
+    let mut world = world();
+    world.holds.put(&Ref::new("free"), BTreeSet::new());
+    let read = |home: &Home<Convoy>| home.newest_launch("c", None).expect("the log reads").expect("admitted").clone();
     let decodes = Cell::new(0);
     let decode = |bytes: &[u8]| {
         decodes.set(decodes.get() + 1);
-        Ok::<_, String>(bytes.len())
+        Ok::<_, String>(bytes.to_vec())
     };
-    let admission = Frozen::new(AdmissionBytes::new(vec![1, 2])).expect("freeze");
+
+    let open = read(&home);
     for _ in 0..2 {
-        assert_eq!(admission.decoded(|_| Err::<usize, _>("refused".to_owned())), Err("refused".to_owned()));
+        assert_eq!(open.admission(|_| Err::<Vec<u8>, _>("refused".to_owned())), Err("refused".to_owned()));
     }
-    let copy = admission.clone();
-    assert_eq!(admission.decoded(decode).as_deref(), Ok(&2));
-    assert_eq!(copy.decoded(decode).as_deref(), Ok(&2));
+    let document = open.admission(decode).expect("decodes");
+    assert_eq!(*document, open.spec().admission.value().bytes());
+    apply(&mut home, verdict(0, Authority::Operator)).expect("kept");
+    apply(&mut home, merged()).expect("delivered");
+    let delivered = read(&home);
+    assert!(Arc::ptr_eq(&document, &delivered.admission(decode).expect("decodes")));
     assert_eq!(decodes.get(), 1);
-    assert_eq!(*admission, AdmissionBytes::new(vec![1, 2]));
-    assert_ne!(*admission, AdmissionBytes::new(vec![1, 3]));
+    assert_eq!(
+        open.spec(),
+        convoy(request(&[(0, PromiseSource::Template)])).newest_launch("c", None).expect("reads").expect("held").spec()
+    );
+
+    let kept = Arc::downgrade(&document);
+    drop(document);
+    assert!(kept.upgrade().is_some(), "kept while the convoy has not retired");
+    let launch = delivered.name().to_owned();
+    home.apply(&launch, Retire { holds: Ref::new("free") }, &world, at()).expect("retired");
+    assert!(kept.upgrade().is_none(), "let go of as it retires, with the versions before it still held");
+
+    let retired = read(&home);
+    let document = retired.admission(decode).expect("decodes");
+    assert_eq!(*document, open.spec().admission.value().bytes());
+    let read_once = Arc::downgrade(&document);
+    drop(document);
+    assert!(read_once.upgrade().is_none(), "a retired convoy's is not kept");
+    // A version read before it retired may keep it again; a read of the retired one lets go.
+    let kept_again = Arc::downgrade(&delivered.admission(decode).expect("decodes"));
+    retired.admission(decode).expect("decodes");
+    assert!(kept_again.upgrade().is_none());
 }

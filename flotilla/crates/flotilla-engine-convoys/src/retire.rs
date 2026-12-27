@@ -212,7 +212,7 @@ fn of_same_role(read: &ViewRead, written: &Identity, home: &str, held: &BTreeSet
 /// admitted for.
 fn role_of(launch: &Resource<Convoy>) -> Option<String> {
     let spec = launch.spec();
-    let admission = spec.admission.decoded(|bytes| AdmissionDocument::decode(launch.name(), bytes)).ok()?;
+    let admission = launch.admission(|bytes| AdmissionDocument::decode(launch.name(), bytes)).ok()?;
     let own = || spec.role.as_ref().map_or_else(|| admission.role.clone(), ToString::to_string);
     Some(admission.ensure_admission.as_ref().map_or_else(own, |ensure| ensure.role.clone()))
 }

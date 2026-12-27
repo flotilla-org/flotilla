@@ -45,7 +45,7 @@ use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use flotilla_address::Template;
@@ -334,32 +334,47 @@ pub enum AbandonCause {
 /// stores it and never reads it: `flotilla_resources::AdmissionDocument` owns
 /// the one encoding, and every writer and reader goes through it. Serde sees
 /// a byte string.
-#[derive(Clone)]
 pub struct AdmissionBytes {
     bytes: Vec<u8>,
-    /// What [`Self::decoded`] made of them. The bytes never change, so neither does it.
-    decoded: OnceLock<Arc<dyn Any + Send + Sync>>,
+    /// What [`Resource::admission`] made of them, kept until the convoy retires.
+    decoded: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
 }
 
 impl AdmissionBytes {
     pub fn new(bytes: Vec<u8>) -> AdmissionBytes {
-        AdmissionBytes { bytes, decoded: OnceLock::new() }
+        AdmissionBytes { bytes, decoded: Mutex::new(None) }
     }
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// The document as `decode` reads it from the bytes, decoded once and then shared by every
-    /// reader of this convoy, whatever its version: a convoy is read far more often than admitted.
-    /// A refusal is not kept.
-    pub fn decoded<T: Any + Send + Sync, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E> {
-        if let Some(held) = self.decoded.get().and_then(|held| Arc::clone(held).downcast().ok()) {
-            return Ok(held);
+    fn kept(&self) -> MutexGuard<'_, Option<Arc<dyn Any + Send + Sync>>> {
+        self.decoded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Lets go of the kept document. Every copy of these bytes shares it, so none keeps it.
+    fn let_go(&self) {
+        *self.kept() = None;
+    }
+}
+
+impl Resource<Convoy> {
+    /// The admission document as `decode` reads it from its bytes. Until the convoy retires it is
+    /// decoded once and shared by every reader, for a running convoy is read again and again.
+    /// Retired launches far outnumber the others and are seldom read, so none of theirs is kept:
+    /// each read decodes its own. A refusal is not kept.
+    pub fn admission<T: Any + Send + Sync, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E> {
+        let admission = self.spec().admission.value();
+        if self.label() == ConvoyLabel::Retired {
+            admission.let_go();
+            return decode(admission.bytes()).map(Arc::new);
         }
-        let decoded = Arc::new(decode(&self.bytes)?);
-        // Another reader's may have been kept meanwhile: the same document.
-        let _ = self.decoded.set(Arc::clone(&decoded) as _);
+        if let Some(kept) = admission.kept().clone().and_then(|kept| kept.downcast().ok()) {
+            return Ok(kept);
+        }
+        let decoded = Arc::new(decode(admission.bytes())?);
+        *admission.kept() = Some(Arc::clone(&decoded) as _);
         Ok(decoded)
     }
 }
@@ -1529,7 +1544,11 @@ impl Machine for Convoy {
                     .from([Delivered, Abandoned])
                     .to([Retired])
                     .gate("ended, and nothing holds it", gate_retire)
-                    .effect(|_, _, _| ConvoyState::Retired),
+                    .effect(|h, _, _| {
+                        // The retired version shares its bytes with this one.
+                        h.spec().admission.value().let_go();
+                        ConvoyState::Retired
+                    }),
             )
             .end(Retired, "the convoy ended and nothing holds it")
     }

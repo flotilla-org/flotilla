@@ -298,7 +298,7 @@ impl ConvoyRecords for EngineConvoyRecords {
                 if project.is_some_and(|project| project != held_in) {
                     continue;
                 }
-                let Ok(admission) = spec.admission.decoded(|bytes| AdmissionDocument::decode(launch.value.name(), bytes)) else {
+                let Ok(admission) = launch.value.admission(|bytes| AdmissionDocument::decode(launch.value.name(), bytes)) else {
                     continue;
                 };
                 if admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()) != role {
@@ -771,7 +771,7 @@ fn entry(
         retired: is_retired,
         reason,
     };
-    let admission = match spec.admission.decoded(|bytes| AdmissionDocument::decode(convoy.name(), bytes)) {
+    let admission = match convoy.admission(|bytes| AdmissionDocument::decode(convoy.name(), bytes)) {
         Ok(admission) => admission,
         Err(error) => return Ok(Some(Err(unreadable(format!("convoy {}'s admission: {error}", convoy.name()))))),
     };

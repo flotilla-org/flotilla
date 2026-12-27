@@ -328,9 +328,7 @@ impl VesselRecords for EngineVessels {
                     self.convoys_read.fetch_add(1, Ordering::Relaxed);
                     let admission = found
                         .value
-                        .spec()
-                        .admission
-                        .decoded(|bytes| AdmissionDocument::decode(convoy, bytes))
+                        .admission(|bytes| AdmissionDocument::decode(convoy, bytes))
                         .map_err(|error| ReadError::new(format!("convoy {convoy}'s admission: {error}")))?;
                     let id = ConvoyId::new(convoy, &*found.home);
                     for work in &admission.workflow_snapshot.vessels {
