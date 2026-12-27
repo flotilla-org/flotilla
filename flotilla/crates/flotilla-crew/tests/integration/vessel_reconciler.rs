@@ -1819,6 +1819,7 @@ fn docker_worktree_environment(workspace_name: &str, required_agent_adapters: BT
             ),
         ],
         env: Default::default(),
+        devices: Vec::new(),
     }
 }
 

@@ -32,6 +32,7 @@ pub(crate) struct DetectionTarget<'a> {
 
 async fn run_in_realisation(
     target: &DetectionTarget<'_>,
+    devices: &[String],
     binary: &str,
     args: &[&str],
     scratch: &Path,
@@ -40,6 +41,7 @@ async fn run_in_realisation(
         Duration::from_secs(15),
         target.provider.detection().ok_or("environment provider has no tool detection capability")?.detect(
             target.image,
+            devices,
             target.context,
             binary,
             args,
@@ -71,7 +73,8 @@ async fn harness_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap
         .collect::<BTreeMap<_, _>>();
     let probed = target.harnesses.iter().filter(|harness| !facts.contains_key(harness.adapter)).collect::<Vec<_>>();
     let outputs =
-        futures::future::join_all(probed.iter().map(|harness| run_in_realisation(target, harness.binary, &["--version"], scratch))).await;
+        futures::future::join_all(probed.iter().map(|harness| run_in_realisation(target, &[], harness.binary, &["--version"], scratch)))
+            .await;
     for (Harness { adapter: harness, .. }, output) in probed.into_iter().zip(outputs) {
         if let Ok(output) = output {
             let version = harness_version(&output.stdout);
@@ -86,7 +89,8 @@ async fn harness_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap
 /// Source: the target provider's isolated toolchain --version output.
 async fn toolchain_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
-    let outputs = futures::future::join_all(TOOLCHAINS.iter().map(|tool| run_in_realisation(target, tool, &["--version"], scratch))).await;
+    let outputs =
+        futures::future::join_all(TOOLCHAINS.iter().map(|tool| run_in_realisation(target, &[], tool, &["--version"], scratch))).await;
     for (tool, output) in TOOLCHAINS.iter().zip(outputs) {
         if let Ok(output) = output {
             let version = output.stdout.lines().next().or_else(|| output.stderr.lines().next()).unwrap_or_default().trim();
@@ -113,10 +117,10 @@ async fn gui_fact(spec: &FulfilmentKindSpec, target: &DetectionTarget<'_>, env: 
         return true;
     }
     if spec.grants.contains(&FulfilmentGrant::platform(Platform::Macos.to_string())) {
-        if let Ok(output) = run_in_realisation(target, "id", &["-u"], scratch).await {
+        if let Ok(output) = run_in_realisation(target, &[], "id", &["-u"], scratch).await {
             let uid = output.stdout.trim();
             if output.success() && uid.parse::<u32>().is_ok() {
-                return run_in_realisation(target, "launchctl", &["print", &format!("gui/{uid}")], scratch)
+                return run_in_realisation(target, &[], "launchctl", &["print", &format!("gui/{uid}")], scratch)
                     .await
                     .is_ok_and(|session| session.success());
             }
@@ -160,7 +164,7 @@ pub(crate) async fn look(sought: &SoughtCapability<'_>, runner: &dyn CommandRunn
 /// it found, or fails with its last line saying why; one that could not run finds nothing out.
 pub(crate) async fn capability_finding(target: &DetectionTarget<'_>, sought: &SoughtCapability<'_>, scratch: &Path) -> CapabilityFinding {
     let args = sought.arguments.iter().map(String::as_str).collect::<Vec<_>>();
-    match run_in_realisation(target, sought.program, &args, scratch).await {
+    match run_in_realisation(target, sought.devices, sought.program, &args, scratch).await {
         Ok(output) if output.success() => CapabilityFinding {
             value: ConditionValue::True,
             reason: "Found".into(),

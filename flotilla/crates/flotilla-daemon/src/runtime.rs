@@ -1273,7 +1273,10 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         StoreReads::new(service.store()),
         home,
         engine.environment_facts.clone(),
-        Arc::new(VesselLaunchEnvironment { lifecycles: state.daemon.lifecycle_reads() }),
+        Arc::new(VesselLaunchEnvironment {
+            lifecycles: state.daemon.lifecycle_reads(),
+            capabilities: Arc::clone(&state.daemon.discovery_runtime().capabilities),
+        }),
     );
     match Controller::start(
         Arc::clone(&engine.environments),
@@ -1773,15 +1776,22 @@ fn spawn_access_delivery_controller(state: &Arc<ControllerRuntimeState>) -> Opti
 }
 
 /// The env each vessel's environment is launched with beyond its stored recipe: its crews' skills
-/// and credential grants, from its convoy's frozen requirement.
+/// and credential grants, from its convoy's frozen requirement, and the devices of the units its
+/// lease holds.
 struct VesselLaunchEnvironment {
     lifecycles: Arc<dyn LifecycleReads>,
+    capabilities: Arc<flotilla_resources::capabilities::CapabilityDeclarations>,
 }
 
 #[async_trait::async_trait]
 impl flotilla_provisioning::engine::environment_actuator::LaunchEnvironment for VesselLaunchEnvironment {
     async fn launch_env(&self, vessel: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
         flotilla_crew::reconcilers::vessel::vessel_launch_env(self.lifecycles.as_ref(), vessel)
+    }
+
+    async fn launch_devices(&self, vessel: &str) -> Result<Vec<String>, String> {
+        let lease = self.lifecycles.vessels()?.get(vessel, None)?.ok_or_else(|| format!("vessel {vessel} is not known here"))?;
+        Ok(self.capabilities.devices(lease.units.keys()))
     }
 }
 

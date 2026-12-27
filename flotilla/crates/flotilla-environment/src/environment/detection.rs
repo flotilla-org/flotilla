@@ -194,6 +194,7 @@ mod tests {
                 }
                 assert!(args.contains(&"--network=none"));
                 assert!(args.contains(&"--pull=never"));
+                assert!(args.windows(2).any(|pair| pair == ["--device", "vendor.example/card=0"]), "the probe has the device it looks for");
                 assert!(args.windows(2).any(|pair| pair == ["--entrypoint", "env"]));
                 command = "env".into();
                 argv = args[args.iter().position(|arg| *arg == "-u").expect("isolation shell")..].iter().map(|arg| (*arg).into()).collect();
@@ -312,6 +313,7 @@ case "$1" in success|failure)
                 .expect("detection")
                 .detect(
                     (target == 2).then_some("crew:test"),
+                    &["vendor.example/card=0".to_string()],
                     &context,
                     &binary,
                     &args.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -528,7 +530,7 @@ case "$1" in success|failure)
         let output = provider
             .detection()
             .expect("detection")
-            .detect(None, &observation, "rustc", &["--version", &probe_dump.to_string_lossy()], host.dir.path())
+            .detect(None, &[], &observation, "rustc", &["--version", &probe_dump.to_string_lossy()], host.dir.path())
             .await
             .expect("probe");
         assert!(output.success(), "probe misses the toolchain: {}", output.stderr);

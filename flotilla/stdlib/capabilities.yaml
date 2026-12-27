@@ -5,6 +5,9 @@
 #   met_by   what must give it: `image`, `host`, or both
 #   takes    the unit a vessel needing it holds, where hosts have few: a name
 #            declared here. A host allows one unless its `units` setting says.
+#   devices  for a unit: the host's devices, by CDI name, given to a vessel that
+#            holds it, and to the probe that looks for it. No other vessel has
+#            them. The same names serve a drydock's Docker as serve Docker here.
 #   look     a cheap command run on the host before the probe. Where it fails,
 #            its last line says why and nothing more is done.
 #   probe    the command that finds it in a kind's crew environment. It exits 0

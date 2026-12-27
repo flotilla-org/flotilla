@@ -166,6 +166,10 @@ impl LaunchEnvironment for Credentials {
     async fn launch_env(&self, vessel: &str) -> Result<BTreeMap<String, String>, String> {
         Ok(BTreeMap::from([(CREDENTIAL_REFS_ENV.to_owned(), format!("[\"{vessel}-token\"]"))]))
     }
+
+    async fn launch_devices(&self, _: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
 }
 
 struct World {
@@ -398,6 +402,7 @@ fn docker(image: &str, image_build_ref: Option<&str>) -> EnvironmentSpec {
             mounts: vec![],
             // A declared value is stored; a launch-derived one never is.
             env: BTreeMap::from([("DECLARED".to_owned(), "1".to_owned()), (CREDENTIAL_REFS_ENV.to_owned(), "[\"stale\"]".to_owned())]),
+            devices: Vec::new(),
         }),
         ..EnvironmentSpec::default()
     }

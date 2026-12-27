@@ -161,6 +161,7 @@ pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_rest
                 pull_policy: Default::default(),
                 mounts: Vec::new(),
                 env: BTreeMap::new(),
+                devices: Vec::new(),
             }),
         },
         Some(&vessel),

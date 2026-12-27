@@ -96,6 +96,7 @@ impl World {
                 pull_policy: DockerImagePullPolicy::IfNotPresent,
                 mounts: vec![],
                 env: BTreeMap::new(),
+                devices: Vec::new(),
             }),
             ..EnvironmentSpec::default()
         };

@@ -8,6 +8,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND},
     DUMMY_CREW_BINARY,
 };
+use flotilla_environment::environment::dummy::DUMMY_DEVICE_PROBE;
 use flotilla_protocol::{CommandAction, CommandValue, ConvoyExplanation};
 use flotilla_resources::{
     resolve_image, FulfilmentGrant, FulfilmentKind, FulfilmentRealisation, ImageCatalogue, ImageLayer, ImageRequest, VesselRequirement,
@@ -192,4 +193,21 @@ async fn a_host_with_nothing_to_probe_builds_no_image_and_refuses() {
     let CommandValue::Error { message } = &refused else { panic!("the start is refused: {refused:?}") };
     assert!(message.contains(WEAVE) && message.contains("absent-look"), "it says what the look said: {message}");
     assert!(daemon.rows("image_build_demand", "").await.is_empty(), "nothing is built");
+}
+
+// A unit's device reaches the probe that looks for it and the vessel whose lease holds it, and no
+// other vessel on the host.
+#[tokio::test(start_paused = true)]
+async fn only_a_crew_that_holds_the_unit_is_given_its_device() {
+    let looms = format!(
+        "{LOOM}: {{met_by: [host], takes: {LOOM}, devices: [example/loom=0]}}\n\
+         {WEAVE}: {{met_by: [host], takes: {LOOM}, probe: [{DUMMY_DEVICE_PROBE}]}}\n"
+    );
+    let daemon = TestDaemon::builder().capabilities(&looms).agent("turn_delay_ms = 600000").start().await;
+    let plain = started(&daemon, "plain", &[]).await;
+    wait_running(&daemon, &plain).await;
+    assert_eq!(daemon.counts().devices_given, 0);
+    let weaver = started(&daemon, "weaver", &[WEAVE]).await;
+    wait_running(&daemon, &weaver).await;
+    assert_eq!(daemon.counts().devices_given, 1);
 }

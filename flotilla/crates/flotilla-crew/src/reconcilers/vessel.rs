@@ -1209,6 +1209,7 @@ impl VesselPlanning {
                                         // The crew's skills and credential grants are composed at
                                         // launch ([`launch_env`]), never stored.
                                         env,
+                                        devices: Vec::new(),
                                     }),
                                 }
                             }

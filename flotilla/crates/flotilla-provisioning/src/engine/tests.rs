@@ -81,6 +81,7 @@ fn environment_spec(docker: bool) -> flotilla_resources::EnvironmentSpec {
                     (flotilla_resources::CREW_SKILLS_ENV.to_owned(), "[]".to_owned()),
                 ]
                 .into(),
+                devices: Vec::new(),
             }),
             cloud_sandbox: None,
         }

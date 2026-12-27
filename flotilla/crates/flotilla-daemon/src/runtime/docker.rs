@@ -396,6 +396,7 @@ impl DockerControllerRuntime {
             tools,
             prepared_auth,
             cpu_limit: None,
+            devices: spec.devices.clone(),
         };
         let prepared = match provider
             .prepare(

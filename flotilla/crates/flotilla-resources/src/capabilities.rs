@@ -38,6 +38,10 @@ pub struct CapabilityDeclaration {
     /// and says why.
     #[serde(default)]
     pub probe: Vec<String>,
+    /// For a unit: the host's devices, by CDI name, that a vessel holding it is given. A vessel
+    /// that holds none of it has none of them.
+    #[serde(default)]
+    pub devices: Vec<String>,
 }
 
 /// One capability a probe looks for, and how.
@@ -50,6 +54,8 @@ pub struct SoughtCapability<'a> {
     pub look: &'a [String],
     pub program: &'a str,
     pub arguments: &'a [String],
+    /// The devices of the unit it takes, which the probe is given as a vessel holding it is.
+    pub devices: &'a [String],
 }
 
 /// The declared capabilities, by name.
@@ -78,6 +84,9 @@ impl CapabilityDeclarations {
                     }
                     Some(_) => {}
                 }
+            }
+            if !declaration.devices.is_empty() && declaration.takes.as_ref() != Some(name) {
+                return invalid("only a unit has devices to give");
             }
             if !declaration.look.is_empty() && declaration.probe.is_empty() {
                 return invalid("it has a look, and no probe to follow it");
@@ -112,7 +121,14 @@ impl CapabilityDeclarations {
         self.0.iter().filter_map(|(name, declaration)| {
             let (program, arguments) = declaration.probe.split_first()?;
             let image_gives = declaration.met_by.contains(&Giver::Image);
-            Some(SoughtCapability { name, image_gives, look: &declaration.look, program, arguments })
+            Some(SoughtCapability {
+                name,
+                image_gives,
+                look: &declaration.look,
+                program,
+                arguments,
+                devices: self.unit_devices(declaration.takes.as_deref()),
+            })
         })
     }
 
@@ -132,6 +148,15 @@ impl CapabilityDeclarations {
     /// The units a vessel with `needs` holds. Needs that take one unit take it together.
     pub fn units<'a>(&self, needs: impl IntoIterator<Item = &'a CapabilityNeed>) -> BTreeMap<String, u32> {
         needs.into_iter().filter_map(|need| self.of(&need.capability_string())?.1.takes.clone()).map(|unit| (unit, 1)).collect()
+    }
+
+    fn unit_devices(&self, unit: Option<&str>) -> &[String] {
+        unit.and_then(|unit| self.0.get(unit)).map_or(&[], |unit| &unit.devices)
+    }
+
+    /// The devices of its host a vessel holding `units` is given.
+    pub fn devices(&self, units: impl IntoIterator<Item = impl AsRef<str>>) -> Vec<String> {
+        units.into_iter().flat_map(|unit| self.unit_devices(Some(unit.as_ref())).to_vec()).collect()
     }
 
     /// `found`, with each unit that has no probe of its own found by those that take it.
@@ -193,6 +218,7 @@ test:dye: {met_by: [image]}
             ("test:weave: {met_by: [image], takes: test:loom}", "not declared"),
             ("{test:weave: {met_by: [image], takes: test:dye}, test:dye: {met_by: [image]}}", "does not take itself"),
             ("test:loom@2: {met_by: [image]}", "no version"),
+            ("test:loom: {met_by: [image], devices: [example/loom=0]}", "only a unit"),
             ("test:loom: {met_by: [image], look: [ls]}", "no probe to follow"),
             ("loom: {met_by: [image]}", "invalid namespaced"),
         ] {
