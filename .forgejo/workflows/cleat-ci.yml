@@ -47,6 +47,8 @@ jobs:
             buck2/fetch-tools.sh
             export PATH="$PWD/.tools/bin:$PATH"
             selected=$(buck2/affected_tests.py --touches //cleat: "$BASE")
+            # Buck's graph does not hold this workflow. A base Git cannot name (a new branch) selects.
+            git diff --quiet "$BASE" HEAD -- .forgejo/workflows/cleat-ci.yml || selected=true
           fi
           echo "selected=$selected" >> "$GITHUB_OUTPUT"
 

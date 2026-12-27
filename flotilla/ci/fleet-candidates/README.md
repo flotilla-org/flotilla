@@ -668,101 +668,15 @@ for the runner's configuration, Docker requirements and retained failure logs.
 The canary replaces the operator's manual fresh-crew post-roll launch check;
 real-host acceptance is performed after merge.
 
-### Linux dependency cache
+### Linux build cache
 
-For flotilla's own repository the `fleet-linux-v3-` key hashes both selected source trees' `Cargo.lock` and
-`rust-toolchain.toml` files plus Cleat's `tools/ghostty-toolchain.toml` (Zig and
-Ghostty pins). Cleat's Rust pin is a conservative extra input: the coordinated
-build and cache pruning both override it with the selected Flotilla Rust pin.
-This avoids downloading Cleat's potentially different compiler just to prune.
-Sources are fetched before restore; source commit IDs and skill
-revisions do not enter the key. Missing inputs refuse the build rather than
-silently producing a partial key. The v3 restore prefix (then v2) can seed a changed
-lockfile or pin from the last dependency cache, but only an exact hit skips save.
+The Linux job keeps the tree's tools (`.tools`), its `buck-out` and `.fleet-cache` under a
+`fleet-linux-v5-` key: a digest of the tree's `Cargo.lock` and `rust-toolchain.toml`. A run with
+a new key starts from the newest `v5` cache, builds, has Buck2 remove the outputs it did not use
+(`buck2 clean --stale=1d`), and saves once. Only a successful run saves. Darwin has no cache.
 
-The cache also holds Zig's global package cache (`ZIG_GLOBAL_CACHE_DIR`,
-set to `.fleet-cache/zig` by `setup-linux-toolchain.sh`), so Ghostty's package
-archives are fetched once per Ghostty pin rather than on every run. v3 added
-this path; the prefix bump makes the first v3 run save it.
-
-For a tree, `dependency_cache.py key` takes the fetched tree itself and the
-`fleet-linux-v4-` key hashes its root `Cargo.lock` and `rust-toolchain.toml`
-plus `cleat/tools/ghostty-toolchain.toml`; `prune` cleans the tree's one
-workspace. The tree's cache holds its one target directory
-(`sources/tree/target`), so it has its own prefix and does not restore the
-per-repository v3 and v2 caches.
-
-After a successful candidate build, validation and upload, a cache miss cleans
-all workspace packages in both Cargo profiles and removes incremental output
-before saving. Candidate commands use only the native debug and release profiles;
-adding custom profiles or explicit cross targets requires extending pruning and
-its tests. Cargo metadata supplies workspace membership and Cargo owns the
-artifact names; registry/git dependencies and toolchains remain cached. Failed
-or cancelled runs never save a partial cache. Darwin currently has no cache;
-both jobs read Zig packages from the [Zig package mirror](#zig-package-mirror).
-
-Host-side evidence: `python3 -m unittest discover -s ci/fleet-candidates -p
-test_dependency_cache.py` varies each lock/pin independently, preserves the key
-across a source-only edit, refuses missing inputs, and builds a small offline
-workspace to verify pruning retains compiled external dependencies. The existing
-`test-workflow.sh` runs these tests too.
-
-On the next two lab candidate runs, use different source commits with unchanged
-lockfiles and pins. Observe the same computed key, successful candidate validation
-and upload on both, and an exact restore hit with pruning/save skipped on the
-second. If v2 is cold, the first run should miss, prune workspace artifacts and
-incremental output, and save once; if warm, both should skip save. Inspect the
-first saved archive for retained dependency artifacts/toolchains and absent
-workspace artifacts/incrementals. Then change one lockfile: expect a new key,
-optional prefix restore, pruning and one save; repeat those dependency inputs to
-confirm the new exact hit skips save. Compare save duration and archive size to
-the old source-keyed cache. These action-service observations require lab runs;
-the host tests do not claim to verify remote cache-hit reporting.
-
-### Zig package mirror
-
-Ghostty's Zig packages come from several third-party hosts (GitHub archives,
-codeberg.org, deps.files.ghostty.org). The Darwin job has no cache and fetched
-all of them on every run, so one slow host failed a release. Both jobs now read
-them from the lab mirror, the Forgejo generic package `lab/zig-packages`: one
-version per package hash declared in a `build.zig.zon`, holding the archive
-under its upstream file name. `build-candidate.sh` points Cleat's
-`tools/prepare-ghostty-vt.sh` at it through `ZIG_PACKAGE_MIRROR`, with the
-run's own Forgejo token (`FLEET_ZIG_PACKAGE_MIRROR_TOKEN: ${{ forgejo.token }}`)
-in a header file that exists only while Cleat fetches.
-
-Cleat tries the mirror first for each package it is missing. A package the
-mirror lacks (HTTP 404) is fetched upstream with a `warning: the Zig package
-mirror has no ...` line; any other mirror failure (unreachable, 401/403, 5xx)
-stops the build. Whatever the source, `zig fetch` re-hashes each archive and
-it must equal the declared hash. A Cleat that predates the mirror is refused.
-`FLEET_ZIG_PACKAGE_MIRROR=` (set and empty) builds from upstream only.
-
-Populate the mirror once for each new Cleat or Ghostty pin, on a lab machine
-with network to the upstream hosts:
-
-```sh
-ci/fleet-candidates/mirror-zig-packages.sh <cleat-sha> ~/.config/lab-forgejo-robert-package-token
-```
-
-Run from a tree checkout, the script takes a tree commit that has the pin and
-fetches only its `cleat/`:
-
-```sh
-flotilla/ci/fleet-candidates/mirror-zig-packages.sh <tree-sha> ~/.config/lab-forgejo-robert-package-token
-```
-
-The token needs `write:package` on `lab`. The script runs Cleat's prepare
-script with an empty Zig cache and `--fetch-only`, so every package for the
-pin is fetched and verified, then uploads those the mirror does not hold yet.
-Rerunning it is harmless.
-
-If an upstream host is down while populating, a Zig 0.16 package cache that
-already holds the package keeps it as `p/<hash>.tar.gz`. Uploading that file
-is sound only after `zig fetch <file>` (run in a directory with a
-`build.zig`) prints the declared hash: upload it as
-`lab/zig-packages/<hash>/<upstream archive name>`. Cleat dbdee9d's
-translate-c archive (codeberg) was mirrored that way on 2026-11-20.
+Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
+(`cleat/ghostty/BUCK`).
 
 ### Guest platform catalog
 

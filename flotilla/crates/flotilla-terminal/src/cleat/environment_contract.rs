@@ -40,35 +40,29 @@ impl Harness {
         std::fs::write(&probe, script).expect("write first-exec probe");
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o700)).expect("executable probe");
         if real {
-            {
-                let variable = "FLOTILLA_TEST_CLEAT_NEW";
-                let binary =
-                    std::env::var(variable).unwrap_or_else(|_| panic!("run //flotilla:cleat-launch-contracts, which sets {variable}"));
-                assert!(Path::new(&binary).is_absolute(), "binary must be absolute");
-                assert_eq!(
-                    Path::new(&binary).file_name().and_then(|name| name.to_str()),
-                    Some("cleat"),
-                    "cleat respawns its sibling named cleat; keep versions in separate directories"
-                );
-                let runner: Arc<dyn CommandRunner> = Arc::new(RealProcessRunner);
-                runner
-                    .run("/usr/bin/python3", &["--version"], Path::new("/"), &ChannelLabel::Default)
-                    .await
-                    .expect("real launch contract requires /usr/bin/python3 for the first-exec probe");
-                let harness = Self { runner, fake: None, binary, root, daemon_pids: Mutex::new(Vec::new()) };
-                if matches!(scenario, Scenario::PollutedDaemon) {
-                    // Inventory does not start an idle daemon in real Cleat. Seed a
-                    // live daemon with an additive launch before the controlled client.
-                    harness
-                        .raw(&["launch", "--json", "seed", "--cmd", "unused-by-first-exec-probe"])
-                        .await
-                        .expect("start contaminated daemon");
-                    harness.child().await;
-                    harness.raw(&["kill", "seed"]).await.expect("stop seed child");
-                    std::fs::remove_file(harness.root.path().join("environment")).expect("remove seed dump");
-                }
-                return harness;
+            let variable = "FLOTILLA_TEST_CLEAT_NEW";
+            let binary = std::env::var(variable).unwrap_or_else(|_| panic!("run //flotilla:cleat-launch-contracts, which sets {variable}"));
+            assert!(Path::new(&binary).is_absolute(), "binary must be absolute");
+            assert_eq!(
+                Path::new(&binary).file_name().and_then(|name| name.to_str()),
+                Some("cleat"),
+                "cleat respawns its sibling named cleat; keep versions in separate directories"
+            );
+            let runner: Arc<dyn CommandRunner> = Arc::new(RealProcessRunner);
+            runner
+                .run("/usr/bin/python3", &["--version"], Path::new("/"), &ChannelLabel::Default)
+                .await
+                .expect("real launch contract requires /usr/bin/python3 for the first-exec probe");
+            let harness = Self { runner, fake: None, binary, root, daemon_pids: Mutex::new(Vec::new()) };
+            if matches!(scenario, Scenario::PollutedDaemon) {
+                // Inventory does not start an idle daemon in real Cleat. Seed a
+                // live daemon with an additive launch before the controlled client.
+                harness.raw(&["launch", "--json", "seed", "--cmd", "unused-by-first-exec-probe"]).await.expect("start contaminated daemon");
+                harness.child().await;
+                harness.raw(&["kill", "seed"]).await.expect("stop seed child");
+                std::fs::remove_file(harness.root.path().join("environment")).expect("remove seed dump");
             }
+            return harness;
         }
         let fake = Arc::new(CleatProcessFake {
             daemon_from_client: !matches!(scenario, Scenario::PollutedDaemon),
