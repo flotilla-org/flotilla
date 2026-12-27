@@ -567,6 +567,19 @@ async fn a_person_relaunches_a_role_with_old_settings_from_its_message() {
     standing.one_open_convoy(&convoy).await;
 }
 
+// Behaviour: a repository added to the role is told by its address, not by its key.
+#[tokio::test(start_paused = true)]
+async fn a_drift_names_a_repository_by_its_address() {
+    let standing = Standing::start().await;
+    standing.declare(vec![standing.repository.key()], FEEDER).await;
+    standing.active_convoy().await;
+    let added = standing.second_repository().await;
+    standing.declare(vec![standing.repository.key(), added.key()], FEEDER).await;
+    let drifted = standing.fleet.wait_row("the drift told", "inbox", WAITING, |row| text(row, "kind") == "fault").await;
+    let told = format!("\n- Repository added: {}\n", added.live_remote().expect("its address"));
+    assert!(text(&drifted, "body").contains(&told), "{drifted:?}");
+}
+
 // Behaviour: acknowledging the message leaves the role as it runs: it is not told again.
 #[tokio::test(start_paused = true)]
 async fn an_acknowledged_drift_leaves_the_role_as_it_is() {

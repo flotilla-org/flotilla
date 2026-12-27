@@ -938,7 +938,6 @@ where
             actuator: Arc::clone(&self.actuator),
             told: self.told.clone(),
             reads: self.reads.clone(),
-            record: Identity { kind: self.records.code(), name: name.to_owned(), home: self.records.home().to_owned() },
             name: name.to_owned(),
             request,
             identity,
@@ -971,6 +970,16 @@ where
                 warn!(kind = K::NAME, name, %error, "release decision not written");
                 false
             }
+        }
+    }
+
+    /// Withdraws what a person was told of things gone now, `name` the last of them: its own
+    /// teardown says no more of it where what it was about is read no longer ([`withdraw_ended`]).
+    /// Judged with its release recorded, so of releases that end together the last sees them all.
+    async fn withdraw_ended(&self, name: &str) {
+        let Some(told) = &self.told else { return };
+        if let Err(error) = withdraw_ended(&*told.attentions, &told.namespace, &self.reads, self.records.home()).await {
+            warn!(kind = K::NAME, name, %error, "what a person was told of a release could not be withdrawn");
         }
     }
 
@@ -1035,6 +1044,7 @@ where
             (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled, kept).await,
             (Done::Released, state) if state.live() => {
                 self.write(runner, name, Step::Released).await;
+                self.withdraw_ended(name).await;
             }
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
                 self.write(runner, name, Step::Realised { identity }).await;
@@ -1281,7 +1291,6 @@ struct Teardown<K: LifecycleKind, A: Actuator<K>> {
     wake: Arc<tokio::sync::Notify>,
     told: Option<Told>,
     reads: StoreReads,
-    record: Identity,
     name: String,
     request: K::Request,
     identity: Option<String>,
@@ -1328,8 +1337,7 @@ where
     }
 
     /// Tells a person that the release keeps failing for a cause, as it has since a time, or,
-    /// with none, that it no longer does. What it was about may be read no longer by then: what was
-    /// told of it is withdrawn all the same ([`withdraw_ended`]).
+    /// with none, that it no longer does.
     ///
     /// Other releases may be about the same subject, as a vessel's resources are, so one that
     /// succeeds withdraws what another still failing told; that one tells it again at its next
@@ -1340,13 +1348,6 @@ where
         let about = self.reads.read(|read| self.actuator.told_about(read, &self.name, &self.request));
         let (convoy, what) = match about {
             Ok(Some(about)) => about,
-            Ok(None) | Err(_) if failing.is_none() => {
-                let withdrawn = withdraw_ended(&*told.attentions, &told.namespace, &self.reads, &self.record.home, Some(&self.record));
-                if let Err(error) = withdrawn.await {
-                    warn!(kind = K::NAME, name = self.name, %error, "what a person was told of a release could not be withdrawn");
-                }
-                return;
-            }
             Ok(None) => return,
             Err(error) => {
                 warn!(kind = K::NAME, name = self.name, %error, "what a failing release is about could not be read");

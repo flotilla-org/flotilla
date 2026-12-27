@@ -61,7 +61,7 @@ use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_provisioning::checkout_runtime::ChangeRequestObservations;
-use flotilla_provisioning::engine::ProvisioningLifecycles;
+use flotilla_provisioning::engine::{reads::StoreReads, reclaims::withdraw_ended, ProvisioningLifecycles};
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
@@ -1017,11 +1017,9 @@ fn forge_default_branches(state: &ControllerRuntimeState) -> Arc<dyn ForgeDefaul
 /// it gone: a controller looks only at what is still here.
 async fn withdraw_ended_reclaims(state: Arc<ControllerRuntimeState>) {
     let service = state.daemon.decided_store();
-    let reads = flotilla_provisioning::engine::reads::StoreReads::new(service.store());
+    let reads = StoreReads::new(service.store());
     let attentions = state.daemon.attentions();
-    if let Err(error) =
-        flotilla_provisioning::engine::reclaims::withdraw_ended(&*attentions, &state.namespace, &reads, service.home(), None).await
-    {
+    if let Err(error) = withdraw_ended(&*attentions, &state.namespace, &reads, service.home()).await {
         warn!(%error, "what a person was told of a removal could not be looked at; the next start does");
     }
 }

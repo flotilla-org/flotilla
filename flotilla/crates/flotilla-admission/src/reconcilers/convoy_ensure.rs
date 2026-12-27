@@ -1111,10 +1111,34 @@ impl EnsurePass<'_> {
             role: ensure.spec.role.clone(),
             convoy: convoy.name.clone(),
         };
+        let changes = self.naming_repositories(namespace, ensure, convoy, changes).await;
         let reason = drift_message(&ensure.spec, &ensure.metadata.name, &changes);
         // A convoy's drift is one episode from its admission: a person who acknowledged it
         // answered every change to its declaration since.
         self.attentions.raise(namespace, &Attention::new(fact, reason, convoy.admitted_at)).await
+    }
+
+    /// `changes` with each repository the role is declared or was admitted with named by its remote,
+    /// as a person knows it; one whose record is not read keeps its key.
+    async fn naming_repositories(
+        &self,
+        namespace: &str,
+        ensure: &ResourceObject<ConvoyEnsure>,
+        convoy: &ConvoyRecord,
+        mut changes: Vec<String>,
+    ) -> Vec<String> {
+        let admitted = convoy.admission.ensure_admission.iter().flat_map(|admitted| &admitted.repositories);
+        let keys: BTreeSet<String> = ensure.spec.repositories.iter().chain(admitted).map(ToString::to_string).collect();
+        for key in keys.iter().filter(|key| !key.is_empty()) {
+            if !changes.iter().any(|change| change.contains(key)) {
+                continue;
+            }
+            let Ok(repository) = self.reads.repositories.get(namespace, key).await else { continue };
+            if let Some(remote) = repository.spec.live_remote() {
+                changes.iter_mut().for_each(|change| *change = change.replace(key, remote));
+            }
+        }
+        changes
     }
 
     async fn raise_ensure_attention(

@@ -161,7 +161,7 @@ mod tests {
         let look = Presentation { label: Some("Look".into()), ..Presentation::new("convoy.look") };
         registry.present([look.clone(), Presentation::new("convoy.gone")]).unwrap();
         assert_eq!(registry.present([Presentation::new("convoy.look")]), Err(Duplicate::Presentation("convoy.look".into())));
-        let Verbs { verbs, unmatched } = registry.clone().into_verbs();
+        let Verbs { verbs, unmatched, .. } = registry.clone().into_verbs();
         assert_eq!(verbs.len(), 1);
         assert_eq!(verbs[0].presentation, look);
         assert_eq!(unmatched, [Presentation::new("convoy.gone")]);

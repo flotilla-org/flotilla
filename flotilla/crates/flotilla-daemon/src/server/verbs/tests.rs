@@ -8,7 +8,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Status},
     CommandCaller, PrincipalRef,
 };
-use flotilla_schema::{ColumnDef, ColumnType, Table, TableRole};
+use flotilla_schema::{ColumnDef, ColumnType, Table};
 use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -107,7 +107,7 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
         .unwrap();
     // A column of another table that lists convoys may be named; one of a table of other subjects may not.
     for (kind, column) in [(Kind::Convoy, "elsewhere"), (Kind::Vessel, "status.nothing")] {
-        let mut listing = Table::new("listing", TableRole::Object);
+        let mut listing = Table { name: "listing".into(), key: Vec::new(), ..convoys_table() };
         listing.columns = vec![ColumnDef::new(column, ColumnType::Text, false), ColumnDef::new("address", ColumnType::Text, false)];
         listing.columns[1].address = true;
         listing.declare_subject(Some(kind), "address");

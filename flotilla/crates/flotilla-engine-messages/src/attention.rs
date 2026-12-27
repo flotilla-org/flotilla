@@ -141,12 +141,14 @@ pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address
 /// The standing convoy the message `spec` says runs with settings its role's declaration no longer
 /// gives; none when it says something else.
 pub fn drifted_convoy<'a>(roles: &FleetRoles, spec: &'a MessageSpec) -> Option<&'a Address> {
-    let about_role = |role: &Address| role.kind() == Kind::Role && convoy_of(role).is_none();
-    if roles.role_of(&spec.sender) != Some(STANDING.name) || !spec.subject().is_some_and(|subject| about_role(&subject.address)) {
+    if roles.role_of(&spec.sender) != Some(STANDING.name) {
         return None;
     }
-    // A refused admission is about its role too, and has no convoy.
-    spec.references.iter().map(|reference| &reference.address).find(|address| address.kind() == Kind::Convoy)
+    // A held role's message names its convoy too, as what it is about.
+    spec.references
+        .iter()
+        .find(|reference| !reference.subject && reference.address.kind() == Kind::Convoy)
+        .map(|reference| &reference.address)
 }
 
 #[cfg(test)]
@@ -205,6 +207,8 @@ mod tests {
             let others: Vec<_> = spec.references.iter().filter(|reference| !reference.subject).map(|r| r.address.as_str()).collect();
             let expected: &[&str] = if matches!(cause, Cause::Drift { .. }) { &["project:flotilla/convoy:standing-gui"] } else { &[] };
             assert_eq!(others, expected, "{cause:?}");
+            let drifted = matches!(cause, Cause::Drift { .. }).then_some("project:flotilla/convoy:standing-gui");
+            assert_eq!(drifted_convoy(&roles, &spec).map(|convoy| convoy.as_str()), drifted, "{cause:?}");
         }
     }
 
