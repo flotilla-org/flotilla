@@ -251,9 +251,9 @@ fn peak_resident_kib() -> Option<u64> {
 // Behaviour (#3629 layer 6): the 10,000-convoy load of crew kinds, mostly replicas: per-event
 // cost of placements, lifecycle and attempt writes through the decided store, the ledger's
 // rebuild, and keyed or indexed reads that scan no table.
-#[test]
+#[tokio::test]
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
-fn crew_load() {
+async fn crew_load() {
     let convoys = convoys();
     let (_remote_db, remote_conn) = connection("remote");
     let remote = Arc::new(StoreHandle::new(Store::open(remote_conn, "remote", registry()).expect("store")));

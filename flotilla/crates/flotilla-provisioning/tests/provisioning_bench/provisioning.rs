@@ -263,9 +263,9 @@ fn per_event(what: &str, count: usize, started: Instant, writes: &str) {
 // Behaviour (#3629 layer 2): the 10,000-convoy load of provisioning kinds, mostly replicas: the
 // per-event cost of lifecycle writes through the decided store, and keyed or indexed reads that
 // scan no table and read a handful of rows whatever the store holds.
-#[test]
+#[tokio::test]
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
-fn provisioning_load() {
+async fn provisioning_load() {
     let convoys = convoys();
     let (_remote_db, remote_conn) = connection("remote");
     let remote = Arc::new(StoreHandle::new(Store::open(remote_conn, "remote", registry()).expect("store")));
