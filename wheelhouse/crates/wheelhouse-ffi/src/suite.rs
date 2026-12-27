@@ -4,7 +4,7 @@ use super::*;
 use std::env;
 use std::path::{Path, PathBuf};
 use wheelhouse_suite::{link_tools, Bundle, TenderSetup, TenderState, Worker};
-use wheelhouse_tables::Tender;
+use wheelhouse_tables_http::Tender;
 
 /// Being installed or registered.
 pub const WHEELHOUSE_TENDER_PREPARING: u32 = 0;

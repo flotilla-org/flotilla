@@ -288,6 +288,8 @@ interface TableSource<RowId, ColId, V = unknown> {
   cells(rows: RowId[], cols: ColId[], signal: AbortSignal): MaybePromise<V[][]>;
   /** Find: which cells match a Find Query, the next match, and how many there are. */
   find?: FindMethods<RowId, ColId>;
+  /** The Row Actions of a source in the Grid's own wasm module, which gives them to it itself. */
+  gridActions?: GridActions;
   /** Hands the source its sinks for Change Notices and news; returns how to detach. */
   attach?(sink: TableSink<RowId, ColId>): () => void;
 }
@@ -337,7 +339,8 @@ interface AxisSource<Id, CrossId> {
   /** Required when `Id` is not a string, number or bigint: its primitive form. */
   idKey?: (id: Id) => string | number | bigint;
   /** The axis's IDs are its Positions (huge or position-only tables). */
-  identity?: "position";
+  // or "key": the IDs are the Grid's Keys, bigints never used again.
+  identity?: "position" | "key";
 }
 
 /**

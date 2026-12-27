@@ -19,8 +19,8 @@ use crate::dummy_fleet_writes::{ForgeCommands, ForgeHttp, Outbound, LAB_TOKEN};
 
 /// A daemon whose project `app` works on one repository of a Forgejo forge, which also holds its
 /// issues: the strict fake forge, behind the real Forgejo providers.
-struct Lab {
-    daemon: TestDaemon,
+pub(crate) struct Lab {
+    pub(crate) daemon: TestDaemon,
     forge: Arc<FakeForge>,
     repository: RepoRef,
     issue: u64,
@@ -28,7 +28,7 @@ struct Lab {
 }
 
 impl Lab {
-    async fn start() -> Lab {
+    pub(crate) async fn start() -> Lab {
         let token = tempfile::tempdir().expect("tempdir");
         let token_path = token.path().join("lab-token");
         std::fs::write(&token_path, format!("{LAB_TOKEN}\n")).expect("token");
@@ -36,8 +36,7 @@ impl Lab {
         forge.add_forge("lab", ForgeSettings { token: LAB_TOKEN.into(), login: "daemon".into() }).expect("lab forge");
         let repository = RepoRef::new("lab", "acme", "app");
         forge.seed_repository(&repository, "main").expect("lab repository");
-        let issue = NewIssue { title: "Trial tree".into(), body: String::new(), labels: Vec::new(), assignees: Vec::new(), user: None };
-        let issue = forge.create_issue(&repository, issue).expect("lab issue").number;
+        let issue = create_issue(&forge, &repository, "Trial tree");
         let outbound = Arc::new(Outbound::default());
         let transport = ForgeTransport {
             http: Arc::new(ForgeHttp { outbound: Arc::clone(&outbound), forge: InProcessClient::new(Arc::clone(&forge)) }),
@@ -80,6 +79,11 @@ impl Lab {
         Lab { daemon, forge, repository, issue, _token: token }
     }
 
+    /// Another issue on the lab forge: its number.
+    pub(crate) fn create_issue(&self, title: &str) -> u64 {
+        create_issue(&self.forge, &self.repository, title)
+    }
+
     /// `convoy start` in project `app` on the lab issue, named `name`, on `branch` if one is given.
     async fn start_convoy(&self, name: &str, branch: Option<&str>) -> CommandValue {
         let intent = ConvoyStartIntent::builder()
@@ -98,7 +102,7 @@ impl Lab {
     async fn branch_of(&self, name: &str) -> String {
         let convoys = self.daemon.convoys();
         let convoy = convoys.into_iter().find(|convoy| convoy.role() == name).unwrap_or_else(|| panic!("no convoy {name}"));
-        convoy.launch.admission.r#ref.expect("a branch")
+        convoy.launch.admission.r#ref.clone().expect("a branch")
     }
 
     /// A change request from `branch` into `main`, merged.
@@ -115,6 +119,11 @@ impl Lab {
         self.forge.merge(&self.repository, number, "merge", None).expect("merged");
         number
     }
+}
+
+fn create_issue(forge: &FakeForge, repository: &RepoRef, title: &str) -> u64 {
+    let issue = NewIssue { title: title.into(), body: String::new(), labels: Vec::new(), assignees: Vec::new(), user: None };
+    forge.create_issue(repository, issue).expect("lab issue").number
 }
 
 fn started(value: &CommandValue) {

@@ -10,7 +10,8 @@ use binnacle_described::{Row, Schema, Wire};
 use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::json;
-use wheelhouse_tables::{inbox, Link, Metrics, Table};
+use wheelhouse_tables::{inbox, Link, Metrics};
+use wheelhouse_tables_http::{ServedLink, ServedTable};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const WAIT: Duration = Duration::from_secs(10);
@@ -214,13 +215,14 @@ pub fn crewed(inbox: FakeTable, hands: Vec<Row>) -> Running {
 
 pub fn inbox_of(fake: &Running, name: &str) -> Host {
     let endpoint = Endpoint::Tcp(fake.url().unwrap());
-    Host::open_link(&Link::subscribed(&inbox::link(&format!("fleet:f/ship:s/hand:{name}")), &endpoint, "person:me").unwrap())
+    let link = Link::subscribed(&inbox::link(&format!("fleet:f/ship:s/hand:{name}")), "person:me").unwrap();
+    Host::open_link(&ServedLink { endpoint, link })
 }
 
 /// A table open on one of `fake`'s tables, and every Effect its pump handed
 /// on.
 pub struct Host {
-    pub table: Table,
+    pub table: ServedTable,
     pub grid: Grid,
     woken: mpsc::Receiver<()>,
     pub passed: Vec<Effect>,
@@ -229,13 +231,13 @@ pub struct Host {
 impl Host {
     pub fn open(fake: &Running, name: &str) -> Host {
         let url = format!("{}/tables/{name}?namespace=flotilla", fake.url().expect("a TCP fake"));
-        Host::open_link(&Link::parse(&url).expect("the link parses"))
+        Host::open_link(&ServedLink::parse(&url).expect("the link parses"))
     }
 
-    pub fn open_link(link: &Link) -> Host {
+    pub fn open_link(link: &ServedLink) -> Host {
         let (wake, woken) = mpsc::channel();
         let wake = Mutex::new(wake);
-        let (table, grid) = Table::open_described(
+        let (table, grid) = ServedTable::open(
             link,
             METRICS,
             0,

@@ -1311,13 +1311,19 @@ impl DescribedSource {
         .unwrap_or_default()
     }
 
+    /// Declares to `grid` the Open Row Actions of its Facets and the Invoke
+    /// ones of its verbs.
+    pub fn declare_actions(&self, grid: &mut Grid) {
+        let mut actions = self.facet_actions();
+        actions.extend(self.verb_actions());
+        grid.set_row_actions(ActionOrigin::Source, actions);
+    }
+
     /// Declares to `grid` what each column supports (sorting, filters,
     /// grouping and aggregates), what each axis hides, find, the Open Row
     /// Actions of its Facets and the Invoke ones of its verbs.
     pub fn declare(&mut self, grid: &mut Grid) {
-        let mut actions = self.facet_actions();
-        actions.extend(self.verb_actions());
-        grid.set_row_actions(ActionOrigin::Source, actions);
+        self.declare_actions(grid);
         for c in 0..self.columns.len() {
             let key = self.columns[c].key;
             grid.set_support(Axis::Rows, key, self.support(Axis::Rows, key));
