@@ -1004,7 +1004,7 @@ mod tests {
             let told = first.delivery_obstruction().expect("told while it runs");
             assert!(told.contains("1 turn in a row") && told.contains("it is busy"), "{told}");
             // The answer to a turn given over a connection may be lost: the agent may have taken it.
-            assert_eq!(told.contains("did not answer"), first.feeder().is_some(), "{told}");
+            assert_eq!(told.contains("did not answer"), first.terminal().is_none(), "{told}");
             assert_eq!(told.contains("cleat attach pool-1"), first.terminal().is_some(), "{told}");
             assert_eq!((first.attention(None), first.attention_reason()), (None, None), "one refusal needs no one");
             let row = refused(DeliveryRefusals::ATTENTION_AFTER, running());
