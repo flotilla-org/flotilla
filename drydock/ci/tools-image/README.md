@@ -2,26 +2,21 @@
 
 The tools image is drydock's agent and the Firecracker guest's static init, built for linux/amd64 and linux/arm64 as one
 OCI index. Its final stage is scratch: only `/opt/drydock/drydock-agent` and `/opt/drydock/drydock-init`, with no
-base OS, entrypoint, command, container init, cleat or Flotilla CLI. Both binaries are static,
-so neither needs the image's C library (Alpine runs them): the agent is built for the
-`*-unknown-linux-musl` target of the build platform, and the init with static glibc.
-The build stages receive the exact Rust version from the revision's
-`rust-toolchain.toml`; there is no second pin in the Dockerfile. The one glibc build is
-`tools_probe`, a test helper that runs on the base image (Debian bookworm's glibc 2.36
-runs on Ubuntu 24.04's 2.39).
+base OS, entrypoint, command, container init, cleat or Flotilla CLI. Buck2 builds both for
+`*-unknown-linux-musl`, statically linked, so neither needs the image's C library (Alpine
+runs them). The Dockerfile only copies them.
 
 ## Build and release
 
-Locally, with Python 3.11+ and Docker Buildx (building a foreign architecture needs
-native workers or QEMU/binfmt):
+Locally, on Linux, with Python 3.11+ and Docker Buildx, for the host's architecture:
 
 ```sh
 python3 ci/tools_image.py --revision HEAD
-# target/tools-image/tools.oci.tar is a local multi-arch OCI archive.
+# target/tools-image/tools.oci.tar is a local OCI archive.
 ```
 
 Production images are produced by CI from a merged revision. The script archives
-that exact revision rather than sending the working tree to the builder. Publish
+that exact revision and builds there, not in the working tree. Publish
 refuses revisions not reachable from the fetched origin/main.
 
 ### An image is named by its inputs
@@ -36,8 +31,8 @@ CI builds only when no image has the commit's key, so a merge that leaves the
 inputs alone reuses the image that exists, a revert finds its old one, and a
 failed publish is tried again by the next push. Runs on main go one at a time;
 of several pushes waiting, GitHub runs only the last. Run the workflow by hand
-(`workflow_dispatch`) to build again anyway, for example for a newer builder
-image. The tag then moves to the new image; nothing already released changes,
+(`workflow_dispatch`) to build again anyway, for example for a newer
+runner image. The tag then moves to the new image; nothing already released changes,
 because a release records the digest.
 
 ### A fleet release takes its agent from this image

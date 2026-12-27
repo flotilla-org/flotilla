@@ -85,6 +85,12 @@ Each first-party target's dependencies are Linux's, macOS's and Windows's, from 
 `cargo tree --target <triple>`: `cargo metadata` unifies features across every target, which
 gave jackstay `backend-linux` on Windows (#4993).
 
+A program that must run in any Linux image is built static, against musl, through a
+`configured_alias` for `toolchains//musl` (`STATIC_PROGRAMS` in `drydock/targets.bzl`:
+`//drydock:drydock-agent-static` and the like). It is built for the host's CPU. Linux on arm64 builds
+what the drydock tools image and a crew image's Fearnought layer need; Zig is pinned for x86_64
+alone, so what links Ghostty does not build there.
+
 ## Wheelhouse
 
 `wheelhouse/targets.bzl` builds the native app `wheelhouse/native/build.sh` and `build.bat`

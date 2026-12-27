@@ -23,5 +23,9 @@ for name; do
     tools_probe | tunnel_check | link_throughput) target=drydock-agent-example-$name ;;
     *) echo "build-binaries.sh: unknown program $name" >&2; exit 2 ;;
   esac
+  # The guest's programs as they ship: static, so that any image runs them.
+  if [ "$profile" = release ] && [ "$(uname -s)" = Linux ]; then
+    case "$name" in drydock-agent | drydock-init | drydock-builder) target=$name-static ;; esac
+  fi
   .tools/bin/buck2 build ${config[@]+"${config[@]}"} "//drydock:$target" --out "$out/$name$exe"
 done
