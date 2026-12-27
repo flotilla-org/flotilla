@@ -151,6 +151,21 @@ def targets():
         srcs = ["scripts/capture-stored-corpus", "scripts/tests/test_capture_stored_corpus.py"],
     )
 
+    # The daily removal of unused build caches and old session archives, and its installer.
+    script_test(
+        name = "host-sweep",
+        cmd = ["scripts/test-host-sweep.sh"],
+        srcs = [
+            "config/launchd/org.flotilla.host-sweep.plist",
+            "config/systemd/user/flotilla-host-sweep.service",
+            "config/systemd/user/flotilla-host-sweep.timer",
+            "scripts/host-sweep.sh",
+            "scripts/install-host-sweep.sh",
+            "scripts/test-host-sweep.sh",
+        ],
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
     script_test(
         name = "codex-token-refresh",
         cmd = ["{python}", "-m", "unittest", "scripts.tests.test_codex_token_refresh"],

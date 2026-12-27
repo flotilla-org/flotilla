@@ -916,13 +916,9 @@ struct LayerContext {
     prefix: PathBuf,
 }
 
-#[async_trait]
 impl EnvironmentToolContext for LayerContext {
     fn guest_platform(&self) -> flotilla_environment::platform::Platform {
         self.platform.clone()
-    }
-    async fn rust_build_jobs(&self) -> Result<usize, String> {
-        Err("vessel layers carry no build limits".into())
     }
     fn tools_prefix(&self) -> Option<&Path> {
         Some(&self.prefix)

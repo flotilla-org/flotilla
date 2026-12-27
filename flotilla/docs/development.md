@@ -710,7 +710,6 @@ that age. Environment teardown archives agent homes under
 
 Docker crew vessels use equal CPU shares (1024) rather than a hard CPU quota.
 A crew can use the whole host while other crews are idle; busy crews share CPU
-evenly. Memory and swap limits remain enforced. Cargo jobs and linker threads
-use the host core count for both Docker and host-direct crews (at least one).
+evenly. Memory and swap limits remain enforced.
 `expected_concurrent_rust_crews` describes how many Rust crews the host is sized
 for; it does not divide CPU or build parallelism. Image-build limits are unchanged.

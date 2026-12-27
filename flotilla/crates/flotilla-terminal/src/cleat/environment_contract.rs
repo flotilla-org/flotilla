@@ -272,14 +272,12 @@ async fn contract(real: bool, scenario: Scenario) {
         .with(EnvironmentAssertion::env_var("CLEAT_DAEMON", "contract"))
         .with(EnvironmentAssertion::env_var("FLOTILLA_DAEMON_SOCKET", "/crew/daemon.sock"))
         .with(EnvironmentAssertion::env_var("FLOTILLA_CONTAINED_HOST_DAEMON", "1"))
-        .with(EnvironmentAssertion::env_var("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"))
         .with(EnvironmentAssertion::env_var("ARBITRARY_AMBIENT", "host"));
     let mut expected = BTreeMap::from([
         ("HOME".to_string(), "/crew/home".to_string()),
         ("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string()),
         ("FLOTILLA_DAEMON_SOCKET".to_string(), "/crew/daemon.sock".to_string()),
         ("FLOTILLA_CONTAINED_HOST_DAEMON".to_string(), "1".to_string()),
-        ("CARGO_PROFILE_DEV_DEBUG".to_string(), "line-tables-only".to_string()),
     ]);
     if matches!(scenario, Scenario::Vessel | Scenario::EmptyVessel) {
         let mut vessel = std::collections::HashMap::from([

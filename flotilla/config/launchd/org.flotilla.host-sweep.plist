@@ -3,12 +3,12 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>org.flotilla.cargo-sweep-mtime</string>
+  <string>org.flotilla.host-sweep</string>
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>PATH="$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" exec "$HOME/.local/libexec/flotilla/cargo-sweep-mtime.sh"</string>
+    <string>exec "$HOME/.local/libexec/flotilla/host-sweep.sh"</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>

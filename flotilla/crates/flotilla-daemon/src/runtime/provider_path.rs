@@ -261,7 +261,6 @@ async fn deliver_vessel_layer(
     let sockets_root = base.join("crew-sockets");
     agent.create_dir(&sockets_root, 0o700).await?;
     let guest = sockets_root.join(&digest[..16]).join(CREW_SOCKET);
-    let cpus = spec.cloud_sandbox.as_ref().map(|cloud| cloud.size.cpus as usize);
     let mut environment = BTreeMap::new();
     let host_filesystem = handle.provider_descriptor().is_some_and(|descriptor| descriptor.capabilities.host_filesystem);
     // The vessel's own writable prefix, made through its agent and so owned by the user its
@@ -292,7 +291,7 @@ async fn deliver_vessel_layer(
         }
         state.environment_tools.prepare(SHARED_TOOL_LAYOUT, id.as_str(), &SharedFilesystem { prefix: prefix.clone() }).await?
     } else {
-        state.environment_tools.prepare(CONTAINED_TOOL_LAYOUT, id.as_str(), &DeclaredSize { state, cpus }).await?
+        state.environment_tools.prepare(CONTAINED_TOOL_LAYOUT, id.as_str(), &super::docker::DockerToolContext).await?
     };
     for tool in &mut tools {
         // The crew socket is the layer's own forward, not a pushed file.
@@ -362,29 +361,9 @@ struct SharedFilesystem {
     prefix: PathBuf,
 }
 
-#[async_trait]
 impl EnvironmentToolContext for SharedFilesystem {
-    async fn rust_build_jobs(&self) -> Result<usize, String> {
-        Err("a vessel on the host's own filesystem carries no build limits".into())
-    }
     fn tools_prefix(&self) -> Option<&Path> {
         Some(&self.prefix)
-    }
-}
-
-/// Build limits from the backing's declared size, or this host's where it declares none.
-struct DeclaredSize<'a> {
-    state: &'a ControllerRuntimeState,
-    cpus: Option<usize>,
-}
-
-#[async_trait]
-impl EnvironmentToolContext for DeclaredSize<'_> {
-    async fn rust_build_jobs(&self) -> Result<usize, String> {
-        match self.cpus {
-            Some(cpus) => Ok(cpus),
-            None => self.state.rust_build_jobs(&self.state.local_host_ref).await,
-        }
     }
 }
 

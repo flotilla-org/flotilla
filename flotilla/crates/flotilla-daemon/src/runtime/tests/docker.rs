@@ -59,7 +59,6 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         "host-direct-host-test".to_string(),
     )
     .with_environment_tools(with_fourth_tool(fixed_environment_tools(config.state_dir().as_path().to_path_buf())));
-    state.local_core_count = || Ok(std::num::NonZeroUsize::new(32).expect("32 cores"));
     let state = Arc::new(state);
     let spec = flotilla_resources::DockerEnvironmentSpec {
         image_build_ref: None,
@@ -88,33 +87,9 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
     );
     assert_eq!(
         opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
-        vec!["flotilla", "cleat", "rust-build-limits", "fourth"]
+        vec!["flotilla", "cleat", "fourth"]
     );
-    // The contained tool delivers both the workspace default and dependency profile shim.
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
-        "CARGO_PROFILE_DEV_DEBUG",
-        "line-tables-only",
-        "the Rust workspace debug profile"
-    )));
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::prepend_path("PATH", CONTAINED_CARGO_SHIM_DIRECTORY)));
-    assert!(opts.tools[2].assets.iter().any(|asset| asset.environment_path.as_path() == Path::new(CONTAINED_CARGO_SHIM_PATH)));
     assert_eq!(opts.cpu_limit, None);
-    let jobs = 32;
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
-        "CARGO_BUILD_JOBS",
-        jobs.to_string(),
-        "the Rust build share"
-    )));
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
-        "FLOTILLA_LINKER_THREADS",
-        jobs.to_string(),
-        "the Rust linker cap"
-    )));
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
-        "RUSTC_WORKSPACE_WRAPPER",
-        CONTAINED_RUSTC_WRAPPER_PATH,
-        "the Rust linker cap"
-    )));
     assert_eq!(opts.tools[0].executable.as_path(), Path::new(ENVIRONMENT_FLOTILLA_PATH));
     // #3270: the mount source is an isolated per-environment directory,
     // containing only its socket; the host's main run directory is absent.

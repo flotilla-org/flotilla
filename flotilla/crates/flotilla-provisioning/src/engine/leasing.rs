@@ -70,7 +70,7 @@ impl Decide<Vessel> for Leasing {
             let name = loaded::<HostRecord>(write, &host.0, home)?.map_or_else(|| host.0.to_string(), |host| host.display_name.to_string());
             let why = match observed.and_then(|observation| observation.below_free_space_floor) {
                 Some(_) => {
-                    "free space is below the admission floor; reap settled convoys, run scripts/prune-target.sh, or pick another host"
+                    "free space is below the admission floor; reap settled convoys, run `buck2 clean` in checkouts, or pick another host"
                 }
                 None => "free space is unavailable",
             };

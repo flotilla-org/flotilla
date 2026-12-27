@@ -79,34 +79,6 @@ pub(super) fn crew_environment(
     env.extend(named);
 }
 
-/// Sets what a session's Cargo builds with, and returns the jobs it is held to where its host caps
-/// them. The cap owns the workspace wrapper: it replaces any the session's environment supplies.
-pub(super) async fn build_environment(
-    state: &ControllerRuntimeState,
-    environment: &str,
-    vessel: Option<&dyn CommandRunner>,
-    env: &mut Vec<(String, String)>,
-) -> Result<Option<u64>, String> {
-    // Crews rebuild one checkout across edits, rebases and review fixes. Set this explicitly: Cargo turns
-    // incremental compilation off by default when `CI` is set, and harness shells may set it.
-    env.push(("CARGO_INCREMENTAL".to_owned(), "1".to_owned()));
-    let host_ref = if environment == state.host_direct_environment_name {
-        Some(state.local_host_ref.as_str())
-    } else {
-        state.ssh_host.get(environment).map(|profile| profile.provisioning.host_id.as_str())
-    };
-    let Some(host_ref) = host_ref else { return Ok(None) };
-    let jobs = state.rust_build_jobs_through(host_ref, vessel).await?;
-    let wrapper = state.rustc_wrapper_for_environment(environment, vessel).await?;
-    env.retain(|(name, _)| !matches!(name.as_str(), "CARGO_BUILD_JOBS" | "FLOTILLA_LINKER_THREADS" | "RUSTC_WORKSPACE_WRAPPER"));
-    env.extend([
-        ("CARGO_BUILD_JOBS".to_owned(), jobs.to_string()),
-        ("FLOTILLA_LINKER_THREADS".to_owned(), jobs.to_string()),
-        ("RUSTC_WORKSPACE_WRAPPER".to_owned(), wrapper.display().to_string()),
-    ]);
-    Ok(Some(jobs as u64))
-}
-
 /// The adapter harness `adapter` runs under in `environment`: the place's discovered one, or, where
 /// the access layer delivers the pinned harness (#3909: an SSH host vessel, or a provisioned place
 /// whose discovery found none), the built-in one for it. None for a harness with neither.

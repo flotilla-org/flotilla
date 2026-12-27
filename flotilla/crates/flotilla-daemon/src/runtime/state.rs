@@ -31,7 +31,7 @@ use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::{Mutex, Semaphore};
 
 use super::discovery::SshHostProfile;
-use super::environments::{stage_remote_rustc_wrapper, ActiveProvisionedEnvironment};
+use super::environments::ActiveProvisionedEnvironment;
 use super::remotes::RemoteProbe;
 use super::terminal::PendingTerminalDelivery;
 #[cfg(test)]
@@ -39,7 +39,7 @@ use crate::server::environment_sockets::EnvironmentSocketRegistry;
 use crate::server::{environment_sockets::EnvironmentSocketService, HookEndpoint};
 use crate::{
     blobs::TieredBlobStore,
-    environment_tools::{stage_local_rustc_wrapper_async, EnvironmentToolProvisioner},
+    environment_tools::EnvironmentToolProvisioner,
 };
 
 /// What this host's discovery says of something a launch here needs.
@@ -76,8 +76,6 @@ pub(super) struct RuntimeFields {
     local_host: Option<LocalHostReads>,
     pub(super) environment_providers: flotilla_discovery::registry::EnvironmentProviderRegistry,
     pub(super) local_host_ref: String,
-    /// OS probe boundary, injectable for deterministic launch tests.
-    pub(super) local_core_count: fn() -> Result<NonZeroUsize, std::io::Error>,
     pub(super) namespace: String,
     pub(super) host_direct_environment_name: String,
     pub(super) ssh_host: HashMap<String, SshHostProfile>,
@@ -268,34 +266,6 @@ impl ControllerRuntimeState {
         self
     }
 
-    pub(super) async fn rust_build_jobs(&self, host_ref: &str) -> Result<usize, String> {
-        self.rust_build_jobs_through(host_ref, None).await
-    }
-
-    /// As [`Self::rust_build_jobs`], counting an SSH host's cores through
-    /// `runner` (a vessel's agent, #3792) rather than its SSH runner.
-    pub(super) async fn rust_build_jobs_through(&self, host_ref: &str, runner: Option<&dyn CommandRunner>) -> Result<usize, String> {
-        let host_spec = match self.daemon.resource_reads().keyed::<Host>().get(&self.namespace, host_ref).await {
-            Ok(host) => host.spec,
-            Err(ResourceError::NotFound { .. }) if host_ref == self.local_host_ref => HostSpec::default(),
-            Err(error) => return Err(format!("read build fulfilment setting for host {host_ref}: {error}")),
-        };
-        let cores = if let Some(profile) = self.ssh_host_profile(host_ref) {
-            runner
-                .unwrap_or(profile.runner.as_ref())
-                .run("getconf", &["_NPROCESSORS_ONLN"], Path::new("/"), &ChannelLabel::Default)
-                .await?
-                .trim()
-                .parse::<usize>()
-                .map_err(|error| format!("read core count for host {host_ref}: {error}"))?
-        } else if host_ref == self.local_host_ref {
-            (self.local_core_count)().map(usize::from).map_err(|error| format!("read local core count: {error}"))?
-        } else {
-            return Err(format!("no core count source for host {host_ref}"));
-        };
-        Ok(host_spec.rust_build_jobs(cores))
-    }
-
     /// The prepared vessel on an SSH host (#3792).
     pub(super) async fn vessel_access(
         self: &Arc<Self>,
@@ -459,17 +429,6 @@ impl ControllerRuntimeState {
         look
     }
 
-    /// The Rust linker wrapper for a session in `env_ref`, staged on an
-    /// SSH host through `runner` when given (a vessel's agent, #3792).
-    pub(super) async fn rustc_wrapper_for_environment(&self, env_ref: &str, runner: Option<&dyn CommandRunner>) -> Result<PathBuf, String> {
-        if let Some(profile) = self.ssh_host.get(env_ref) {
-            let runner = runner.unwrap_or(profile.runner.as_ref());
-            let base = runner.writable_config_base(None, self.config.state_dir().as_path()).await?;
-            return stage_remote_rustc_wrapper(runner, &base).await;
-        }
-        stage_local_rustc_wrapper_async(self.config.state_dir().as_path().to_path_buf()).await
-    }
-
     pub(super) fn with_local_host(mut self, local_host: LocalHostReads) -> Self {
         self.local_host = Some(local_host);
         self
@@ -548,7 +507,6 @@ impl ControllerRuntimeState {
         Self(Proven::new(RuntimeFields {
             environment_providers,
             skill_trees,
-            local_core_count: std::thread::available_parallelism,
             daemon,
             config,
             local_registry,
