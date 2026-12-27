@@ -1975,6 +1975,12 @@ impl MessageDelivery {
             self.primitives.hold_back(&holder.consumer.id, waiting.collect());
             return Ok(None);
         }
+        // A turn sent before its vessel was taken up again has its credentials first (#5559).
+        let environment = match &holder.launch {
+            HeldLaunch::Terminal { launch, .. } => &launch.environment,
+            HeldLaunch::Feeder(launch) => &launch.environment,
+        };
+        self.state.credential_events.deliver_owed(environment).await?;
         // Framing reads the records the turns' headers name: only once a turn is due.
         let mut records = flotilla_engine_messages::FramingRecords::empty(&self.namespace);
         let (roles, mut turns, headers) = async {
