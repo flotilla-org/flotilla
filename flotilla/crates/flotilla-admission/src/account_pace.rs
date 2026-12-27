@@ -1,12 +1,16 @@
 //! An account's pace and reserve (#5046): how much of its allowance it has to spare, judged from
-//! the usage readings its harnesses reported, so the account draw favours the accounts with more to
-//! spare and skips one too close to a limit.
+//! the usage readings its harnesses reported, so a new crew goes to the account furthest behind its
+//! own pace ([`weights`]) and never to one too close to a limit.
 //!
 //! For each window, pace is the share of the window that has passed less the share of the
 //! allowance used, in points: three days into a week with 20% used is 23 points spare. An account
 //! is judged in its own windows, which need not line up with another's, and by its tightest. A
 //! window with no reading, or whose reading's window has since reset, counts as on pace (0), so
-//! with no readings at all every account is on pace and the draw is uniform, as before. Until the
+//! with no readings at all every account is on pace and the draw is uniform, as before. A reading
+//! over [`READING_GOOD_FOR_SECONDS`] old counts against its account but not for it: use only rises
+//! within a window, so an account last seen ahead of its pace is no less used now, while one last
+//! seen behind may have been used since, and would otherwise look further behind with every hour
+//! and take every crew. Until the
 //! sources are reconciled the newest reading of a window is used, whichever source sent it, and its
 //! source is recorded.
 //!
@@ -19,13 +23,16 @@ use chrono::{DateTime, Duration, Utc};
 use flotilla_resources::account_usage::{Readings, WindowReading};
 
 // An account's judgement is the decision document's (#5047): one type, logged and kept.
-pub use flotilla_protocol::decisions::{AccountPace, WindowJudged};
+pub use flotilla_protocol::decisions::{AccountPace, WindowJudged, READING_GOOD_FOR_SECONDS};
 
-/// An account's weight in the draw: 100 plus its pace, so an account 23 points spare weighs 123
-/// against an on-pace account's 100, and never below 1, so a draw can still reach an account far
-/// behind its pace while it keeps its reserve.
-pub fn weight(pace: &AccountPace) -> f64 {
-    (100.0 + pace.pace).max(1.0)
+/// The rule that chooses among the usable accounts, whole: each one's weight in the draw, in
+/// `paces`' order, from all their judgements together. The account with the most to spare takes
+/// every new crew until it no longer has, which keeps each account on pace with its own window:
+/// with enough work every window ends used up, and with less none runs out while another has
+/// room. Accounts tied for the most share the draw evenly, as all of them do with no readings.
+pub fn weights(paces: &[&AccountPace]) -> Vec<f64> {
+    let most = paces.iter().map(|pace| pace.pace).fold(f64::NEG_INFINITY, f64::max);
+    paces.iter().map(|pace| if pace.pace == most { 1.0 } else { 0.0 }).collect()
 }
 
 /// How long `window` is: as the vendor states it in minutes, or by Claude Code's names for its
@@ -72,8 +79,10 @@ pub fn judge(credential: &str, readings: &Readings, now: DateTime<Utc>, reserve:
             let passed = (1.0 - left).clamp(0.0, 1.0);
             passed * 100.0 - reading.used_percent
         });
+        let age_seconds = (now - reading.observed_at).num_seconds();
         if let Some(pace) = pace {
-            tightest = Some(tightest.map_or(pace, |held| held.min(pace)));
+            let counted = if age_seconds > READING_GOOD_FOR_SECONDS { pace.min(0.0) } else { pace };
+            tightest = Some(tightest.map_or(counted, |held| held.min(counted)));
         }
         let left = 100.0 - reading.used_percent;
         if let Some(reserve) = reserve.filter(|reserve| left < *reserve) {
@@ -89,7 +98,7 @@ pub fn judge(credential: &str, readings: &Readings, now: DateTime<Utc>, reserve:
             source: reading.source.clone(),
             host: reading.host.clone(),
             used_percent: reading.used_percent,
-            age_seconds: (now - reading.observed_at).num_seconds(),
+            age_seconds,
             resets_at: reading.resets_at.map(|at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
             pace,
         });
@@ -149,11 +158,11 @@ mod tests {
 
     // Behaviour (#5046): what counts as on pace and what the judgement keeps. Generator: up to six
     // readings of two accounts over two windows from two sources, each used 0..=100%, resetting
-    // before or after now, received at various times. For each account: its pace is the tightest
-    // pace among the newest reading of each window not yet reset, or 0 when none has one; a reading
+    // before or after now, received up to two days ago. For each account: its pace is the tightest
+    // pace among the newest reading of each window not yet reset, one over a day old counting as 0
+    // at most, or 0 when none has one; a reading
     // whose window has reset counts as no reading; under a reserve exactly the accounts with a
-    // current window holding less than the reserve left are under it; and the weight is never
-    // below 1.
+    // current window holding less than the reserve left are under it.
     #[hegel::test]
     fn an_account_is_judged_by_the_newest_current_reading_of_each_window(tc: hegel::TestCase) {
         let now = now();
@@ -164,7 +173,7 @@ mod tests {
                 let window = ["five_hour", "seven_day"][tc.draw(gs::integers::<usize>().max_value(1))];
                 let used = f64::from(tc.draw(gs::integers::<u8>().max_value(100)));
                 let resets = tc.draw(gs::integers::<i64>().min_value(-2).max_value(100));
-                let observed = now - Duration::minutes(tc.draw(gs::integers::<i64>().min_value(0).max_value(600)));
+                let observed = now - Duration::minutes(tc.draw(gs::integers::<i64>().min_value(0).max_value(2 * 24 * 60)));
                 let mut reading = reading(credential, window, used, resets, observed, now);
                 reading.source = ["claude-code-status-line", "other"][tc.draw(gs::integers::<usize>().max_value(1))].into();
                 reading
@@ -185,7 +194,12 @@ mod tests {
                 .map(|reading| {
                     let length = window_length(&reading.window, None).expect("known window");
                     let left = (reading.resets_at.expect("reset") - now).num_seconds() as f64 / length.num_seconds() as f64;
-                    (1.0 - left).clamp(0.0, 1.0) * 100.0 - reading.used_percent
+                    let pace = (1.0 - left).clamp(0.0, 1.0) * 100.0 - reading.used_percent;
+                    if now - reading.observed_at > Duration::days(1) {
+                        pace.min(0.0)
+                    } else {
+                        pace
+                    }
                 })
                 .collect();
             let expected = paces.iter().copied().reduce(f64::min).unwrap_or(0.0);
@@ -193,7 +207,6 @@ mod tests {
             assert_eq!(judged.windows.len(), newest.len(), "{credential}: one judged reading per current window");
             let under = reserve.is_some_and(|reserve| newest.values().any(|reading| 100.0 - reading.used_percent < reserve));
             assert_eq!(judged.under_reserve.is_some(), under, "{credential}: {judged:?}");
-            assert!(weight(&judged) >= 1.0);
         }
     }
 

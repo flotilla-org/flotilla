@@ -4,7 +4,7 @@
 use std::{collections::BTreeMap, fmt::Write as _};
 
 use flotilla_protocol::{
-    decisions::{AccountPace, AccountWorking, DecisionDocument, RoleDecision, Working},
+    decisions::{AccountPace, AccountWorking, DecisionDocument, RoleDecision, Working, READING_GOOD_FOR_SECONDS},
     ExplainedDecisions,
 };
 
@@ -132,9 +132,11 @@ fn render_pace(out: &mut String, credential: &str, pace: &AccountPace) {
     for window in &pace.windows {
         let host = window.host.as_deref().map(|host| format!(" on {host}")).unwrap_or_default();
         let resets = window.resets_at.as_deref().map(|at| format!(", resets {at}")).unwrap_or_default();
+        let spare = window.pace.is_some_and(|spare| spare > 0.0) && pace.pace <= 0.0;
+        let old = if spare && window.age_seconds > READING_GOOD_FOR_SECONDS { "; too old to count in its favour" } else { "" };
         let _ = writeln!(
             out,
-            "        {}: {}% used, from {}{host}, read {}s before{resets}",
+            "        {}: {}% used, from {}{host}, read {}s before{resets}{old}",
             window.window, window.used_percent, window.source, window.age_seconds
         );
     }
@@ -251,6 +253,19 @@ mod tests {
         ] {
             assert!(rendered.contains(expected), "{expected}\n{rendered}");
         }
+    }
+
+    // Behaviour: a reading too old to count in its account's favour says so, beside its age.
+    #[test]
+    fn a_reading_too_old_to_count_says_so() {
+        let mut document = document();
+        let account = &mut document.roles.get_mut("coder").expect("role").accounts[0];
+        let pace = account.paces.get_mut("claude-a").expect("pace");
+        pace.pace = 0.0;
+        pace.windows[0].age_seconds = 90_000;
+        let rendered = render(&ExplainedDecisions::Kept { document: Box::new(document) });
+        let expected = "read 90000s before, resets 2026-12-24T00:00:00Z; too old to count in its favour\n";
+        assert!(rendered.contains("Pace of claude-a: +0.0 points") && rendered.contains(expected), "{rendered}");
     }
 
     // Behaviour (#5047): a document that cannot be read is said to be unavailable, with why, and
