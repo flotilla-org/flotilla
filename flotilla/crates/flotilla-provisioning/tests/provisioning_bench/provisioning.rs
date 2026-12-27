@@ -34,6 +34,7 @@ use std::{
 };
 
 use flotilla_engine_store::store::{Store, StoreHandle};
+use flotilla_engine_store::stream::Watermark;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::engine::reads::{Judgement, ProvisioningReads, StoreReads};
 use flotilla_provisioning::stored::{
@@ -280,6 +281,7 @@ async fn provisioning_load() {
     loop {
         let events = remote.lock().expect("remote").read().expect("read").changes_since("remote", after, 1_000).expect("changes");
         let Some(last) = events.last() else { break };
+        let applied = after;
         after = last.home_seq;
         let changes = remote.lock().expect("remote").read().expect("read").changes_of(&events).expect("changes");
         let mut store = local.lock().expect("local");
@@ -289,6 +291,11 @@ async fn provisioning_load() {
         }
         for event in &events {
             write.apply(event).expect("replicated");
+        }
+        // As replication does in the same write, one sequence at a time: the store holds, and its
+        // views load, the homes it has a watermark for.
+        for home_seq in applied + 1..=after {
+            write.advance_watermark("remote", Watermark { home_seq, applied_through: Timestamp(2) }).expect("watermark");
         }
         write.commit().expect("commit");
         replicated += events.len();
@@ -446,7 +453,7 @@ async fn provisioning_load() {
     let providers: Vec<Vec<String>> = (0..PROVIDERS).map(|n| vec![provider(n).to_string()]).collect();
     let live = measure(
         &read,
-        "SELECT e.id FROM environment e WHERE e.provider = (SELECT id FROM strings WHERE domain = 'ad' AND s = ?1) AND e.state IN ('rq', 'rl')",
+        "SELECT e.id FROM environment e WHERE e.provider = (SELECT id FROM strings WHERE domain = 'ad' AND s = ?1) AND e.state IN ('rq', 'rl', 'rg')",
         &providers,
     );
     assert_eq!(live.fullscan_steps, 0.0);

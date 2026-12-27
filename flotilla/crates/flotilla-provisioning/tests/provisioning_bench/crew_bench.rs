@@ -447,7 +447,7 @@ async fn crew_load() {
     let live = measure(
         &read,
         "SELECT v.id FROM vessel v WHERE v.host = (SELECT id FROM strings WHERE domain = 'hs' AND s = ?1) \
-         AND v.state IN ('rq', 'rl')",
+         AND v.state IN ('rq', 'rl', 'rg')",
         &host_keys,
     );
     assert!(live.rows >= 1.0, "each host leases live vessels");
