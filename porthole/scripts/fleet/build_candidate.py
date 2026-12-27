@@ -15,6 +15,8 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[2]
+TREE = ROOT.parent
+JACKSTAY = TREE / "jackstay"
 NAME = "porthole-candidate-darwin-aarch64"
 BINARIES = ("PortholeHelper", "portholed", "porthole", "jackstay-bridge")
 RESOURCES = (
@@ -40,53 +42,16 @@ def digest(path):
     return hasher.hexdigest()
 
 
-def resolved_jackstay(metadata, tree=None):
-    """Jackstay's commit and directory.
-
-    In Porthole's own repository Jackstay is a git dependency at its exact
-    canonical pin. In the monorepo tree (`tree` is its top level and the clean
-    commit being built) Jackstay is the tree's own path dependency, so that
-    commit pins it. Any other path source is refused.
-    """
-    packages = [p for p in metadata["packages"] if p["name"] in ("jackstay", "jackstay-graph")]
-    if sorted(p["name"] for p in packages) != ["jackstay", "jackstay-graph"]:
-        raise ValueError("expected exactly one jackstay and jackstay-graph package")
-    sources = {p["source"] for p in packages}
-    if len(sources) != 1:
-        raise ValueError("jackstay and jackstay-graph must resolve to the same source")
-    source = sources.pop()
-    package = next(p for p in packages if p["name"] == "jackstay")
-    directory = Path(package["manifest_path"]).parents[2]
-    if source is None and tree is not None:
-        top, revision = tree
-        if not directory.resolve().is_relative_to(Path(top).resolve()):
-            raise ValueError(f"Jackstay must be the tree's own checkout, not {directory}")
-        return revision, directory
-    match = re.fullmatch(
-        r"git\+https://github.com/flotilla-org/jackstay\?rev=([0-9a-f]{40})#([0-9a-f]{40})",
-        source or "",
-    )
-    if not match or match[1] != match[2]:
-        raise ValueError("Jackstay must resolve to its exact canonical 40-character pin")
-    return match[1], directory
-
-
-def sources(source_sha, revision, jackstay, tree=None):
-    """The manifest's sources: each project's commit, and in the monorepo tree
-    the repository the one commit is from and each project's directory in it."""
-    recorded = {"porthole": source_sha, "jackstay": revision}
-    if tree is not None:
-        top = Path(tree[0]).resolve()
-        recorded["repository"] = "flotilla-org/flotilla"
-        recorded["paths"] = {
-            "porthole": ROOT.resolve().relative_to(top).as_posix(),
-            "jackstay": Path(jackstay).resolve().relative_to(top).as_posix(),
-        }
-    return recorded
+def sources(revision):
+    """The manifest's sources: one tree commit is each project's, with its directory in the tree."""
+    return {
+        "porthole": revision, "jackstay": revision, "repository": "flotilla-org/flotilla",
+        "paths": {"porthole": ROOT.name, "jackstay": JACKSTAY.name},
+    }
 
 
 def compatibility(jackstay):
-    # Both belong to the pinned Jackstay: the C ABI to its library, and the
+    # Both belong to the tree's Jackstay: the C ABI to its library, and the
     # bridge's wire framing to jackstay-net, which crates/jackstay-bridge re-exports.
     header = (jackstay / "crates/jackstay/include/capture_transfer.h").read_text()
     wire = (jackstay / "crates/jackstay-net/src/wire.rs").read_text()
@@ -171,8 +136,7 @@ def main():
         parser.error("--source-sha must be a full lowercase commit")
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         parser.error("requires Darwin arm64")
-    # git status covers the whole work tree: in the monorepo tree that includes the
-    # sibling Jackstay this builds against.
+    # git status covers the whole tree, Jackstay included.
     if output("git", "rev-parse", "HEAD") != args.source_sha or output("git", "status", "--porcelain"):
         parser.error("requires a clean checkout at --source-sha")
     identities = output("/usr/bin/security", "find-identity", "-v", "-p", "codesigning")
@@ -180,27 +144,14 @@ def main():
         parser.error("candidate worker must have no signing identities")
     if args.output.exists():
         parser.error("output directory already exists")
-    # Build a native candidate with the workspace bridge and standard Rust flags.
+    versions = compatibility(JACKSTAY)
     env = os.environ.copy()
-    for name in ("CARGO_BUILD_TARGET", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "JACKSTAY_BRIDGE_BIN"):
-        env.pop(name, None)
-    env["CARGO_INCREMENTAL"] = "0"
-    metadata = json.loads(output("cargo", "metadata", "--format-version", "1", "--locked", env=env))
-    target_dir = Path(json.loads(output("cargo", "metadata", "--format-version", "1", "--no-deps", env=env))["target_directory"])
-    # In the monorepo tree Porthole sits beneath the Git top level, beside Jackstay.
-    top = Path(output("git", "rev-parse", "--show-toplevel"))
-    tree = (top, args.source_sha) if top.resolve() != ROOT.resolve() else None
-    revision, jackstay = resolved_jackstay(metadata, tree)
-    versions = compatibility(jackstay)
-    # A fresh module cache prevents serialized Swift/Clang modules referring
-    # to a previous VM's checkout. Only Cargo outputs are shared between runs.
-    with tempfile.TemporaryDirectory(prefix="porthole-swift-") as cache:
-        env["CLANG_MODULE_CACHE_PATH"] = str(Path(cache) / "clang")
-        env["SWIFT_MODULECACHE_PATH"] = str(Path(cache) / "modules")
-        env["PORTHOLE_SWIFT_SCRATCH_PATH"] = str(Path(cache) / "build")
-        run("cargo", "run", "--locked", "-p", "xtask", "--", "bundle", "--platform", "macos",
-            "--release", "--unsigned", env=env)
-    app = target_dir / "release/Porthole.app"
+    env.pop("JACKSTAY_BRIDGE_BIN", None)
+    run(str(TREE / "buck2/fetch-tools.sh"))
+    env["PATH"] = f"{TREE / '.tools/bin'}{os.pathsep}{env['PATH']}"
+    run("buck2", "run", "//porthole:xtask-bin-xtask", "--", "bundle", "--platform", "macos",
+        "--release", "--unsigned", env=env)
+    app = ROOT / "target/release/Porthole.app"
     # Normalize the assembled candidate in place, including the build directory's
     # copy. This is not an installable app; central signing is still required.
     remove_swift_toolchain_rpaths(app)
@@ -215,7 +166,7 @@ def main():
             (bundle / relative).chmod(int(entry["mode"], 8))
         manifest = {
             "schema_version": 1, "kind": "porthole-fleet-candidate", "state": "requires-central-signing",
-            "platform": "darwin-aarch64", "sources": sources(args.source_sha, revision, jackstay, tree),
+            "platform": "darwin-aarch64", "sources": sources(args.source_sha),
             "compatibility": versions, "files": files,
             "toolchain": {"rustc": output("rustc", "--version"), "xcode": output("xcodebuild", "-version")},
         }

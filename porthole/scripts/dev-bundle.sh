@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+cd "$(dirname "$0")/.."
+../buck2/fetch-tools.sh
+export PATH="$(cd .. && pwd)/.tools/bin:$PATH"
+xtask() { buck2 run //porthole:xtask-bin-xtask -- "$@"; }
+
 args=(bundle --platform macos)
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -20,11 +25,11 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
         -h|--help)
-            cargo xtask bundle --help
+            xtask bundle --help
             exit 0
             ;;
         *) echo "unknown arg: $1" >&2; exit 1 ;;
     esac
 done
 
-exec cargo xtask "${args[@]}"
+xtask "${args[@]}"

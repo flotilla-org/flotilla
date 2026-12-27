@@ -187,7 +187,6 @@ TEST_RUN_ENV = {
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},
-    "xtask": WORKSPACE_GRAPH,
     # A variant's own entry (`<package>--<variant>`) replaces its package's.
     # The SSH proof drives the tree's Cleat.
     "tender--ssh-cleat-proof": {"TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)"},

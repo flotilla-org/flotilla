@@ -16,7 +16,7 @@ leaked = uquery("filter('^root//(prism:|third-party:wgpu|wheelhouse:prism-)', de
 if leaked:
     sys.exit("The ordinary C bridge reaches renderer crates: " + ", ".join(sorted(leaked)))
 (world,) = uquery("//prism:prism-world", "--output-attribute", "features").values()
-if world.get("features"):
+if set(world.get("features", [])) - {"default"}:
     sys.exit(f"prism-world, which the overview uses, has optional features: {world['features']}")
 if not uquery("filter('^root//prism:prism-world$', deps(//wheelhouse:wheelhouse-ffi--prism))"):
     sys.exit("//wheelhouse:wheelhouse-ffi--prism no longer reaches prism-world: this check reads the wrong target")

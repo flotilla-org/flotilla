@@ -3565,8 +3565,6 @@ rust_library(
     ],
     deps = [
         "//third-party:clap",
-        "//third-party:serde",
-        "//third-party:serde_json",
         "//third-party:thiserror",
     ],
     named_deps = {},
@@ -3607,8 +3605,6 @@ rust_test(
     deps = [
         "//porthole:porthole-protocol",
         "//third-party:clap",
-        "//third-party:serde",
-        "//third-party:serde_json",
         "//third-party:tempfile",
         "//third-party:thiserror",
     ],
@@ -3617,7 +3613,6 @@ rust_test(
     run_env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
-        "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
@@ -3658,8 +3653,6 @@ rust_binary(
     ],
     deps = [
         "//third-party:clap",
-        "//third-party:serde",
-        "//third-party:serde_json",
         "//third-party:thiserror",
         ":xtask",
     ],
@@ -3709,8 +3702,6 @@ rust_test(
     deps = [
         "//porthole:porthole-protocol",
         "//third-party:clap",
-        "//third-party:serde",
-        "//third-party:serde_json",
         "//third-party:tempfile",
         "//third-party:thiserror",
         ":xtask",
@@ -3720,7 +3711,6 @@ rust_test(
     run_env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
-        "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
@@ -3763,8 +3753,6 @@ rust_test(
     deps = [
         "//porthole:porthole-protocol",
         "//third-party:clap",
-        "//third-party:serde",
-        "//third-party:serde_json",
         "//third-party:tempfile",
         "//third-party:thiserror",
         ":xtask",
@@ -3774,7 +3762,6 @@ rust_test(
     run_env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_MANIFEST_DIR": "porthole/crates/xtask",
-        "FLOTILLA_WORKSPACE_GRAPH": "$(location //buck2:workspace-graph.json)",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",

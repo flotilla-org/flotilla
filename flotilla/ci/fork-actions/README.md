@@ -7,15 +7,10 @@ copies a template into that fork's `.forgejo/workflows/` directory.
 
 ## Contents
 
-- `workflows/flotilla/`: Linux and signed Darwin Flotilla publishers.
-- `workflows/cleat/`: Linux and signed Darwin Cleat publishers, including the
-  `ghostty-vt` functional gate.
-- `workflows/andamento/`: the `wasm32-wasip1` plugin trio publisher.
 - `workflows/mattpocock-skills/` and `workflows/rjw-skills/`: retained skills
   bundle publishers. Activate only the sources selected when their lab forks
   are created.
-- `runtime/`: provider adapter, metadata writer, signing entitlements, and the
-  Cleat Ghostty preparation shim copied alongside every activated workflow.
+- `runtime/`: provider adapter and metadata writer, copied alongside every activated workflow.
 - `RUNNERS.md`: human-only fork and runner setup checklist.
 - `test-fork-actions.sh`: offline contract and structure tests.
 
@@ -26,7 +21,7 @@ and matching runner exist, use separate local checkouts of this repository and
 the target fork:
 
 ```bash
-target_repo=flotilla
+target_repo=rjw-skills
 flotilla_checkout=/path/to/flotilla
 fork_checkout=/path/to/lab-fork
 
@@ -37,7 +32,8 @@ cp "$flotilla_checkout/ci/fork-actions/workflows/$target_repo/"*.yml \
   "$fork_checkout/.forgejo/workflows/"
 ```
 
-Use `cleat`, `andamento`, or a selected skills directory for `target_repo`.
+Use a selected skills directory for `target_repo`. Flotilla and Cleat are not published this
+way: `ci/fleet-candidates` builds them.
 Review the resulting diff, commit it on the fork, and first trigger it manually
 with a controlled merge or push after the runner is online. Fork creation,
 registration tokens, runner registration, and the activation commit are HITL;

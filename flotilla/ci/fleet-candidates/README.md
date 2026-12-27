@@ -2,60 +2,42 @@
 
 `.forgejo/workflows/fleet-candidates.yml` is the first durable-credential-free
 half of the coordinated fleet release path. A human starts one workflow with
-exact 40-character Flotilla, Cleat, mattpocock-skills, and rjw-skills commits.
+exact 40-character Flotilla, mattpocock-skills, and rjw-skills commits.
 The workflow fetches the public program sources from GitHub and records the
 canonical four-source skill set in a provisioning manifest, with Cleat and
-Flotilla reusing their existing binary pins. It builds on the real lab
+Flotilla at the commit their programs are built from. It builds on the real lab
 Linux and Darwin runners, verifies the resulting payload, and retains unsigned
 run-scoped bundles for seven days. It does not fetch the private skill fork:
 Forgejo run tokens are repository-scoped, while each contained crew receives a
 scoped GitHub credential during provisioning.
 
-### Source layouts
+### What is built
 
-flotilla-org/flotilla is becoming one monorepo tree (#4791): flotilla's code
-under `flotilla/` beside `cleat/`, `drydock/`, `rigging/` and the other
-projects, in one Cargo workspace with `Cargo.toml`, `Cargo.lock` and
-`rust-toolchain.toml` at the root. The candidate scripts work from, and build,
-either layout. `source_layout.py` holds the one rule: a checkout is a tree when
-its root has a `Cargo.toml`, `flotilla/Cargo.toml` and a `cleat/` directory,
-and flotilla's directory has no `.git` of its own.
+The Flotilla commit is one of flotilla-org/flotilla's tree (#4791), fetched into
+`sources/tree`. Every program is built from it with Buck2 (#5004): Flotilla and its
+siblings, `drydock-host`, `drydock-agent`, `tender`, `fearnought`, `cleat` and Ghostty's
+terminfo, as `buck2 build -c flotilla.release=true -c flotilla.tree_commit=<sha>
+-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true` on
+Linux, each output copied under its program's name into `buck-release/release/`. The
+TypeScript host comes from `drydock/`. On Linux Cleat links Ghostty's shared
+`libghostty-vt.so.0`, shipped in `lib/` as the guest layers declare; on Darwin it is linked
+statically. Buck fetches Zig and its packages by digest. Before packaging,
+`generation_validation.py guest-members` checks the Linux bundle holds every member
+`stdlib/guest-layers` declares.
 
-- The orchestration checkout's layout picks where the selected commit is
-  fetched (`sources/flotilla`, or `sources/tree` from a tree checkout, as each
-  layout's workflow fetches it for the dependency cache) and the compiler pin
-  `setup-linux-toolchain.sh` installs (the repository root's, or the tree
-  root's).
-- The fetched commit's layout picks how it is built. From flotilla's own
-  repository, as above: Cleat is paired by `cleat_pairing.py` and fetched from
-  flotilla-org/cleat, drydock-host, tender and fearnought are `cargo install`ed from the
-  revisions `Cargo.lock` holds, and the TypeScript host comes from a drydock
-  fetch. From a tree commit, every program is built from that one commit:
-  Flotilla and its siblings, `drydock-host`, `drydock-agent`, `tender`, `fearnought`,
-  `cleat` and Ghostty's terminfo, and the TypeScript host from
-  `<tree>/drydock`. A tree commit whose `.buckconfig` sets
-  `ghostty_zig_target` builds them with Buck2 (#5004):
-  `buck2 build -c flotilla.release=true -c flotilla.tree_commit=<sha>
-  -c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true`
-  on Linux, each output copied under its Cargo name into `buck-release/release/`.
-  On Linux Cleat links Ghostty's shared `libghostty-vt.so.0`, shipped in `lib/`
-  as the guest layers declare; on Darwin it is linked statically. Buck fetches
-  Zig's packages by digest instead of from the lab mirror. Before packaging,
-  `generation_validation.py guest-members` checks the Linux bundle holds every
-  member `stdlib/guest-layers` declares. An older tree commit builds with
-  `cargo build --locked --release -p …` in the tree's one workspace (binaries
-  in its target directory, `CARGO_TARGET_DIR` when set), so a rollback to it
-  still builds. The manifests keep their
-  `cleat` source, holding the tree commit, so a generation id's `c` part equals
-  its `f` part; the skill manifest takes Cleat's and Flotilla's skills from
-  flotilla-org/flotilla at the tree commit, under `cleat/skills` and
-  `flotilla/skills`. A tree build refuses a `FLEET_CLEAT_SHA` other than the
-  tree commit, and `lab-fleet-promote` records the tree commit as the Cleat
-  source of a run whose `cleat_sha` input is empty or absent.
+The manifests keep their `cleat` source, holding the tree commit, so a generation id's `c`
+part equals its `f` part; the skill manifest takes Cleat's and Flotilla's skills from
+flotilla-org/flotilla at that commit, under `cleat/skills` and `flotilla/skills`.
+
+**Rolling back to a commit older than Buck's release settings.** The builder refuses a commit
+whose `.buckconfig` lacks `ghostty_zig_target`. An installed generation is unaffected:
+`fleet-install --rollback` needs no build. To build an old commit again, dispatch the workflow
+from a branch at the last `main` commit before the Buck2-only builder (#5004's cut-over
+pull request), since the workflow runs the scripts of the branch it is dispatched from.
 
 Linux bootstrap reads the orchestration checkout's `rust-toolchain.toml`.
 After fetching the selected Flotilla revision, both Linux and Darwin install
-that revision's stable pin, select it for both program builds, and assert the
+that revision's stable pin, select it for the build, and assert the
 running compiler matches. A compiler update requires a branch candidate build
 on a fleet build host before merge; a local release binary build does not
 exercise the full candidate packaging and runtime proofs.
