@@ -233,8 +233,7 @@ fn what_fits_under_a_text_box_is_a_button() {
     let verbs: Vec<_> = acts.acts.iter().map(|act| act.label.as_str()).collect();
     assert_eq!(verbs, ["Bin", "Burn", "Reply", "Berth", "Order", "Paint", "Scuttle", "Sell"], "a read has nowhere to answer");
     let buttons: Vec<_> = acts.buttons.iter().map(|button| (button.label.as_str(), button.needs_text, button.asks)).collect();
-    let expected =
-        [("Bin", false, false), ("Burn", false, true), ("Reply", true, false), ("Rest", false, false), ("Row", false, false)];
+    let expected = [("Bin", false, false), ("Burn", false, true), ("Reply", true, false), ("Rest", false, false), ("Row", false, false)];
     assert_eq!(buttons, expected, "the ship's that ask name no hand, so they are not the letter's likeliest");
     assert_eq!(acts.text.as_deref(), Some("Orders"));
 
