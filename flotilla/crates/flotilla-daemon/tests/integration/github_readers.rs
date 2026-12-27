@@ -23,6 +23,8 @@ use flotilla_resources::{
 };
 use serde_json::{json, Value};
 
+use crate::crew_away_from_home::{convoy_address, crew_on};
+
 const CREDENTIAL: &str = "work-app";
 const GRANTED: &str = "acme/app";
 const HOSTED: &str = "other/site";
@@ -204,9 +206,14 @@ impl CommandRunner for HostCommands {
             return self.world.gh(args, None);
         }
         let upstream = self.upstream.display();
-        let served = [GRANTED, HOSTED].map(|repository| format!("url.{upstream}.insteadOf=https://github.com/{repository}"));
-        let args = [&["-c", &served[0], "-c", &served[1]], args].concat();
-        ProcessCommandRunner.run_output(cmd, &args, cwd, label).await
+        // By environment, which the `git` a shell runs sees too.
+        let mut served = vec!["GIT_CONFIG_COUNT=2".to_owned()];
+        for (index, repository) in [GRANTED, HOSTED].into_iter().enumerate() {
+            served.push(format!("GIT_CONFIG_KEY_{index}=url.{upstream}.insteadOf"));
+            served.push(format!("GIT_CONFIG_VALUE_{index}=https://github.com/{repository}"));
+        }
+        let args = served.iter().map(String::as_str).chain([cmd]).chain(args.iter().copied()).collect::<Vec<_>>();
+        ProcessCommandRunner.run_output("env", &args, cwd, label).await
     }
 
     async fn run_output_with_env(
@@ -343,6 +350,31 @@ impl Projects {
         self.default_branch(if project == "granted" { GRANTED } else { HOSTED }).await;
         let started = self.convoy(name, project, None).await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{project}: {started:?}");
+    }
+
+    /// Starts task `name` of `project`, promising `promises` besides its report, and answers with
+    /// its record's name.
+    async fn task(&self, name: &str, project: &str, promises: &[&str]) -> String {
+        self.default_branch(if project == "granted" { GRANTED } else { HOSTED }).await;
+        let directory = tempfile::Builder::new().prefix("gr-").tempdir_in("/tmp").expect("socket directory");
+        let socket = directory.path().join("flotilla.sock");
+        let _serving = self.daemon.serve_socket(&socket);
+        let mut params = crate::crew_away_from_home::task(name, "reporter ask=Hold-on?");
+        params["placement"] = json!(DUMMY_FULFILMENT_KIND);
+        if !promises.is_empty() {
+            params["promises"] = json!(promises.join(","));
+        }
+        let subject = format!("project:{project}");
+        let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.start", &subject, params).await;
+        assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "convoy.start: {answer}");
+        self.daemon.convoys().into_iter().find(|convoy| convoy.role() == name).expect("the task").launch.name
+    }
+
+    /// What convoy `name`'s one vessel is admitted with: its credentials, and what each may do.
+    fn admitted(&self, name: &str) -> (BTreeSet<String>, Value) {
+        let convoy = self.daemon.convoy(name).expect("the convoy");
+        let vessel = &convoy.launch.admission.workflow_snapshot.vessels[0];
+        (vessel.credential_refs.clone(), json!(vessel.credential_permissions))
     }
 
     async fn refused(&self, name: &str, project: &str) -> String {
@@ -522,4 +554,34 @@ async fn refreshing_the_host_finds_a_tool_installed_since_the_start() {
     assert!(matches!(refreshed, CommandValue::Refreshed { .. }), "{refreshed:?}");
     let started = projects.convoy("late", "hosted", Some("7")).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+}
+
+// Behaviour (#5468): a task crew of a project granted a GitHub credential is admitted to read that
+// project's GitHub and to write nothing there, though the grant sets no limit. The same grant still
+// gives a coder, and a task that promises a pull request, all it grants.
+#[tokio::test(start_paused = true)]
+async fn a_task_crew_reads_github_and_cannot_write() {
+    let projects = Projects::start(true, Relay::Mints).await;
+    let reads = json!({ CREDENTIAL: {
+        "checks": "read", "contents": "read", "issues": "read", "metadata": "read", "pull_requests": "read", "statuses": "read",
+    }});
+    let reading = projects.task("reading", "granted", &[]).await;
+    assert_eq!(projects.admitted(&reading), (only(CREDENTIAL), reads));
+
+    let delivering = projects.task("delivering", "granted", &["pr:fix"]).await;
+    assert_eq!(projects.admitted(&delivering), (only(CREDENTIAL), json!({})), "a promised pull request is written");
+    projects.started("coding", "granted").await;
+    let coding = projects.daemon.convoys().into_iter().find(|convoy| convoy.role() == "coding").expect("the coder's convoy");
+    assert_eq!(projects.admitted(&coding.launch.name), (only(CREDENTIAL), json!({})), "a coder writes");
+}
+
+// Behaviour (#5468): a task crew no grant covers is told that it has no access to GitHub, and what
+// to do when its work needs some.
+#[tokio::test(start_paused = true)]
+async fn a_task_crew_without_a_grant_is_told_it_has_no_github_access() {
+    let projects = Projects::start(true, Relay::Mints).await;
+    let convoy = projects.task("asking", "hosted", &[]).await;
+    let crew = crew_on(&projects.daemon, &convoy, "worker").await;
+    let card = crew.done("convoy.capabilities", &convoy_address(&convoy), json!({})).await.to_string();
+    assert!(card.contains("You have no access to GitHub") && card.contains("--reason access"), "{card}");
 }

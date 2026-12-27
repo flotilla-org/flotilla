@@ -6,7 +6,7 @@ use super::*;
 
 /// What the daemon's reads of GitHub need, each at `read`. `docs/configuration.md` lists the calls
 /// each one is for.
-const READ_PERMISSIONS: [&str; 6] = ["checks", "contents", "issues", "metadata", "pull_requests", "statuses"];
+const READ_PERMISSIONS: [&str; 6] = flotilla_resources::GITHUB_READ_PERMISSIONS;
 
 /// What a fetch of the charter's repository needs, each at `read`.
 const CHARTER_PERMISSIONS: [&str; 2] = ["contents", "metadata"];

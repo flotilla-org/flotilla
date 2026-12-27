@@ -18,11 +18,11 @@ use flotilla_resources::ResourceError;
 use flotilla_store::kind_ports::ApplyMeta;
 
 use crate::convoy_admission::normalize_convoy_start_intent;
-use crate::convoy_admission::resolve_and_validate_workflow_credentials;
 use crate::convoy_admission::validate_convoy_name;
 use crate::convoy_admission::ConvoyAdmission;
 use crate::convoy_admission::ConvoyCreateAdmission;
 use crate::convoy_admission::ConvoyStartTask;
+use crate::convoy_admission::{resolve_and_validate_workflow_credentials, GithubAccess};
 use crate::convoy_ensure::ConvoyEnsureAdmission;
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
@@ -319,6 +319,8 @@ impl AdmissionActions<'_> {
                 &repositories,
                 placement.selected.as_ref(),
                 &mut workflow.spec,
+                // A create names no promises, so its task crew owes no pull request.
+                GithubAccess::of(workflow_ref, &[]),
             )
             .await;
             if let Err(message) = credential_result {
