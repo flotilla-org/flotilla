@@ -44,7 +44,11 @@ test("a question is answered once, or again if the answer couldn't be sent", asy
   const submit = page.getByRole("button", { name: "Submit" });
   await letters.check();
   await other.fill("scripts");
-  await submit.dblclick();
+  // Twice before a frame can disable it.
+  await submit.evaluate((button: HTMLButtonElement) => {
+    button.click();
+    button.click();
+  });
   await expect(submit).toBeDisabled();
   await expect(letters).toBeDisabled();
   await expect(other).toBeDisabled();

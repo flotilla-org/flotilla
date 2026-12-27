@@ -301,13 +301,12 @@ export class ConversationWidget {
     const doing = placement.waiting ? asking : placement.tool ? `Working: ${placement.tool}` : "Working…";
     if (!this.activity.hidden && this.activity.textContent !== doing) this.activity.textContent = doing;
 
-    if (placement.earlier) this.callbacks.onLoadEarlier?.(placement.earlier);
-    // The host may have.
-    if (this.destroyed) return;
     if (this.backfilling) {
       this.backfilling = conversation.backfill(BACKFILL_MS, () => performance.now());
       this.schedule();
     }
+    // Last, as the host may destroy this.
+    if (placement.earlier) this.callbacks.onLoadEarlier?.(placement.earlier);
   }
 
   private position({ first, top, total, atEnd }: Placement) {

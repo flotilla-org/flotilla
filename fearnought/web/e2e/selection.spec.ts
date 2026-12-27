@@ -59,6 +59,19 @@ test("select all copies what is shown between folded calls", async ({ page }) =>
   expect((await copied(page)).text).toBe("Shown.");
 });
 
+test("a copy right after select all has it all", async ({ page }) => {
+  await open(page, "tools");
+  await show(page, [HELLO, ...message("one", 1, "First."), ...message("two", 4, "Second.")]);
+  // Both before a frame can show the selection.
+  const text = await scroller(page).evaluate((el) => {
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }));
+    const copy = new ClipboardEvent("copy", { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+    el.dispatchEvent(copy);
+    return copy.clipboardData!.getData("text/plain");
+  });
+  expect(text).toBe("First.\n\nSecond.");
+});
+
 test("part of a table copies as it is highlighted", async ({ page, context, browserName }) => {
   test.skip(browserName !== "chromium", "only Chromium lets a test read the clipboard");
   await context.grantPermissions(["clipboard-read"]);
