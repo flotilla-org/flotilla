@@ -125,3 +125,22 @@ after the deadline. The two disabled controls must converge to the same
 image as a clean run. Both scripts accept `--audit` with a previous run.
 A finite delay establishes detachment and retirement after release. It
 does not establish that a permanently blocked driver thread exits.
+
+## Compare Globe mappings
+
+With a Prism-enabled Mac release build, run from wheelhouse/
+
+```sh
+python3 -B tools/prism-overview/verify-chart.py "$(mktemp -d)" --unbudgeted
+python3 -B tools/prism-overview/demo.py "$(mktemp -d)" --world Globe --interactive
+WH_GLOBE_MAPPING=tangent python3 -B tools/prism-overview/demo.py "$(mktemp -d)" --world Globe --interactive
+```
+
+The default Globe wraps each group around the sphere. Set
+`WH_GLOBE_FOCUS=1` to inspect the local mounting frame with a focus pin.
+The comparison replays the same input on Wall and Globe with both mappings,
+requests all previews as a reference and then filters by projected demand.
+It disables preview scheduling limits to isolate visibility errors. Use
+the regular interactive build to assess responsiveness.
+See the [integration audit](../../crates/prism-overview/SPATIAL-COMPOSITION.md#integration-audit)
+for the boundary between native pages and the shared-world experiments.
