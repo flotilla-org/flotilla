@@ -298,7 +298,7 @@ impl World {
             launch: 0,
             convoy: ConvoyId::new("convoy", HOME),
             class: VesselClass::new("pinned"),
-            shape: BTreeMap::new(),
+            units: BTreeMap::new(),
             priority: Priority(0),
             host: Host::new(HOME),
             realisation: None,

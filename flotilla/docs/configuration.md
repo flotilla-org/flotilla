@@ -901,6 +901,29 @@ capped, though their vessels count in the free-slot figure. Without a cap
 placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
 
+#### Units of what a host has few of
+
+Some work holds a share of something its host has few of for as long as its vessel lives. Each such
+thing is a unit, named by the capability it gives, and a host lets its vessels hold **one** of each
+at a time unless its settings say how many. In a daemon's own `~/.config/flotilla/daemon.toml`:
+
+```toml
+[units]
+"hardware:gpu" = 2
+```
+
+and for an SSH host, in its owning daemon's `hosts.toml`:
+
+```toml
+[hosts.b1.units]
+"hardware:gpu" = 2
+```
+
+The host's home counts the units its live leases hold as it places each one. Where too few are free
+nothing is written, and the convoy waits until a lease there ends or the host's units change. Work
+that asks for no unit is never held for one. `0` lets no vessel hold any. The daemon reads the key at
+startup, and a lowered count leaves the leases already placed.
+
 #### A host that takes no crews
 
 A fleet's home may run no crews of its own while its crews run on other machines. Say so in that

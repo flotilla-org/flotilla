@@ -425,9 +425,10 @@ async fn load_env_vars(runner: &dyn CommandRunner, cwd: &Path) -> HashMap<String
 
 /// What an SSH host's `hosts.toml` entry declares about its capacity
 /// (#3793) and tenancy (#4002); a static SSH environment declares neither.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct SshHostDeclaration {
     max_vessels: Option<u32>,
+    units: BTreeMap<String, u32>,
     single_tenant: bool,
 }
 
@@ -478,7 +479,12 @@ async fn register_static_ssh_direct_environment(
     if host_direct {
         environment_manager.set_direct_environment_ssh_destination(&env_id, destination)?;
     }
-    environment_manager.set_direct_environment_declaration(&env_id, declaration.max_vessels, declaration.single_tenant)?;
+    environment_manager.set_direct_environment_declaration(
+        &env_id,
+        declaration.max_vessels,
+        declaration.units,
+        declaration.single_tenant,
+    )?;
     Ok(())
 }
 
@@ -546,7 +552,11 @@ async fn register_static_ssh_direct_environments(
                     &environment,
                     true,
                     hosts.resolved_ssh_multiplex(label),
-                    SshHostDeclaration { max_vessels: remote.max_vessels, single_tenant: remote.single_tenant },
+                    SshHostDeclaration {
+                        max_vessels: remote.max_vessels,
+                        units: remote.units.clone(),
+                        single_tenant: remote.single_tenant,
+                    },
                 )
                 .await
                 {

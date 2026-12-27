@@ -45,6 +45,8 @@ pub struct VesselRecord {
     /// How its vessel is realised on its host. Shim `vessel-unstored-realisation`: None only on a
     /// lease placed before the realisation was stored.
     pub realisation: Option<LeaseRealisation>,
+    /// The units it holds of its host while it lives.
+    pub units: BTreeMap<String, u32>,
 }
 
 /// The work a vessel launch of `launch_of` serves in convoy `convoy`: the inverse of
@@ -149,6 +151,56 @@ pub struct VesselLaunchRequest {
     pub realisation: Option<LeaseRealisation>,
     /// The host's cap on the leases it counts, when it declares one.
     pub cap: Option<HostCap>,
+    /// The units it holds of its host while it lives, by the capability a unit gives.
+    pub units: BTreeMap<String, u32>,
+}
+
+/// How many units of a capability the leases on a host may hold together where the host does not
+/// say: something scarce is one lease's at a time until its host says it is shared.
+pub const UNITS_UNLESS_SAID: u32 = 1;
+
+/// Why a host holds a lease back: nothing is written, and the convoy waits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeaseHold {
+    /// Its free space is below the admission floor.
+    BelowFloor,
+    /// Its free space is not known.
+    FreeSpaceUnknown,
+    /// Its vessel cap of this many is filled.
+    Full { limit: u32 },
+    /// The leases on it hold all it allows of a capability.
+    UnitsHeld { unit: String, allowed: u32 },
+}
+
+impl LeaseHold {
+    /// The hold on a lease wanting `wanted` of `unit`, where the live leases hold `held` and the
+    /// host allows `allowed`; a host that does not say allows [`UNITS_UNLESS_SAID`].
+    pub fn of_units(unit: &str, wanted: u32, held: u32, allowed: Option<u32>) -> Option<Self> {
+        let allowed = allowed.unwrap_or(UNITS_UNLESS_SAID);
+        (held.saturating_add(wanted) > allowed).then(|| Self::UnitsHeld { unit: unit.to_owned(), allowed })
+    }
+
+    /// The hold a host's free-space judgement gives, if any.
+    pub fn of_free_space(below_floor: Option<bool>) -> Option<Self> {
+        match below_floor {
+            Some(false) => None,
+            Some(true) => Some(Self::BelowFloor),
+            None => Some(Self::FreeSpaceUnknown),
+        }
+    }
+}
+
+impl std::fmt::Display for LeaseHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BelowFloor => f.write_str(
+                "free space is below the admission floor; reap settled convoys, run scripts/prune-target.sh, or pick another host",
+            ),
+            Self::FreeSpaceUnknown => f.write_str("free space is unavailable"),
+            Self::Full { limit } => write!(f, "all {limit} of its vessel slots are leased"),
+            Self::UnitsHeld { unit, allowed } => write!(f, "it allows {allowed} of `{unit}` at a time, and its vessels leave too few free"),
+        }
+    }
 }
 
 /// How a lease's vessel is realised on its host.
@@ -263,7 +315,7 @@ pub trait VesselRecords: Send + Sync {
     }
     /// The launch that serves `request` at this home: the newest launch when that has not ended,
     /// else the next launch, requested now. None while the host holds it: its disk is below the
-    /// free-space floor, or its live leases fill its cap.
+    /// free-space floor, its live leases fill its cap, or they hold units the request needs.
     fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String>;
     /// Writes `step` on launch `name` at this home; returns the launch as it now reads.
     fn step(&self, name: &str, step: &VesselStep) -> Result<VesselRecord, String>;
@@ -500,6 +552,7 @@ mod tests {
             since: at(20),
             reading,
             realisation: None,
+            units: Default::default(),
         }
     }
 
@@ -531,6 +584,7 @@ mod tests {
             host: "pear".into(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         };
         assert_eq!(request("project:P/convoy:coder#3").launch_of(), "project:P/convoy:coder-build");
         assert_eq!(request("project:P/convoy:coder#4").launch_of(), "project:P/convoy:coder-build");

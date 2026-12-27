@@ -105,6 +105,11 @@ pub struct HostSpec {
     /// work. Previous-generation Host records omit it (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_vessels: Option<u32>,
+    /// How many units of each capability the leases here may hold together, by the capability's
+    /// name; [`UNITS_UNLESS_SAID`](crate::vessel_records::UNITS_UNLESS_SAID) of one it does not name.
+    /// Earlier records omit it (ADR 0047).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub units: BTreeMap<String, u32>,
     /// An SSH host declared dedicated and single-tenant (#4002):
     /// the whole VM is the sandbox boundary, so least-privilege placement
     /// ranks its host reach as contained. Previous-generation Host records
@@ -121,6 +126,7 @@ impl Default for HostSpec {
             expected_concurrent_rust_crews: 4,
             image_build_capacity: None,
             max_vessels: None,
+            units: BTreeMap::new(),
             single_tenant: false,
         }
     }

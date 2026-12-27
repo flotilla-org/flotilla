@@ -221,7 +221,7 @@ fn lease(launch_of: &str, host: &str) -> flotilla_state_machines::machines::vess
         launch: 0,
         convoy: ConvoyId::new("convoy-a", HOME),
         class: VesselClass::new(super::vessel::PINNED_CLASS),
-        shape: BTreeMap::new(),
+        units: BTreeMap::new(),
         priority: Priority(0),
         host: Host::new(host),
         realisation: None,

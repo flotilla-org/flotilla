@@ -152,6 +152,7 @@ mod tests {
                     since,
                     reading,
                     realisation: None,
+                    units: Default::default(),
                 });
             }
         }

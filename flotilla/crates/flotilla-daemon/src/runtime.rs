@@ -322,7 +322,7 @@ impl DaemonRuntime {
         let (local_registry, drydock_conditions) =
             result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydock)).await?;
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
-        profile.max_vessels = daemon_config.max_vessels;
+        profile.limits = seed::HostLimits { max_vessels: daemon_config.max_vessels, units: daemon_config.units.clone() };
         profile.takes_crews = daemon_config.takes_crews;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
         // Shim `checkout-archive-folder-sweep` (#5094): where older builds archived checkout work.

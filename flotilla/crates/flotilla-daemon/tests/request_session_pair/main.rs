@@ -1617,6 +1617,7 @@ fn crew_vessel(
         host: crew_host.node_id().as_str().into(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     })
 }
 
@@ -3998,6 +3999,7 @@ async fn capabilities_routing_scenario(remote: bool, workflows: bool) {
         host: "session-host".into(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     owner_environments.request(
         "capabilities-env",

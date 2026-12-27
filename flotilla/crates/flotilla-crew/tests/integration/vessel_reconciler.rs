@@ -2525,6 +2525,7 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
         host: HOST_REF.to_owned(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     let session = || requested_terminals(lease_engine).into_iter().find(|terminal| terminal.vessel.as_deref() == Some(launch.as_str()));
 
@@ -2552,6 +2553,7 @@ async fn plan_launch(home: &EngineHome, convoy: &str, convoy_home: &str, work: &
         host: HOST_REF.to_owned(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     test_vessel_reconciler(home).planning.plan(&launch).await.expect("a plan")
 }

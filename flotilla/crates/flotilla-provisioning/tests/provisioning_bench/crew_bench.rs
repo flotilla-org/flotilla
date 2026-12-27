@@ -92,11 +92,16 @@ fn registry() -> KindRegistry {
     registry
 }
 
-const CORES: Dimension = Dimension(0);
-const MEMORY: Dimension = Dimension(1);
+fn cores() -> Dimension {
+    Dimension::new("cores")
+}
+
+fn memory() -> Dimension {
+    Dimension::new("memory")
+}
 
 fn hosts() -> Vec<(Host, BTreeMap<Dimension, u32>)> {
-    (0..HOSTS).map(|host| (Host::new(format!("host-{host}")), BTreeMap::from([(CORES, 4_096), (MEMORY, 65_536)]))).collect()
+    (0..HOSTS).map(|host| (Host::new(format!("host-{host}")), BTreeMap::from([(cores(), 4_096), (memory(), 65_536)]))).collect()
 }
 
 fn convoy(n: usize, home: &str) -> ConvoyId {
@@ -146,7 +151,7 @@ impl Crew {
         let request = Request {
             convoy: convoy(n, home),
             class: VesselClass::new("crew"),
-            shape: BTreeMap::from([(CORES, 4), (MEMORY, 8)]),
+            shape: BTreeMap::from([(cores(), 4), (memory(), 8)]),
             priority: Priority(1),
         };
         self.placements.request(id.clone(), request).expect("request");
@@ -196,6 +201,7 @@ fn pinned(n: usize) -> VesselLaunchRequest {
         host: format!("host-{}", (n as u32) % HOSTS),
         realisation: None,
         cap: None,
+        units: Default::default(),
     }
 }
 
@@ -312,7 +318,7 @@ fn crew_load() {
         let request = Request {
             convoy: convoy(*n, "local"),
             class: VesselClass::new("crew"),
-            shape: BTreeMap::from([(CORES, 4)]),
+            shape: BTreeMap::from([(cores(), 4)]),
             priority: Priority(1),
         };
         crew.placements.request(id.clone(), request).expect("request");

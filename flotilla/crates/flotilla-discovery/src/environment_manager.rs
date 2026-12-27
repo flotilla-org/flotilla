@@ -1,5 +1,5 @@
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::{hash_map::Entry, BTreeMap, HashMap},
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -60,6 +60,8 @@ pub struct DirectEnvironmentState {
     pub host_environment: HostEnvironment,
     /// An SSH host's declared vessel cap (#3793).
     pub max_vessels: Option<u32>,
+    /// How many units of each scarce capability an SSH host declares its vessels may hold.
+    pub units: BTreeMap<String, u32>,
     /// An SSH host declared dedicated and single-tenant (#4002).
     pub single_tenant: bool,
 }
@@ -227,6 +229,7 @@ impl EnvironmentManager {
                 ssh_destination: None,
                 host_environment: HostEnvironment::default(),
                 max_vessels: None,
+                units: BTreeMap::new(),
                 single_tenant: false,
             }),
         );
@@ -283,6 +286,7 @@ impl EnvironmentManager {
                     ssh_destination: None,
                     host_environment: HostEnvironment::default(),
                     max_vessels: None,
+                    units: BTreeMap::new(),
                     single_tenant: false,
                 }));
                 Ok(())
@@ -374,17 +378,19 @@ impl EnvironmentManager {
     }
 
     /// Record what an SSH host declares in `hosts.toml`: its vessel
-    /// cap (#3793) and whether it is single-tenant (#4002).
+    /// cap (#3793), its units of scarce capabilities and whether it is single-tenant (#4002).
     pub fn set_direct_environment_declaration(
         &self,
         env_id: &EnvironmentId,
         max_vessels: Option<u32>,
+        units: BTreeMap<String, u32>,
         single_tenant: bool,
     ) -> Result<(), String> {
         let mut managed = self.managed.lock().expect("environment manager lock poisoned");
         match managed.get_mut(env_id) {
             Some(ManagedEnvironmentKind::Direct(state)) => {
                 state.max_vessels = max_vessels;
+                state.units = units;
                 state.single_tenant = single_tenant;
                 Ok(())
             }

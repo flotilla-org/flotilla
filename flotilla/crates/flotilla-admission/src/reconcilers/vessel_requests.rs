@@ -417,6 +417,7 @@ fn wanted(
             host: host.as_str().to_owned(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         };
         wanted.insert((request.convoy.clone(), request.convoy_home.clone(), request.launch_of()), Wanted { request, kind: work.kind });
     }
@@ -548,6 +549,7 @@ mod tests {
             host: "feta-host".into(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         }
     }
 
@@ -573,6 +575,7 @@ mod tests {
             since: at(since),
             reading,
             realisation: None,
+            units: Default::default(),
         }
     }
 

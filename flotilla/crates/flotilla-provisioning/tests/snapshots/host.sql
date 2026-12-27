@@ -95,6 +95,13 @@ CREATE TABLE "host" (
       AND "image_builds_reservation_disk_bytes" IS NULL
       END)
 ) STRICT;
+CREATE TABLE "host_units" (
+  "host" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
+  "value" INTEGER NOT NULL,
+  PRIMARY KEY ("host", "key"),
+  FOREIGN KEY ("host") REFERENCES "host" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ho', 'connection', 'dm', 'Daemon'),
   ('ho', 'connection', 'ss', 'SshHost'),
@@ -114,6 +121,11 @@ CREATE VIEW "host_view" AS SELECT
   "host"."max_vessels",
   "host"."single_tenant"
 FROM "host";
+CREATE VIEW "host_units_view" AS SELECT
+  "host_units"."host",
+  "host_units"."key",
+  "host_units"."value"
+FROM "host_units";
 CREATE TABLE "host_observation" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,

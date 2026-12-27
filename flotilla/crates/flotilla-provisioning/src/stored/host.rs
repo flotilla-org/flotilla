@@ -49,6 +49,9 @@ pub struct HostRecord {
     pub image_builds: Option<ImageBuilds>,
     pub max_vessels: Option<u32>,
     pub single_tenant: bool,
+    /// Units its leases may hold together, by capability.
+    #[store(child)]
+    pub units: BTreeMap<Text, u32>,
 }
 
 impl HostRecord {
@@ -70,6 +73,7 @@ impl HostRecord {
             }),
             max_vessels: spec.max_vessels,
             single_tenant: spec.single_tenant,
+            units: spec.units.iter().map(|(unit, allowed)| (unit.into(), *allowed)).collect(),
         }
     }
 
@@ -91,6 +95,7 @@ impl HostRecord {
                 },
             }),
             max_vessels: self.max_vessels,
+            units: self.units.iter().map(|(unit, allowed)| (unit.to_string(), *allowed)).collect(),
             single_tenant: self.single_tenant,
             ..HostSpec::default()
         }

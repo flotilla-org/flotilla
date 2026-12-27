@@ -67,7 +67,7 @@ pub(super) struct LocalProvisioningProfile {
     /// The vessels this host declares it can hold: an SSH host's from
     /// `hosts.toml` (#3793), the daemon's own host's Docker cap from
     /// `daemon.toml` (#4002).
-    pub(super) max_vessels: Option<u32>,
+    pub(super) limits: super::seed::HostLimits,
     /// Whether the host is offered for crews by the kinds seeded for it. The daemon's own host says
     /// so in `daemon.toml`; an SSH host is configured to take them.
     pub(super) takes_crews: bool,
@@ -166,7 +166,7 @@ pub(super) async fn discover_ssh_host_profile(
         available_agent_adapters: registry.agent_adapters.ids().map(ToString::to_string).collect(),
         docker_available: false,
         fearnought: runs_feeders(&direct.env_bag),
-        max_vessels: direct.max_vessels,
+        limits: super::seed::HostLimits { max_vessels: direct.max_vessels, units: direct.units.clone() },
         takes_crews: true,
     };
     daemon.environment_manager().set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
@@ -242,7 +242,8 @@ pub(super) async fn register_ssh_host_resources(
     let mut spec = HostSpec {
         display_name: provisioning.display_name.clone(),
         connection: HostConnection::SshHost { owning_daemon: owner_host_id.to_string(), destination: profile.destination.clone() },
-        max_vessels: provisioning.max_vessels,
+        max_vessels: provisioning.limits.max_vessels,
+        units: provisioning.limits.units.clone(),
         single_tenant: profile.single_tenant,
         ..HostSpec::default()
     };
@@ -361,7 +362,7 @@ pub(super) async fn apply_ssh_host_observation(
     };
     // The owning daemon is the only placer here, so it alone counts the
     // vessels held against the host's cap (#3793).
-    let vessel_slots = match profile.max_vessels {
+    let vessel_slots = match profile.limits.max_vessels {
         Some(cap) => {
             let occupancy = flotilla_store::occupancy::host_occupancy(daemon.lifecycle_reads().as_ref(), &profile.host_id)?;
             // A probe that found a kind's terminal pool missing keeps it full.
@@ -532,7 +533,7 @@ pub(super) async fn build_local_profile(
         fearnought: daemon.local_environment_bag().is_some_and(|bag| runs_feeders(&bag)),
         // The composition root sets the daemon's own cap, and whether it takes crews, from
         // `daemon.toml`.
-        max_vessels: None,
+        limits: Default::default(),
         takes_crews: true,
     })
 }
