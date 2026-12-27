@@ -178,6 +178,7 @@ mod tests {
             let look = async || fetches.fetched(&image, async { Ok(None) }).await;
             for _ in 0..3 {
                 assert_eq!(look().await.expect_err("not here yet").reason, AWAITING_IMAGE);
+                // The next pass; the fetch's task first runs here.
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             }
             assert_eq!(registry.pulls.load(SeqCst), 1);
