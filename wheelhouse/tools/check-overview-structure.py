@@ -46,8 +46,7 @@ assert {c['name'] for c in cases[:6]} == {
     'Overview', 'Convoys by host', 'Agents by host', 'Cost vs revenue', 'Index', 'Agents by spend',
 }
 expected = [case.pop('expected') for case in cases]
-proc = subprocess.run(['cargo', 'run', '--quiet', '--locked', '--release', '-p', 'wheelhouse-core',
-                       '--example', 'overview-structure'], input=json.dumps(fixture), text=True, stdout=subprocess.PIPE, check=True)
+proc = subprocess.run(['buck2', 'run', '//wheelhouse:wheelhouse-core-example-overview-structure'], input=json.dumps(fixture), text=True, stdout=subprocess.PIPE, check=True)
 observed = list(map(json.loads, proc.stdout.splitlines()))
 assert len(cases) == len(observed)
 print(len(fixture['rows']), 'source items')

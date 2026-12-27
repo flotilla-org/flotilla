@@ -135,8 +135,8 @@ PLATFORMS = {
         "host": "macos",
         "serial": True,
         "clippy": [],
-        # It has no test of its own.
-        "build": ["//porthole:PortholeHelper"],
+        # Neither has a test of its own.
+        "build": ["//porthole:PortholeHelper", "//wheelhouse:wheelhouse-prism"],
         "test": [],
         "scripts": ["//wheelhouse:", "//jackstay:", "//luchs:"],
     },

@@ -45,24 +45,22 @@ src/metal.rs also holds the C ABI of the native client (`wh_prism_*`,
 
 ## Checks
 
-From the monorepo root run
+From the tree's root run
 
 ```sh
-cargo test --locked -p prism-overview
-cargo test --locked -p wheelhouse-core --lib overview
-cargo test --locked -p wheelhouse-core --test allocations
-cargo test --locked -p wheelhouse-ffi --features prism --lib overview
-cargo test --locked -p wheelhouse-ffi --features prism --test overview_allocations
+buck2 test //wheelhouse:prism-overview //wheelhouse:prism-overview-unittest
+buck2 test //wheelhouse:wheelhouse-core-unittest //wheelhouse:wheelhouse-core-test-allocations
+buck2 test //wheelhouse:wheelhouse-ffi--prism-unittest //wheelhouse:wheelhouse-ffi--prism-test-overview_allocations
 # On a Mac with Metal
-cargo test --locked -p prism-overview --lib -- --ignored --test-threads=1
+buck2 run //wheelhouse:prism-overview-unittest -- --ignored --test-threads=1
 ```
 
 The tests of the worker, its pool and its leases run on wgpu's noop device,
 which needs no graphics card. On a Mac the ignored tests repeat them on
 Metal. Only the comparison of rendered pixels has no such version. It needs a card,
 and today a Mac, because Metal is the one GPU backend wgpu is built with here.
-[check-prism.sh](../../ci/check-prism.sh) is what CI runs on a Mac. It also
-builds the client with Prism.
+CI's macOS job also builds the client with Prism (`//wheelhouse:wheelhouse-prism`), and
+[check_prism.py](../../ci/check_prism.py) checks that the ordinary one stays free of it.
 
 The native window wiring, ordinary-host fallback, curved pages and
 interrupted camera transitions have separate acceptance checks in the

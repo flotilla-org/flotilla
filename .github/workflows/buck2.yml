@@ -157,18 +157,6 @@ jobs:
           overwrite: true
           retention-days: 14
 
-  prism:
-    name: 'wheelhouse: Prism feature isolation and Metal bridge'
-    needs: select
-    if: needs.select.outputs.prism == 'true'
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      # Buck tests the workspace configuration. Check each consumer in isolation too.
-      - run: bash wheelhouse/ci/check-prism.sh
-
   fresh:
     name: 'Buck2: generated files'
     if: github.ref != 'refs/heads/staging'
@@ -213,6 +201,10 @@ jobs:
           export PATH="$PWD/.tools/bin:$PATH"
           (cd flotilla/ci/boundaries && python3 -m unittest test_check)
           python3 flotilla/ci/boundaries/check.py
+      - name: Check that wheelhouse's renderer stays optional
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 wheelhouse/ci/check_prism.py
       - name: No project dependencies in rigging
         working-directory: rigging
         run: python3 ci/no_project_deps.py

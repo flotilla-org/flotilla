@@ -1,5 +1,5 @@
 //! Builds the C oracle (native/src/shell/tests/arrangement_oracle.c) as the
-//! native shell's headless tests build it (tools/test-docking.py): the base
+//! native shell's headless tests build it (//wheelhouse:docking-validity): the base
 //! layer, config and a stub window manager in one unit.
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(oracle)");

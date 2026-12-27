@@ -114,7 +114,7 @@ keeps its own scroll and sizing state. No hover-card relation cache is included.
 Build release mode, start an Xvfb display, then run:
 
 ```sh
-WHEELHOUSE_CLEAT_FEATURES=none ./build.sh wheelhouse release
+native/build.sh wheelhouse release
 xvfb-run -a python3 tools/benchmark-sidebar.py
 ```
 

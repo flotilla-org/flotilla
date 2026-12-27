@@ -109,9 +109,9 @@ VARIANTS = {
         "buildscript_env": {"DRYDOCK_TOOLS_IMAGE": "registry.example/test/drydock-tools@sha256:" + "a" * 64},
         "tests": ["cli"],
     }},
-    # The overview's panels, which only the optional Prism client calls. The
-    # calls that hand it a Metal texture are the Mac's (ci/check-prism.sh).
-    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux"], "tests": ["unittest", "overview_allocations"]}},
+    # The overview's panels, which only the optional Prism client
+    # (//wheelhouse:wheelhouse-prism, a Mac's) calls.
+    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux", "macos"], "tests": ["unittest", "overview_allocations"]}},
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// Compiled by tools/test-docking-integration.py from the production shell
+// //wheelhouse:docking-integration-harness: compiled from the production shell
 // amalgamation with its entry point replaced. Links real core/Cleat native
 // libraries and native ingress; headless WM/renderer/font backends avoid a display.
 // Tests use the real panel UI, live arrangements, commands, checker and

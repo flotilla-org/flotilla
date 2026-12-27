@@ -73,9 +73,9 @@ struct Row {
 }
 
 // It depends on the host's fonts and its fontconfig, so it isn't part of a
-// plain `cargo test`: native/build.sh and build.bat run it with --ignored.
+// plain test run: //wheelhouse:fontique-parity runs it with --ignored.
 #[test]
-#[ignore = "host-dependent: run with --ignored, as the native builds do"]
+#[ignore = "host-dependent: //wheelhouse:fontique-parity runs it"]
 fn fontique_agrees_with_the_platform() {
     let mut report = String::new();
     let mut system = Pass::new(false);
