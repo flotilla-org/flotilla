@@ -76,7 +76,7 @@ let telling = false;
 function addThread(id, parent) {
   const thread = { id, parent, status: null,
     turnId: null, runId: null, runOpen: false, runs: 0, open: new Set(), terminals: new Map(), waits: new Map(),
-    queued: [], tasks: new Map(), title: null, listed: null };
+    queued: [], sent: new Map(), ended: new Set(), tasks: new Map(), title: null, listed: null };
   threads.set(id, thread);
   declare(thread);
   return thread;
@@ -92,6 +92,11 @@ const setStatus = (thread, value) => {
   thread.status = value;
   publish(thread, 'status', 'application/json', value);
 };
+
+// The server takes an idle thread to hold no prompt, and gives one offered again once it is idle.
+function rest(thread) {
+  if (!thread.turnId && !thread.sent.size && !thread.queued.length) setStatus(thread, 'idle');
+}
 
 // What the app-server reports of the account's usage windows, as it wrote it: the
 // `account/rateLimits/read` result, then each `account/rateLimits/updated`'s params.
@@ -280,6 +285,7 @@ function itemStarted(thread, item, when = item.startedAtMs) {
 }
 function itemCompleted(thread, item, live, when = item.completedAtMs) {
   if (item.type === 'userMessage') {
+    thread.sent.delete(item.clientId);
     // A prompt keeps the id its sender gave it, so the sender sees it arrive.
     const id = item.clientId ?? item.id;
     emit(thread, 'TextMessageStart', { messageId: id, role: 'user' });
@@ -379,6 +385,9 @@ function onNotification(m, p) {
       else emit(thread, 'RunFinished', { runId: thread.runId, ...outcome(p.turn) });
       thread.runOpen = false;
       thread.turnId = null;
+      // Codex shows what a turn took before the turn ends: the rest it dropped.
+      for (const [prompt, turn] of thread.sent) if (turn === p.turn.id) thread.sent.delete(prompt);
+      if ([...thread.sent.values()].includes(null)) thread.ended.add(p.turn.id);
       // Its terminals still running were left for later.
       // The rest are forgotten: a call cut short may never complete.
       for (const id of thread.terminals.keys()) {
@@ -524,7 +533,8 @@ function resume_(thread, entries, reopen = true) {
   }
   startRun(thread, { resume: entries });
   if (thread.waits.size && reopen) interrupt(thread);
-  else setStatus(thread, thread.turnId ? 'running' : 'idle');
+  else if (thread.turnId) setStatus(thread, 'running');
+  else rest(thread);
 }
 
 // ---- commands: the app-server has no list, so the bridge offers its own,
@@ -564,7 +574,7 @@ async function publishCommands(reload = false) {
 // one that fails to start gives way to the next.
 function startQueued(thread) {
   const next = thread.queued.shift();
-  if (!next) return setStatus(thread, 'idle');
+  if (!next) return rest(thread);
   prompt(thread, next.text, next.clientId).catch((err) => { say(`\n[error] ${err.message}\n`); startQueued(thread); });
 }
 
@@ -587,6 +597,26 @@ function command(text) {
   return call ? { call, name, rest } : null;
 }
 
+// Codex answers a prompt apart from its turns' notices: a turn that ended before the prompt may be
+// told of after its answer. Each is kept until it shows, or the turn its answer names has ended.
+async function submit(thread, method, params) {
+  const sent = params.clientUserMessageId ?? Symbol('unnamed');
+  thread.sent.set(sent, null);
+  try {
+    const answer = await request(method, params);
+    const turn = answer.turn?.id ?? answer.turnId;
+    if (!turn || thread.ended.has(turn)) thread.sent.delete(sent);
+    else if (thread.sent.has(sent)) thread.sent.set(sent, turn);
+    return answer;
+  } catch (err) {
+    thread.sent.delete(sent);
+    throw err;
+  } finally {
+    if (![...thread.sent.values()].includes(null)) thread.ended.clear();
+    rest(thread);
+  }
+}
+
 async function prompt(thread, text, clientId, mode) {
   if (thread.turnId && mode === 'queue') return thread.queued.push({ text, clientId });
   const mapped = command(text);
@@ -596,8 +626,8 @@ async function prompt(thread, text, clientId, mode) {
     return request(method, { threadId: thread.id, ...params });
   }
   const input = [{ type: 'text', text: mapped?.prompt ?? text }];
-  if (thread.turnId) return request('turn/steer', { threadId: thread.id, expectedTurnId: thread.turnId, input, clientUserMessageId: clientId });
-  return request('turn/start', { threadId: thread.id, input, clientUserMessageId: clientId, ...(approvalPolicy ? { approvalPolicy } : {}) });
+  if (thread.turnId) return submit(thread, 'turn/steer', { threadId: thread.id, expectedTurnId: thread.turnId, input, clientUserMessageId: clientId });
+  return submit(thread, 'turn/start', { threadId: thread.id, input, clientUserMessageId: clientId, ...(approvalPolicy ? { approvalPolicy } : {}) });
 }
 
 // The first answer to an approval wins; a second gets 409 naming it. The

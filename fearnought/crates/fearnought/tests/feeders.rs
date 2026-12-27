@@ -117,6 +117,37 @@ fn the_codex_feeder_is_given_a_repeated_prompt_once() {
     offered_again(&codex_feeder(&url, &["--thread", "th-main"]), "th-main", "resumed");
 }
 
+// Behaviour (#5561): Codex may answer a prompt before it tells of the end of the turn before it. The
+// thread does not show idle between, so the prompt offered again then is not given again.
+#[test]
+#[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]
+fn the_codex_feeders_thread_is_not_idle_while_a_prompt_it_took_is_not_shown() {
+    let (_app, url) = codex_app_server();
+    let served = codex_feeder(&url, &["--new"]);
+    served.until("/feeders", "the thread declared", |feeders| feeders[0]["threads"][0]["threadId"] == "th-main");
+    let mut watcher = Watcher::open(&served.endpoint(), "th-main");
+    let run = |id: &str, text: &str| {
+        let body = json!({"messages": [{"id": id, "role": "user", "content": text}]});
+        assert_eq!(served.post("/threads/th-main/run", body).0, 202, "{text}");
+    };
+    // The feeder answers a search once it has written all it was told before it.
+    let search = |query: &str| assert_eq!(served.get(&format!("/threads/th-main/files?q={query}")).0, 200);
+    run("m-brief", "brief");
+    run(ONCE, "once");
+    watcher.until_event("the turn before it over", |e| e["type"] == "RunFinished");
+    search("x");
+    assert_eq!(served.get("/threads/th-main/given").1["messages"], json!([{"id": ONCE, "content": "once"}]));
+    run(ONCE, "once");
+    search("go");
+    watcher.until_event("its answer", is_text("echo: once"));
+    run("m-after", "after");
+    watcher.until_event("the next prompt's answer", is_text("echo: after"));
+    served.until("/threads/th-main/given", "nothing given", |given| given["messages"] == json!([]));
+    let echoes = watcher.events().iter().filter(|event| is_text("echo: once")(event)).count();
+    assert_eq!(echoes, 1);
+    watcher.until_event("idle at last", |e| e["key"] == "status" && e["snapshot"] == "idle");
+}
+
 // Behaviour (#5561): as the Codex feeder's.
 #[test]
 #[ignore = "needs Node and Python: ci/test-feeders.sh runs it"]

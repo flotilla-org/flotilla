@@ -33,6 +33,8 @@ enum Fate {
     TooLate,
     /// The connection breaks before the server gets it.
     NeverSent,
+    /// It is refused, and the server does not get it.
+    Refused,
 }
 
 struct Settings {
@@ -41,6 +43,8 @@ struct Settings {
     older: bool,
     /// The runs posted, as (id, content).
     posted: Vec<(String, String)>,
+    /// How many pages of the thread were read.
+    pages: usize,
 }
 
 /// Stands at a server's socket, and passes on what comes there.
@@ -67,7 +71,7 @@ impl Proxy {
     fn new(socket: &Path, fate: Fate, older: bool) -> Self {
         std::fs::rename(socket, behind(socket)).expect("the server's socket moves");
         let listener = UnixListener::bind(socket).expect("the proxy listens");
-        let settings = Arc::new(Mutex::new(Settings { fate, older, posted: Vec::new() }));
+        let settings = Arc::new(Mutex::new(Settings { fate, older, posted: Vec::new(), pages: 0 }));
         let runs = Arc::<Notify>::default();
         let (server, shared, posted) = (behind(socket), Arc::clone(&settings), Arc::clone(&runs));
         let serving = tokio::spawn(async move {
@@ -85,6 +89,17 @@ impl Proxy {
 
     fn posted(&self) -> Vec<(String, String)> {
         self.settings.lock().expect("settings").posted.clone()
+    }
+
+    fn pages(&self) -> usize {
+        self.settings.lock().expect("settings").pages
+    }
+
+    /// Waits, on the paused clock that its retries wait on too, until `count` runs were posted.
+    async fn posted_times(&self, count: usize) {
+        while self.posted().len() < count {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     /// Waits until a run with `body` was posted. No time passes while a run is under
@@ -123,10 +138,14 @@ async fn pass(stream: UnixStream, server: &Path, settings: &Mutex<Settings>, pos
             settings.posted.push((text_of(&message["id"]), text_of(&message["content"])));
             posted.notify_one();
         }
+        settings.pages += usize::from(head.contains("/events?before="));
         (if run { settings.fate } else { Fate::Answered }, settings.older)
     };
     if fate == Fate::NeverSent {
         return None;
+    }
+    if fate == Fate::Refused {
+        return answer(&mut stream, "409 Conflict", r#"{"error":"not now"}"#).await;
     }
     // The server is another process: the runtime waits on it as its own work.
     let busy = (fate != Fate::Answered).then(rigging_process::busy::busy);
@@ -143,11 +162,14 @@ async fn pass(stream: UnixStream, server: &Path, settings: &Mutex<Settings>, pos
     server.read_to_end(&mut Vec::new()).await.ok()?;
     drop(busy);
     if fate == Fate::TooLate {
-        let answer = r#"{"error":"the feeder didn't answer"}"#;
-        let answer = format!("HTTP/1.1 504 Gateway Timeout\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
-        stream.write_all(answer.as_bytes()).await.ok()?;
+        return answer(&mut stream, "504 Gateway Timeout", r#"{"error":"the feeder didn't answer"}"#).await;
     }
     Some(())
+}
+
+async fn answer(stream: &mut BufReader<UnixStream>, status: &str, body: &str) -> Option<()> {
+    let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+    stream.write_all(format!("{head}{body}").as_bytes()).await.ok()
 }
 
 fn text_of(value: &serde_json::Value) -> String {
@@ -292,4 +314,36 @@ async fn an_older_server_is_not_offered_again_a_turn_it_did_not_answer_for() {
             given_once(&fed.socket, &fed.thread, &["The first message.", "The second message."], &case).await;
         }
     }
+}
+
+// Behaviour (#5561): a thread may be long, so a retry does not read it again: not while its server lists
+// the turn as given, and, for what an earlier daemon may have given, once and no more.
+#[tokio::test(start_paused = true)]
+async fn a_retry_does_not_read_the_thread_again() {
+    let (daemon, crew) = fed("listed").await;
+    steer(&crew.socket, &crew.thread, "hang").await;
+    let proxy = Proxy::new(&crew.socket, Fate::AnswerLost, false);
+    // Well after the launch: one sent about then may have been given to an earlier one.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    tell(&daemon, &crew.convoy, "queued", "Queued behind a run that does not end.").await;
+    proxy.posted_times(4).await;
+    assert_eq!(proxy.pages(), 0, "its server lists it");
+
+    let (daemon, fed) = fed("refused").await;
+    let proxy = Proxy::new(&fed.socket, Fate::Refused, false);
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    tell(&daemon, &fed.convoy, "first", "The first message.").await;
+    proxy.posted_times(2).await;
+    let stopped = daemon.stop().await;
+    let (posted, pages) = (proxy.posted().len(), proxy.pages());
+    assert_eq!(pages, 0, "this daemon knows it gave none");
+    let daemon = stopped.start().await;
+    proxy.posted_times(posted + 1).await;
+    let looked = proxy.pages();
+    assert!(looked > 0, "an earlier daemon may have given it");
+    proxy.posted_times(posted + 4).await;
+    assert_eq!(proxy.pages(), looked);
+    proxy.set(Fate::Answered);
+    received(&daemon, "first").await;
+    given_once(&fed.socket, &fed.thread, &["The first message."], "refused").await;
 }

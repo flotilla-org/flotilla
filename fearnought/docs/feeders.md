@@ -130,7 +130,11 @@ prompts it gave that the thread doesn't show yet, such as queued ones.
 `{"repeats": true, "messages": [{"id", "content"}]}`. A server that doesn't
 recognise repeats answers it 404.
 
-So a feeder that resumes a thread tells its history, with the ids its prompts
+A thread whose `status` turns `idle` holds nothing: the server then forgets the
+prompts it took and never showed, as a stop drops them. So a feeder shows `idle`
+only once every prompt it accepted is shown or dropped.
+
+A feeder that resumes a thread tells its history, with the ids its prompts
 were given under, before it declares the thread.
 
 ## stderr

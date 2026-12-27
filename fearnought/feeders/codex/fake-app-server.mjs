@@ -62,24 +62,31 @@ export function fakeAppServer(handlers, onResponse = () => {}) {
 
 // The compatibility script: a new thread `th-main` whose prompts are echoed,
 // except `ask`, which waits on a command approval, and `task`, which leaves
-// a terminal running in the background. The echoed turns are its history, for
-// a feeder that resumes it.
+// a terminal running in the background; and `brief`, whose turn is told of only
+// after the next prompt is answered, and that prompt's only as files are
+// searched for `go`. The echoed turns are its history, for a feeder that
+// resumes it.
 export function script(port) {
   const MAIN = 'th-main';
   let turns = 0;
   const history = [];
   const approvals = new Map();
+  let brief = null;
+  let behind = null;
   const app = fakeAppServer({
     'thread/start': () => ({ thread: { id: MAIN } }),
     'thread/turns/list': () => ({ data: history.toReversed(), nextCursor: null }),
     'thread/list': () => ({ data: [{ id: MAIN, name: 'Main', cwd: '/w' }], nextCursor: null }),
     'skills/list': () => ({ data: [] }),
     'thread/backgroundTerminals/terminate': () => ({ terminated: true }),
-    fuzzyFileSearch: (p) => ({ files: [{ root: '/w', path: `src/${p.query}.rs`, match_type: 'file', file_name: `${p.query}.rs`, score: 9, indices: null }] }),
+    fuzzyFileSearch: (p) => {
+      if (p.query === 'go') { behind?.(); behind = null; }
+      return ({ files: [{ root: '/w', path: `src/${p.query}.rs`, match_type: 'file', file_name: `${p.query}.rs`, score: 9, indices: null }] });
+    },
     'turn/start': (p) => {
       const turn = `t${++turns}`;
       const text = p.input[0].text;
-      setTimeout(() => {
+      const play = () => {
         app.notify('turn/started', { threadId: MAIN, turn: { id: turn, items: [], status: 'inProgress' } });
         const said = { type: 'userMessage', id: `${turn}-u`, clientId: p.clientUserMessageId, content: [{ type: 'text', text }] };
         app.notify('item/completed', { threadId: MAIN, turnId: turn, item: said });
@@ -98,7 +105,10 @@ export function script(port) {
           history.push({ id: turn, items: [said, echo], status: 'completed' });
         }
         app.notify('turn/completed', { threadId: MAIN, turn: { id: turn, items: [], status: 'completed' } });
-      }, 10);
+      };
+      if (text === 'brief') brief = play;
+      else if (brief) { setTimeout(brief, 10); brief = null; behind = play; }
+      else setTimeout(play, 10);
       return { turn: { id: turn, items: [], status: 'inProgress' } };
     },
   }, (response) => {

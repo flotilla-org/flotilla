@@ -6,17 +6,20 @@
 //! has yet to show. A turn's id is made of its messages, so either names the messages it carried.
 //!
 //! An older server lists nothing, and gives an id offered again to the agent again.
+//!
+//! A thread may be long, and a turn retried many times: a turn is looked for by its id, newest events
+//! first and each event once. Only what an earlier daemon may have given is looked for by its messages,
+//! in the whole thread, once.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     future::Future,
-    path::Path,
 };
 
 use conversation_events::{Event, Page, Role, StateSnapshot, STATUS, STATUS_IDLE};
 use serde::Deserialize;
 
-use super::{fearnought, primitives::run_id};
+use super::primitives::run_id;
 
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Prompt {
@@ -30,16 +33,8 @@ pub(super) struct Prompt {
 #[derive(Debug, Deserialize)]
 pub(super) struct Unshown {
     /// The server gives a message offered again once.
-    repeats: bool,
-    messages: Vec<Prompt>,
-}
-
-pub(super) struct Given {
-    shown: Vec<Prompt>,
-    /// Those the thread has yet to show; none where its server does not say.
-    unshown: Option<Vec<Prompt>>,
-    /// Its agent has nothing under way or queued.
-    pub(super) idle: bool,
+    pub(super) repeats: bool,
+    pub(super) messages: Vec<Prompt>,
 }
 
 /// A turn offered before, and offered again as the same one.
@@ -53,41 +48,29 @@ pub(super) struct Again {
 /// How many choices of messages are tried for one prompt, past which it is taken for another's.
 const TRIES: usize = 10_000;
 
-impl Given {
-    pub(super) async fn read(socket: &Path, thread: &str) -> Result<Self, String> {
-        // First, so a prompt shown meanwhile is in one or both.
-        let unshown = fearnought::unshown(socket, thread).await?.filter(|unshown| unshown.repeats).map(|unshown| unshown.messages);
-        let (shown, idle) = shown(|before| fearnought::page(socket, thread, before)).await?;
-        Ok(Self { shown, unshown, idle })
+impl Unshown {
+    pub(super) fn lists(&self, id: &str) -> bool {
+        self.messages.iter().any(|prompt| prompt.id == id)
     }
+}
 
-    /// Whether the server gives a turn offered again once.
-    pub(super) fn repeats(&self) -> bool {
-        self.unshown.is_some()
-    }
+/// What the daemon knows of a feeder launch's thread, so each retry reads only what is new of it.
+#[derive(Debug, Default)]
+pub(super) struct Asked {
+    /// The turns not answered for, by their messages: each may have been given.
+    pub(super) unanswered: Vec<Vec<String>>,
+    /// The thread shows none of those before this event.
+    pub(super) searched: u64,
+    /// The messages known not to have been given by an earlier daemon or to an earlier launch.
+    pub(super) cleared: BTreeSet<String>,
+}
 
-    pub(super) fn shows(&self, id: &str) -> bool {
-        self.shown.iter().any(|prompt| prompt.id == id)
-    }
-
-    /// The turn given as `id`, if one was.
-    pub(super) fn again(&self, id: &str) -> Option<Again> {
-        let unshown = || self.unshown.iter().flatten().any(|prompt| prompt.id == id);
-        let shown = self.shows(id);
-        (shown || unshown()).then(|| Again { id: id.to_owned(), shown })
-    }
-
-    /// A turn given of the messages `due`, each a name and its text in the order they were admitted:
-    /// which of them it carried.
-    pub(super) fn turn(&self, due: &[(String, String)]) -> Option<(Again, Vec<usize>)> {
-        let names: Vec<String> = due.iter().map(|(name, _)| name.clone()).collect();
-        let due: Vec<_> = due.iter().map(|(name, text)| (name.as_str(), kept(text))).collect();
-        [(true, self.shown.as_slice()), (false, self.unshown.as_deref().unwrap_or_default())].into_iter().find_map(|(shown, prompts)| {
-            let (id, members) = neighbours(prompts, &names)
-                .or_else(|| prompts.iter().find_map(|prompt| Some((prompt.id.clone(), carried(prompt, &due)?))))?;
-            Some((Again { id, shown }, members))
-        })
-    }
+/// Which of `prompts` carried some of the messages `due`, each a name and its text in the order they
+/// were admitted: its id, and those it carried.
+pub(super) fn turn(prompts: &[Prompt], due: &[(String, String)]) -> Option<(String, Vec<usize>)> {
+    let names: Vec<String> = due.iter().map(|(name, _)| name.clone()).collect();
+    let due: Vec<_> = due.iter().map(|(name, text)| (name.as_str(), kept(text))).collect();
+    neighbours(prompts, &names).or_else(|| prompts.iter().find_map(|prompt| Some((prompt.id.clone(), carried(prompt, &due)?))))
 }
 
 /// The turn among `prompts` that carried neighbours of the messages `names`, as most do: a turn takes
@@ -131,18 +114,65 @@ fn carried(prompt: &Prompt, due: &[(&str, String)]) -> Option<Vec<usize>> {
     None
 }
 
-/// The prompts a thread shows, oldest first, and whether its agent is idle; `page` reads the page of
-/// its events before a sequence number.
-async fn shown<F: Future<Output = Result<Page, String>>>(page: impl Fn(u64) -> F) -> Result<(Vec<Prompt>, bool), String> {
-    let (mut newer, mut before, mut status) = (Vec::new(), u64::MAX, None);
+/// Reads a thread's pages newest first, each `page` before a sequence number, until `done` with one or
+/// past event `from`: the sequence number after its newest event.
+async fn back<F: Future<Output = Result<Page, String>>>(
+    page: impl Fn(u64) -> F,
+    from: u64,
+    mut done: impl FnMut(Vec<Event>) -> bool,
+) -> Result<u64, String> {
+    let (mut before, mut next) = (u64::MAX, None);
     loop {
-        let page = page(before).await?;
-        let end = page.events.is_empty() || page.oldest_seq >= before;
-        before = page.oldest_seq;
+        let Page { events, oldest_seq, .. } = page(before).await?;
+        let next = *next.get_or_insert(oldest_seq + events.len() as u64);
+        let first = events.is_empty() || oldest_seq >= before || oldest_seq <= from;
+        if done(events) || first {
+            return Ok(next);
+        }
+        before = oldest_seq;
+    }
+}
+
+/// The newest of the prompts `ids` that the thread shows since event `from`, and the event to look
+/// from next.
+pub(super) async fn newest<F: Future<Output = Result<Page, String>>>(
+    page: impl Fn(u64) -> F,
+    ids: &[String],
+    from: u64,
+) -> Result<(Option<String>, u64), String> {
+    let mut found = None;
+    let next = back(page, from, |events| {
+        found = events.into_iter().rev().find_map(|event| match event {
+            Event::TextMessageStart(start) if start.role == Role::User && ids.contains(&start.message_id) => Some(start.message_id),
+            _ => None,
+        });
+        found.is_some()
+    });
+    let next = next.await?;
+    Ok((found, next))
+}
+
+/// Whether the thread's agent is idle, as its newest status says.
+pub(super) async fn idle<F: Future<Output = Result<Page, String>>>(page: impl Fn(u64) -> F) -> Result<bool, String> {
+    let mut status = None;
+    back(page, 0, |events| {
+        status = events.into_iter().rev().find_map(|event| match event {
+            Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS => Some(snapshot),
+            _ => None,
+        });
+        status.is_some()
+    })
+    .await?;
+    Ok(status.is_some_and(|status| status.as_str() == Some(STATUS_IDLE)))
+}
+
+/// Every prompt the thread shows, oldest first.
+pub(super) async fn shown<F: Future<Output = Result<Page, String>>>(page: impl Fn(u64) -> F) -> Result<Vec<Prompt>, String> {
+    let mut newer = Vec::new();
+    back(page, 0, |events| {
         let mut prompts: Vec<Prompt> = Vec::new();
         let mut open = BTreeMap::new();
-        let mut last = None;
-        for event in page.events {
+        for event in events {
             match event {
                 Event::TextMessageStart(start) if start.role == Role::User => {
                     open.insert(start.message_id.clone(), prompts.len());
@@ -153,22 +183,23 @@ async fn shown<F: Future<Output = Result<Page, String>>>(page: impl Fn(u64) -> F
                         prompts[*index].text.push_str(&content.delta);
                     }
                 }
-                Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS => last = Some(snapshot),
                 _ => {}
             }
         }
-        status = status.or(last);
         prompts.append(&mut newer);
         newer = prompts;
-        if end {
-            return Ok((newer, status.is_some_and(|status| status.as_str() == Some(STATUS_IDLE))));
-        }
-    }
+        false
+    })
+    .await?;
+    Ok(newer)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::{cell::Cell, future::ready};
+
     use hegel::generators;
+    use serde_json::json;
 
     use super::*;
 
@@ -193,9 +224,7 @@ mod tests {
         let joint = if tc.draw(generators::booleans()) { "\n\n" } else { "\n" };
         let text = members.iter().map(|index| due[*index].1.as_str()).collect::<Vec<_>>().join(joint);
         let prompt = Prompt { id: run_id(&names), text };
-        let given = Given { shown: Vec::new(), unshown: Some(vec![prompt]), idle: true };
-        let again = Again { id: run_id(&names), shown: false };
-        assert_eq!(given.turn(&due), ours.then_some((again, members)));
+        assert_eq!(turn(&[prompt], &due), ours.then_some((run_id(&names), members)));
     }
 
     // Behaviour (#5561): a turn is known by its id though its messages' headers are spelled anew since,
@@ -205,7 +234,36 @@ mod tests {
         let names: Vec<String> = (0..4).map(|index| format!("m{index}")).collect();
         let due: Vec<_> = names.iter().map(|name| (name.clone(), "as spelled now".to_owned())).collect();
         let id = run_id(&names[1..3]);
-        let given = Given { shown: vec![Prompt { id: id.clone(), text: "as spelled then".into() }], unshown: None, idle: true };
-        assert_eq!(given.turn(&due), Some((Again { id, shown: true }, vec![1, 2])));
+        let shown = [Prompt { id: id.clone(), text: "as spelled then".into() }];
+        assert_eq!(turn(&shown, &due), Some((id, vec![1, 2])));
+    }
+
+    // Behaviour (#5561): a retry reads a thread's newest pages, back to the turn it looks for or to
+    // where the last retry left off; an agent's status is read no further back than it was last told.
+    #[tokio::test]
+    async fn a_retry_reads_no_more_of_a_thread_than_it_must() {
+        // Ten pages of ten events, the first of each a prompt, and a status told in the ninth.
+        let event = |seq: u64| match (seq % 10, seq / 10) {
+            (0, page) => json!({ "type": "TextMessageStart", "messageId": format!("p{page}"), "role": "user" }),
+            (5, 8) => json!({ "type": "StateSnapshot", "key": STATUS, "snapshot": "running" }),
+            _ => json!({ "type": "RunStarted", "runId": "r" }),
+        };
+        let read = Cell::new(0);
+        let page = |before: u64| {
+            read.set(read.get() + 1);
+            let end = before.min(100);
+            let oldest_seq = end.saturating_sub(10);
+            let events = (oldest_seq..end).map(|seq| serde_json::from_value(event(seq)).expect("an event")).collect();
+            ready(Ok(Page { events, earlier_items: 0, oldest_seq }))
+        };
+        let reads = || read.replace(0);
+        let look = async |id: &str, from| newest(page, &[id.to_owned()], from).await;
+
+        assert_eq!((look("p7", 0).await, reads()), (Ok((Some("p7".into()), 100)), 3), "it stops at the turn");
+        assert_eq!((look("absent", 0).await, reads()), (Ok((None, 100)), 10));
+        assert_eq!((look("absent", 100).await, reads()), (Ok((None, 100)), 1), "nothing is new");
+        assert_eq!((look("absent", 85).await, reads()), (Ok((None, 100)), 2), "what is new since is read");
+        assert_eq!((idle(page).await, reads()), (Ok(false), 2));
+        assert_eq!((shown(page).await.expect("prompts").len(), reads()), (10, 10));
     }
 }

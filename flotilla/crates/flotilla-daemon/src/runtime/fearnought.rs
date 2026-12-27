@@ -68,7 +68,7 @@ use super::{
     environment_waits::EnvironmentWaits,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
-    given_turns::{Again, Given, Unshown},
+    given_turns::{newest, Again, Unshown},
     last_output::last_output,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
@@ -1110,7 +1110,7 @@ pub(super) async fn run_turn(
     let why = match respond(socket, Method::POST, &path, Some(input)).await {
         Ok((status, _)) if status.is_success() => {
             // Shown before this run was followed, it is not shown again.
-            if again.is_some() && !taken.load(Ordering::SeqCst) && Given::read(socket, thread).await.is_ok_and(|given| given.shows(id)) {
+            if again.is_some() && !taken.load(Ordering::SeqCst) && shows(socket, thread, id).await.unwrap_or(false) {
                 taken.store(true, Ordering::SeqCst);
                 runs.refused(thread, id);
             }
@@ -1131,6 +1131,14 @@ pub(super) async fn run_turn(
     TerminalDeliveryOutcome::Unanswered(why)
 }
 
+/// Whether `thread` shows prompt `id`, which its server took: one still listed as given is not read for.
+async fn shows(socket: &Path, thread: &str, id: &str) -> Result<bool, String> {
+    if unshown(socket, thread).await?.is_some_and(|unshown| unshown.lists(id)) {
+        return Ok(false);
+    }
+    Ok(newest(|before| page(socket, thread, before), &[id.to_owned()], 0).await?.0.is_some())
+}
+
 /// The prompts `thread` was given and does not show yet; none from an older server, which does not
 /// know the route.
 pub(super) async fn unshown(local: &Path, thread: &str) -> Result<Option<Unshown>, String> {
@@ -1138,7 +1146,7 @@ pub(super) async fn unshown(local: &Path, thread: &str) -> Result<Option<Unshown
     let (status, body) = respond(local, Method::GET, &path, None).await?;
     match status {
         StatusCode::NOT_FOUND => Ok(None),
-        status if status.is_success() => read_json(&path, &body).map(Some),
+        status if status.is_success() => read_json(&path, &body).map(|unshown: Unshown| unshown.repeats.then_some(unshown)),
         status => Err(refusal(&path, status, &body)),
     }
 }
