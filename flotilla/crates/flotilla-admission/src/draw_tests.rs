@@ -66,6 +66,7 @@ async fn fixture_with(
                 .map(|name| ((*name).to_owned(), flotilla_resources::HarnessFacts { version: "999.0.0".into(), models: BTreeMap::new() }))
                 .collect(),
             toolchains: BTreeMap::new(),
+            capabilities: BTreeMap::new(),
             gui_session_logged_in: false,
             free_vessel_slots: None,
             crew_pool_missing: None,
