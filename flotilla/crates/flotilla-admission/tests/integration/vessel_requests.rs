@@ -89,7 +89,8 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
     assert!(feta_requests.sync_once(flotilla_resources::clock::now()).await.expect("again").requested.is_empty());
 }
 
-// A daemon requests the launches placed on the SSH hosts it actuates for, on those hosts.
+// A daemon requests the launches placed on the SSH hosts it actuates for, on those hosts,
+// from when it takes each up: one down at the start is taken up later (#5446).
 #[tokio::test(start_paused = true)]
 async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
     let admitting = EngineHome::open("admitting");
@@ -98,12 +99,21 @@ async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
     admitting.replicate_to(&owner);
 
     let vessels = VesselsFixture::at("owner");
+    let taken_up = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
     let requests = VesselRequests::new(
         std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(owner.convoys.reads()))),
         vessels.reads.clone(),
         CanonicalHostId::resolved("owner-host"),
-        [CanonicalHostId::resolved("ssh-host")],
-    );
+        [],
+    )
+    .actuating_for({
+        let taken_up = Arc::clone(&taken_up);
+        Arc::new(move || taken_up.lock().expect("hosts").clone())
+    });
+    let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass");
+    assert!(pass.requested.is_empty(), "nothing launches on a host not taken up: {pass:?}");
+
+    taken_up.lock().expect("hosts").insert(CanonicalHostId::resolved("ssh-host"));
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass");
     let launch = vessels.vessels.get(&pass.requested[0], None).expect("read").expect("launch");
     assert_eq!(launch.host, "ssh-host");

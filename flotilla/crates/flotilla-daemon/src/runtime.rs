@@ -456,8 +456,8 @@ impl DaemonRuntime {
                 .hosts(Arc::clone(&ssh_hosts))
                 .build(),
         );
-        for ssh in daemon.ssh_environments() {
-            phase("take_up_ssh_host", ssh_keeper.publish(ssh)).await;
+        for (environment, _) in daemon.ssh_host_environments() {
+            phase("take_up_ssh_host", ssh_keeper.publish(&environment)).await;
         }
         let published = result_phase(
             "publish_local_host_heartbeat",

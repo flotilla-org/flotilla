@@ -77,14 +77,13 @@ pub(super) struct SshHostKeeper {
 }
 
 impl SshHostKeeper {
-    /// Publishes what is known of `ssh`: its profile, its records and an observation of it. None
-    /// where it is not registered, or takes no crews.
-    pub(super) async fn publish(&self, ssh: &SshEnvironment) -> Option<Arc<SshHostProfile>> {
-        let id = ssh.registered()?;
-        let profile = match self.current(&id).await? {
+    /// Publishes what is known of the host registered as `id`: its profile, its records and an
+    /// observation of it. None where it takes no crews, or not yet.
+    pub(super) async fn publish(&self, id: &EnvironmentId) -> Option<Arc<SshHostProfile>> {
+        let profile = match self.current(id).await? {
             Ok(profile) => profile,
             Err(error) => {
-                warn!(host = %ssh.config_key(), %error, "failed to take up an SSH host; its heartbeat tries again");
+                warn!(host = %id, %error, "failed to take up an SSH host; its heartbeat tries again");
                 self.hosts.get(id.as_str())?
             }
         };
@@ -148,7 +147,8 @@ impl SshHostKeeper {
         if let Err(error) = self.daemon.look_at_ssh_environment(ssh).await {
             warn!(host = %ssh.config_key(), %error, "an SSH environment did not answer; its next heartbeat asks again");
         }
-        let Some(profile) = self.publish(ssh).await else { return };
+        let Some(id) = ssh.registered() else { return };
+        let Some(profile) = self.publish(&id).await else { return };
         // #3792: a removed vessel's agent goes with it, including one removed while this daemon was
         // down.
         let Some(vessels) = &self.vessels else { return };

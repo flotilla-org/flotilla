@@ -516,7 +516,7 @@ impl VesselAgents for SshVesselAgents {
             platform.drydock(),
             build,
             Duration::from_secs(60),
-            &vessel_base(&profile, paths)?,
+            &vessel_base(profile, paths)?,
         )
         .with_executable_cache(cache)
         .with_store(paths.store.clone())
@@ -934,7 +934,7 @@ impl EnvironmentToolContext for LayerContext {
 /// through the vessel's forward.
 pub(super) fn vessel_environment(profile: &SshHostProfile, paths: &VesselPaths) -> Result<BTreeMap<String, String>, String> {
     let bag = &profile.env_bag;
-    let base = vessel_base(&profile, paths)?;
+    let base = vessel_base(profile, paths)?;
     let mut environment = IDENTITY_VARIABLES
         .iter()
         .filter_map(|name| bag.find_env_var(name).map(|value| (name.to_string(), value.to_string())))

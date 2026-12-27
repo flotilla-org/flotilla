@@ -143,6 +143,18 @@ supplies = [{ name = "tools", path = ["~/bin"] }]
         discovery.host_detectors = Arc::new(detectors);
         let name = flotilla_protocol::HostName::new("late");
         let daemon = InProcessDaemon::new_with_resource_backend(Vec::new(), Arc::clone(&config), discovery, name).await;
+        // An earlier run of the daemon asked for the SSH host's environment.
+        let spec = EnvironmentSpec {
+            provider_address: Some(format!("host:{REMOTE}/provider:host-direct").parse().expect("address")),
+            host_direct: Some(HostDirectEnvironmentSpec { host_ref: REMOTE.into(), repo_default_dir: "/work".into() }),
+            ..Default::default()
+        };
+        let service = daemon.decided_store();
+        flotilla_provisioning_testkit::EnvironmentFixture::over(service.home(), service.store()).request(
+            &flotilla_resources::host_direct_environment_name(REMOTE),
+            &spec,
+            None,
+        );
         let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, RuntimeOptions::default())
             .await
             .expect("startup waits for no host");
@@ -178,18 +190,22 @@ supplies = [{ name = "tools", path = ["~/bin"] }]
     }
 }
 
-// Behaviour (#5446): an SSH host that is down as the daemon starts takes crews once it is back: it is
-// registered, observed, and its environment is made ready.
+// Behaviour (#5446, #3606): an SSH host that is down as the daemon starts takes crews once it is
+// back: it is registered and observed, and its environment, which an earlier run asked for and which
+// failed without it, is made ready.
 #[tokio::test(start_paused = true)]
 async fn an_ssh_host_down_at_the_start_is_used_once_it_is_back() {
     let (running, boundary) = Running::start(Remote::Down).await;
     boundary.install("claude");
+    let environment = flotilla_resources::host_direct_environment_name(REMOTE);
     tokio::time::sleep(Duration::from_secs(300)).await;
     assert_eq!(running.remote().await, None, "nothing is known of a host that has not answered");
+    let reads = running.daemon.lifecycle_reads();
+    let failed = reads.environments().expect("environments").find(&environment).expect("read").expect("the environment");
+    assert!(matches!(failed.reading, LifecycleReading::Exhausted { .. }), "its failure is shown: {:?}", failed.reading);
 
     boundary.set(Remote::Up);
     running.until((true, true)).await;
-    let environment = flotilla_resources::host_direct_environment_name(REMOTE);
     wait_until_with_timeout(Duration::from_secs(300), || running.environment_ready(&environment)).await;
     running.runtime.shutdown().await;
 }
