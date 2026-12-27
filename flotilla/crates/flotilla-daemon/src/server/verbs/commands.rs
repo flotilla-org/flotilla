@@ -214,6 +214,13 @@ impl ConvoyCommands for RoutedCommands {
             MessageCall::Answer { message, text } => {
                 self.daemon.message_answer(caller, &message, &text).await.map(|reply| flotilla_crew::verbs::answered(&reply))
             }
+            MessageCall::Relaunch { message } => {
+                let (daemon, caller) = (Arc::clone(&self.daemon), caller.clone());
+                // Carried to its end though its caller hangs up: a crew is not left half relaunched.
+                let done = self.daemon.spawn_crew_work(async move { daemon.message_relaunch(&caller, &message).await }).await;
+                let done = done.map_err(|_| "the daemon stopped before the role was relaunched".to_owned())??;
+                Ok(flotilla_crew::verbs::relaunched(&done))
+            }
         }
     }
 }

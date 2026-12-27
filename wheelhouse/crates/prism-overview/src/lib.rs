@@ -53,7 +53,7 @@ mod tiles;
 mod view;
 mod world;
 pub use host::Host;
-pub use layer::{Layer, LayerOptions, Lease, Step, Wake};
+pub use layer::{Layer, LayerOptions, Lease, ObserverGroup, Step, Wake};
 pub use picks::Mark;
 pub use scene::MotionProvider;
 pub use tiles::{FlatTile, MAX};

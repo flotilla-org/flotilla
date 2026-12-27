@@ -90,6 +90,7 @@ pub use runner::{homed_here, DoorChanges, DoorListener, Policy, Runner, Trigger}
 
 use super::{
     reads::{judge, Judgement, ReadError, Reading, StoreReads},
+    reclaims::withdraw_ended,
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 
@@ -972,6 +973,16 @@ where
         }
     }
 
+    /// Withdraws what a person was told of things gone now, `name` the last of them: its own
+    /// teardown says no more of it where what it was about is read no longer ([`withdraw_ended`]).
+    /// Judged with its release recorded, so of releases that end together the last sees them all.
+    async fn withdraw_ended(&self, name: &str) {
+        let Some(told) = &self.told else { return };
+        if let Err(error) = withdraw_ended(&*told.attentions, &told.namespace, &self.reads, self.records.home()).await {
+            warn!(kind = K::NAME, name, %error, "what a person was told of a release could not be withdrawn");
+        }
+    }
+
     /// Records what a flight, or a pushed backing fact, found, and says what is decided for the
     /// resource at once (see [`Landed`]).
     async fn finish(&mut self, runner: &mut Runner<Done>, name: &str, done: Done) -> Landed {
@@ -1033,6 +1044,7 @@ where
             (Done::Realised(Err(failure)), _) => waits = self.failed(runner, name, &state, failure, scheduled, kept).await,
             (Done::Released, state) if state.live() => {
                 self.write(runner, name, Step::Released).await;
+                self.withdraw_ended(name).await;
             }
             (Done::Observed(Ok(Backing::Present { identity }), _), LifecycleState::Requested { .. }) => {
                 self.write(runner, name, Step::Realised { identity }).await;

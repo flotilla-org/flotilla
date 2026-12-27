@@ -67,6 +67,25 @@ def free_ports(count):
 
 
 @unittest.skipUnless((platform.system(), platform.machine()) == ("Linux", "x86_64"), "the server is pinned for Linux x86_64")
+class Salt(unittest.TestCase):
+    # Outputs name the checkout and hold the toolchain's work, so a salt that lost either would
+    # hand one build another's. This `ldd` always has more to say once its first line is read.
+    def test_the_checkout_and_the_text_each_change_the_salt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ldd = Path(directory) / "ldd"
+            ldd.write_text("#!/bin/sh\nseq 100000\n")
+            ldd.chmod(0o755)
+            env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}"}
+
+            def salt(checkout, *options):
+                script = Path(directory) / checkout / "buck2/cache.sh"
+                script.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(BUCK2 / "cache.sh", script)
+                return subprocess.run([script, "salt", *options], env=env, check=True, capture_output=True, text=True).stdout
+            salts = [salt("a"), salt("b"), salt("a", "--salt", "x")]
+            self.assertEqual(len(set(salts)), len(salts), salts)
+
+
 class Remote(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
