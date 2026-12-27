@@ -117,8 +117,11 @@ struct Inner {
     width: u32,
     height: u32,
     /// The present generation's images. One whose generation has passed stays
-    /// alive in its lease alone.
+    /// alive in its lease alone, or in `lent`.
     slots: Vec<Slot>,
+    /// Images of passed generations that the source is still drawing: theirs
+    /// until published, discarded or the source has stopped.
+    lent: Vec<Slot>,
     next_id: u64,
     frees: u64,
     published: Option<u64>,
@@ -206,7 +209,8 @@ impl Pool {
         let retired = {
             let mut inner = lock(&self.inner);
             inner.open = false;
-            inner.pass_generation()
+            // It has stopped, so what it was drawing is the host's again.
+            (inner.pass_generation(), std::mem::take(&mut inner.lent))
         };
         drop(retired);
     }
@@ -280,6 +284,8 @@ impl Pool {
         }
         let mut inner = lock(&self.inner);
         if !inner.open || frame.generation != inner.generation {
+            drop(inner);
+            self.free(frame.image_id, Use::Source);
             return Err(FT_STATUS_STALE);
         }
         let late = inner.published.is_some_and(|last| frame.sequence <= last);
@@ -324,10 +330,18 @@ impl Pool {
     }
 
     /// The `user` of this image has finished with it. One whose generation has
-    /// passed is no longer the pool's.
+    /// passed is not used again.
     fn free(&self, id: u64, user: Use) {
         let retry = {
             let mut inner = lock(&self.inner);
+            if user == Use::Source
+                && let Some(index) = inner.lent.iter().position(|slot| slot.id == id)
+            {
+                let retired = inner.lent.swap_remove(index);
+                drop(inner);
+                drop(retired);
+                return;
+            }
             inner.frees += 1;
             let freed = inner.frees;
             let Some(slot) = inner.slots.iter_mut().find(|slot| slot.id == id && slot.used == user) else {
@@ -346,13 +360,18 @@ impl Pool {
 }
 
 impl Inner {
-    /// The images of the generation that passed, to drop outside the lock.
+    /// The images of the generation that passed, but for those the source is
+    /// drawing. The caller drops them outside the lock.
     fn pass_generation(&mut self) -> Vec<Slot> {
         self.generation += 1;
         self.published = None;
         self.starved = false;
         self.retry = false;
-        std::mem::take(&mut self.slots)
+        let (lent, retired) = std::mem::take(&mut self.slots)
+            .into_iter()
+            .partition::<Vec<_>, _>(|slot| slot.used == Use::Source);
+        self.lent.extend(lent);
+        retired
     }
 }
 

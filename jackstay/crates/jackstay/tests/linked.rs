@@ -294,6 +294,31 @@ fn a_late_frame_is_never_shown() {
     assert_eq!(viewer.poll().unwrap().pixels(), [1; 16]);
 }
 
+/// The texture is the source's until it is published or discarded, whatever
+/// has happened to its size meanwhile.
+#[test]
+fn an_image_being_drawn_outlives_its_generation() {
+    let (source, hosts) = played();
+    let (viewer, images, _) = viewer(source, 2);
+    show(&viewer, 4, 4);
+    let host = hosts.recv_timeout(TIMEOUT).unwrap();
+    let generation = (1..100).find(|generation| host.begin(*generation).is_ok()).unwrap();
+    let (published, discarded) = (host.begin(generation).unwrap(), host.begin(generation).unwrap());
+    show(&viewer, 2, 2);
+    show(&viewer, 3, 3);
+    assert_eq!(images.0.load(Ordering::SeqCst), 2);
+    fill(&published, 4, 4, 1);
+    assert_eq!(published.publish(1, 0), Err(FT_STATUS_STALE));
+    assert_eq!(images.0.load(Ordering::SeqCst), 1);
+    fill(&discarded, 4, 4, 1);
+    drop(discarded);
+    assert_eq!(images.0.load(Ordering::SeqCst), 0);
+    // They do not count against the new size's.
+    let new: Vec<_> = (0..2).map(|_| host.begin(generation + 2).unwrap()).collect();
+    assert_eq!(host.begin(generation + 2).unwrap_err(), FT_STATUS_HOLDING_LIMIT);
+    drop(new);
+}
+
 #[test]
 fn with_every_image_held_the_source_is_told_and_is_asked_again() {
     let (source, asked) = shade();

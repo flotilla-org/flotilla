@@ -39,7 +39,8 @@ nothing for the viewer that still reads one.
 
 A new size starts a generation at once. `begin` and `publish` for an earlier one
 answer `STALE`, the untaken frame of the old size is dropped, and the images of
-the old size go as they fall free.
+the old size go as they fall free. One the source is drawing stays valid until
+the source publishes or discards it, or has stopped.
 
 With no image free, `begin` answers `HOLDING_LIMIT` and the host repeats the
 request when one is released. A frame is never waited for on the viewer's side.

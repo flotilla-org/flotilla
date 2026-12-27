@@ -105,6 +105,12 @@ unsafe fn open_on_queue(adapter: &Adapter, queue: NonNull<c_void>, desc: &Device
     Ok(unsafe { adapter.create_device_from_hal(open, desc) }?)
 }
 
+/// Kept until the GPU has raised it, and dropped on whichever thread finds out.
+struct Event(#[expect(dead_code, reason = "held for its reference")] Retained<ProtocolObject<dyn MTLSharedEvent>>);
+// SAFETY: Metal documents shared events as usable from any thread, and this
+// one is only released.
+unsafe impl Send for Event {}
+
 /// The host's images as wgpu textures. One for each [`Gpu`].
 pub struct Images {
     gpu: Gpu,
@@ -159,7 +165,7 @@ impl Images {
         if commands.is_empty() {
             return Err("nothing was encoded".into());
         }
-        if let Some((kind, event, value)) = image.ready() {
+        let signalled = if let Some((kind, event, value)) = image.ready() {
             if kind != FT_NATIVE_SYNC_MTL_SHARED_EVENT {
                 return Err("the image's signal is not a Metal shared event".into());
             }
@@ -169,9 +175,17 @@ impl Images {
             // SAFETY: the signal is staged, and nothing is submitted here.
             unsafe { self.gpu.queue.as_hal::<hal::api::Metal>() }
                 .ok_or("requires Metal")?
-                .add_signal_event(event, value);
-        }
+                .add_signal_event(event.clone(), value);
+            Some(Event(event))
+        } else {
+            None
+        };
         self.gpu.queue.submit(commands).ok_or("no submission")?;
+        if let Some(event) = signalled {
+            // wgpu's command buffers do not keep what they use, and the host
+            // may drop the image, with its event, once it is published.
+            self.gpu.queue.on_submitted_work_done(move || drop(event));
+        }
         Ok(())
     }
 }
