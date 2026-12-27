@@ -786,6 +786,37 @@ fn a_session_that_stays_is_reachable_at_the_same_address() {
     wait_until("the old process to exit", Duration::from_secs(10), || root.source_exited());
 }
 
+// The newest process takes over from both. The one between them has nothing
+// left, and must not hold on to the oldest.
+#[test]
+fn a_session_that_stays_twice_keeps_its_viewer_and_the_process_between_exits() {
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    root.launch_shell("kept");
+    let refuse = [("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not today"), ("CLEAT_TEST_TRANSFER_REFUSE_ID", "kept")];
+    let mut between = root
+        .command(&["--server", "default", "serve", "--replace"], &[&refuse[..], PREVIOUS_BUILD].concat())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let published = root.path().join(format!("default/s.{}", between.id()));
+    wait_until("the second process", Duration::from_secs(10), || std::os::unix::net::UnixStream::connect(&published).is_ok());
+    root.ok(&["inspect", "kept"]);
+    let output = root.run_with(&["server", "handover", "--json"], &refuse);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stayed"].as_array().unwrap().len(), 1, "{report}");
+    wait_until("the process between to exit", Duration::from_secs(10), || between.try_wait().unwrap().is_some());
+
+    let mut watcher = Watcher::attach(&root, "kept");
+    root.ok(&["send", "kept", "echo still-$((1+1))"]);
+    wait_for_output(&root.cast("default", "kept"), "still-2");
+    watcher.render();
+    assert!(!root.source_exited(), "it still hosts the session");
+    root.ok(&["send", "kept", "exit 0"]);
+    wait_until("the oldest process to exit", Duration::from_secs(10), || root.source_exited());
+}
+
 // A process may die at any point of an update. What it had taken over dies
 // with it, as in any crash; everything else is found again by the next command.
 #[test]

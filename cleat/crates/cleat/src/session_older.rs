@@ -164,7 +164,16 @@ impl OlderProcesses {
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.processes.is_empty() && self.waiting.is_empty()
+        self.processes.is_empty() && self.moving.is_empty() && self.waiting.is_empty()
+    }
+
+    /// A newer process has taken over from this one, and from those before it.
+    pub(super) fn stand_down(&mut self) {
+        self.processes.clear();
+        if let Some(pass) = self.pass.take() {
+            self.unread = Some(pass.report);
+        }
+        self.answer_updates();
     }
 
     /// Whether some older process has yet to say what it hosts.
@@ -259,7 +268,8 @@ impl OlderProcesses {
         }
         self.advance(layout, &mut changes);
         self.retire();
-        if changes.did_work {
+        // Without processes there is nothing left to wait for.
+        if changes.did_work || self.is_empty() {
             changes.requests.append(&mut self.parked);
         }
         changes
@@ -462,7 +472,7 @@ impl OlderProcesses {
             return;
         };
         let tx = self.tx.clone();
-        let _ = thread::Builder::new().name("cleat-relay".into()).spawn(move || relay_request(&socket, request, &tx));
+        let _ = thread::Builder::new().name("cleat-relay".into()).spawn(move || relay_request(process, &socket, request, &tx));
     }
 
     /// Ask every older process for its sessions, then handle `request` again.
@@ -507,36 +517,32 @@ fn list_sessions(socket: &Path) -> Result<Vec<InspectResult>, String> {
         .map_err(|err| format!("read the older process's sessions: {err}"))
 }
 
+/// Follow one process until its connection ends, which is when it exits. It
+/// also closes the connection when a newer process takes over from both, and
+/// that one follows it from then on; so a lost connection is not opened again.
 fn follow(process: u64, socket: PathBuf, numbered: bool, tx: Sender<Event>) {
     let _ = thread::Builder::new().name("cleat-follow".into()).spawn(move || {
-        let mut followed = false;
-        loop {
-            // Both make the process refuse new sessions.
-            let _ = exchange(&socket, Method::POST, if numbered { "/drain" } else { "/supersede" }, &[]);
-            #[cfg(unix)]
-            if !numbered {
-                match super::transfer_host::take_held(&socket) {
-                    Ok(Some((records, accepted))) => {
-                        let _ = tx.send(Event::Held { records, accepted });
-                    }
-                    Ok(None) => {}
-                    Err(err) => eprintln!("cleat: take over lent sessions: {err}"),
+        // Both make the process refuse new sessions.
+        let _ = exchange(&socket, Method::POST, if numbered { "/drain" } else { "/supersede" }, &[]);
+        #[cfg(unix)]
+        if !numbered {
+            match super::transfer_host::take_held(&socket) {
+                Ok(Some((records, accepted))) => {
+                    let _ = tx.send(Event::Held { records, accepted });
                 }
+                Ok(None) => {}
+                Err(err) => eprintln!("cleat: take over lent sessions: {err}"),
             }
-            let ended = follow_directory(process, &socket, &tx, &mut followed);
-            if try_connect_session_stream(&socket).is_err() {
-                let _ = tx.send(Event::Exited { process });
-                return;
-            }
-            if !followed {
-                let reason = ended.err().unwrap_or_else(|| "it closed the connection".into());
-                let sessions = list_sessions(&socket).unwrap_or_default().iter().map(entry_from_inspect).collect();
-                let _ = tx.send(Event::Unfollowed { process, sessions, reason });
-                return;
-            }
-            // Dropped, but alive. Its state is read afresh on the next connection.
-            thread::sleep(Duration::from_millis(100));
         }
+        let ended = follow_directory(process, &socket, &tx);
+        let event = if try_connect_session_stream(&socket).is_err() {
+            Event::Exited { process }
+        } else {
+            let reason = ended.err().unwrap_or_else(|| "it closed the connection".into());
+            let sessions = list_sessions(&socket).unwrap_or_default().iter().map(entry_from_inspect).collect();
+            Event::Unfollowed { process, sessions, reason }
+        };
+        let _ = tx.send(event);
     });
 }
 
@@ -554,7 +560,7 @@ fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
     }
 }
 
-fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>, followed: &mut bool) -> Result<(), String> {
+fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>) -> Result<(), String> {
     let mut stream = connect_packets(socket, &http_uds::PacketSubscribeRequest::default())?;
     let pid = peer_pid(&stream);
     loop {
@@ -565,7 +571,6 @@ fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>, followed: &
         let event = match frame.msg_type {
             MSG_CONTROL_DIRECTORY_SNAPSHOT => {
                 let snapshot = frame.decode::<DirectorySnapshot>().map_err(|err| format!("decode its directory: {err}"))?;
-                *followed = true;
                 Event::Listed { process, pid, sessions: snapshot.sessions }
             }
             MSG_CONTROL_DIRECTORY_DELTA => {
@@ -618,11 +623,13 @@ fn has_left(status: StatusCode, body: &[u8]) -> bool {
         || status == StatusCode::CONFLICT && String::from_utf8_lossy(body).contains(super::TRANSFERRING_SUFFIX)
 }
 
-fn relay_request(socket: &Path, mut request: PendingHttpRequest, tx: &Sender<Event>) {
-    let forwarded = (|| -> std::io::Result<Option<SessionStream>> {
+fn relay_request(process: u64, socket: &Path, mut request: PendingHttpRequest, tx: &Sender<Event>) {
+    // Its answer so far, and the rest of it to come. `None` if it has let go
+    // of the session.
+    let answer = (|| -> std::io::Result<Option<(Vec<u8>, SessionStream)>> {
         let mut upstream = try_connect_session_stream(socket)?;
         http_uds::write_relayed_request(&mut upstream, &request.request)?;
-        let head = http_uds::read_raw_head(&mut upstream)?;
+        let mut head = http_uds::read_raw_head(&mut upstream)?;
         let status = http_uds::raw_status(&head)?;
         let mut body = Vec::new();
         if status == StatusCode::MISDIRECTED_REQUEST || status == StatusCode::CONFLICT {
@@ -631,22 +638,27 @@ fn relay_request(socket: &Path, mut request: PendingHttpRequest, tx: &Sender<Eve
                 return Ok(None);
             }
         }
-        let _ = set_stream_write_timeout(&request.stream, None);
-        request.stream.write_all(&head)?;
-        request.stream.write_all(&body)?;
-        Ok(Some(upstream))
+        head.append(&mut body);
+        Ok(Some((head, upstream)))
     })();
-    match forwarded {
-        Ok(Some(upstream)) => pump(request.stream, upstream),
+    match answer {
+        Ok(Some((start, upstream))) => {
+            let _ = set_stream_write_timeout(&request.stream, None);
+            if request.stream.write_all(&start).is_ok() {
+                pump(request.stream, upstream);
+            }
+        }
         Ok(None) => {
             let _ = tx.send(Event::Again(request));
         }
-        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => {}
-        Err(_) => {
-            // The process is ending. The event that says so follows; until
-            // then this session still looks like its own.
-            thread::sleep(Duration::from_millis(20));
+        // Said here too, so that the request does not find it again.
+        Err(_) if try_connect_session_stream(socket).is_err() => {
+            let _ = tx.send(Event::Exited { process });
             let _ = tx.send(Event::Again(request));
+        }
+        Err(err) => {
+            let message = format!("the process that has the session did not answer: {err}");
+            let _ = http_uds::write_error(&mut request.stream, StatusCode::BAD_GATEWAY, &message);
         }
     }
 }

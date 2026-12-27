@@ -1777,6 +1777,7 @@ fn connect_foreground_upgrade(
     take: bool,
 ) -> Result<ForegroundAttach, String> {
     let deadline = Instant::now() + Duration::from_millis(250);
+    let mut asked_again = 0;
     loop {
         let mut stream = connect_daemon(layout).map_err(|err| format!("connect {}: {err}", layout.socket_path().display()))?;
         let (cols, rows) = current_terminal_size();
@@ -1807,7 +1808,10 @@ fn connect_foreground_upgrade(
                 }
             }
             // A newer process has the address by now.
-            StatusCode::MISDIRECTED_REQUEST => {}
+            StatusCode::MISDIRECTED_REQUEST if asked_again < 3 => {
+                asked_again += 1;
+                continue;
+            }
             other => return Err(http_uds::upgrade_error(&mut stream, other)),
         }
         if Instant::now() >= deadline {
@@ -3879,6 +3883,7 @@ fn handle_http_request(
             )
             .map_err(|err| format!("write HTTP response: {err}"))
         }
+        http_uds::Route::Update if *state.draining => write_superseded(stream),
         http_uds::Route::Update => {
             let body = if request.body().is_empty() {
                 http_uds::UpdateRequest::default()
@@ -3892,6 +3897,7 @@ fn handle_http_request(
         }
         http_uds::Route::Supersede => {
             *state.draining = true;
+            state.older.stand_down();
             // Viewers find the new process at the address they already have.
             for client in state.packet_clients.iter_mut() {
                 client.disconnect();
