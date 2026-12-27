@@ -404,7 +404,7 @@ struct UIShell_SidebarState
   U64 prism_timeout_us, prism_deadline_us, prism_after;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
-  B32 lens_enabled, lens_init;
+  B32 lens_enabled, lens_init, lens_adjusted;
   B32 nested_globe;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;

@@ -3268,6 +3268,17 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
           tv->retained_bucket_style_key = style_key;
           tv->retained_bucket_has_images = tv->image_cache.placement_count != 0;
           tv->retained_bucket_frame = rd_state->frame_index;
+          if(uishell_overview_benchmark.enabled && getenv("WH_BENCH_PANEL_AGE"))
+          {
+            UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
+            for(U32 j = 0; j < b->count; j++)
+            {
+              if(b->views[j] != view_cfg->id) {continue;}
+              fprintf(stderr,"Bucket shell=%llu slot=%u generation=%llu\n",
+                      (unsigned long long)rd_state->frame_index,j,(unsigned long long)tv->cell_cache.render_generation);
+              break;
+            }
+          }
           if(metrics != 0)
           { metrics->glyph_us += now_time_us()-glyph_begin_us; }
         }
