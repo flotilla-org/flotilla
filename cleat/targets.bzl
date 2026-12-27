@@ -43,7 +43,7 @@ def targets():
     )
     script_test(
         name = "clipboard-abi",
-        cmd = ["sh", "-eu", "-c", 'dir=$(mktemp -d); trap "rm -rf $dir" EXIT; "$0" "$dir/runtime"', "$(location :clipboard-abi-caller)"],
+        cmd = ["sh", "-eu", "-c", 'dir=`mktemp -d`; trap "rm -rf $dir" EXIT; "$0" "$dir/runtime"', "$(location :clipboard-abi-caller)"],
         srcs = [],
         target_compatible_with = ["prelude//os:linux"],
     )

@@ -750,8 +750,9 @@ All 12 ignored live macOS tests passed sequentially:
 
 ```sh
 scripts/build-helper.sh
-cargo test --locked --test live_macos --test live_macos_affordances \
-  --test live_macos_presentation -- --ignored --nocapture --test-threads=1
+for test in live_macos live_macos_affordances live_macos_presentation; do
+  buck2 run //luchs:luchs-test-$test -- --ignored --nocapture --test-threads=1
+done
 scripts/test-hover-window.sh
 ```
 

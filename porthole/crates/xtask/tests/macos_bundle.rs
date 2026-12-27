@@ -77,7 +77,14 @@ fn each_binary_is_built_by_buck_to_its_place() {
     );
     assert_eq!(
         buck_args(true, "//porthole:porthole-bin-porthole", &out),
-        ["build", "-c", "flotilla.release=true", "//porthole:porthole-bin-porthole", "--out", &place]
+        [
+            "build",
+            "-c",
+            "flotilla.release=true",
+            "//porthole:porthole-bin-porthole",
+            "--out",
+            &place
+        ]
     );
 }
 
