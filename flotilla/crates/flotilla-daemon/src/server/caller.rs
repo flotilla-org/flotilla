@@ -4,7 +4,6 @@ use std::{fs, path::Path};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{CallerCrew, CallerProcess, CommandCaller, EnvironmentId, PrincipalRef};
-use flotilla_provider_runtime::EnvVars;
 use rigging_process::running;
 
 use super::environment_sockets::SocketReach;
@@ -68,15 +67,10 @@ fn process_identity(pid: u32, uid: u32) -> Result<CallerProcess, String> {
         .build())
 }
 
-/// The crew variables `peer` runs with. The daemon's own process calls with `own`, the environment
-/// the daemon was composed with: a test's daemon shares its process with the calls the test makes,
-/// and the session that test runs in is not theirs (#5530).
-pub(super) fn claims_from_peer(peer: Option<PeerCredential>, own: &dyn EnvVars) -> HashMap<String, String> {
-    match peer.and_then(|peer| peer.pid) {
-        Some(pid) if pid == std::process::id() => flotilla_protocol::crew_claims_from(|key| own.get(key)).into_iter().collect(),
-        Some(pid) => running::environment(pid).unwrap_or_default(),
-        None => HashMap::new(),
-    }
+/// The variables `peer` runs with. A call from the daemon's own process claims none: only a test
+/// makes one, and the session that test runs in is not the caller it plays (#5530).
+pub(super) fn claims_from_peer(peer: Option<PeerCredential>) -> HashMap<String, String> {
+    peer.and_then(|peer| peer.pid).filter(|pid| *pid != std::process::id()).and_then(running::environment).unwrap_or_default()
 }
 
 /// The kernel peer evidence an environment socket may use. A forwarded
@@ -252,11 +246,7 @@ mod tests {
         let peer = PeerCredential::from_kernel(1000, Some(42));
         assert_eq!(reach_evidence(SocketReach::Mounted, Some(peer)), Some(peer));
         assert_eq!(reach_evidence(SocketReach::Forwarded, Some(peer)), None);
-        assert!(claims_from_peer(
-            reach_evidence(SocketReach::Forwarded, Some(PeerCredential::from_kernel(0, Some(1)))),
-            &rigging_process::ProcessEnvVars
-        )
-        .is_empty());
+        assert!(claims_from_peer(reach_evidence(SocketReach::Forwarded, Some(PeerCredential::from_kernel(0, Some(1))))).is_empty());
     }
 
     // #3618: in-band claims add to kernel-peer claims but can never contradict
@@ -391,7 +381,7 @@ mod tests {
         assert!(process.executable.is_some());
         assert!(!process.argv.is_empty());
         assert!(caller.crew.is_none(), "variables never create crew identity");
-        let claims = claims_from_peer(socket_peer_credential(&stream), &rigging_process::ProcessEnvVars);
+        let claims = claims_from_peer(socket_peer_credential(&stream));
         let crew = check_claims(
             vec![CallerCrew::builder()
                 .namespace("test-namespace".into())
