@@ -72,6 +72,7 @@ use flotilla_state_machines::{
 use tracing::{debug, info, info_span, warn, Instrument};
 
 use super::{
+    given_turns::{self, Again, Asked},
     session_logs::{LogEnd, Shipments},
     state::ControllerRuntimeState,
     terminal::{submit, submit_and_confirm, EngineTurn, PendingTerminalDelivery, TerminalControllerRuntime},
@@ -189,6 +190,8 @@ pub(super) struct MessageDelivery {
     starting: BTreeMap<String, tokio::time::Instant>,
     /// By launch, the messages typed there whose hold ran out: judged lost, and due once more.
     lost: BTreeMap<String, BTreeSet<String>>,
+    /// By feeder launch, what is known of the turns its thread may have been given.
+    asked: BTreeMap<String, Asked>,
     /// The launches a person is told hold a turn with no end, by the convoy role each has.
     stuck: BTreeMap<String, Subject>,
     /// The convoy roles whose terminals took a turn since the last pass told people of them.
@@ -419,6 +422,7 @@ impl MessageDelivery {
             inflight: BTreeMap::new(),
             starting: BTreeMap::new(),
             lost: BTreeMap::new(),
+            asked: BTreeMap::new(),
             stuck: BTreeMap::new(),
             taking: BTreeSet::new(),
             deferred: BTreeMap::new(),
@@ -1071,6 +1075,7 @@ impl MessageDelivery {
             self.state.daemon.crew_progress().forget(&name);
             self.untyped.remove(&name);
             self.lost.remove(&name);
+            self.asked.remove(&name);
             // What waited for it is due.
             freed |= self.unsettled.remove(&name).is_some();
             self.primitives.hold_back(&name, BTreeMap::new());
@@ -1109,6 +1114,16 @@ impl MessageDelivery {
             collected.unheld |= !self.holders.values().any(|holder| holder.consumer.id == turn.consumer.id);
             match &outcome {
                 Ok(TerminalDeliveryOutcome::Deferred(why)) => self.refuse(&session, &turn.consumer.id, why).await,
+                // Its messages stay due: what the thread was given is asked before they are offered again.
+                Ok(TerminalDeliveryOutcome::Unanswered(why)) => {
+                    warn!(%session, messages = ?turn.members, %why, "a turn was not answered for; its agent may have it");
+                    let turns = &mut self.asked.entry(turn.consumer.id.to_string()).or_default().unanswered;
+                    let names: Vec<String> = turn.names().collect();
+                    if !turns.contains(&names) {
+                        turns.push(names);
+                    }
+                    self.refuse(&session, &turn.consumer.id, why).await;
+                }
                 Err(error) => self.defer(&session, error),
                 Ok(_) => {
                     let deferral = self.deferred.remove(&session);
@@ -1118,6 +1133,9 @@ impl MessageDelivery {
                     let told = deferral.and_then(|deferral| deferral.told);
                     self.taking.extend(told.or_else(|| self.seat(&session).map(|(_, seat)| seat)));
                     collected.settled = true;
+                    if let Some(asked) = self.asked.get_mut(&*turn.consumer.id) {
+                        asked.unanswered.retain(|offered| !turn.names().any(|name| offered.contains(&name)));
+                    }
                 }
             }
             match outcome {
@@ -1166,7 +1184,7 @@ impl MessageDelivery {
                     self.held_turns.push(turn);
                 }
                 // Never typed (cleat refused it): nothing to hold; its session's retry waits.
-                Ok(TerminalDeliveryOutcome::Deferred(_)) => {}
+                Ok(TerminalDeliveryOutcome::Deferred(_) | TerminalDeliveryOutcome::Unanswered(_)) => {}
                 Err(error) => debug!(%session, %error, "engine turn delivery did not complete"),
             }
         }
@@ -1195,7 +1213,7 @@ impl MessageDelivery {
     /// A graceful stop (d8): waits for each turn being typed to settle, then records the receipts
     /// of those confirmed and of held turns the agent's record confirms, so a restart does not
     /// leave a turn the agent already took to a hold.
-    async fn settle_turns(&mut self) {
+    pub(super) async fn settle_turns(&mut self) {
         self.collect_turns(true).await;
         self.confirm_held_turns().await;
         // The next daemon could not tell a waiting turn from one never typed, and would type it again.
@@ -1207,6 +1225,9 @@ impl MessageDelivery {
         for turn in waiting {
             self.record_turn(turn).await;
         }
+        let unseen = self.held_open_unseen();
+        let over: Vec<_> = self.stuck.extract_if(.., |launch, _| !unseen.contains_key(launch)).map(|(_, seat)| seat).collect();
+        self.taking.extend(over);
         // The next daemon has no turn of theirs left to tell that they take turns again.
         for seat in std::mem::take(&mut self.taking) {
             self.untell_refusals(seat).await;
@@ -1412,26 +1433,27 @@ impl MessageDelivery {
         agent.and_then(|agent| agent.live_activity()) == Some(flotilla_protocol::AgentActivity::Idle)
     }
 
+    /// The launches holding a turn with no end that their transcripts do not show, and when the first of
+    /// each was typed.
+    fn held_open_unseen(&self) -> BTreeMap<String, chrono::DateTime<Utc>> {
+        let mut unseen = BTreeMap::new();
+        for turn in self.held_turns.iter().filter(|turn| !turn.confirmed && !turn.waiting) {
+            let hidden =
+                turn.prompt.as_ref().is_some_and(|prompt| prompt.unconfirmable().is_none() && prompt.standing() == Standing::Unseen);
+            if hidden && turn.members.iter().any(|message| self.held.is_open(&message.name)) {
+                unseen.entry(turn.consumer.id.to_string()).or_insert(turn.submission.at);
+            }
+        }
+        unseen
+    }
+
     /// Tells a person, once a launch, of a turn typed into it that is held with no end and that its
     /// transcript does not show, as of a terminal that refuses its turns ([`Self::tell_refusals`]).
     /// Withdraws that once none is, and what was told of a terminal that takes turns again.
     async fn tell_held_open(&mut self) {
-        let mut stuck = BTreeMap::new();
-        for turn in self.held_turns.iter().filter(|turn| !turn.confirmed && !turn.waiting) {
-            let unseen =
-                turn.prompt.as_ref().is_some_and(|prompt| prompt.unconfirmable().is_none() && prompt.standing() == Standing::Unseen);
-            if unseen && turn.members.iter().any(|message| self.held.is_open(&message.name)) {
-                stuck.entry(turn.consumer.id.to_string()).or_insert(turn.submission.at);
-            }
-        }
+        let stuck = self.held_open_unseen();
         let mut over = std::mem::take(&mut self.taking);
-        self.stuck.retain(|launch, seat| {
-            let stays = stuck.contains_key(launch);
-            if !stays {
-                over.insert(seat.clone());
-            }
-            stays
-        });
+        over.extend(self.stuck.extract_if(.., |launch, _| !stuck.contains_key(launch)).map(|(_, seat)| seat));
         for (launch, since) in stuck {
             if self.stuck.contains_key(&launch) {
                 continue;
@@ -2013,8 +2035,7 @@ impl MessageDelivery {
                 due.retain(|(name, _)| turns.iter().any(|waiting| *waiting.message.name == **name));
             }
         }
-        let members: Vec<_> = turns.into_iter().map(|waiting| waiting.message).collect();
-        if members.is_empty() {
+        if turns.is_empty() {
             return Ok(None);
         }
         let channel = async {
@@ -2023,28 +2044,146 @@ impl MessageDelivery {
                     let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
                     Channel::Keystroke { pool: runtime.pool_for_launch(launch).await?, adapter: runtime.adapter_for_launch(launch).await? }
                 }
-                HeldLaunch::Feeder(launch) => {
-                    let channel = super::fearnought::channel(&self.state, launch).await;
-                    // Each message says why it waits, until its crew can be given it.
-                    let why = channel.as_ref().err();
-                    let left = why.map(|why| members.iter().map(|message| (message.clone(), why.clone())).collect());
-                    self.primitives.hold_back(&holder.consumer.id, left.unwrap_or_default());
-                    channel.unwrap_or_else(Channel::Refused)
-                }
+                HeldLaunch::Feeder(launch) => super::fearnought::channel(&self.state, launch).await.unwrap_or_else(Channel::Refused),
             })
         }
         .instrument(info_span!("message_delivery.transport"))
         .await?;
-        Ok(Some(PreparedTurn { members, text: texts.join("\n\n"), due, held, untyped, roles, records, channel }))
+        let mut offer = Offer { channel, again: None, kept: (0..turns.len()).collect(), waits: None, searched: None, cleared: Vec::new() };
+        if let HeldLaunch::Feeder(launch) = &holder.launch {
+            offer = self.offer_once(launch, &holder.consumer.id, &turns, &texts, offer.channel).await;
+            // Each message says why it waits, until its crew can be given it.
+            let left = |index: &usize| matches!(offer.channel, Channel::Refused(_)) || !offer.kept.contains(index);
+            let why = match &offer.channel {
+                Channel::Refused(why) => Some(why.as_str()),
+                _ => offer.waits,
+            };
+            let left = why.map(|why| (0..turns.len()).filter(left).map(|index| (turns[index].message.clone(), why.to_owned())).collect());
+            self.primitives.hold_back(&holder.consumer.id, left.unwrap_or_default());
+        }
+        let Offer { channel, again, kept, searched, cleared, .. } = offer;
+        let members: Vec<_> = kept.iter().map(|index| turns[*index].message.clone()).collect();
+        due.retain(|(name, _)| members.iter().any(|message| *message.name == **name));
+        let text = kept.iter().map(|index| texts[*index].as_str()).collect::<Vec<_>>().join("\n\n");
+        Ok(Some(PreparedTurn { members, text, due, held, untyped, roles, records, channel, again, searched, cleared }))
+    }
+
+    /// Which of `turns`, due to feeder launch `launch` and typed as `texts`, are offered on `channel`
+    /// now, so that none is given twice (#5561). Where one of them may have been given already, by an
+    /// earlier daemon, to an earlier launch or in a turn never answered for, the server and its thread
+    /// say: a turn given, or not answered for, is offered again as the same turn, alone. An older
+    /// server lists no turn its thread does not show, so what it may have waits: until the thread shows
+    /// it, or, sent by an earlier daemon, until its agent is idle.
+    async fn offer_once(
+        &self,
+        launch: &flotilla_resources::feeder_records::FeederRecord,
+        session: &str,
+        turns: &[Waiting],
+        texts: &[String],
+        channel: Channel,
+    ) -> Offer {
+        let offer = Offer { channel, again: None, kept: (0..turns.len()).collect(), waits: None, searched: None, cleared: Vec::new() };
+        let Channel::Fearnought { socket, thread, .. } = &offer.channel else { return offer };
+        let (socket, thread) = (socket.clone(), thread.clone());
+        self.once(launch, session, turns, texts, (&socket, &thread), offer).await.unwrap_or_else(|error| Offer {
+            channel: Channel::Refused(format!("what its thread was given is not known: {error}")),
+            again: None,
+            kept: (0..turns.len()).collect(),
+            waits: None,
+            searched: None,
+            cleared: Vec::new(),
+        })
+    }
+
+    async fn once(
+        &self,
+        launch: &flotilla_resources::feeder_records::FeederRecord,
+        session: &str,
+        turns: &[Waiting],
+        texts: &[String],
+        (socket, thread): (&std::path::Path, &str),
+        offer: Offer,
+    ) -> Result<Offer, String> {
+        let known = Asked::default();
+        let asked = self.asked.get(session).unwrap_or(&known);
+        let due: Vec<_> = turns.iter().map(|waiting| waiting.message.name.to_string()).zip(texts.iter().cloned()).collect();
+        let unanswered: BTreeSet<&String> = asked.unanswered.iter().flatten().collect();
+        // One wrongly doubted costs a read of its thread; one wrongly not is given twice.
+        let by = |at: chrono::DateTime<Utc>, then: chrono::DateTime<Utc>| at <= then + CLOCKS_APART;
+        let restarted = |index: usize| by(launch.requested_at, self.started_at) && by(sent_at(&turns[index]), self.started_at);
+        let doubted: Vec<usize> = (0..turns.len())
+            .filter(|index| !unanswered.contains(&due[*index].0) && !asked.cleared.contains(&due[*index].0))
+            .filter(|index| restarted(*index) || by(sent_at(&turns[*index]), launch.requested_at))
+            .collect();
+        // Those not answered for, by their own messages though one was withdrawn since.
+        let tried = asked.unanswered.iter().map(|turn| {
+            let kept: Vec<usize> = (0..due.len()).filter(|index| turn.contains(&due[*index].0)).collect();
+            (run_id(turn), kept.len() == turn.len(), kept)
+        });
+        let tried: Vec<_> = tried.filter(|(_, _, kept)| !kept.is_empty()).collect();
+        if tried.is_empty() && doubted.is_empty() {
+            return Ok(offer);
+        }
+        let again = |id: String, shown: bool, kept: Vec<usize>, offer: Offer| {
+            info!(%session, messages = ?kept.iter().map(|index| &due[*index].0).collect::<Vec<_>>(), id, shown, "a turn offered before");
+            Ok(Offer { again: Some(Again { id, shown }), kept, ..offer })
+        };
+        // Before the thread, so a prompt shown meanwhile is in one or both.
+        let unshown = super::fearnought::unshown(socket, thread).await?;
+        if let Some((id, _, kept)) = tried.iter().find(|(id, ..)| unshown.as_ref().is_some_and(|unshown| unshown.lists(id))) {
+            return again(id.clone(), false, kept.clone(), offer);
+        }
+        let page = |before| super::fearnought::page(socket, thread, before);
+        let mut offer = offer;
+        if !tried.is_empty() {
+            let ids: Vec<String> = tried.iter().map(|(id, ..)| id.clone()).collect();
+            let (found, next) = given_turns::newest(page, &ids, asked.searched).await?;
+            if let Some((id, _, kept)) = tried.iter().find(|(id, ..)| Some(id) == found.as_ref()) {
+                return again(id.clone(), true, kept.clone(), offer);
+            }
+            offer.searched = Some(next);
+            // One the server does not know may be on its way there still, so it goes under the same id.
+            if let Some((id, _, kept)) = tried.iter().find(|(_, whole, _)| *whole && unshown.is_some()) {
+                return again(id.clone(), false, kept.clone(), offer);
+            }
+        }
+        // The rest by the messages a turn carried, which only the whole thread can say: an older server's
+        // may have one queued while its agent is busy, so its thread is read once the agent is idle.
+        let busy = unshown.is_none() && doubted.iter().any(|index| restarted(*index)) && !given_turns::idle(page).await?;
+        if !doubted.is_empty() && !busy {
+            let listed = unshown.as_ref().and_then(|unshown| given_turns::turn(&unshown.messages, &due));
+            if let Some((id, kept)) = listed {
+                return again(id, false, kept, offer);
+            }
+            if let Some((id, kept)) = given_turns::turn(&given_turns::shown(page).await?, &due) {
+                return again(id, true, kept, offer);
+            }
+            offer.cleared = doubted.iter().map(|index| due[*index].0.clone()).collect();
+        }
+        if unshown.is_none() {
+            let waits = |index: &usize| unanswered.contains(&due[*index].0) || (busy && doubted.contains(index));
+            offer.kept.retain(|index| !waits(index));
+            offer.waits = Some(OLDER_SERVER);
+            if offer.kept.is_empty() {
+                offer.kept = (0..turns.len()).collect();
+                offer.channel = Channel::Refused(OLDER_SERVER.into());
+            }
+        }
+        Ok(offer)
     }
 
     /// Types prepared turn `prepared` into session `name`'s holder, through the same terminal
     /// reservation every other turn takes, after dropping the held system turns it supersedes:
     /// whether it started. A session with a turn in flight starts none.
     async fn start_prepared(&mut self, name: &str, prepared: PreparedTurn) -> Result<bool, String> {
-        let PreparedTurn { members, text, due, held, untyped, roles, mut records, channel } = prepared;
+        let PreparedTurn { members, text, due, held, untyped, roles, mut records, channel, again, searched, cleared } = prepared;
         self.untyped.extend(untyped);
         let Some(holder) = self.holders.get(name) else { return Ok(false) };
+        if searched.is_some() || !cleared.is_empty() {
+            let asked = self.asked.entry(holder.consumer.id.to_string()).or_default();
+            asked.searched = searched.unwrap_or(asked.searched);
+            asked.cleared.extend(cleared);
+        }
         if self.inflight.contains_key(holder.launch.delivery_key()) {
             return Ok(false);
         }
@@ -2112,12 +2251,11 @@ impl MessageDelivery {
                         let typed = Typed { text: &typed, messages: &typed_members, prompt: typing.as_deref(), hold_over };
                         type_turn(&*pool, &drafts, adapter.as_deref(), &session, typed, submitted_at).await
                     }
-                    // The server answers once the feeder took the run: it is confirmed then, and any
-                    // other answer took nothing.
+                    // The server answers once the feeder took the run: it is confirmed then.
                     Channel::Fearnought { socket, thread, mode } => {
-                        let key = turn_key(&typed_members);
-                        let run = super::fearnought::run_turn((&runs.feeder_runs, taking), &socket, &thread, &key, &typed, mode);
-                        Ok(run.await.map_or_else(TerminalDeliveryOutcome::Deferred, |()| TerminalDeliveryOutcome::Confirmed))
+                        let id = again.as_ref().map_or_else(|| run_id(&typed_members), |again| again.id.clone());
+                        let runs = (&runs.feeder_runs, taking);
+                        Ok(super::fearnought::run_turn(runs, &socket, &thread, &id, &typed, mode, again).await)
                     }
                     Channel::Refused(why) => Ok(TerminalDeliveryOutcome::Deferred(why)),
                 }
@@ -2151,7 +2289,32 @@ struct PreparedTurn {
     roles: flotilla_engine_messages::roles::FleetRoles,
     records: flotilla_engine_messages::FramingRecords,
     channel: Channel,
+    again: Option<Again>,
+    searched: Option<u64>,
+    cleared: Vec<String>,
 }
+
+/// What of a session's due turns is offered, on which channel, and as which turn where it was offered
+/// before.
+struct Offer {
+    channel: Channel,
+    again: Option<Again>,
+    kept: Vec<usize>,
+    /// Why the others wait, where it is not for the turn offered now.
+    waits: Option<&'static str>,
+    /// How far the thread was read for turns not answered for: see [`Asked`].
+    searched: Option<u64>,
+    /// The messages the thread was read for and had not been given.
+    cleared: Vec<String>,
+}
+
+/// How far apart the clocks may be that say when a message was sent, a launch requested and a daemon
+/// started: each may be another host's, or the same one's before it was set.
+const CLOCKS_APART: chrono::TimeDelta = chrono::TimeDelta::minutes(1);
+
+/// Why a turn that an older server's agent may have waits.
+const OLDER_SERVER: &str = "its Fearnought server is an older one, which cannot say whether the agent was given them already: they are \
+                            not given again unless it is known that they were not";
 
 /// The live way a turn reaches its session, from what the session runs: a terminal is typed into,
 /// and a feeder that takes input is given a run.
@@ -2174,13 +2337,25 @@ const RETYPE_LIMIT: usize = 4;
 
 /// A turn's key: the identity of the messages it carries, as a pool records it (1 to 256 bytes).
 pub(super) fn turn_key(members: &[String]) -> String {
+    format!("turn:{:x}", turn_digest(members))
+}
+
+/// The id a feeder is given a turn under: its messages' identity too, as a UUID, since Claude Code
+/// keeps no other id in its session log, where a resumed thread reads its prompts' ids from.
+pub(super) fn run_id(members: &[String]) -> String {
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&turn_digest(members)[..16]);
+    uuid::Builder::from_random_bytes(bytes).into_uuid().to_string()
+}
+
+fn turn_digest(members: &[String]) -> impl std::ops::Deref<Target = [u8]> + std::fmt::LowerHex {
     use sha2::Digest;
     let mut digest = sha2::Sha256::new();
     for message in members {
         digest.update(message.as_bytes());
         digest.update(b"\n");
     }
-    format!("turn:{:x}", digest.finalize())
+    digest.finalize()
 }
 
 /// `at` as the store keeps a time.

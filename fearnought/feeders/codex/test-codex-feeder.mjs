@@ -319,6 +319,40 @@ test('a resumed thread reads its subagents\' history as their own threads', asyn
   }
 });
 
+// #5561: a prompt Codex took and never shows, as a stopped turn drops one, keeps its thread from
+// idle no longer than its turn, whether Codex answers before that turn's end or after it.
+test('a prompt its turn dropped leaves the thread idle', async () => {
+  let turns = 0;
+  const codex = fakeAppServer({
+    'thread/start': () => ({ thread: { id: MAIN } }),
+    'skills/list': () => ({ data: [] }),
+    'turn/start': () => ({ turn: { id: `d${++turns}` } }),
+    'turn/steer': (p) => {
+      if (p.input[0].text === 'late') end(p.expectedTurnId);
+      return { turnId: p.expectedTurnId };
+    },
+  });
+  const end = (turn) => codex.notify('turn/completed', { threadId: MAIN, turn: { id: turn, items: [], status: 'interrupted' } });
+  const port = await codex.listen();
+  const dropped = startFeeder(['--url', `ws://127.0.0.1:${port}`, '--new', '--cwd', '/w']);
+  const statuses = () => documents(dropped.thread(MAIN), 'status');
+  try {
+    await until(() => dropped.stderr.includes(`thread ${MAIN}:`), 'the feeder to take controls');
+    for (const [turn, steered] of [['d1', 'early'], ['d2', 'late']]) {
+      await prompt(MAIN, `start ${turn}`, dropped);
+      codex.notify('turn/started', { threadId: MAIN, turn: { id: turn, items: [], status: 'inProgress' } });
+      await until(() => statuses().at(-1) === 'running', 'the turn');
+      assert.deepEqual((await prompt(MAIN, steered, dropped)).result, { accepted: true });
+      if (steered === 'early') end(turn);
+      await until(() => statuses().at(-1) === 'idle', `idle after ${steered}`);
+    }
+    assert.deepEqual(statuses(), ['idle', 'running', 'idle', 'running', 'idle']);
+  } finally {
+    dropped.child.kill();
+    codex.close();
+  }
+});
+
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
 test('a feeder whose app-server dies unasked exits non-zero, and one told to stop exits cleanly', async () => {

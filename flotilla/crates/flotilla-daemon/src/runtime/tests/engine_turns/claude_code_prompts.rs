@@ -616,6 +616,32 @@ async fn a_message_taken_back_from_the_queue_is_typed_again_once_its_hold_runs_o
     }
 }
 
+// Behaviour (#5561): a person told that a message was not seen taken up is told no more once it is,
+// though the daemon learns that only as it stops: the next daemon holds no turn to withdraw it by.
+#[tokio::test(start_paused = true)]
+async fn a_stop_that_receives_a_message_withdraws_what_was_told_of_it() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("SessionStart").await;
+    crew.delivery.abort();
+    let mut delivery = crew.crew.delivery();
+    crew.crew.send("late", "principal:operator", MessageRelation::Supervisor, "Idle message 1.").await;
+    settled_passes(&crew, &mut delivery).await;
+    tokio::time::sleep(2 * HOLD).await;
+    settled_passes(&crew, &mut delivery).await;
+    let told = crew.notices().await;
+    assert!(matches!(told.as_slice(), [(_, _, text)] if text.contains("not seen taken up")), "{told:?}");
+
+    crew.play_through("UserPromptSubmit").await;
+    // This pass begins to follow the transcript, which shows the prompt once the pass is over.
+    passes(&mut delivery, 1).await;
+    crew.settle().await;
+    assert!(!crew.crew.delivered("late").await, "no pass has seen it taken up");
+    delivery.settle_turns().await;
+    assert!(crew.crew.delivered("late").await, "the stop receives it");
+    assert_eq!(crew.notices().await, [], "nothing is left to tell a person");
+    assert_eq!(crew.typed().await.len(), 1);
+}
+
 // Their holds run out in one pass, which must not type them again as one turn, whether the
 // transcript is gone or is there as no recorded version writes it.
 #[tokio::test(start_paused = true)]

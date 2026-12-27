@@ -52,7 +52,7 @@ impl Drop for Served {
 /// Short, for macOS's 104-byte socket paths, and its owner's alone, as the server asks of a socket's
 /// directory.
 #[cfg(unix)]
-fn private_dir() -> tempfile::TempDir {
+pub fn private_dir() -> tempfile::TempDir {
     use std::fs::{set_permissions, Permissions};
     use std::os::unix::fs::PermissionsExt;
 

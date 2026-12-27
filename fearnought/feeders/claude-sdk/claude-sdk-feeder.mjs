@@ -602,7 +602,6 @@ function controls() {
 const say = (s) => process.stderr.write(s);
 
 if (resumed) cwd = opt('--cwd') ?? (await getSessionInfo(threadId))?.cwd ?? cwd;
-declare();
 let turns = 0;
 try {
   if (resumed) turns = history();
@@ -610,6 +609,8 @@ try {
   say(`\n[history] ${err.message}\n`);
   process.exit(1);
 }
+// Only now may the thread be given a prompt: the server knows a repeat by the history.
+declare();
 setStatus('idle');
 
 // The harness runs on the account's OAuth credentials (`claude login`, or
