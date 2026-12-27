@@ -1234,6 +1234,7 @@ name = "prism-shot-viewer"
 version = "0.1.0"
 dependencies = [
  "glam",
+ "prism-capture",
  "prism-native-surface",
  "prism-world",
  "wgpu",
@@ -1495,7 +1496,6 @@ name = "small-hours"
 version = "0.1.0"
 dependencies = [
  "glam",
- "prism-capture",
  "prism-shot-viewer",
  "prism-world",
  "wgpu",

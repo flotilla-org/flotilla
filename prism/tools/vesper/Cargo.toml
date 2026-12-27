@@ -22,4 +22,4 @@ wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "st
 glam = "0.33"
 
 [dev-dependencies]
-prism-capture = { path = "../../crates/capture" }
+prism-shot-viewer = { path = "../shot-viewer", features = ["offline"] }
