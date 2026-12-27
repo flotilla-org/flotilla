@@ -36,10 +36,7 @@ use super::terminal::PendingTerminalDelivery;
 #[cfg(test)]
 use crate::server::environment_sockets::EnvironmentSocketRegistry;
 use crate::server::{environment_sockets::EnvironmentSocketService, HookEndpoint};
-use crate::{
-    blobs::TieredBlobStore,
-    environment_tools::EnvironmentToolProvisioner,
-};
+use crate::{blobs::TieredBlobStore, environment_tools::EnvironmentToolProvisioner};
 
 /// What this host's discovery says of something a launch here needs.
 pub(super) enum OnHost<T> {

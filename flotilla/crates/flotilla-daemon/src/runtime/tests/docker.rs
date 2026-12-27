@@ -85,10 +85,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         crew_git_identity_environment(&[]),
         "tool environment belongs to the tool description; crew Git identity is a container baseline"
     );
-    assert_eq!(
-        opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
-        vec!["flotilla", "cleat", "fourth"]
-    );
+    assert_eq!(opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), vec!["flotilla", "cleat", "fourth"]);
     assert_eq!(opts.cpu_limit, None);
     assert_eq!(opts.tools[0].executable.as_path(), Path::new(ENVIRONMENT_FLOTILLA_PATH));
     // #3270: the mount source is an isolated per-environment directory,

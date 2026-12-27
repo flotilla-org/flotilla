@@ -824,8 +824,7 @@ pub(crate) mod tests {
     }
 
     struct TestToolContext;
-    impl EnvironmentToolContext for TestToolContext {
-    }
+    impl EnvironmentToolContext for TestToolContext {}
 
     #[derive(Default)]
     struct FourthTool {

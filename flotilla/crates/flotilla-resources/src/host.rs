@@ -138,7 +138,6 @@ impl HostSpec {
             HostConnection::Daemon => self.max_vessels.filter(|_| per_vessel()),
         }
     }
-
 }
 
 /// How the owning daemon reaches this Host for actuation.

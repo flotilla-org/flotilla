@@ -244,11 +244,7 @@ async fn environment_convoy(state: &ControllerRuntimeState, environment: &str) -
 /// here, and the environment naming both, added to what the provider
 /// configured. Each step is idempotent, so adoption repeats it over what the
 /// vessel has, and only the tools that differ are sent; a step that fails on a retained backing leaves the earlier ones for the retry.
-async fn deliver_vessel_layer(
-    state: &ControllerRuntimeState,
-    id: &EnvironmentId,
-    handle: &EnvironmentHandle,
-) -> Result<(), String> {
+async fn deliver_vessel_layer(state: &ControllerRuntimeState, id: &EnvironmentId, handle: &EnvironmentHandle) -> Result<(), String> {
     let sockets = state.environment_sockets.as_ref().ok_or("EnvironmentSocketUnavailable: a vessel layer requires a crew socket server")?;
     let controller = sockets.prepare_forwarded(id.clone()).await?;
     let agent = handle.agent();
