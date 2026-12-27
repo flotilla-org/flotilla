@@ -15,7 +15,7 @@ use binnacle_described::Schema;
 use binnacle_testkit::fake_tables::{FakeTable, Step};
 use serde_json::json;
 use served::{convoy, convoys, crewed, hand, inbox_of, server, Host};
-use wheelhouse_tables::Link;
+use wheelhouse_tables_http::ServedLink;
 
 struct Counting;
 
@@ -135,7 +135,7 @@ fn an_idle_frame_of_a_list_and_what_can_be_done_with_its_item_allocates_nothing(
         "{}/tables/convoys?namespace=flotilla&rows=list&tab=status.phase:All:&tab=status.phase:Running:Running",
         fake.url().unwrap()
     );
-    let mut host = Host::open_link(&Link::parse(&url).unwrap());
+    let mut host = Host::open_link(&ServedLink::parse(&url).unwrap());
     host.focus_first();
     host.until("its item's verbs", |host| {
         host.table.poll_selection(&mut host.grid);

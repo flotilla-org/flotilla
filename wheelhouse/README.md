@@ -151,6 +151,16 @@ Cmd+scroll (Ctrl+scroll on Linux and Windows). Flights follow the system's
 reduce-motion setting on all three platforms. See
 [the overview scene](docs/design/overview-scene.md).
 
+Choose **Presentations** in the overview to group workspaces by project,
+role, attention or activity. Open the name menu to switch presentations or
+return to ordinary workspace rows or grid. **Adjust** changes the nesting
+order and layouts. With Adjust open, pick a group heading to edit that
+group alone. Save a copy to keep the original.
+
+These controls use Binnacle in the standard native build. The optional
+[Prism renderer](crates/prism-overview/README.md) adds spatial layouts.
+Without it a spatial presentation keeps its groups in a flat view.
+
 ## Subject workspaces and the tool strip
 
 A subject's workspace (a vessel, convoy or project) always opens, without an
@@ -456,7 +466,7 @@ pins it keeps).
 With `--andamento_socket`, or in Wheelhouse.app, a subscription to Flotilla's own daemon (`default`) reads
 its described tables, which hold the whole fleet, over one connection to its socket
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
-`crates/wheelhouse-tables/src/provider.rs`). A subscription to another host's
+`crates/wheelhouse-tables-http/src/route.rs`). A subscription to another host's
 flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, and is
 read at its Binding's Local Endpoint, a socket in Tender's runtime directory or a
 named pipe on Windows; Wheelhouse speaks no ssh. It follows Tender's change feed

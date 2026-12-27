@@ -7,6 +7,7 @@
 //! [Shutter] averages moments for motion blur. Prism supplies the lens, sun map, HDR target and optics. Every position
 //! is a function of time alone, so a seek needs no replay.
 mod air;
+pub mod ambient;
 pub mod scene;
 mod shutter;
 mod timber;

@@ -1,15 +1,23 @@
-//! The sidebar core for the browser (docs/design/change-stream.md). A page
-//! feeds it facts, subscribes, and polls from its event loop; each delta
-//! comes as a plain object it applies to its own model. It changes logical
-//! state by intent. The TypeScript types are generated from `types`.
+//! Everything a Wheelhouse page runs in wasm, as one module: the sidebar core
+//! (docs/design/change-stream.md), a fleet's tables on one connection
+//! ([`Page`]) and binnacle's grid. The TypeScript types are generated from
+//! `types` and the views' own.
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
 use wheelhouse_core::{
     sidebar::LevelMenuItem as CoreLevelMenuItem, stream::SubscriptionId, MetadataPatch, PlacementKey, Sidebar, WorkspaceId,
 };
 
+/// binnacle's own exports, which binnacle/web finds in this module.
+pub use binnacle_wasm;
+
 pub mod arrangement;
+pub mod fleet;
+pub mod hub;
+pub mod inbox;
+mod page;
 pub mod types;
+pub use page::Page;
 use types::{Delta, Intent, LevelMenuItem, Receipt, View};
 
 #[cfg(test)]

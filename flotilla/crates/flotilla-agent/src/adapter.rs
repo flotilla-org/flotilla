@@ -1965,7 +1965,7 @@ mod tests {
     #[test]
     fn governor_work_context_references_live_island() {
         let (mut convoy, repository_key) = convoy_brief_fixture();
-        convoy.admission.role = "governor".into();
+        Arc::make_mut(&mut convoy.admission).role = "governor".into();
         convoy.project = "porthole".into();
         let mut content = String::new();
         append_convoy_work_context(&mut content, &convoy, &[repository_key], &BTreeMap::new(), None);
@@ -1977,7 +1977,9 @@ mod tests {
     #[test]
     fn standing_brief_keeps_the_convoy_active_across_tasks() {
         let (mut convoy, _) = convoy_brief_fixture();
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
+        Arc::make_mut(&mut convoy.admission)
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
         let content = build_convoy_crew_brief_with_options(
             &convoy,
             &TerminalCrewContext {
@@ -2482,9 +2484,9 @@ mod tests {
         second_repository.repo_ref = second.clone();
         second_repository.url = "https://github.com/flotilla-org/gadgets".into();
         second_repository.workspace_slug = "gadgets".into();
-        convoy.admission.repositories[0].workspace_slug = "widgets".into();
-        convoy.admission.repositories.push(second_repository);
-        convoy.admission.r#ref = Some("feature".into());
+        Arc::make_mut(&mut convoy.admission).repositories[0].workspace_slug = "widgets".into();
+        Arc::make_mut(&mut convoy.admission).repositories.push(second_repository);
+        Arc::make_mut(&mut convoy.admission).r#ref = Some("feature".into());
         let mut content = String::new();
         append_convoy_work_context(&mut content, &convoy, &[first, second], &BTreeMap::new(), Some("/work/convoy/feature"));
         assert!(
@@ -2502,7 +2504,7 @@ mod tests {
     #[test]
     fn work_context_names_the_projects_subpaths() {
         let (mut convoy, first) = convoy_brief_fixture();
-        convoy.admission.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut single = String::new();
         append_convoy_work_context(&mut single, &convoy, std::slice::from_ref(&first), &BTreeMap::new(), Some("/work/batch"));
         assert!(
@@ -2511,15 +2513,15 @@ mod tests {
             ),
             "{single}"
         );
-        convoy.admission.repositories[0].subpaths = vec!["flotilla".into()];
+        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = vec!["flotilla".into()];
 
         let mut second_repository = convoy.admission.repositories[0].clone();
         let second = RepositoryKey("repo_gadgets".to_string());
         second_repository.repo_ref = second.clone();
         second_repository.workspace_slug = "gadgets".into();
         second_repository.subpaths = vec!["cleat".into(), "rigging".into()];
-        convoy.admission.repositories[0].workspace_slug = "widgets".into();
-        convoy.admission.repositories.push(second_repository);
+        Arc::make_mut(&mut convoy.admission).repositories[0].workspace_slug = "widgets".into();
+        Arc::make_mut(&mut convoy.admission).repositories.push(second_repository);
         let mut multi = String::new();
         append_convoy_work_context(&mut multi, &convoy, &[first, second], &BTreeMap::new(), Some("/work/batch"));
         assert!(multi.contains("    Project subpath `flotilla` (`/work/batch/widgets/flotilla`)"), "{multi}");
@@ -2546,8 +2548,8 @@ mod tests {
             "{admitted}"
         );
 
-        convoy.admission.repositories.truncate(1);
-        convoy.admission.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        Arc::make_mut(&mut convoy.admission).repositories.truncate(1);
+        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut admitted_single = String::new();
         append_convoy_work_context(
             &mut admitted_single,
@@ -2558,7 +2560,7 @@ mod tests {
         );
         assert!(admitted_single.contains("    Project subpaths `flotilla` (`./flotilla`), `drydock` (`./drydock`)"), "{admitted_single}");
 
-        convoy.admission.repositories[0].subpaths = Vec::new();
+        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = Vec::new();
         let mut whole = String::new();
         append_convoy_work_context(
             &mut whole,
@@ -2575,10 +2577,12 @@ mod tests {
         let (mut convoy, _) = convoy_brief_fixture();
         let standing = |convoy: &ConvoyRecord| CrewBriefRenderOptions::default().for_convoy(convoy).is_standing;
         assert!(!standing(&convoy), "its workflow declares an exit");
-        let exit = convoy.admission.workflow_snapshot.exit.take();
+        let exit = Arc::make_mut(&mut convoy.admission).workflow_snapshot.exit.take();
         assert!(standing(&convoy));
-        convoy.admission.workflow_snapshot.exit = exit;
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
+        Arc::make_mut(&mut convoy.admission).workflow_snapshot.exit = exit;
+        Arc::make_mut(&mut convoy.admission)
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
         assert!(standing(&convoy));
     }
 

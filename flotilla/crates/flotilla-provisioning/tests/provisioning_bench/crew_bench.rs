@@ -28,7 +28,7 @@
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process, sync::Arc, time::Instant};
 
 use flotilla_engine_store::store::{Store, StoreHandle};
-use flotilla_engine_store::{register_crew, StoreLog};
+use flotilla_engine_store::{register_crew, views::Views, StoreLog};
 use flotilla_provisioning::{
     engine::{
         terminals::EngineTerminals,
@@ -251,9 +251,9 @@ fn peak_resident_kib() -> Option<u64> {
 // Behaviour (#3629 layer 6): the 10,000-convoy load of crew kinds, mostly replicas: per-event
 // cost of placements, lifecycle and attempt writes through the decided store, the ledger's
 // rebuild, and keyed or indexed reads that scan no table.
-#[test]
+#[tokio::test]
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
-fn crew_load() {
+async fn crew_load() {
     let convoys = convoys();
     let (_remote_db, remote_conn) = connection("remote");
     let remote = Arc::new(StoreHandle::new(Store::open(remote_conn, "remote", registry()).expect("store")));
@@ -261,6 +261,8 @@ fn crew_load() {
     let local = Arc::new(StoreHandle::new(Store::open(local_conn, "local", registry()).expect("store")));
 
     let started = Instant::now();
+    // Held open, as a daemon holds them: a log over a store whose views nobody holds loads them at each read.
+    let _remote_views = Views::of(&remote).expect("views");
     let mut remote_crew = Crew::new("remote", &remote);
     // Each convoy's vessel launch, by convoy.
     let mut vessels = BTreeMap::new();
@@ -292,6 +294,7 @@ fn crew_load() {
         replicated += events.len();
     }
     let locals: Vec<usize> = (0..convoys).filter(|n| n % LOCAL_ONE_IN == 0).collect();
+    let _local_views = Views::of(&local).expect("views");
     let mut crew = Crew::new("local", &local);
     let seeding = Instant::now();
     for n in &locals {
@@ -447,7 +450,7 @@ fn crew_load() {
     let live = measure(
         &read,
         "SELECT v.id FROM vessel v WHERE v.host = (SELECT id FROM strings WHERE domain = 'hs' AND s = ?1) \
-         AND v.state IN ('rq', 'rl')",
+         AND v.state IN ('rq', 'rl', 'rg')",
         &host_keys,
     );
     assert!(live.rows >= 1.0, "each host leases live vessels");

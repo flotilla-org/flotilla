@@ -49,7 +49,7 @@ async fn admit(home: &EngineHome, name: &str, host: Option<&str>) -> String {
         .placement_policy("host-direct".to_owned())
         .build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    convoy.admission.placement_decision = host.map(decision);
+    Arc::make_mut(&mut convoy.admission).placement_decision = host.map(decision);
     home.launch(convoy).await
 }
 
