@@ -61,7 +61,9 @@ pub struct AgentLaunch {
 /// What one launch was given when it was realised, fixed for the launch.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TerminalLaunchFacts {
-    /// The cleat daemon holding the session (`runtime_root`, `daemon`), when its pool is cleat.
+    /// The cleat daemon the session is reached through (`runtime_root`, `daemon`), when its pool is
+    /// cleat. Launches before #4811 recorded the generation they started in (`default@1`), which
+    /// [`TerminalRecord::cleat_endpoint`] reads as the daemon's name.
     pub endpoint: Option<(String, String)>,
     /// The harness an agent's launch resolved to.
     pub agent: Option<AgentLaunch>,
@@ -170,7 +172,7 @@ impl TerminalRecord {
     pub fn cleat_endpoint(&self) -> Option<CleatEndpoint> {
         let session = self.session_id()?;
         let (runtime_root, daemon) = self.facts.as_ref()?.endpoint.clone()?;
-        Some(CleatEndpoint { runtime_root, daemon, session: session.to_owned() })
+        Some(CleatEndpoint::new(runtime_root, &daemon, session))
     }
 
     /// The harness its launch resolved to.
@@ -394,7 +396,11 @@ mod tests {
         });
         let endpoint = running.cleat_endpoint().expect("a running cleat launch has an endpoint");
         assert_eq!(endpoint.session, "terminal-convoy-c-work#12007-coder");
-        assert_eq!((endpoint.runtime_root.as_str(), endpoint.daemon.as_str()), ("/var/lib/flotilla/cleat", "default@1"));
+        assert_eq!(
+            (endpoint.runtime_root.as_str(), endpoint.daemon.as_str()),
+            ("/var/lib/flotilla/cleat", "default"),
+            "not the generation it started in"
+        );
     }
 
     #[test]

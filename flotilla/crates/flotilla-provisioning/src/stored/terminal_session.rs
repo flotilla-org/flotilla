@@ -46,8 +46,11 @@ impl LifecycleKind for TerminalSessionKind {
         Described::Joined {
             table: "terminal_launch_facts",
             on: None,
-            columns: &[("runtime_root", "endpoint_runtime_root"), ("daemon", "endpoint_daemon")],
+            columns: &[("runtime_root", "endpoint_runtime_root"), ("launch_daemon", "endpoint_daemon")],
         },
+        // The daemon's name, as `CleatEndpoint` gives it: launches before #4811 recorded the
+        // generation they started in, which a Cleat update leaves behind.
+        Described::Computed { column: "daemon", parts: &[Part::Field { field: "launch_daemon", after: "", until: Some('@') }] },
         Described::Computed { column: "vessel", parts: &[Part::Field { field: "holder", after: "vessel:", until: None }] },
         // A held launch's convoy is its vessel's; a tool's launch, which no AgentSession has, is
         // its own subject under it.
@@ -63,7 +66,7 @@ impl LifecycleKind for TerminalSessionKind {
             parts: &[
                 Part::Text("cleat/"),
                 Part::Unless { field: "scope", parts: &[Part::Field { field: "resource.home", after: "", until: None }, Part::Text("/")] },
-                Part::Field { field: "daemon", after: "", until: Some('@') },
+                Part::Field { field: "daemon", after: "", until: None },
             ],
         },
         Described::Computed { column: "label", parts: &[Part::Present("name"), Part::Text(CLEAT_PUBLICATION_LABEL)] },
