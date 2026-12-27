@@ -3899,7 +3899,7 @@ impl AdmissionReadContext<'_> {
         };
         let mut spec = ConvoySpec {
             title: (intent.title.clone().filter(|title| !title.trim().is_empty()))
-                .or_else(|| intent.instruction.as_deref().and_then(crate::convoy_title::title_from_brief)),
+                .or_else(|| crate::convoy_title::default_title(&issues, intent.instruction.as_deref())),
             started_by: intent.started_by.clone(),
             continuation,
             workflow_ref,
