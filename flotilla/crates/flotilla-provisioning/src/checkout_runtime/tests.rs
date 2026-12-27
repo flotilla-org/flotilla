@@ -371,7 +371,7 @@ impl Launches {
             launch,
             project: "another-project".into(),
             workflow_ref: "test".into(),
-            admission: AdmissionDocument {
+            admission: Arc::new(AdmissionDocument {
                 workflow_snapshot: snapshot,
                 placement_decision: None,
                 placement_policy: None,
@@ -392,7 +392,7 @@ impl Launches {
                 brief_artifacts: false,
                 adopted_checkout: None,
                 provenance: Default::default(),
-            },
+            }),
             admitted_at: flotilla_resources::clock::now(),
             ended: None,
             retired: false,

@@ -7,7 +7,7 @@
 
 use crate::convoy_reads::ConvoyRead;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::Arc,
 };
 
@@ -124,6 +124,13 @@ pub fn requirement(reads: &dyn LifecycleReads, vessel: &str) -> Result<VesselReq
 /// Every vessel listed, at every home.
 pub fn listed(reads: &dyn LifecycleReads) -> Result<Vec<VesselRead>, String> {
     listed_among(reads, reads.vessels()?.every()?)
+}
+
+/// Those [`listed`] lists of the convoys named in `convoys`: only theirs are joined.
+pub fn listed_of(reads: &dyn LifecycleReads, convoys: &HashSet<String>) -> Result<Vec<VesselRead>, String> {
+    let mut launches = reads.vessels()?.every()?;
+    launches.retain(|launch| convoys.contains(&launch.convoy));
+    listed_among(reads, launches)
 }
 
 /// The launches [`listed`] lists, without what they are joined with.

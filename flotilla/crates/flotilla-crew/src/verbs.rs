@@ -318,7 +318,7 @@ struct Start {
     account: Option<String>,
     /// Features added to the model draw, comma-separated.
     features: Option<String>,
-    /// What people call the convoy; without one, the brief cut short (#4962).
+    /// What people call the convoy; without one, its issue's title and number, else the brief cut short.
     title: Option<String>,
     /// Which session shapes the draw keeps; without one, the dispatch weights' default.
     #[param(options("cli", "agent-view", "any"))]

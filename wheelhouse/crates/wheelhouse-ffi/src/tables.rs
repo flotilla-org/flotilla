@@ -10,7 +10,8 @@ use binnacle_ffi::BinnacleGrid;
 use binnacle_group::items::ItemSource;
 use binnacle_memory::column_filter::compare;
 use std::time::Duration;
-use wheelhouse_tables::{Align, Chip, Link, MenuView, Metrics, Table, NAMES};
+use wheelhouse_tables::{Align, Chip, MenuView, Metrics, Table, NAMES};
+use wheelhouse_tables_http::{title, ServedLink, ServedTable};
 
 /// A cell's text sits at its leading edge.
 pub const WHEELHOUSE_TABLE_ALIGN_LEFT: u32 = 0;
@@ -39,7 +40,7 @@ pub struct WheelhouseTableFind {
 
 /// A table and the Grid over it.
 pub struct WheelhouseTable {
-    pub(crate) table: Table,
+    pub(crate) table: ServedTable,
     grid: *mut BinnacleGrid,
     /// The text the last wheelhouse_table_cell or wheelhouse_table_header
     /// returned.
@@ -222,7 +223,7 @@ pub unsafe extern "C" fn wheelhouse_table_title(name: Text, out: *mut u8, cap: u
     if out.is_null() {
         return 0;
     }
-    let title = wheelhouse_tables::title(&name);
+    let title = title(&name);
     let len = (0..=title.len().min(cap)).rev().find(|&i| title.is_char_boundary(i)).unwrap_or(0);
     // SAFETY: the caller's contract: out holds cap bytes.
     unsafe { ptr::copy_nonoverlapping(title.as_ptr(), out, len) };
@@ -230,13 +231,13 @@ pub unsafe extern "C" fn wheelhouse_table_title(name: Text, out: *mut u8, cap: u
 }
 
 /// A handle for the host on an opened table; NULL for none.
-pub(crate) fn handle(opened: Option<(Table, Grid)>) -> *mut WheelhouseTable {
+pub(crate) fn handle<T: Into<ServedTable>>(opened: Option<(T, Grid)>) -> *mut WheelhouseTable {
     let Some((table, grid)) = opened else {
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
     Box::into_raw(Box::new(WheelhouseTable {
-        table,
+        table: table.into(),
         grid,
         text: String::new(),
         menu: None,
@@ -269,11 +270,10 @@ pub unsafe extern "C" fn wheelhouse_table_open(
         return ptr::null_mut();
     };
     let metrics = Metrics { line, digit };
-    let opened = match Link::parse(&name) {
-        Some(link) => Table::open_described(&link, metrics, utc_offset, Box::new(move || wake.map_or((), |wake| wake()))),
-        None => Table::open(&name, metrics),
-    };
-    handle(opened)
+    match ServedLink::parse(&name) {
+        Some(link) => handle(ServedTable::open(&link, metrics, utc_offset, Box::new(move || wake.map_or((), |wake| wake())))),
+        None => handle(Table::open(&name, metrics)),
+    }
 }
 
 /// Opens a table of row_count rows of column_count plain-text cells, row by

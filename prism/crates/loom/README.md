@@ -151,3 +151,32 @@ The moth pattern comes from the equations in `src/shaders/common.slang`.
 The scene builds its own geometry and supplies the six rendered views above.
 The study has no imported artwork or soundtrack. Redistribution of the
 study and its renders has not been reviewed.
+
+## Ambient background
+
+The optional `prism-loom` crate also exposes [the ambient shot](src/ambient.rs).
+Create one `Ambient` per rendering stream on the caller's device. The supplied
+texture sets the size, so a resized output can use the same instance. Recreate
+the instance if the device changes.
+
+```rust
+use prism_loom::ambient::{Ambient, AmbientTime};
+use std::num::NonZeroU32;
+
+let mut shot = Ambient::new(device);
+// For each frame, using elapsed nanoseconds from the caller's clock
+let time = AmbientTime::new(4.2, elapsed_ns, NonZeroU32::new(1_000_000_000).unwrap());
+shot.encode(device, queue, encoder, target, time)?;
+```
+
+The first time seeks the shuttle and camera in seconds. The second drives a
+12-second sunlight and dust cycle in ticks at the given rate. For frame-indexed
+replay, pass the frame index and frame rate directly. Submit on that queue
+before encoding the next moment on the same instance.
+
+The final compute pass writes opaque, top-left, sRGB-encoded bytes into a
+single-sample 2D `Rgba8Unorm` texture with one layer and one mip. Give the
+writer `STORAGE_BINDING` and the viewer sampling access (`TEXTURE_BINDING`
+when using the same wgpu texture). The image already includes the tint.
+The [ambient tool](../../tools/ambient/README.md) demonstrates CPU readback
+and direct Metal publication with the same shot.

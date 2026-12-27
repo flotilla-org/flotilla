@@ -2675,7 +2675,7 @@ mod tests {
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
             id: "2303".into(),
         };
-        convoy.launch.admission.subjects.push(DeclaredSubject {
+        Arc::make_mut(&mut convoy.launch.admission).subjects.push(DeclaredSubject {
             subject: subject.clone(),
             relationship: flotilla_protocol::Relationship::Adopts,
             issue: None,
@@ -2774,9 +2774,7 @@ mod tests {
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx);
         let mut convoy = convoy_read("convoy-a");
-        convoy
-            .launch
-            .admission
+        Arc::make_mut(&mut convoy.launch.admission)
             .workflow_snapshot
             .vessels
             .push(VesselRequirement::builder().name("review".to_string()).crew(Vec::new()).build());
@@ -2830,7 +2828,7 @@ mod tests {
         let named = named_host("feta-node-id", "feta");
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named.clone()]);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission.placement_decision = Some(placed_on("feta"));
+        Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on("feta"));
         hold_convoy(&mut aggregator, convoy).await;
 
         let now = flotilla_resources::clock::now();
@@ -2874,7 +2872,7 @@ mod tests {
         let named = named_host("feta-node-id", "feta");
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named]);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission.placement_decision = Some(placed_on("feta"));
+        Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on("feta"));
         hold_convoy(&mut aggregator, convoy).await;
 
         let now = flotilla_resources::clock::now();
@@ -2916,8 +2914,8 @@ mod tests {
             .with_hosts([named])
             .with_clock(Arc::clone(&clock) as Arc<dyn flotilla_resources::Clock>);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission.placement_decision = Some(placed_on("feta"));
-        convoy.launch.admission.workflow_snapshot.vessels[0]
+        Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on("feta"));
+        Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.vessels[0]
             .crew
             .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "codex".to_string() }).build());
         hold_convoy(&mut aggregator, convoy).await;
@@ -2979,7 +2977,7 @@ mod tests {
         let mut aggregator =
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("feta-node-id", "feta")]);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission.placement_decision = Some(placed_on("feta"));
+        Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on("feta"));
         hold_convoy(&mut aggregator, convoy).await;
 
         let session_name = "terminal-convoy-a-implement-coder";
@@ -3029,7 +3027,7 @@ mod tests {
             Aggregator::new(state.clone(), HostName::new("kiwi"), event_tx).with_hosts([named_host("udder-node-id", "udder")]);
         let now = flotilla_resources::clock::now();
         let mut convoy = convoy_read("governor-andamento-01234567");
-        convoy.launch.admission.role = "governor".to_string();
+        Arc::make_mut(&mut convoy.launch.admission).role = "governor".to_string();
         convoy.launch.project = "andamento".to_string();
         hold_convoy(&mut aggregator, convoy_at("udder-node-id", convoy)).await;
 
@@ -3375,9 +3373,11 @@ mod tests {
             last_failure: Some("ensured convoy entered a terminal failure phase".to_string()),
         });
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure-governor".to_string());
+        Arc::make_mut(&mut convoy.launch.admission)
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure-governor".to_string());
         // A standing convoy is a launch of its ensure's role, which the engine reads it by.
-        convoy.launch.admission.role = "governor".to_string();
+        Arc::make_mut(&mut convoy.launch.admission).role = "governor".to_string();
         hold_convoy(&mut aggregator, convoy).await;
         let convoys = state.result_set().await;
         let row = convoys.rows.as_convoys().expect("convoy rows").first().expect("convoy row");
@@ -3416,7 +3416,7 @@ mod tests {
         let (event_tx, _) = broadcast::channel(4);
         let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx);
         let mut convoy = convoy_read("convoy-a");
-        convoy.launch.admission.dispatching_principal_ref = principal.clone();
+        Arc::make_mut(&mut convoy.launch.admission).dispatching_principal_ref = principal.clone();
 
         hold_convoy(&mut aggregator, convoy).await;
 
@@ -3677,7 +3677,8 @@ mod tests {
         let summarized = aggregator.summarized_convoys.load(Ordering::Relaxed);
         for index in 0..20 {
             first.launch.title = Some(format!("progress-{index:02}"));
-            first.launch.admission.dispatching_principal_ref = PrincipalRef::implicit_for_namespace(format!("principal-{index:02}"));
+            Arc::make_mut(&mut first.launch.admission).dispatching_principal_ref =
+                PrincipalRef::implicit_for_namespace(format!("principal-{index:02}"));
             hold_convoy(&mut aggregator, first.clone()).await;
         }
         let result = state.result_set().await;
@@ -3776,8 +3777,8 @@ mod tests {
     /// [`convoy_read`]'s, on a branch of a repository.
     fn convoy_with_branch(name: &str) -> ConvoyRead {
         let mut convoy = convoy_read(name);
-        convoy.launch.admission.r#ref = Some("feat/convoy".to_string());
-        convoy.launch.admission.repositories = vec![ConvoyRepositorySpec::builder()
+        Arc::make_mut(&mut convoy.launch.admission).r#ref = Some("feat/convoy".to_string());
+        Arc::make_mut(&mut convoy.launch.admission).repositories = vec![ConvoyRepositorySpec::builder()
             .url("https://github.com/flotilla-org/flotilla".to_string())
             .repo_ref(RepositoryKey("repo_flotilla".into()))
             .source_ref("main".to_string())
@@ -4010,7 +4011,7 @@ mod tests {
         let (event_tx, _) = broadcast::channel(1);
         let aggregator = Aggregator::new(state, HostName::new("local"), event_tx);
         let mut convoy = convoy_with_branch("convoy-0123456789abcdef");
-        convoy.launch.admission.role = "governor".to_string();
+        Arc::make_mut(&mut convoy.launch.admission).role = "governor".to_string();
         convoy.launch.launch = 3;
         convoy.launch.project = "andamento".to_string();
         let reference = ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", "convoy-0123456789abcdef");
@@ -4032,7 +4033,7 @@ mod tests {
         let repository_key = repository.spec.key();
         aggregator.apply_repository_event(WatchEvent::Added(repository)).await;
         let mut convoy = convoy_with_branch("dialect");
-        convoy.launch.admission.repositories[0].repo_ref = repository_key;
+        Arc::make_mut(&mut convoy.launch.admission).repositories[0].repo_ref = repository_key;
         let reference = ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", "dialect");
 
         let row = aggregator.summarize(&reference, HostName::new("local"), &HeldConvoy::Read(convoy.clone()));
@@ -4395,7 +4396,7 @@ mod tests {
                 let vessel = vessel_read("convoy-a", "implement");
                 aggregator.crews.replace(vec![if remote { vessel_at("remote-origin", vessel) } else { vessel }], Vec::new());
                 let mut convoy = convoy_read("convoy-a");
-                convoy.launch.admission.placement_policy = Some("pinned".into());
+                Arc::make_mut(&mut convoy.launch.admission).placement_policy = Some("pinned".into());
                 let definition = convoy.workflow().vessels[0].clone();
                 let reference = ResourceRef::new("flotilla/v1", "Convoy", "flotilla", "convoy-a").on_host(HostName::new("local"));
                 let shown = |aggregator: &Aggregator| {
@@ -4485,7 +4486,7 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
             let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(ResourceWorkPhase::Ready).call();
             if governor {
-                convoy.launch.admission.role = "governor".into();
+                Arc::make_mut(&mut convoy.launch.admission).role = "governor".into();
             }
             let (events, _) = broadcast::channel(128);
             let reads = Arc::new(ScriptedReadings::default());
@@ -4495,7 +4496,7 @@ mod tests {
             if remote {
                 aggregator.origin_hosts.insert(flotilla_protocol::NodeId::new("remote-origin"), host.clone());
             }
-            convoy.launch.admission.placement_decision = Some(placed_on(host.as_str()));
+            Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on(host.as_str()));
             let home = if remote { "remote-origin" } else { OWN_HOME };
             // A worktree the engine holds for the convoy at the vessel's home: its clone's retries
             // are the engine's reading of the clone, read at the checkout's home whether the
@@ -4758,7 +4759,7 @@ mod tests {
         if remote {
             aggregator.origin_hosts.insert(flotilla_protocol::NodeId::new("remote-origin"), host.clone());
         }
-        convoy.launch.admission.placement_decision = Some(placed_on(host.as_str()));
+        Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on(host.as_str()));
         let vessel = vessel_read(convoy.name(), "implement");
         aggregator.crews.replace(vec![if remote { vessel_at("remote-origin", vessel) } else { vessel }], Vec::new());
         let mut checkout = checkout_object("checkout-a", "/work/repo", RepositoryKey("repo".into())).await;
@@ -5137,7 +5138,7 @@ mod tests {
         use flotilla_resources::{CrewWorkPhase, CrewWorkState, Selector};
         let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(ResourceWorkPhase::Running).call();
         for role in ["coder", "reviewer"] {
-            convoy.launch.admission.workflow_snapshot.vessels[0].crew.push(
+            Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.vessels[0].crew.push(
                 CrewSpec::builder()
                     .role(role.into())
                     .source(CrewSource::Agent { selector: Selector::for_capability("code"), prompt: None, brief_template: None })
@@ -5210,7 +5211,7 @@ mod tests {
         let (events, _) = broadcast::channel(16);
         let mut aggregator = Aggregator::new(AggregatorProjectionState::new(), HostName::new("kiwi"), events);
         let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(ResourceWorkPhase::Running).call();
-        let definition = &mut convoy.launch.admission.workflow_snapshot.vessels[0];
+        let definition = &mut Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.vessels[0];
         definition
             .crew
             .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "cargo test".to_string() }).build());
@@ -5264,12 +5265,12 @@ mod tests {
                 let host = HostName::new(if remote { "feta" } else { "kiwi" });
                 aggregator.origin_hosts.insert(flotilla_protocol::NodeId::new("remote-placement"), HostName::new("feta"));
                 let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(ResourceWorkPhase::Running).call();
-                let definition = &mut convoy.launch.admission.workflow_snapshot.vessels[0];
+                let definition = &mut Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.vessels[0];
                 definition
                     .crew
                     .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "codex".to_string() }).build());
                 let definition = definition.clone();
-                convoy.launch.admission.placement_decision = Some(placed_on(host.as_str()));
+                Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placed_on(host.as_str()));
                 let mut session = crew_session("terminal-placement-coder", "coder", convoy.name(), "implement");
                 session.launch.facts.as_mut().expect("a running session's facts").agent = Some(AgentLaunch {
                     adapter: "codex".into(),
@@ -5320,14 +5321,14 @@ mod tests {
             }
 
             let mut convoy = convoy_with_work().convoy_phase(ResourceConvoyPhase::Active).work_phase(ResourceWorkPhase::Running).call();
-            convoy.launch.admission.workflow_snapshot.vessels[0]
+            Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.vessels[0]
                 .crew
                 .push(CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "codex".to_string() }).build());
             let decision = PlacementDecision::builder()
                 .kind("b1".into())
                 .target_host(PlacementTargetHost { reference: CanonicalHostId::resolved(target), display_name: machine.into() })
                 .build();
-            convoy.launch.admission.placement_decision = Some(decision);
+            Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(decision);
 
             let vessel = vessel_at("udder-node", vessel_read(convoy.name(), "implement"));
             let session = crew_session("terminal-ssh-coder", "coder", convoy.name(), "implement");
