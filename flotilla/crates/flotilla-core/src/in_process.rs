@@ -142,7 +142,7 @@ use flotilla_discovery::environment_manager::EnvironmentManager;
 use flotilla_discovery::environment_manager::ResolvedEnvironment;
 use flotilla_discovery::environments::{EnvironmentLifecycle, Environments};
 use flotilla_discovery::registry::ProviderRegistry;
-use flotilla_discovery::run_host_detectors;
+use flotilla_discovery::rerun_host_detectors;
 use flotilla_discovery::DiscoveryResult;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
@@ -433,15 +433,74 @@ struct SshHostDeclaration {
 
 const STATIC_SSH_REGISTRATION_TIMEOUT: Duration = Duration::from_secs(5);
 
-async fn register_static_ssh_direct_environment(
-    environment_manager: &EnvironmentManager,
-    discovery: &DiscoveryRuntime,
-    config_key: &str,
-    environment: &StaticEnvironmentConfig,
+/// An SSH environment this daemon's configuration names. One that could not be registered when the
+/// daemon started is registered at a later look at it (#5446).
+pub struct SshEnvironment {
+    config_key: String,
+    environment: StaticEnvironmentConfig,
+    /// A host that takes crews (`hosts.toml`), not an environment of `daemon.toml`.
     host_direct: bool,
     multiplex: bool,
     declaration: SshHostDeclaration,
-) -> Result<(), String> {
+    /// The environment it is registered as, once it is.
+    registered: std::sync::Mutex<Option<EnvironmentId>>,
+    /// One look at a time registers it or detects its tools.
+    looking: Mutex<()>,
+    /// Told as an operator's refresh has detected its tools again.
+    redetected: tokio::sync::Notify,
+}
+
+impl SshEnvironment {
+    pub fn config_key(&self) -> &str {
+        &self.config_key
+    }
+
+    /// The environment it is registered as, once it is.
+    pub fn registered(&self) -> Option<EnvironmentId> {
+        self.registered.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Returns once an operator's refresh has detected its tools again.
+    pub async fn redetected(&self) {
+        self.redetected.notified().await;
+    }
+
+    async fn register(&self, environment_manager: &EnvironmentManager, discovery: &DiscoveryRuntime) -> Result<EnvironmentId, String> {
+        let id = register_static_ssh_direct_environment(environment_manager, discovery, self).await?;
+        *self.registered.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Everything a host's detectors read of its environment, and what they find.
+    async fn detect(
+        &self,
+        discovery: &DiscoveryRuntime,
+        runner: &dyn CommandRunner,
+        remote_env: &StaticEnvVars,
+        before: &EnvironmentBag,
+    ) -> EnvironmentBag {
+        let bag = rerun_host_detectors(&discovery.host_detectors, runner, remote_env, before).await;
+        match &self.environment.display_name {
+            Some(name) => bag.with(EnvironmentAssertion::env_var("DISPLAY_NAME", name)),
+            None => bag,
+        }
+    }
+
+    async fn environment_variables(&self, runner: &dyn CommandRunner) -> Result<StaticEnvVars, String> {
+        let vars = tokio::time::timeout(STATIC_SSH_REGISTRATION_TIMEOUT, load_env_vars(runner, Path::new("/"))).await.unwrap_or_default();
+        if vars.is_empty() {
+            return Err(format!("{} did not list its environment variables", self.environment.hostname));
+        }
+        Ok(StaticEnvVars { vars })
+    }
+}
+
+async fn register_static_ssh_direct_environment(
+    environment_manager: &EnvironmentManager,
+    discovery: &DiscoveryRuntime,
+    ssh: &SshEnvironment,
+) -> Result<EnvironmentId, String> {
+    let SshEnvironment { config_key, environment, host_direct, multiplex, declaration, .. } = ssh;
     let fallback_env_id = static_ssh_environment_id(config_key);
     let destination = flotilla_config::ssh_destination(&environment.hostname, environment.user.as_deref());
     let host_environment =
@@ -450,36 +509,28 @@ async fn register_static_ssh_direct_environment(
         .check_account_state(&discovery.factories.account_variables())
         .map_err(|error| format!("host configuration error for {config_key}: {error}"))?;
     let runner = Arc::new(
-        SshCommandRunner::new(destination.clone(), multiplex, Arc::clone(&discovery.runner)).with_environment(host_environment.clone()),
+        SshCommandRunner::new(destination.clone(), *multiplex, Arc::clone(&discovery.runner)).with_environment(host_environment.clone()),
     );
     tokio::time::timeout(STATIC_SSH_REGISTRATION_TIMEOUT, runner.run("true", &[], Path::new("/"), &ChannelLabel::Default))
         .await
         .map_err(|_| format!("ssh preflight timed out for {}", environment.hostname))?
         .map_err(|err| format!("ssh preflight failed for {}: {err}", environment.hostname))?;
-    let remote_env_vars =
-        tokio::time::timeout(STATIC_SSH_REGISTRATION_TIMEOUT, load_env_vars(&*runner, Path::new("/"))).await.unwrap_or_default();
-    let remote_env = StaticEnvVars { vars: remote_env_vars };
+    let remote_env = ssh.environment_variables(&*runner).await?;
     let host_id = resolve_or_create_remote_host_id(&*runner, &remote_env).await?;
-    let env_id = if host_direct {
+    let env_id = if *host_direct {
         let host_id = host_id.as_ref().ok_or_else(|| format!("SSH host {} has no writable stable host identity", environment.hostname))?;
         EnvironmentId::new(host_direct_environment_name(host_id.as_str()))
     } else {
         resolve_or_create_remote_environment_id(&*runner, &remote_env, fallback_env_id).await?
     };
-    let mut env_bag =
-        tokio::time::timeout(STATIC_SSH_REGISTRATION_TIMEOUT, run_host_detectors(&discovery.host_detectors, &*runner, &remote_env))
-            .await
-            .map_err(|_| format!("host detector execution timed out for {}", environment.hostname))?;
-    if let Some(display_name) = environment.display_name.as_ref() {
-        env_bag = env_bag.with(EnvironmentAssertion::env_var("DISPLAY_NAME", display_name));
-    }
+    let env_bag = ssh.detect(discovery, &*runner, &remote_env, &EnvironmentBag::new()).await;
     environment_manager.register_direct_environment(env_id.clone(), runner, env_bag, host_id)?;
     environment_manager.set_direct_environment_host_environment(&env_id, host_environment)?;
-    if host_direct {
+    if *host_direct {
         environment_manager.set_direct_environment_ssh_destination(&env_id, destination)?;
     }
     environment_manager.set_direct_environment_declaration(&env_id, declaration.max_vessels, declaration.single_tenant)?;
-    Ok(())
+    Ok(env_id)
 }
 
 /// #3722: a host's declared supplies, validated for its SSH runner.
@@ -496,39 +547,32 @@ fn host_environment(supplies: &[flotilla_config::HostSupply]) -> Result<HostEnvi
     )
 }
 
-async fn register_static_ssh_direct_environments(
-    config: &ConfigStore,
-    discovery: &DiscoveryRuntime,
-    environment_manager: &EnvironmentManager,
-) {
+/// The SSH environments `config` names.
+fn configured_ssh_environments(config: &ConfigStore) -> Vec<Arc<SshEnvironment>> {
     let daemon_config = match config.load_daemon_config() {
         Ok(config) => config,
         Err(err) => {
             warn!(%err, "failed to load daemon config for static SSH environments; continuing with local startup only");
-            return;
+            return Vec::new();
         }
     };
-
-    for (config_key, environment) in &daemon_config.environments {
-        if let Err(err) = register_static_ssh_direct_environment(
-            environment_manager,
-            discovery,
-            config_key,
+    let named = |config_key: &str, environment, host_direct, multiplex, declaration| {
+        Arc::new(SshEnvironment {
+            config_key: config_key.to_owned(),
             environment,
-            false,
-            true,
-            SshHostDeclaration::default(),
-        )
-        .await
-        {
-            warn!(
-                environment = %config_key,
-                hostname = %environment.hostname,
-                %err,
-                "failed to register static SSH direct environment; continuing startup"
-            );
-        }
-    }
+            host_direct,
+            multiplex,
+            declaration,
+            registered: Default::default(),
+            looking: Mutex::new(()),
+            redetected: Default::default(),
+        })
+    };
+    let mut named_environments: Vec<_> = daemon_config
+        .environments
+        .iter()
+        .map(|(config_key, environment)| named(config_key, environment.clone(), false, true, SshHostDeclaration::default()))
+        .collect();
     match config.load_hosts() {
         Ok(hosts) => {
             for (label, remote) in hosts.hosts.iter().filter(|(_, host)| host.ssh_host) {
@@ -539,23 +583,13 @@ async fn register_static_ssh_direct_environments(
                     flotilla_command: None,
                     supplies: remote.supplies.clone(),
                 };
-                if let Err(err) = register_static_ssh_direct_environment(
-                    environment_manager,
-                    discovery,
-                    label,
-                    &environment,
-                    true,
-                    hosts.resolved_ssh_multiplex(label),
-                    SshHostDeclaration { max_vessels: remote.max_vessels, single_tenant: remote.single_tenant },
-                )
-                .await
-                {
-                    warn!(host = %label, %err, "failed to register SSH host; continuing startup");
-                }
+                let declaration = SshHostDeclaration { max_vessels: remote.max_vessels, single_tenant: remote.single_tenant };
+                named_environments.push(named(label, environment, true, hosts.resolved_ssh_multiplex(label), declaration));
             }
         }
         Err(err) => warn!(%err, "failed to load SSH hosts"),
     }
+    named_environments
 }
 
 async fn forge_for_remote(
@@ -937,6 +971,8 @@ pub struct DaemonState {
     convoy_wakes: tokio::sync::broadcast::Sender<String>,
     /// Sessions on SSH hosts run in their vessels' agents (#3792).
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
+    /// The SSH environments the configuration names, registered or not.
+    ssh_environments: Vec<Arc<SshEnvironment>>,
     /// The host's providers from startup and those activated since, independent of tracked-root
     /// membership. Heartbeats publish these into Host status, and wait on no probe for them.
     local_provider_statuses: RwLock<Vec<HostProviderStatus>>,
@@ -1387,7 +1423,12 @@ impl InProcessDaemon {
         let bag_reads = ProviderBagReads::of(&resource_reads);
         let environment_manager =
             Arc::new(EnvironmentManager::new_local(&discovery, local_environment_id.clone(), local_host_id.clone()).await);
-        register_static_ssh_direct_environments(&config, &discovery, &environment_manager).await;
+        let ssh_environments = configured_ssh_environments(&config);
+        for ssh in &ssh_environments {
+            if let Err(err) = ssh.register(&environment_manager, &discovery).await {
+                warn!(host = %ssh.config_key, hostname = %ssh.environment.hostname, %err, "failed to register SSH environment; its heartbeat tries again");
+            }
+        }
         let local_host_bag =
             environment_manager.environment_bag(&local_environment_id).expect("local direct environment bag should always be available");
         let local_runner = environment_manager
@@ -1891,6 +1932,7 @@ impl InProcessDaemon {
             operator_reconciler: RwLock::new(None),
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
+            ssh_environments,
             local_provider_statuses: RwLock::new(local_provider_statuses),
             local_placement_provider_statuses: RwLock::new(Vec::new()),
         };
@@ -2578,6 +2620,31 @@ impl InProcessDaemon {
 
     pub fn environment_registry_for_environment(&self, env_id: &EnvironmentId) -> Option<Arc<ProviderRegistry>> {
         self.environment_manager.environment_registry(env_id)
+    }
+
+    /// The SSH environments this daemon's configuration names, whether or not each is registered.
+    pub fn ssh_environments(&self) -> &[Arc<SshEnvironment>] {
+        &self.ssh_environments
+    }
+
+    /// Registers `ssh` if it is not yet, and otherwise detects its tools again if one of their
+    /// probes has not answered. The environment it is registered as.
+    pub async fn look_at_ssh_environment(&self, ssh: &SshEnvironment) -> Result<EnvironmentId, String> {
+        self.look_at_ssh(ssh, false).await
+    }
+
+    async fn look_at_ssh(&self, ssh: &SshEnvironment, detect_again: bool) -> Result<EnvironmentId, String> {
+        let _looking = ssh.looking.lock().await;
+        let Some(id) = ssh.registered() else { return ssh.register(&self.environment_manager, &self.discovery).await };
+        let gone = || format!("SSH environment {id} is not registered");
+        let before = self.environment_manager.environment_bag(&id).ok_or_else(gone)?;
+        if detect_again || !before.unanswered().is_empty() {
+            let runner = self.environment_manager.environment_runner(&id).ok_or_else(gone)?;
+            let remote_env = ssh.environment_variables(&*runner).await?;
+            let bag = ssh.detect(&self.discovery, &*runner, &remote_env, &before).await;
+            self.environment_manager.update_direct_environment_bag(&id, bag)?;
+        }
+        Ok(id)
     }
 
     /// Direct SSH environments explicitly opted into host-direct placement.
@@ -6297,7 +6364,13 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
         InProcessDaemon::forget_home(self, home).await
     }
     async fn redetect_host(&self) {
-        self.environment_manager.redetect_local(&self.discovery).await;
+        let ssh = futures::future::join_all(self.ssh_environments.iter().map(|ssh| async move {
+            if let Err(error) = self.look_at_ssh(ssh, true).await {
+                warn!(host = %ssh.config_key, %error, "an SSH environment's tools were not detected again");
+            }
+            ssh.redetected.notify_one();
+        }));
+        tokio::join!(self.environment_manager.redetect_local(&self.discovery), ssh);
     }
     async fn refresh(&self, repo: &flotilla_protocol::RepoSelector) -> Result<Option<RepositoryIdentityChange>, String> {
         InProcessDaemon::refresh(self, repo).await

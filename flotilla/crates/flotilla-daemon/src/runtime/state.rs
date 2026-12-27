@@ -16,7 +16,8 @@ use flotilla_config::DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_core::proven::Proven;
 use flotilla_credentials::{AgentMaterialRegistry, CredentialStore};
-use flotilla_discovery::registry::ProviderRegistry;
+use flotilla_discovery::registry::{EnvironmentProviderRegistry, ProviderRegistry};
+use flotilla_environment::environment::docker_image::HostImages;
 use flotilla_environment::environment::{host_direct::HostVesselAgent, vessel_ops::RunnerVesselAgent, EnvironmentHandle, VesselAgent};
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
@@ -27,12 +28,13 @@ use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_resources::environment_records::EnvironmentRecord;
 use flotilla_resources::{convoy_records::ConvoyRecord, vessel_reads, Host, HostSpec, ResourceError};
 use flotilla_store::load_metrics::ControllerMetricsRegistry;
-use futures::{stream::BoxStream, StreamExt};
+use futures::{future::BoxFuture, stream::BoxStream, FutureExt, StreamExt};
 use tokio::sync::{Mutex, Semaphore};
 
 use super::discovery::SshHostProfile;
 use super::environments::{stage_remote_rustc_wrapper, ActiveProvisionedEnvironment};
 use super::remotes::RemoteProbe;
+use super::ssh_hosts::SshHosts;
 use super::terminal::PendingTerminalDelivery;
 #[cfg(test)]
 use crate::server::environment_sockets::EnvironmentSocketRegistry;
@@ -74,13 +76,16 @@ pub(super) struct RuntimeFields {
     pub(super) local_registry: Arc<ProviderRegistry>,
     /// This host's providers as they are now, where detection is followed.
     local_host: Option<LocalHostReads>,
-    pub(super) environment_providers: flotilla_discovery::registry::EnvironmentProviderRegistry,
+    /// Those the controllers started with; [`ControllerRuntimeState::environment_providers`] has the
+    /// ones found since too.
+    pub(super) environment_providers: EnvironmentProviderRegistry,
     pub(super) local_host_ref: String,
     /// OS probe boundary, injectable for deterministic launch tests.
     pub(super) local_core_count: fn() -> Result<NonZeroUsize, std::io::Error>,
     pub(super) namespace: String,
     pub(super) host_direct_environment_name: String,
-    pub(super) ssh_host: HashMap<String, SshHostProfile>,
+    /// The SSH hosts this daemon drives, as they are now.
+    pub(super) ssh_host: Arc<SshHosts>,
     pub(super) environment_tools: EnvironmentToolProvisioner,
     pub(super) environment_sockets: Option<EnvironmentSocketService>,
     /// The vessel agents on SSH hosts (#3792).
@@ -94,9 +99,6 @@ pub(super) struct RuntimeFields {
     /// Crews' skill trees, fetched on this daemon's host (#3663).
     pub(super) skill_trees: Arc<flotilla_credentials::SkillTrees>,
     pub(super) blob_store: Option<Arc<TieredBlobStore>>,
-    pub(super) image_inventory: Option<Arc<flotilla_provisioning::image_inventory::ImageInventoryPublisher<super::ports::HostImageIo>>>,
-    /// This host's ADR 0062 image build service, when it can build images.
-    pub(super) image_build_service: Option<Arc<dyn flotilla_environment::environment::ImageBuildService>>,
     /// Provisioned environments' handles by backing id; their subscribers wake on
     /// `environment_registered` as each is registered.
     pub(super) provisioned_environments: Mutex<HashMap<String, ActiveProvisionedEnvironment>>,
@@ -191,12 +193,12 @@ impl ControllerRuntimeState {
             let host = spec.host_ref().ok_or_else(|| format!("environment {name} has no provider address or legacy host"))?;
             let local = CanonicalHostId::resolved(&self.local_host_ref);
             let host = canonical_runtime_host_id(&self.daemon, &self.namespace, &local, host).await?;
-            self.environment_providers.resolve_legacy(host.as_str(), EnvironmentInput::of(spec)?, instance)?
+            self.environment_providers().resolve_legacy(host.as_str(), EnvironmentInput::of(spec)?, instance)?
         };
         // A legacy host_ref may be a display alias. Metadata-aware decoding can
         // already qualify its instance; retain the same Host authority lookup
         // for the place without ever substituting another provider instance.
-        if self.environment_providers.get(&address).is_err() {
+        if self.environment_providers().get(&address).is_err() {
             if let Some(host) = address.get(flotilla_address::Kind::Host) {
                 let local = CanonicalHostId::resolved(&self.local_host_ref);
                 let canonical = canonical_runtime_host_id(&self.daemon, &self.namespace, &local, host).await?;
@@ -250,7 +252,7 @@ impl ControllerRuntimeState {
     ) -> Result<Arc<dyn flotilla_environment::environment::EnvironmentProvider>, String> {
         let environment = self.environment(name).await?.ok_or_else(|| format!("environment {name} not found"))?;
         let address = self.provider_address(name, &environment.spec, None).await?;
-        self.environment_providers.get(&address)
+        self.environment_providers().get(&address)
     }
 
     pub(super) fn with_environment_sockets(mut self, sockets: Option<EnvironmentSocketService>) -> Self {
@@ -488,6 +490,42 @@ impl ControllerRuntimeState {
         }
     }
 
+    /// The environment providers of this host and of the SSH hosts it drives, as they are now.
+    pub(super) fn environment_providers(&self) -> EnvironmentProviderRegistry {
+        let mut providers = self.environment_providers.clone();
+        hold_providers(&mut providers, &self.local_host_ref, &self.current_local_registry());
+        for profile in self.ssh_host.every() {
+            if let Some(registry) = self.daemon.environment_registry_for_environment(&profile.environment_id) {
+                hold_providers(&mut providers, &profile.provisioning.host_id, &registry);
+            }
+        }
+        providers
+    }
+
+    /// Ticks as this host, or an SSH host it drives, changes: its providers may have.
+    pub(super) fn host_changes(&self) -> BoxStream<'static, ()> {
+        futures::stream::select(self.local_host_changes(), self.ssh_host.changes()).boxed()
+    }
+
+    /// This host's images, once it has what `ready` picks from them.
+    pub(super) fn images_once<Found: Send + 'static>(
+        &self,
+        ready: impl Fn(&HostImages) -> Option<Found> + Send + Sync + 'static,
+    ) -> BoxFuture<'static, Found> {
+        let Some(mut host) = self.local_host.clone() else { return futures::future::pending().boxed() };
+        async move {
+            loop {
+                let found = host.borrow_and_update().images.as_ref().and_then(&ready);
+                match found {
+                    Some(found) => return found,
+                    None if host.changed().await.is_err() => return futures::future::pending().await,
+                    None => {}
+                }
+            }
+        }
+        .boxed()
+    }
+
     /// Ticks as detection activates what it finds on this host, whose current providers
     /// [`Self::current_local_registry`] then holds.
     pub(super) fn local_host_changes(&self) -> BoxStream<'static, ()> {
@@ -532,17 +570,8 @@ impl ControllerRuntimeState {
         host_direct_environment_name: String,
     ) -> Self {
         let environment_tools = EnvironmentToolProvisioner::for_local_host(&daemon, &config, daemon_socket_path.clone());
-        let mut environment_providers = flotilla_discovery::registry::EnvironmentProviderRegistry::default();
-        let place = flotilla_address::Address::root(flotilla_address::Kind::Host, &local_host_ref).expect("local host identity");
-        environment_providers.register_place(&place, &local_registry.environment_providers).expect("unique local provider addresses");
-        let account_classes = [flotilla_protocol::provider::EnvironmentClass::CloudSandbox];
-        for (_, provider) in local_registry.environment_providers.iter().filter(|(_, p)| account_classes.contains(&p.kind().class)) {
-            let instance = local_registry.environment_providers.instance_name(provider).expect("registered instance");
-            let address = flotilla_address::Address::root(flotilla_address::Kind::Account, instance)
-                .and_then(|p| p.child(flotilla_address::Kind::Provider, instance))
-                .expect("account provider address");
-            environment_providers.insert(address, provider.clone()).expect("unique cloud provider address");
-        }
+        let mut environment_providers = EnvironmentProviderRegistry::default();
+        hold_providers(&mut environment_providers, &local_host_ref, &local_registry);
         let skill_trees = Arc::new(flotilla_credentials::SkillTrees::new(
             Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(Arc::clone(&daemon.discovery_runtime().runner))),
             config.state_dir().as_path().join("skill-source-cache"),
@@ -562,7 +591,7 @@ impl ControllerRuntimeState {
             local_host_ref,
             namespace: flotilla_core::in_process::DEFAULT_PROVISIONING_NAMESPACE.to_string(),
             host_direct_environment_name,
-            ssh_host: HashMap::new(),
+            ssh_host: Arc::default(),
             environment_tools,
             environment_sockets: None,
             ssh_host_vessels: None,
@@ -571,8 +600,6 @@ impl ControllerRuntimeState {
             purser: None,
             agent_material: None,
             blob_store: None,
-            image_inventory: None,
-            image_build_service: None,
             provisioned_environments: Mutex::new(HashMap::new()),
             environment_registered: tokio::sync::watch::Sender::new(()),
             environments_taken_up: tokio::sync::broadcast::Sender::new(64),
@@ -639,15 +666,16 @@ impl ControllerRuntimeState {
         self
     }
 
-    pub(super) fn with_ssh_host(mut self, profiles: Vec<SshHostProfile>) -> Self {
-        for profile in &profiles {
-            if let Some(registry) = self.daemon.environment_registry_for_environment(&profile.environment_id) {
-                let place = flotilla_address::Address::root(flotilla_address::Kind::Host, &profile.provisioning.host_id)
-                    .expect("SSH host identity");
-                self.environment_providers.register_place(&place, &registry.environment_providers).expect("unique SSH provider addresses");
-            }
+    pub(super) fn with_ssh_hosts(mut self, hosts: Arc<SshHosts>) -> Self {
+        self.ssh_host = hosts;
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_ssh_host(self, profiles: Vec<SshHostProfile>) -> Self {
+        for profile in profiles {
+            self.ssh_host.hold(Arc::new(profile));
         }
-        self.ssh_host = profiles.into_iter().map(|profile| (profile.environment_id.to_string(), profile)).collect();
         self
     }
 
@@ -658,12 +686,8 @@ impl ControllerRuntimeState {
 
     /// Profiles are keyed by their environment ID; this finds one by the Host
     /// it drives.
-    pub(super) fn ssh_host_profile(&self, host_ref: &str) -> Option<&SshHostProfile> {
-        self.ssh_host.values().find(|profile| profile.provisioning.host_id == host_ref)
-    }
-
-    pub(super) fn ssh_host_refs(&self) -> Vec<CanonicalHostId> {
-        self.ssh_host.values().map(|profile| CanonicalHostId::resolved(&profile.provisioning.host_id)).collect()
+    pub(super) fn ssh_host_profile(&self, host_ref: &str) -> Option<Arc<SshHostProfile>> {
+        self.ssh_host.every().into_iter().find(|profile| profile.provisioning.host_id == host_ref)
     }
 
     pub(super) fn with_credential_store(mut self, credential_store: Arc<CredentialStore>) -> Self {
@@ -679,22 +703,6 @@ impl ControllerRuntimeState {
 
     pub(super) fn with_agent_material(mut self, agent_material: Arc<AgentMaterialRegistry>) -> Self {
         self.agent_material = Some(agent_material);
-        self
-    }
-
-    pub(super) fn with_image_inventory(
-        mut self,
-        publisher: Option<Arc<flotilla_provisioning::image_inventory::ImageInventoryPublisher<super::ports::HostImageIo>>>,
-    ) -> Self {
-        self.image_inventory = publisher;
-        self
-    }
-
-    pub(super) fn with_image_build_service(
-        mut self,
-        service: Option<Arc<dyn flotilla_environment::environment::ImageBuildService>>,
-    ) -> Self {
-        self.image_build_service = service;
         self
     }
 
@@ -728,6 +736,24 @@ impl super::ssh_host_vessels::VesselPreparer for ControllerRuntimeState {
             tools: &self.environment_tools,
             discovery: self.daemon.discovery_runtime(),
             config: &self.config,
+        }
+    }
+}
+
+/// Adds to `held` the environment providers of `registry` it does not hold yet, at the places host
+/// `host_id` offers them: a cloud's under its account too.
+fn hold_providers(held: &mut EnvironmentProviderRegistry, host_id: &str, registry: &ProviderRegistry) {
+    use flotilla_address::{Address, Kind};
+    let place = Address::root(Kind::Host, host_id).expect("host identity");
+    held.register_place(&place, &registry.environment_providers).expect("provider addresses");
+    let account_classes = [flotilla_protocol::provider::EnvironmentClass::CloudSandbox];
+    for (_, provider) in registry.environment_providers.iter().filter(|(_, provider)| account_classes.contains(&provider.kind().class)) {
+        let instance = registry.environment_providers.instance_name(provider).expect("registered instance");
+        let address = Address::root(Kind::Account, instance)
+            .and_then(|account| account.child(Kind::Provider, instance))
+            .expect("account provider address");
+        if held.get(&address).is_err() {
+            held.insert(address, Arc::clone(provider)).expect("an address not held");
         }
     }
 }
@@ -781,10 +807,11 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
             // test, this recovery path reads legacy Docker status. Retire its
             // input filter with the legacy-input bridge at the table move (#3108).
             let providers = self
-                .local_registry
+                .current_local_registry()
                 .environment_providers
                 .iter()
                 .filter(|(_, provider)| provider.legacy_input() == Some(flotilla_environment::environment::EnvironmentInput::Docker))
+                .map(|(_, provider)| Arc::clone(provider))
                 .collect::<Vec<_>>();
             if providers.is_empty() {
                 return Err("Docker environment provider absent for standing-convoy liveness check".into());
@@ -792,7 +819,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
             // Without surviving Environment records, inspect every instance before
             // claiming death. A matching backing on any endpoint prevents cleanup.
             let mut handles = Vec::new();
-            for (_, provider) in providers {
+            for provider in providers {
                 handles.extend(provider.list().await.map_err(|error| format!("Docker backing liveness check failed: {error}"))?);
             }
             let expected_environments =
@@ -823,7 +850,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
         }
         for environment in environments {
             let address = self.provider_address(&environment.name, &environment.spec, None).await?;
-            let provider = self.environment_providers.get(&address)?;
+            let provider = self.environment_providers().get(&address)?;
             let handles = provider
                 .list()
                 .await

@@ -91,12 +91,12 @@ pub(super) async fn build_environment(
     // incremental compilation off by default when `CI` is set, and harness shells may set it.
     env.push(("CARGO_INCREMENTAL".to_owned(), "1".to_owned()));
     let host_ref = if environment == state.host_direct_environment_name {
-        Some(state.local_host_ref.as_str())
+        Some(state.local_host_ref.clone())
     } else {
-        state.ssh_host.get(environment).map(|profile| profile.provisioning.host_id.as_str())
+        state.ssh_host.get(environment).map(|profile| profile.provisioning.host_id.clone())
     };
     let Some(host_ref) = host_ref else { return Ok(None) };
-    let jobs = state.rust_build_jobs_through(host_ref, vessel).await?;
+    let jobs = state.rust_build_jobs_through(&host_ref, vessel).await?;
     let wrapper = state.rustc_wrapper_for_environment(environment, vessel).await?;
     env.retain(|(name, _)| !matches!(name.as_str(), "CARGO_BUILD_JOBS" | "FLOTILLA_LINKER_THREADS" | "RUSTC_WORKSPACE_WRAPPER"));
     env.extend([

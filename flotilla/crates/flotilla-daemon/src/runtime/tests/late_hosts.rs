@@ -1,0 +1,263 @@
+//! A host, or a tool on one, that does not answer as the daemon starts is used once it does (#5446).
+
+use std::os::unix::fs::PermissionsExt;
+
+use flotilla_environment::environment::{EnvironmentInput, ProviderAdvertisement};
+use flotilla_protocol::{Command, CommandAction};
+use flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY;
+
+use super::*;
+use crate::runtime::local_host::LocalHost;
+
+const REMOTE: &str = "beaufort-id";
+
+/// What the host and its network do now.
+#[derive(Clone, Copy, PartialEq)]
+enum Remote {
+    /// Its SSH connections fail.
+    Down,
+    /// It answers, except that `claude`'s probe does not finish.
+    SlowClaude,
+    Up,
+}
+
+/// The process boundary: `ssh` runs its command in this machine's `home`, with only the programs of
+/// `home/bin` beside the system's; `docker` is the daemon host's, and answers or does not finish.
+struct Boundary {
+    home: PathBuf,
+    remote: std::sync::Mutex<Remote>,
+    docker: std::sync::atomic::AtomicBool,
+}
+
+impl Boundary {
+    fn new(home: PathBuf, remote: Remote) -> Arc<Self> {
+        fs::create_dir_all(home.join("bin")).expect("bin");
+        let state = home.join(".local/state/flotilla");
+        fs::create_dir_all(&state).expect("state");
+        fs::write(state.join("host-id"), format!("{REMOTE}\n")).expect("host id");
+        let boundary = Self { home, remote: std::sync::Mutex::new(remote), docker: Default::default() };
+        boundary.install("cleat");
+        Arc::new(boundary)
+    }
+
+    fn install(&self, program: &str) {
+        let path = self.home.join("bin").join(program);
+        fs::write(&path, format!("#!/bin/sh\necho '{program} 1.0.0'\n")).expect("program");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+
+    fn set(&self, remote: Remote) {
+        *self.remote.lock().expect("remote") = remote;
+    }
+
+    /// The words that run `args`' remote command here.
+    async fn remote(&self, args: &[&str]) -> Result<Vec<String>, String> {
+        let command = args.last().expect("remote command").to_string();
+        let now = *self.remote.lock().expect("remote");
+        match now {
+            Remote::Down => return Err("ssh: connect to host beaufort.example port 22: No route to host".into()),
+            Remote::SlowClaude if command.contains("flotilla-binary-discovery") && command.contains("claude") => {
+                std::future::pending::<()>().await
+            }
+            Remote::SlowClaude | Remote::Up => {}
+        }
+        let home = self.home.display();
+        Ok(vec!["-i".into(), format!("HOME={home}"), format!("PATH={home}/bin:/usr/bin:/bin"), "sh".into(), "-c".into(), command])
+    }
+}
+
+#[async_trait]
+impl CommandRunner for Boundary {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        match cmd {
+            "ssh" => {
+                let words = self.remote(args).await?;
+                ProcessCommandRunner.run("env", &words.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label).await
+            }
+            "docker" => Err("no Docker daemon".into()),
+            _ => NoPrProcessRunner.run(cmd, args, cwd, label).await,
+        }
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        match (cmd, args) {
+            ("ssh", _) => {
+                let words = self.remote(args).await?;
+                ProcessCommandRunner.run_output("env", &words.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label).await
+            }
+            ("docker", ["--version"] | ["buildx", "version"]) => {
+                if !self.docker.load(std::sync::atomic::Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
+                Ok(CommandOutput { stdout: "Docker version 27.0.0".into(), stderr: String::new(), exit_code: Some(0) })
+            }
+            ("docker", _) => Err("no Docker daemon".into()),
+            _ => NoPrProcessRunner.run_output(cmd, args, cwd, label).await,
+        }
+    }
+
+    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
+        if cmd != "ssh" {
+            return NoPrProcessRunner.run_with_input(cmd, args, cwd, label, input).await;
+        }
+        let words = self.remote(args).await?;
+        ProcessCommandRunner.run_with_input("env", &words.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label, input).await
+    }
+
+    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+        self.run(cmd, args, Path::new("/"), &ChannelLabel::Default).await.is_ok()
+    }
+}
+
+/// A daemon over `boundary`, with its controllers, driving the SSH host of its `hosts.toml`.
+struct Running {
+    daemon: Arc<InProcessDaemon>,
+    runtime: DaemonRuntime,
+    _temp: TempDir,
+}
+
+impl Running {
+    async fn start(remote: Remote) -> (Self, Arc<Boundary>) {
+        let temp = TempDir::new().expect("tempdir");
+        let base = temp.path().join("config");
+        fs::create_dir_all(&base).expect("config");
+        fs::write(base.join("daemon.toml"), "machine_id = \"late-hosts-test\"\n").expect("daemon config");
+        let hosts = r#"
+[hosts.beaufort]
+hostname = "beaufort.example"
+expected_host_name = "beaufort"
+user = "crew"
+ssh_host = true
+supplies = [{ name = "tools", path = ["~/bin"] }]
+"#;
+        fs::write(base.join("hosts.toml"), hosts).expect("hosts");
+        let config = Arc::new(ConfigStore::with_base(&base));
+        let boundary = Boundary::new(temp.path().join("remote-home"), remote);
+        let mut discovery = git_process_discovery(false);
+        discovery.runner = Arc::clone(&boundary) as Arc<dyn CommandRunner>;
+        let all = flotilla_discovery::FactoryRegistry::default_all();
+        discovery.factories.terminal_pools = all.terminal_pools;
+        discovery.factories.environment_providers = all.environment_providers;
+        let mut detectors = flotilla_discovery::detectors::default_host_detectors();
+        detectors.retain(|detector| matches!(detector.binary(), None | Some("cleat" | "claude" | "docker" | "docker-buildx")));
+        discovery.host_detectors = Arc::new(detectors);
+        let name = flotilla_protocol::HostName::new("late");
+        let daemon = InProcessDaemon::new_with_resource_backend(Vec::new(), Arc::clone(&config), discovery, name).await;
+        let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, RuntimeOptions::default())
+            .await
+            .expect("startup waits for no host");
+        (Self { daemon, runtime, _temp: temp }, boundary)
+    }
+
+    async fn host(&self, name: &str) -> Option<HostStatus> {
+        self.daemon.resource_reads().keyed::<Host>().get(NAMESPACE, name).await.ok()?.status
+    }
+
+    /// Whether the SSH host is ready for crews and runs the Claude Code adapter; none while it is
+    /// not known.
+    async fn remote(&self) -> Option<(bool, bool)> {
+        let status = self.host(REMOTE).await?;
+        let adapters = status.agent_adapters().expect("adapters");
+        Some((status.ready, adapters.contains("claude-code")))
+    }
+
+    async fn environment_ready(&self, name: &str) -> bool {
+        let reads = self.daemon.lifecycle_reads();
+        let environments = reads.environments().expect("environments");
+        let environment = environments.find(name).expect("read");
+        environment.is_some_and(|environment| environment_readiness(&environment).is_ready())
+    }
+
+    async fn until(&self, what: (bool, bool)) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+        while self.remote().await != Some(what) {
+            let last = self.host(REMOTE).await.map(|status| (status.ready, status.agent_adapters(), status.conditions));
+            assert!(tokio::time::Instant::now() < deadline, "the SSH host never became {what:?}; last: {last:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+// Behaviour (#5446): an SSH host that is down as the daemon starts takes crews once it is back: it is
+// registered, observed, and its environment is made ready.
+#[tokio::test(start_paused = true)]
+async fn an_ssh_host_down_at_the_start_is_used_once_it_is_back() {
+    let (running, boundary) = Running::start(Remote::Down).await;
+    boundary.install("claude");
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(running.remote().await, None, "nothing is known of a host that has not answered");
+
+    boundary.set(Remote::Up);
+    running.until((true, true)).await;
+    let environment = flotilla_resources::host_direct_environment_name(REMOTE);
+    wait_until_with_timeout(Duration::from_secs(300), || running.environment_ready(&environment)).await;
+    running.runtime.shutdown().await;
+}
+
+// Behaviour (#5446): a tool of an SSH host whose startup probe did not finish is used once it answers.
+#[tokio::test(start_paused = true)]
+async fn a_tool_of_an_ssh_host_that_answers_late_is_used() {
+    let (running, boundary) = Running::start(Remote::SlowClaude).await;
+    boundary.install("claude");
+    running.until((true, false)).await;
+    boundary.set(Remote::Up);
+    running.until((true, true)).await;
+    running.runtime.shutdown().await;
+}
+
+// Behaviour (#5446): a tool installed on an SSH host is found by refreshing the host, and not before.
+#[tokio::test(start_paused = true)]
+async fn refreshing_the_host_finds_a_tool_installed_on_an_ssh_host() {
+    let (running, boundary) = Running::start(Remote::Up).await;
+    running.until((true, false)).await;
+    boundary.install("claude");
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(running.remote().await, Some((true, false)), "absent was an answer");
+
+    running.daemon.execute(Command::builder().action(CommandAction::Refresh { repo: None }).build()).await.expect("refresh");
+    running.until((true, true)).await;
+    running.runtime.shutdown().await;
+}
+
+// Behaviour (#5446): the daemon's own Docker, whose startup probe did not finish, is offered to
+// crews, with its image cache, once it answers.
+#[tokio::test(start_paused = true)]
+async fn a_docker_that_answers_late_is_offered_to_crews() {
+    let (running, boundary) = Running::start(Remote::Down).await;
+    let id = running.daemon.local_host_id().expect("host ID").to_string();
+    let docker = || async {
+        let status = running.host(&id).await.expect("the daemon's host");
+        let providers = status.capabilities.get(ENVIRONMENT_PROVIDERS_CAPABILITY).cloned().expect("providers");
+        let providers = serde_json::from_value::<Vec<ProviderAdvertisement>>(providers).expect("advertisements");
+        providers.iter().any(|provider| provider.instance == "docker")
+    };
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    assert!(!docker().await, "it has not answered");
+
+    boundary.docker.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_until_with_timeout(Duration::from_secs(300), docker).await;
+    running.runtime.shutdown().await;
+}
+
+// Behaviour (#5446): the controllers launch into, and build images with, what this host gains after
+// they start.
+#[tokio::test(start_paused = true)]
+async fn controllers_reach_the_docker_activated_since_the_start() {
+    let temp = TempDir::new().expect("tempdir");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
+    let profile = own_host_profile(&daemon, false);
+    let startup = Arc::new(ProviderRegistry::new());
+    let host = LocalHost::published(Arc::clone(&startup), profile.clone(), None);
+    let state = ControllerRuntimeState::new(daemon, config, startup, None, "local".into(), "env".into()).with_local_host(host.subscribe());
+    let address = "host:local/provider:docker".parse().expect("address");
+    assert!(state.environment_providers().get(&address).is_err());
+    let builder = state.images_once(|images| images.builder.clone());
+
+    let runner = Arc::new(DiscoveryMockRunner::builder().build());
+    let registry = flotilla_discovery::registry::command_provider_registry(&[EnvironmentInput::Docker], runner);
+    let images = Some(flotilla_environment::environment::docker_image::HostImages::dummy());
+    host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images }));
+    state.environment_providers().get(&address).expect("the provider found since the start");
+    tokio::time::timeout(Duration::from_secs(1), builder).await.expect("the builder found since the start");
+}

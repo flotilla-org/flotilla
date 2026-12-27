@@ -124,18 +124,11 @@ impl FactoryRegistry {
     ) -> ProviderRegistry {
         let mut registry = ProviderRegistry::new();
         self.activate(&mut registry, env, config, repo_root, &runner).await;
-        for factory in &self.environment_providers {
-            if let Ok(provider) = probe_factory(factory.as_ref(), env, config, repo_root, Arc::clone(&runner)).await {
-                let descriptor = factory.descriptor();
-                registry.environment_providers.insert(descriptor.implementation.clone(), descriptor, provider);
-            }
-        }
         registry
     }
 
     /// Add to `registry` the providers `env` has everything for and it does not hold yet, keeping
-    /// those it holds. Environment providers are not among them: the daemon registers each by its
-    /// address when it starts.
+    /// those it holds.
     pub async fn activate(
         &self,
         registry: &mut ProviderRegistry,
@@ -171,6 +164,7 @@ impl FactoryRegistry {
         activate_category(&mut registry.cloud_agents, &self.cloud_agents, env, config, repo_root, runner).await;
         activate_category(&mut registry.ai_utilities, &self.ai_utilities, env, config, repo_root, runner).await;
         activate_category(&mut registry.terminal_pools, &self.terminal_pools, env, config, repo_root, runner).await;
+        activate_category(&mut registry.environment_providers, &self.environment_providers, env, config, repo_root, runner).await;
     }
 }
 
@@ -529,10 +523,33 @@ mod testing;
 /// held as unanswered.
 pub async fn run_host_detectors(detectors: &[Box<dyn HostDetector>], runner: &dyn CommandRunner, env: &dyn EnvVars) -> EnvironmentBag {
     let answers = run_host_detectors_once(detectors, runner, env).await;
-    detectors
-        .iter()
-        .zip(answers)
-        .fold(EnvironmentBag::new(), |bag, (detector, answer)| bag.extend(answer.unwrap_or_else(|_| unanswered_facts(detector.as_ref()))))
+    let mut unanswered = BTreeSet::new();
+    let bag = detectors.iter().zip(answers).fold(EnvironmentBag::new(), |bag, (detector, answer)| {
+        bag.extend(answer.unwrap_or_else(|_| {
+            unanswered.insert(detector.describe());
+            unanswered_facts(detector.as_ref())
+        }))
+    });
+    bag.with_unanswered(unanswered)
+}
+
+/// Detect again what `before` holds. A probe with no answer now takes nothing away from it: the
+/// binary it found then is still held, and the probe is held as unanswered.
+pub async fn rerun_host_detectors(
+    detectors: &[Box<dyn HostDetector>],
+    runner: &dyn CommandRunner,
+    env: &dyn EnvVars,
+    before: &EnvironmentBag,
+) -> EnvironmentBag {
+    let mut bag = run_host_detectors(detectors, runner, env).await;
+    let unanswered = bag.unanswered().clone();
+    for binary in detectors.iter().filter(|detector| unanswered.contains(&detector.describe())).filter_map(|detector| detector.binary()) {
+        let found = |fact: &&EnvironmentAssertion| matches!(fact, EnvironmentAssertion::BinaryAvailable { name, .. } if name == binary);
+        if let Some(found) = before.assertions().iter().find(found) {
+            bag = bag.replace(&[EnvironmentAssertion::BinaryUnanswered { name: binary.to_owned() }], vec![found.clone()]);
+        }
+    }
+    bag
 }
 
 /// What detection found in a provisioned environment.

@@ -117,7 +117,6 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
         LocalHost::fixed(detection_registry(daemon.discovery_runtime().runner.clone()), profile),
-        None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
         FULFILMENT_CHANGE_CHECK_INTERVAL,
@@ -1132,7 +1131,6 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
         LocalHost::fixed(detection_registry(daemon.discovery_runtime().runner.clone()), profile),
-        None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
     );

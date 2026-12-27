@@ -1,4 +1,6 @@
 //! Docker cache and Buildx implementations. Tool configuration is operation-local.
+use crate::factories::docker::BUILDX;
+use flotilla_discovery_api::EnvironmentBag;
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
@@ -70,21 +72,13 @@ pub struct HostImages {
 }
 
 impl HostImages {
-    /// Discover the Docker CLI, and Buildx with it, through `runner`.
-    /// `None` when the host has no Docker CLI.
-    pub async fn discover(runner: Arc<dyn CommandRunner>, builder: OwnedBuilderSettings) -> Option<Self> {
-        let probe = |args: &'static [&'static str]| {
-            let runner = Arc::clone(&runner);
-            async move { runner.run("docker", args, Path::new("/"), &ChannelLabel::Default).await.is_ok() }
-        };
-        if !probe(&["--version"]).await {
-            return None;
-        }
-        let builder = if probe(&["buildx", "version"]).await {
-            Some(Arc::new(OwnedBuildKitService::new(Arc::clone(&runner), builder)) as Arc<dyn ImageBuildService>)
-        } else {
-            None
-        };
+    /// The images of a host whose detectors found what `facts` holds, reached through `runner`:
+    /// `None` without the Docker CLI, and no builder without Buildx.
+    pub fn of(facts: &EnvironmentBag, runner: Arc<dyn CommandRunner>, builder: OwnedBuilderSettings) -> Option<Self> {
+        facts.find_binary("docker")?;
+        let builder = facts
+            .find_binary(BUILDX)
+            .map(|_| Arc::new(OwnedBuildKitService::new(Arc::clone(&runner), builder)) as Arc<dyn ImageBuildService>);
         Some(Self { instance: DOCKER_IMAGE_STORE.into(), cache: Arc::new(DockerImageCache::new(runner)), builder })
     }
 }

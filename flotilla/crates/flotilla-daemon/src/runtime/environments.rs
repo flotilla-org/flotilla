@@ -115,7 +115,7 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     let mut cloud_jobs = Vec::new();
     let mut running = BTreeSet::new();
     for environment in cloud {
-        if !environment.spec.provider_address.as_ref().is_some_and(|address| state.environment_providers.get(address).is_ok())
+        if !environment.spec.provider_address.as_ref().is_some_and(|address| state.environment_providers().get(address).is_ok())
             || !environment_readiness(&environment).is_ready()
         {
             continue;
@@ -159,7 +159,7 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     if environments.is_empty() {
         let mut observed = false;
         for (_, provider) in state
-            .local_registry
+            .current_local_registry()
             .environment_providers
             .iter()
             .filter(|(_, provider)| provider.legacy_input() == Some(flotilla_environment::environment::EnvironmentInput::Docker))
@@ -176,9 +176,9 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     let mut reconciliations = Vec::new();
     for (environment, container_id) in environments {
         let instance = state.provider_address(&environment.name, &environment.spec, None).await?;
-        let receives_host_tools = state.environment_providers.get(&instance)?.receives_host_tools();
+        let receives_host_tools = state.environment_providers().get(&instance)?.receives_host_tools();
         if !inventories.contains_key(&instance) {
-            let provider = state.environment_providers.get(&instance)?;
+            let provider = state.environment_providers().get(&instance)?;
             let handles = provider
                 .list()
                 .await?

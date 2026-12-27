@@ -348,7 +348,7 @@ async fn a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers(
     silence(&daemon, true);
     tokio::time::sleep(8 * MINUTE).await;
     silence(&daemon, false);
-    tokio::time::sleep(30 * MINUTE).await;
+    tokio::time::sleep(15 * MINUTE).await;
     assert_eq!(told_of_silence(&daemon).await, [""; 0], "a link that is soon back is no person's business");
 
     for restarted in [false, true] {
@@ -356,7 +356,7 @@ async fn a_vessel_whose_agent_stays_silent_is_told_to_a_person_until_it_answers(
         if restarted {
             daemon = daemon.restart().await;
         }
-        tokio::time::sleep(60 * MINUTE).await;
+        tokio::time::sleep(30 * MINUTE).await;
         let told = told_of_silence(&daemon).await;
         assert!(matches!(told.as_slice(), [one] if one.contains("no hello")), "restarted {restarted}: told once, with why: {told:?}");
         assert_eq!(daemon.counts().environments_destroyed, 0, "its crew keeps its vessel");

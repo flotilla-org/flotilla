@@ -178,7 +178,7 @@ impl DockerControllerRuntime {
         };
         environment_spec.docker = Some(spec.clone());
         let address = self.state.provider_address(name, &environment_spec, None).await?;
-        let provider = self.state.environment_providers.get(&address)?;
+        let provider = self.state.environment_providers().get(&address)?;
         let context = DockerToolContext { state: &self.state, host_ref: &spec.host_ref, jobs: OnceCell::new() };
         let mut tools = if provider.receives_host_tools() {
             self.state.environment_tools.prepare(DOCKER_PROVIDER_KIND, name, &context).await?
@@ -624,7 +624,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
         }
         // An SSH host's vessel agents go with its Environment (#3792).
         if let (Some(vessels), Some(profile)) = (&self.state.ssh_host_vessels, self.state.ssh_host.get(environment_ref)) {
-            vessels.retire_environment(profile).await;
+            vessels.retire_environment(&profile).await;
         }
         if let Some(sockets) = &self.state.environment_sockets {
             sockets.remove(&EnvironmentId::new(environment_ref)).await?;

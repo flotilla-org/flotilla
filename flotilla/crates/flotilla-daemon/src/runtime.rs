@@ -38,6 +38,7 @@ mod role_consumer;
 mod seed;
 mod session_logs;
 pub(crate) mod ssh_host_vessels;
+mod ssh_hosts;
 mod state;
 mod suspension;
 mod tasks;
@@ -80,9 +81,7 @@ use tracing::{debug, error, info, warn};
 
 use self::credential_delivery::CredentialDelivery;
 use self::credentials::{RuntimeSessionCapabilities, RuntimeWorkCredentialReconciler};
-use self::discovery::{
-    apply_ssh_host_observation, build_local_profile, discover_ssh_host_profiles, probe_local_provider_registry, register_ssh_host_resources,
-};
+use self::discovery::{build_local_profile, probe_local_provider_registry};
 use self::docker::DockerControllerRuntime;
 use self::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, RuntimeHealth};
 use self::ports::{
@@ -343,7 +342,6 @@ impl DaemonRuntime {
             }
             Err(error) => warn!(%error, "checkout archive sweep could not load observation roots"),
         }
-        let ssh_profiles = phase("discover_ssh_host_profiles", discover_ssh_host_profiles(&daemon, &config)).await;
         daemon.set_admission_free_space_path(PathBuf::from(&profile.repo_default_dir));
         let credential_store = Arc::new(CredentialStore::new_with_http(
             credential_reads(&daemon.resource_reads()),
@@ -414,21 +412,15 @@ impl DaemonRuntime {
             .then(|| Arc::new(Replication::new(Arc::clone(&daemon), Default::default(), Arc::clone(&options.replication_metrics))));
 
         result_phase("register_startup_resources", register_startup_resources(&daemon, &options.namespace, &profile)).await?;
-        // The dummy fleet brings its own stand-in; any other host discovers
-        // the Docker CLI (and Buildx) through the local runner.
-        let host_images = if daemon_config.dummy_fleet.is_some() {
-            Some(flotilla_environment::environment::docker_image::HostImages::dummy())
-        } else {
-            match daemon.local_command_runner() {
-                Some(runner) => {
-                    flotilla_environment::environment::docker_image::HostImages::discover(
-                        runner,
-                        owned_builder_settings(config.state_dir().as_path()),
-                    )
-                    .await
-                }
-                None => None,
+        // The dummy fleet brings its own stand-in; any other host's follow what its detectors found:
+        // the Docker CLI, and Buildx.
+        let image_builder = daemon_config.dummy_fleet.is_none().then(|| owned_builder_settings(config.state_dir().as_path()));
+        let host_images = match (&image_builder, daemon.local_environment_bag().zip(daemon.local_command_runner())) {
+            (None, _) => Some(flotilla_environment::environment::docker_image::HostImages::dummy()),
+            (Some(builder), Some((facts, runner))) => {
+                flotilla_environment::environment::docker_image::HostImages::of(&facts, runner, builder.clone())
             }
+            (Some(_), None) => None,
         };
         let registered_image_caches = host_images.iter().map(|images| images.instance.clone()).collect::<BTreeSet<_>>();
         let pruned = result_phase("prune_unregistered_image_caches", async {
@@ -452,42 +444,28 @@ impl DaemonRuntime {
             let local = std::path::Path::new("/tmp").join(&format!("fv-{:x}", sha2::Sha256::digest(state.as_bytes()))[..23]);
             Arc::new(ssh_host_vessels::SshHostVessels::new(Arc::new(ssh_host_vessels::SshVesselAgents::default()), sockets.clone(), local))
         });
-        let mut registered_ssh_profiles = Vec::new();
-        for ssh in ssh_profiles {
-            if let Err(error) = result_phase("register_ssh_host_resources", async {
-                register_ssh_host_resources(
-                    &*daemon.resource_reads().keyed(),
-                    &*daemon.resource_reads().keyed(),
-                    daemon.lifecycle_reads(),
-                    &options.namespace,
-                    &profile.host_id,
-                    &ssh,
-                )
-                .await
-            })
-            .await
-            {
-                warn!(host = %ssh.provisioning.host_id, %error, "failed to register SSH host; continuing startup");
-                continue;
-            }
-            if let Err(error) = result_phase(
-                "apply_ssh_host_observation",
-                apply_ssh_host_observation(&daemon, &options.namespace, &ssh, Some(&credential_store), ssh_host_vessels.as_deref()),
-            )
-            .await
-            {
-                warn!(host = %ssh.provisioning.host_id, %error, "failed to observe SSH host; continuing startup");
-            }
-            registered_ssh_profiles.push(ssh);
+        let ssh_hosts = Arc::new(ssh_hosts::SshHosts::default());
+        let ssh_keeper = Arc::new(
+            ssh_hosts::SshHostKeeper::builder()
+                .daemon(Arc::clone(&daemon))
+                .config(Arc::clone(&config))
+                .namespace(options.namespace.clone())
+                .owner_host_id(profile.host_id.clone())
+                .credential_store(Arc::clone(&credential_store))
+                .maybe_vessels(ssh_host_vessels.clone())
+                .hosts(Arc::clone(&ssh_hosts))
+                .build(),
+        );
+        for ssh in daemon.ssh_environments() {
+            phase("take_up_ssh_host", ssh_keeper.publish(ssh)).await;
         }
-        let ssh_profiles = registered_ssh_profiles;
         let published = result_phase(
             "publish_local_host_heartbeat",
             apply_host_heartbeat_with_credentials(&daemon, &options.namespace, &profile, Some(&credential_store), &health, &runtime_health),
         );
         past_unreadable(lifecycles.as_ref(), &own, "publish_local_host_heartbeat", published.await)?;
 
-        let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone());
+        let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone(), host_images);
         let local_host_reads = local_host.subscribe();
         let mut tasks = lifecycle_followers;
         tasks.push(
@@ -498,6 +476,7 @@ impl DaemonRuntime {
                 .credential_store(Arc::clone(&credential_store))
                 .runtime_health(runtime_health.clone())
                 .host(local_host)
+                .maybe_builder(image_builder)
                 .facts(local_facts)
                 .build()
                 .spawn(),
@@ -507,7 +486,6 @@ impl DaemonRuntime {
                 Arc::clone(&daemon),
                 options.namespace.clone(),
                 local_host_reads.clone(),
-                host_images.as_ref().map(|images| Arc::clone(&images.cache)),
                 config.state_dir().as_path().join("probe-cwd"),
                 runtime_health.host_observations.clone(),
                 options.fulfilment_probe_interval,
@@ -583,46 +561,14 @@ impl DaemonRuntime {
         )? {
             tasks.push(pushes);
         }
-        for ssh in &ssh_profiles {
-            tasks.push(spawn_ssh_fulfilment_probe_task(Arc::clone(&daemon), options.namespace.clone(), ssh.clone()));
-            let daemon = Arc::clone(&daemon);
-            let namespace = options.namespace.clone();
-            let ssh = ssh.clone();
-            let credential_store = Arc::clone(&credential_store);
-            let ssh_host_vessels = ssh_host_vessels.clone();
-            tasks.push(spawn_periodic_task(
-                "ssh host heartbeat",
-                options.heartbeat_interval,
-                PeriodicTaskStart::AfterInterval,
-                move || {
-                    let daemon = Arc::clone(&daemon);
-                    let namespace = namespace.clone();
-                    let ssh = ssh.clone();
-                    let credential_store = Arc::clone(&credential_store);
-                    let ssh_host_vessels = ssh_host_vessels.clone();
-                    async move {
-                        if let Err(error) =
-                            apply_ssh_host_observation(&daemon, &namespace, &ssh, Some(&credential_store), ssh_host_vessels.as_deref())
-                                .await
-                        {
-                            warn!(host = %ssh.provisioning.host_id, %error, "failed to publish SSH host observation");
-                        }
-                        // #3792: a removed vessel's agent goes with it, including
-                        // one removed while this daemon was down.
-                        if let Some(vessels) = &ssh_host_vessels {
-                            let retired = async {
-                                let reads = daemon.lifecycle_reads();
-                                let live = ssh_host_vessels::VesselLiveness::read(reads.as_ref(), ssh.environment_id.as_str())?;
-                                vessels.retire_absent(&ssh, &live).await
-                            }
-                            .await;
-                            if let Err(error) = retired {
-                                warn!(host = %ssh.provisioning.host_id, %error, "failed to retire removed vessels' agents");
-                            }
-                        }
-                    }
-                },
+        for ssh in daemon.ssh_environments() {
+            tasks.push(spawn_ssh_fulfilment_probe_task(
+                Arc::clone(&daemon),
+                options.namespace.clone(),
+                Arc::clone(ssh),
+                Arc::clone(&ssh_hosts),
             ));
+            tasks.push(Arc::clone(&ssh_keeper).spawn_heartbeat(Arc::clone(ssh), options.heartbeat_interval));
         }
         let desired_manifest_root = manifests
             .as_ref()
@@ -671,26 +617,6 @@ impl DaemonRuntime {
         let mut controller_state = None;
         let mut delivery_stop = None;
         if options.start_controllers {
-            // ADR 0062: composed images are built by this host's build
-            // service (the host's owned BuildKit builder) when a
-            // home demands a build of it; the ImageBuild controller enforces
-            // Host.spec.image_build_capacity, including single-host local
-            // mode's undeclared default. This host also publishes its
-            // cache inventory for placement cost.
-            let image_build_service = host_images.as_ref().and_then(|images| images.builder.clone());
-            // Host-direct has no local image cache, nor does a host without Docker.
-            let image_inventory = host_images.as_ref().map(|images| {
-                Arc::new(
-                    flotilla_provisioning::image_inventory::ImageInventoryPublisher::builder()
-                        .io(Arc::new(ports::HostImageIo::builder().cache(Arc::clone(&images.cache)).build()))
-                        .hosts(daemon.resource_reads().keyed())
-                        .namespace(options.namespace.clone())
-                        .host(profile.host_id.clone())
-                        .provider_instance(images.instance.clone())
-                        .registered_instances(registered_image_caches.clone())
-                        .build(),
-                )
-            });
             let purser = purser::Purser::new(
                 options.tender_runtime.clone().unwrap_or_else(|| Err("this daemon runs without Tender".to_owned())),
                 daemon.node_id().to_string(),
@@ -711,13 +637,11 @@ impl DaemonRuntime {
                 .with_hook_endpoint(options.hook_endpoint.clone())
                 .with_checkout_removal_concurrency(daemon_config.checkout_removal_concurrency)
                 .with_namespace(options.namespace.clone())
-                .with_ssh_host(ssh_profiles.clone())
+                .with_ssh_hosts(ssh_hosts)
                 .with_credential_store(Arc::clone(&credential_store))
                 .with_purser(purser)
                 .with_agent_material(agent_material)
                 .with_blob_store(Arc::clone(&blob_store))
-                .with_image_inventory(image_inventory)
-                .with_image_build_service(image_build_service)
                 .with_forge_default_branches(forge_default_branches)
                 .with_controller_metrics(Arc::clone(&controller_metrics))
                 .with_runtime_health(runtime_health.clone()),
@@ -1033,8 +957,12 @@ fn spawn_controller_loops(
                 )),
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
-                state.ssh_host_refs(),
+                [],
             )
+            .actuating_for({
+                let hosts = Arc::clone(&state.ssh_host);
+                Arc::new(move || hosts.refs())
+            })
             .with_terms(std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::RecordLeaseTerms::new(
                 state.daemon.resource_reads().keyed::<flotilla_resources::FulfilmentKind>(),
                 state.daemon.host_records(),
@@ -1045,7 +973,9 @@ fn spawn_controller_loops(
             state.daemon.decided_store(),
             supervision.clone(),
             runtime_health.clone(),
+            Arc::clone(&state.ssh_host),
         ),
+        ssh_hosts::spawn_retry_as_taken_up(Arc::clone(&state)),
         spawn_repository_controller(&state, forge_default_branch_resolver.clone(), supervision.clone(), runtime_health.clone()),
         spawn_convoy_controller(
             &state,
@@ -1073,22 +1003,7 @@ fn spawn_controller_loops(
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);
     controllers.extend(vessel);
-    if let Some(distributor) = &state.image_inventory {
-        let (distributor, reads) = (Arc::clone(distributor), state.daemon.lifecycle_reads());
-        controllers.push(tokio::spawn(attributed(caller("image inventory"), async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(30));
-            loop {
-                interval.tick().await;
-                match distributor.refresh().await {
-                    Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
-                        tracing::debug!(%reason, "this host's record does not read; its images are not published");
-                    }
-                    Err(reason) => tracing::warn!(%reason, "image availability refresh failed"),
-                    Ok(_) => {}
-                }
-            }
-        })));
-    }
+    controllers.push(spawn_image_inventory(Arc::clone(&state)));
     controllers.extend(spawn_image_build_controller(&state, provisioning));
     // Message delivery is the engine path's adapter (#3317, #3108), over the path the daemon
     // opened with its decided store.
@@ -1324,19 +1239,59 @@ fn spawn_clone_controller(state: &Arc<ControllerRuntimeState>, engine: &Provisio
     }
 }
 
+/// Publishes this host's image cache inventory for placement cost, once it has a cache: host-direct
+/// has none, nor does a host without Docker.
+fn spawn_image_inventory(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("image inventory"), async move {
+        let images = state.images_once(|images| Some(images.clone())).await;
+        let distributor = flotilla_provisioning::image_inventory::ImageInventoryPublisher::builder()
+            .io(Arc::new(ports::HostImageIo::builder().cache(images.cache).build()))
+            .hosts(state.daemon.resource_reads().keyed())
+            .namespace(state.namespace.clone())
+            .host(state.local_host_ref.clone())
+            .registered_instances(BTreeSet::from([images.instance.clone()]))
+            .provider_instance(images.instance)
+            .build();
+        let reads = state.daemon.lifecycle_reads();
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        loop {
+            interval.tick().await;
+            match distributor.refresh().await {
+                Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
+                    tracing::debug!(%reason, "this host's record does not read; its images are not published");
+                }
+                Err(reason) => tracing::warn!(%reason, "image availability refresh failed"),
+                Ok(_) => {}
+            }
+        }
+    }))
+}
+
 /// The ImageBuild controller and launcher (#3108, ADR 0062): on a host with a build service and a
 /// credential store, the launcher launches each build any home demands of this host, and the
 /// controller is the single writer of those launches, building each through the build service.
 /// Elsewhere nothing builds here.
-fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &ProvisioningLifecycles) -> Vec<JoinHandle<()>> {
+fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &ProvisioningLifecycles) -> Option<JoinHandle<()>> {
+    let Some(credentials) = state.credential_store.clone() else {
+        warn!("no credential store; image builds demanded of this host will not run");
+        return None;
+    };
+    let (state, engine) = (Arc::clone(state), engine.clone());
+    Some(tokio::spawn(async move {
+        // This host's owned BuildKit builder, once it has Buildx.
+        let builder = state.images_once(|images| images.builder.clone()).await;
+        run_image_builds(&state, &engine, builder, credentials).await;
+    }))
+}
+
+async fn run_image_builds(
+    state: &Arc<ControllerRuntimeState>,
+    engine: &ProvisioningLifecycles,
+    build_service: Arc<dyn flotilla_environment::environment::ImageBuildService>,
+    credentials: Arc<CredentialStore>,
+) {
     use flotilla_provisioning::engine::{
         controller::Controller, image_build_actuator::ImageBuildActuator, image_builds::ImageBuildLauncher,
-    };
-    let (Some(build_service), Some(credentials)) = (state.image_build_service.clone(), state.credential_store.clone()) else {
-        if state.image_build_service.is_some() {
-            warn!("no credential store; image builds demanded of this host will not run");
-        }
-        return Vec::new();
     };
     let service = state.daemon.decided_store();
     let blobs: Arc<dyn crate::blobs::BlobStore> = match state.blob_store.clone() {
@@ -1359,7 +1314,7 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         Ok(launcher) => launcher,
         Err(error) => {
             error!(%error, "the image build launcher could not start; image builds will not run");
-            return Vec::new();
+            return;
         }
     };
     match Controller::start(
@@ -1369,17 +1324,17 @@ fn spawn_image_build_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         service,
         &state.door_changes,
     ) {
-        Ok(controller) => vec![
-            tokio::spawn(counted(state, "engine ImageBuild launcher", launcher.run())),
-            tokio::spawn(counted(state, "engine ImageBuild", async move {
+        Ok(controller) => {
+            let launching = counted(state, "engine ImageBuild launcher", launcher.run());
+            let building = counted(state, "engine ImageBuild", async move {
                 // No probe observes a build's backing: the image stays in its cache.
                 let (_unobserved, backings) = tokio::sync::mpsc::channel(1);
                 reported(controller.run(backings)).await
-            })),
-        ],
+            });
+            tokio::join!(launching, building);
+        }
         Err(error) => {
             error!(%error, "the ImageBuild controller could not start; image builds will not run");
-            Vec::new()
         }
     }
 }
@@ -1593,7 +1548,10 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, n
     .with_lifecycle_reads(state.daemon.lifecycle_reads())
     .with_worktree_metadata(Arc::new(RoutingCheckoutRuntime { state: Arc::clone(state), change_requests: None }))
     .with_federated_dependencies(CanonicalHostId::resolved(state.local_host_ref.clone()))
-    .with_additional_host_refs(state.ssh_host_refs())
+    .with_additional_host_refs({
+        let hosts = Arc::clone(&state.ssh_host);
+        move || hosts.refs()
+    })
 }
 
 /// The Vessel controller (#3108): the single writer of this home's vessel launches, realising each

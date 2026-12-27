@@ -96,7 +96,8 @@ pub struct VesselPlanning {
     repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     /// Set once a vessel's dependencies may be read from the home that placed it.
     local_host_ref: Option<CanonicalHostId>,
-    additional_host_refs: std::collections::BTreeSet<CanonicalHostId>,
+    /// The hosts this home actuates for beside its own, as they are now.
+    additional_host_refs: Arc<dyn Fn() -> std::collections::BTreeSet<CanonicalHostId> + Send + Sync>,
     namespace: String,
     worktree_metadata: Option<Arc<dyn WorktreeMetadataResolver>>,
     brief_templates: CrewBriefTemplateResolver,
@@ -123,7 +124,7 @@ impl VesselPlanning {
             account_declarations,
             repository_records,
             local_host_ref: None,
-            additional_host_refs: Default::default(),
+            additional_host_refs: Arc::new(Default::default),
             namespace: namespace.to_string(),
             worktree_metadata: None,
             brief_templates: CrewBriefTemplateResolver::default(),
@@ -335,8 +336,11 @@ impl VesselPlanning {
         self
     }
 
-    pub fn with_additional_host_refs(mut self, host_refs: impl IntoIterator<Item = CanonicalHostId>) -> Self {
-        self.additional_host_refs = host_refs.into_iter().collect();
+    pub fn with_additional_host_refs(
+        mut self,
+        host_refs: impl Fn() -> std::collections::BTreeSet<CanonicalHostId> + Send + Sync + 'static,
+    ) -> Self {
+        self.additional_host_refs = Arc::new(host_refs);
         self
     }
 
@@ -660,7 +664,7 @@ impl VesselPlanning {
         }
         let placement_decision = flotilla_resources::vessel_placement_decision(&convoy, obj.work()).cloned();
         if self.local_host_ref.as_ref().zip(placement_decision.as_ref()).is_some_and(|(local_host_ref, decision)| {
-            &decision.target_host.reference != local_host_ref && !self.additional_host_refs.contains(&decision.target_host.reference)
+            &decision.target_host.reference != local_host_ref && !(self.additional_host_refs)().contains(&decision.target_host.reference)
         }) {
             return Ok(VesselPrepared::none());
         }

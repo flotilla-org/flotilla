@@ -152,12 +152,15 @@ struct Wanted {
     kind: Option<String>,
 }
 
+/// The hosts a home actuates for beside its own, as they are now.
+pub type ServedHosts = Arc<dyn Fn() -> BTreeSet<CanonicalHostId> + Send + Sync>;
+
 /// Requests and releases the vessel launches placed on this home's hosts.
 #[derive(Clone)]
 pub struct VesselRequests {
     works: Arc<dyn ConvoyWorks>,
     reads: Arc<dyn LifecycleReads>,
-    hosts: BTreeSet<CanonicalHostId>,
+    hosts: ServedHosts,
     local_host_ref: CanonicalHostId,
     terms: Option<Arc<dyn LeaseTerms>>,
 }
@@ -171,9 +174,20 @@ impl VesselRequests {
         local_host_ref: CanonicalHostId,
         additional_host_refs: impl IntoIterator<Item = CanonicalHostId>,
     ) -> Self {
-        let mut hosts: BTreeSet<_> = additional_host_refs.into_iter().collect();
-        hosts.insert(local_host_ref.clone());
-        Self { works, reads, hosts, local_host_ref, terms: None }
+        let additional: BTreeSet<_> = additional_host_refs.into_iter().collect();
+        Self { works, reads, hosts: Arc::new(move || additional.clone()), local_host_ref, terms: None }
+    }
+
+    /// Reads the hosts it actuates for from `hosts` at each pass: they change as the home runs.
+    pub fn actuating_for(mut self, hosts: ServedHosts) -> Self {
+        self.hosts = hosts;
+        self
+    }
+
+    fn served(&self) -> BTreeSet<CanonicalHostId> {
+        let mut hosts = (self.hosts)();
+        hosts.insert(self.local_host_ref.clone());
+        hosts
     }
 
     /// Each lease held to the terms `terms` reads; without them a lease is uncapped.
@@ -290,7 +304,7 @@ impl VesselRequests {
         now: DateTime<Utc>,
     ) -> Result<VesselRequestPass, ResourceError> {
         let here = self.reads.vessels().map_err(ResourceError::other)?.home().to_owned();
-        let mut wanted = wanted(works, &here, &self.hosts, &self.local_host_ref);
+        let mut wanted = wanted(works, &here, &self.served(), &self.local_host_ref);
         if let Some(terms) = &self.terms {
             for Wanted { request, kind } in wanted.values_mut() {
                 (request.realisation, request.cap) = terms.terms(kind.as_deref(), &request.host).await.map_err(ResourceError::other)?;
