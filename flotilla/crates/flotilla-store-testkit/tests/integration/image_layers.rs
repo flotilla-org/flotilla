@@ -97,7 +97,8 @@ fn namespaced_host_needs_preserve_privilege_checks() {
         assert_eq!(current.parse::<CapabilityNeed>().expect("current need"), expected);
         assert_eq!(serde_json::to_value(expected).expect("new need"), current);
     }
-    assert!(!"hardware:device".parse::<CapabilityNeed>().expect("open hardware need").is_image_need());
+    let device = "hardware:device".parse::<CapabilityNeed>().expect("open hardware need");
+    assert!(!flotilla_resources::capabilities::CapabilityDeclarations::default().image_gives(&device));
 }
 
 // Behaviour: exact and unversioned open harness needs use probed versions for
@@ -111,8 +112,12 @@ fn open_harness_needs_use_host_probes() {
     };
     for need in ["harness:codex", "harness:codex@0.160.0"] {
         let need = need.parse::<CapabilityNeed>().expect("open need");
-        assert!(need.covered_by(&BTreeSet::new(), Some(&facts)));
-        assert!(!need.covered_by(&BTreeSet::new(), None));
+        assert!(need.covered_by(&Default::default(), &BTreeSet::new(), Some(&facts)));
+        assert!(!need.covered_by(&Default::default(), &BTreeSet::new(), None));
     }
-    assert!(!"harness:codex@0.159.0".parse::<CapabilityNeed>().expect("exact need").covered_by(&BTreeSet::new(), Some(&facts)));
+    assert!(!"harness:codex@0.159.0".parse::<CapabilityNeed>().expect("exact need").covered_by(
+        &Default::default(),
+        &BTreeSet::new(),
+        Some(&facts)
+    ));
 }

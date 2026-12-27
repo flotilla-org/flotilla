@@ -388,10 +388,10 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     let own = |host: &&ResourceObject<Host>| host.metadata.name == profile.host_id;
     let existing = listed.iter().find(own);
     let wrote = match existing {
-        Some(_) => ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, profile.max_vessels).await?,
+        Some(_) => ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, &profile.limits).await?,
         // One a listing leaves out may be held here and unreadable: read by name, it is refused.
         None => {
-            ensure_host_exists(&*hosts, namespace, &profile.host_id, &profile.display_name, profile.max_vessels).await?;
+            ensure_host_exists(&*hosts, namespace, &profile.host_id, &profile.display_name, &profile.limits).await?;
             true
         }
     };

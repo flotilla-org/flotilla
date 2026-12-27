@@ -3799,6 +3799,7 @@ mod tests {
             since: flotilla_store_testkit::fixed_now(),
             reading: LifecycleReading::InProgress,
             realisation: Some(LeaseRealisation::HostDirect),
+            units: Default::default(),
         };
         VesselRead {
             launch,
