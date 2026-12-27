@@ -39,7 +39,7 @@ wheelhouse-testkit.workspace = true
 tempfile.workspace = true
 hegeltest = {workspace = true}
 fearnought.workspace = true
-tokio = {workspace = true, features = ["rt", "macros", "sync"]}
+tokio = {workspace = true, features = ["rt", "macros", "sync", "net", "io-util"]}
 
 [[bench]]
 name = "text"

@@ -70,11 +70,11 @@ Each fact is `layout.slot.<key>.<field>`.
 | `path` | text | `file`: path to open. |
 | `url` | text | `url`: URL to open, including a Luchs page. |
 | `launcher`, `endpoint` | text | `jackstay`: Jackstay launcher and stream endpoint. |
-| `transport` | text | `agent-session`: optional, `local` (the default) or `ssh`. |
+| `transport` | text | `agent-session`: optional, `local` (the default) or `ssh`, which Wheelhouse no longer reads: its View says so. |
 | `host` | text | `agent-session`: the ssh destination; absent when local. |
 | `scope`, `name`, `session` | text | `cleat-binding`: the scope and name of the Tender publication of the daemon serving the session, and the session. A frontend shows it as a direct Cleat packet view through the publication's Binding on its own machine ([#789](https://github.com/flotilla-org/wheelhouse/issues/789)). |
 | `endpoint`, `thread` | text | `agent-session`: the producer's Local Endpoint socket, on this machine or on `host`, and the thread an Agent View watches there ([#691](https://github.com/flotilla-org/wheelhouse/issues/691)). `agent-document` reaches its thread the same way. |
-| `scope`, `name`, `label` | text | `agent-session`: instead of `endpoint`, the producer's Tender publication, as `cleat-binding` names a Cleat daemon's. `label` must be `agent-view`, and `thread` is required. The core resolves it to the publication's Binding socket on this machine, opened as a local `endpoint` is; with no Tender runtime directory to compute it under the View is unshown, saying so; with no Binding there yet its connection shows as retrying. |
+| `scope`, `name`, `label` | text | `agent-session`: instead of `endpoint`, the producer's Tender publication, as `cleat-binding` names a Cleat daemon's. `label` must be `agent-view`, and `thread` is required. A View opens the publication through this machine's Tender; while it can't, its connection shows as retrying, with Tender's reason. |
 | `key` | text | `agent-document`, and a host-relative slot: the thread's state document, such as `checklist` ([#692](https://github.com/flotilla-org/wheelhouse/issues/692)). |
 | `reason` | text | Provider facet: why it can't be shown now, beside a `state` other than `ready` or `held`. |
 | `relative_to` | text | A host-relative slot: the key of the slot whose agent session it shows document `key` of ([#706](https://github.com/flotilla-org/wheelhouse/issues/706)). |

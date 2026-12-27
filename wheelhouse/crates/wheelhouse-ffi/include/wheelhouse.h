@@ -1124,10 +1124,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // is the Binding's socket on this machine, output only).
 #define WHEELHOUSE_SLOT_CLEAT_BINDING 5
 
-// An agent thread watched over the Agent View protocol (endpoint, a Local
-// Endpoint's socket, agent_thread, and agent_transport and agent_host). A
-// thread published through Tender plans as a local endpoint at the
-// publication's Binding socket, empty when this machine has none to compute.
+// An agent thread watched over the Agent View protocol (endpoint,
+// agent_thread, and agent_transport and agent_host). endpoint is a Local
+// Endpoint's socket or, where agent_transport is "tender", the producer's
+// Tender publication, <scope>:<name>, whichever host carries it.
 #define WHEELHOUSE_SLOT_AGENT_SESSION 6
 
 // State document document_key of the agent session the host slot
@@ -2370,8 +2370,9 @@ typedef struct {
   WheelhouseText cleat_runtime_root;
   WheelhouseText cleat_daemon;
   WheelhouseText agent_thread;
-  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty) or "ssh", and the
-  // ssh destination, empty when local.
+  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty), "tender", or "ssh",
+  // which a saved View may still name and nothing reads; and the ssh
+  // destination, empty for any other.
   WheelhouseText agent_transport;
   WheelhouseText agent_host;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
@@ -4268,7 +4269,7 @@ WheelhouseAgentTasks *wheelhouse_rich_text_conversation_tasks(WheelhouseRichText
 
 void wheelhouse_agent_tasks_free(WheelhouseAgentTasks *tasks);
 
-// Posts `body` to `path` on the Local Endpoint whose socket is `endpoint`,
+// Posts `body` to `path` on the producer at `endpoint`,
 // reached as wheelhouse_agent_watch_open reaches it, and returns its
 // ticket at once: 0 for an endpoint it can't reach. Ask after it with
 // wheelhouse_agent_input_status and let it go with
@@ -4291,7 +4292,7 @@ uint32_t wheelhouse_agent_input_withdrawn(uint64_t ticket);
 
 void wheelhouse_agent_input_forget(uint64_t ticket);
 
-// Asks the producer at the Local Endpoint endpoint, reached as
+// Asks the producer at endpoint, reached as
 // wheelhouse_agent_watch_open reaches it, to stop task of thread. Returns a
 // ticket to ask after with wheelhouse_agent_input_status and let go of with
 // wheelhouse_agent_input_forget; 0 for an endpoint it can't reach.
@@ -4304,10 +4305,9 @@ uint64_t wheelhouse_agent_task_stop(WheelhouseText transport,
 
 // Reads a task's output, as its tasks entry names it, while it runs
 // (running 1) or after: the file output_path directly when output_local is
-// 1 and the producer is on this machine (transport "local" or empty), else
+// 1 (but over ssh, where that is another machine's), else
 // output_url on the endpoint (transport, host and endpoint as for
-// wheelhouse_agent_watch_open). Over ssh a producer's "local" is its own
-// machine's, so its file is never opened here. wake (if not NULL) is
+// wheelhouse_agent_watch_open). wake (if not NULL) is
 // called from another thread when text waits. Free it with
 // wheelhouse_agent_output_free.
 WheelhouseAgentOutput *wheelhouse_agent_output_open(WheelhouseText transport,
@@ -4360,11 +4360,13 @@ void wheelhouse_file_matches_free(WheelhouseFileMatches *matches);
 
 void wheelhouse_agent_search_free(WheelhouseAgentSearch *s);
 
-// Watches `thread` at the Local Endpoint whose socket is `endpoint`, on
-// this machine (`transport` "local" or empty) or over "ssh" on `host`,
-// sharing its connection with every other watch and post of it. `wake`
-// (if not NULL) is called from another thread whenever updates wait.
-// Free it with wheelhouse_agent_watch_free.
+// Watches `thread` at `endpoint`: a Local Endpoint's socket on this machine
+// (`transport` "local" or empty), or over "tender" the publication
+// <scope>:<name>, whichever host carries it. `host` is empty for both; an
+// endpoint saved over "ssh" is refused, saying so. It shares its connection
+// with every other watch and post of it. `wake` (if not NULL) is called from
+// another thread whenever updates wait. Free it with
+// wheelhouse_agent_watch_free.
 WheelhouseAgentWatch *wheelhouse_agent_watch_open(WheelhouseText transport,
                                                   WheelhouseText host,
                                                   WheelhouseText endpoint,
