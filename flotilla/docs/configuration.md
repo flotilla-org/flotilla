@@ -924,6 +924,27 @@ nothing is written, and the convoy waits until a lease there ends or the host's 
 that asks for no unit is never held for one. `0` lets no vessel hold any. The daemon reads the key at
 startup, and a lowered count leaves the leases already placed.
 
+#### Work that needs a graphics card
+
+Work that draws says so with the need `gpu:vulkan`: the issue label `needs:gpu:vulkan`, `--need
+gpu:vulkan`, or a workflow role's needs. `gpu` alone asks for a card, whether or not it can draw.
+Either is placed only on a host where a card that can draw was found, and holds the unit
+`hardware:gpu` there.
+
+No one declares a card. Each host looks for one (`/dev/nvidiactl`), and where there is one it runs
+`vulkaninfo` in a crew container that has the card. A Vulkan device that isn't software is a card
+that can draw. The image for that is the installation's default with the `gpu-vulkan` layer, which
+the host builds by itself, once for each version of its layers. Until it is built, work that needs
+the card is refused with that reason. `flotilla convoy preview --need gpu:vulkan` says why each
+environment was ruled out, and `flotilla convoy <name> explain` what a waiting vessel waits for.
+
+The card reaches a container only when its vessel's lease holds the unit. The host's Docker needs
+the CDI specification of the NVIDIA container toolkit, which names the card `nvidia.com/gpu=0`: only
+the first card of a host is lent. A drydock kind says nothing of a card yet, so it takes no such work.
+
+What gives a capability, how it is found and what it takes is declared in
+`stdlib/capabilities.yaml`, shipped with the build.
+
 #### A host that takes no crews
 
 A fleet's home may run no crews of its own while its crews run on other machines. Say so in that

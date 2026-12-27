@@ -239,4 +239,53 @@ test:dye: {met_by: [image]}
             assert_eq!(found["test:loom"], found["test:weave"]);
         }
     }
+
+    // Work that needs a card, by either name for it, holds one card and is given it.
+    #[test]
+    fn both_names_for_a_card_hold_the_one_card() {
+        let declared = CapabilityDeclarations::shipped();
+        for needs in [&["gpu"][..], &["gpu:vulkan"], &["gpu", "gpu:vulkan"]] {
+            let needs = needs.iter().map(|need| need.parse::<CapabilityNeed>().expect("need")).collect::<Vec<_>>();
+            assert!(needs.iter().all(|need| declared.host_gives(need)));
+            let units = declared.units(&needs);
+            assert_eq!(units, BTreeMap::from([("hardware:gpu".to_owned(), 1)]));
+            assert_eq!(declared.devices(units.keys()), ["nvidia.com/gpu=0"]);
+        }
+    }
+
+    // The shipped probe names the first Vulkan device that is not software, and finds none where
+    // Mesa's software device is all there is. `vulkaninfo` (the process boundary) is a script that
+    // prints what the real one does.
+    #[cfg(unix)]
+    #[test]
+    fn a_card_that_can_draw_is_a_vulkan_device_that_is_not_software() {
+        use std::os::unix::fs::PermissionsExt;
+        let device = |kind: &str, name: &str| {
+            format!(
+                "GPU:\n\tapiVersion         = 1.4.1\n\tdeviceType         = PHYSICAL_DEVICE_TYPE_{kind}\n\tdeviceName         = {name}\n"
+            )
+        };
+        let software = device("CPU", "llvmpipe (LLVM 20.1.2, 256 bits)");
+        let card = device("DISCRETE_GPU", "NVIDIA GeForce RTX 4090");
+        let declared = CapabilityDeclarations::shipped();
+        let probe = declared.probed().find(|sought| sought.name == "gpu:vulkan").expect("a probe");
+        for (listed, found) in [
+            (format!("{card}{software}"), Some("NVIDIA GeForce RTX 4090")),
+            (format!("{software}{card}"), Some("NVIDIA GeForce RTX 4090")),
+            (software.clone(), None),
+            (String::new(), None),
+        ] {
+            let bin = tempfile::tempdir().expect("directory");
+            let vulkaninfo = bin.path().join("vulkaninfo");
+            std::fs::write(bin.path().join("listed"), format!("Devices:\n========\n{listed}")).expect("listing");
+            std::fs::write(&vulkaninfo, format!("#!/bin/sh\ncat {}/listed\n", bin.path().display())).expect("script");
+            std::fs::set_permissions(&vulkaninfo, std::fs::Permissions::from_mode(0o755)).expect("executable");
+            let path = format!("{}:{}", bin.path().display(), std::env::var("PATH").expect("PATH"));
+            let output =
+                std::process::Command::new(probe.program).args(probe.arguments).env("PATH", path).output().expect("the probe runs");
+            let said = String::from_utf8_lossy(if found.is_some() { &output.stdout } else { &output.stderr }).trim().to_owned();
+            assert_eq!(output.status.success(), found.is_some(), "{listed}: {said}");
+            assert_eq!(said, found.unwrap_or("vulkaninfo lists no card that can draw"), "{listed}");
+        }
+    }
 }

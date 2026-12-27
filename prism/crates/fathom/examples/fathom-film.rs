@@ -30,6 +30,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         power_preference: PowerPreference::HighPerformance,
         ..Default::default()
     }))?;
+    let drawn_by = adapter.get_info();
+    eprintln!("adapter: {} ({:?})", drawn_by.name, drawn_by.backend);
     let (d, q) = prism_fathom::block_on(adapter.request_device(&DeviceDescriptor {
         required_limits: Fathom::limits(),
         ..Default::default()

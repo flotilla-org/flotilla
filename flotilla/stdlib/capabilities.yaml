@@ -20,4 +20,29 @@
 #
 # A capability the host must give is met only where it was found: no manifest
 # can grant it.
-{}
+
+# A graphics card. Work that needs `gpu` or `gpu:vulkan` holds it, so one crew
+# has it at a time unless the host's `units` setting says more.
+hardware:gpu:
+  met_by: [host]
+  takes: hardware:gpu
+  devices: [nvidia.com/gpu=0]
+
+# A card that can draw: a Vulkan device that isn't software, seen from inside a
+# crew container (the `gpu-vulkan` layer has the loader and `vulkaninfo`). A
+# card that can only compute lists no such device.
+gpu:vulkan:
+  met_by: [image, host]
+  takes: hardware:gpu
+  look:
+    - sh
+    - -c
+    - test -e /dev/nvidiactl || { echo "this host has no NVIDIA card" >&2; exit 1; }
+  probe:
+    - sh
+    - -c
+    - |
+      vulkaninfo --summary 2>/dev/null | awk -F ' *= *' '
+        /deviceType/ { software = ($2 ~ /_TYPE_CPU/) }
+        /deviceName/ && !software { print $2; found = 1; exit }
+        END { if (!found) { print "vulkaninfo lists no card that can draw" > "/dev/stderr"; exit 1 } }'
