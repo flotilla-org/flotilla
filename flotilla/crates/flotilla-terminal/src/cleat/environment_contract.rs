@@ -282,35 +282,34 @@ async fn contract(real: bool, scenario: Scenario) {
     assert_daemons_stopped(&pids).await;
 }
 
-macro_rules! launch_cases {
-    ($real:expr, $(#[$attribute:meta])*; $( $name:ident: $scenario:ident; )*) => {
-        $(
-            #[tokio::test]
-            $(#[$attribute])*
-            async fn $name() {
-                contract($real, Scenario::$scenario).await;
-            }
-        )*
+macro_rules! launch_case {
+    (($($attribute:tt)*) $real:expr, $name:ident: $scenario:ident) => {
+        #[tokio::test]
+        $($attribute)*
+        async fn $name() {
+            contract($real, Scenario::$scenario).await;
+        }
     };
-    ($real:expr $(, #[$attribute:meta])*) => {
-        launch_cases!($real, $(#[$attribute])*;
-            new_host_baseline: HostBaseline;
-            new_vessel: Vessel;
-            new_empty_vessel: EmptyVessel;
-            new_polluted_daemon: PollutedDaemon;
-            new_managed_refusal: ManagedRefusal;
-        );
+}
+
+macro_rules! launch_cases {
+    ($attributes:tt $real:expr) => {
+        launch_case!($attributes $real, new_host_baseline: HostBaseline);
+        launch_case!($attributes $real, new_vessel: Vessel);
+        launch_case!($attributes $real, new_empty_vessel: EmptyVessel);
+        launch_case!($attributes $real, new_polluted_daemon: PollutedDaemon);
+        launch_case!($attributes $real, new_managed_refusal: ManagedRefusal);
     };
 }
 
 mod fake_launch_environment_contract {
     use super::*;
-    launch_cases!(false);
+    launch_cases!(() false);
 }
 
 mod real_launch_environment_contract {
     use super::*;
-    launch_cases!(true, #[ignore = "//flotilla:cleat-launch-contracts runs it"]);
+    launch_cases!((#[ignore = "//flotilla:cleat-launch-contracts runs it"]) true);
 
     #[tokio::test]
     #[ignore = "//flotilla:cleat-launch-contracts runs it"]
