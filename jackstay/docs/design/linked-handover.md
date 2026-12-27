@@ -60,9 +60,11 @@ may finish images out of order.
 
 ## Failure
 
-A source that calls `failed`, refuses to start or panics is treated as a separate
-one that went: the session reports the reason in `State`, shows disconnected and
-starts it again after its usual pause. A crash of a linked source is a crash of
+A source that calls `failed`, refuses to start or panics is stopped. The session
+shows disconnected and the reason in `State`, and the source stays stopped until
+the viewer asks for it again with `Session::connect`. Requests for frames, a new
+size, and hiding and showing the view are not asking. A separate source that
+goes is still reconnected to by itself: its failure is outside this program. A crash of a linked source is a crash of
 the program.
 
 ## Tests

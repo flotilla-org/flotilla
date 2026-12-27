@@ -9,6 +9,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
+    time::Duration,
 };
 
 use jackstay::{
@@ -210,7 +211,7 @@ fn separate_source_child() {
             ..FrameDescriptor::default()
         };
         producer.lock().unwrap().publish(descriptor, &[shade; 24]).unwrap();
-        if ended.recv_timeout(std::time::Duration::from_millis(20)) == Err(mpsc::RecvTimeoutError::Disconnected) {
+        if ended.recv_timeout(Duration::from_millis(20)) == Err(mpsc::RecvTimeoutError::Disconnected) {
             return;
         }
     }
@@ -400,9 +401,9 @@ impl Source for Panics {
 }
 
 /// A source that fails is a producer that went: the viewer is told why, and
-/// the session starts it again.
+/// it stays stopped until the viewer asks for it again.
 #[test]
-fn a_source_that_fails_is_reported_and_started_again() {
+fn a_source_that_fails_stays_stopped_until_asked_for_again() {
     for (kind, reason) in [(0, "no yarn"), (1, "the shuttle jammed"), (2, "no loom")] {
         let starts = Arc::new(AtomicUsize::new(0));
         let counted = starts.clone();
@@ -430,9 +431,23 @@ fn a_source_that_fails_is_reported_and_started_again() {
         show(&viewer, 1, 1);
         let state = viewer.until("failure", |state| state.path_status.as_str().contains(reason) && !state.connected);
         assert_eq!(state.path, if kind == 2 { Path::None } else { Path::Linked });
-        viewer.until("report", |state| state.media_status.as_str().contains("Disconnected"));
-        assert!(viewer.poll().is_none());
+        viewer.until("report", |state| state.media_status.as_str().contains("Stopped"));
 
+        // Longer than the pause before a separate source is reconnected to.
+        // Nothing here asks for the source: frames, a size, hiding, showing.
+        for step in 1..=15 {
+            viewer.session.request_frame(step, 0);
+            viewer.session.present(1 + step as u32 % 2, 1, 1.0, step % 3 != 0, true);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), 1, "restarted unasked");
+        assert!(viewer.poll().is_none());
+        // The reason stays shown.
+        viewer.until("reason", |state| state.path_status.as_str().contains(reason) && !state.connecting);
+
+        show(&viewer, 1, 1);
+        viewer.session.request_frame(500, 0);
+        viewer.session.connect(false);
         let shown = viewer.next();
         assert_eq!(shown.pixels(), [255; 4]);
         assert_eq!(starts.load(Ordering::SeqCst), 2);

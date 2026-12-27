@@ -95,8 +95,9 @@ typedef struct ft_linked_host {
   void (*discard)(void *self, uint64_t image_id);
   /* The source cannot do what was asked. `reason` is NUL-terminated UTF-8, or
    * NULL, and is copied. The viewer sees what it sees when a separate source
-   * fails: a disconnected source, and why. The host then calls stop, and
-   * start again after a pause for as long as the viewer wants the source. */
+   * fails: a disconnected source, and why. The host then calls stop, and the
+   * source stays stopped until the viewer asks for it again. The host never
+   * restarts it by itself, and hiding and showing the view is not asking. */
   void (*failed)(void *self, ft_status status, const char *reason);
 } ft_linked_host;
 
@@ -108,8 +109,9 @@ typedef struct ft_linked_source {
   uint32_t version;
   void *self;
   /* Any answer but OK is a failure to start, and stop does not follow it:
-   * the source has already cleaned up and makes no more calls. A source is
-   * started again after stop, or after a start that failed. */
+   * the source has already cleaned up and makes no more calls. Like failed,
+   * it leaves the source stopped until the viewer asks again. A source may so
+   * be started again after stop, or after a start that failed. */
   ft_status (*start)(void *self, const ft_linked_host *host);
   /* Returns at once; the source works on its own thread. A newer request
    * replaces one not yet begun. Any answer but OK is a failure, as failed. */

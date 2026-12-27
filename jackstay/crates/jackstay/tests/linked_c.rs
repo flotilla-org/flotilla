@@ -46,8 +46,9 @@ fn compiled_c_is_a_linked_source() {
     viewer.until("failure", |state| {
         !state.connected && state.path_status.as_str().contains("an unlucky moment")
     });
-    // The session starts it again, and asks for what the viewer wants now.
+    // Asked again, it is asked for what the viewer wants now.
     viewer.session.request_frame(6, 0);
+    viewer.session.connect(false);
     shows(7);
     drop(viewer);
     assert_eq!(images.0.load(Ordering::SeqCst), 0);

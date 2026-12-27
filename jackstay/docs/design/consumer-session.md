@@ -13,7 +13,8 @@ copy of each rule here; the C that used to hold them is gone (#5118).
 
 - **Media worker.** One *incarnation* per connection: open the route, set up a
   path (CPU frames, native import, or native read-back), post frames until the
-  producer goes or the viewer stops, then reconnect after a short delay. The
+  producer goes or the viewer stops, then reconnect after a short delay (a
+  linked source instead waits for `connect`). The
   incarnation's `Drop` is the common epilogue: cancel any wait, release the
   mailbox frame if the viewer never took it, retire release timelines once no
   held frame uses them, forget affordances and close an input track offered

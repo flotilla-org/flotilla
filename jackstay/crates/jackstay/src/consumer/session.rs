@@ -625,7 +625,8 @@ impl Session {
     }
 
     /// Connect, or reconnect for control. Recovery after a disconnect never
-    /// reacquires control without another request.
+    /// reacquires control without another request. A linked source that has
+    /// failed is started again by this call alone.
     pub fn connect(&self, control: bool) {
         {
             let mut inner = self.shared.lock();
@@ -1405,6 +1406,9 @@ fn attach(shared: &Shared, attach: &mut dyn Attach, link: &mut Link) -> Result<P
 }
 
 fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn NativeMedia>>, limits: Option<CpuLimits>) {
+    // A separate source is reconnected to. A linked one that failed would fail
+    // inside this program again, so it waits for `connect`.
+    let linked = matches!(route, Route::Linked(_));
     loop {
         let (stop, start, want_input, request) = {
             let mut inner = shared.lock();
@@ -1458,6 +1462,10 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
                 inner.clear_pending();
                 inner.pixels = None;
                 inner.state.media_status.set("Disconnected");
+            } else if !inner.stop && linked {
+                // A request made meanwhile has set `connect` itself.
+                let stage = if setup_failed { "setup" } else { "video" };
+                inner.state.media_status.set_fmt(format_args!("Stopped ({stage} {result})"));
             } else if !inner.stop {
                 if result != FT_STATUS_OK && result != FT_STATUS_CLOSED {
                     let stage = if setup_failed { "setup" } else { "video" };
@@ -1479,6 +1487,9 @@ fn media_worker(shared: &Arc<Shared>, mut route: Route, native: Option<Box<dyn N
             }
         }
         shared.wake();
+        if linked {
+            continue;
+        }
         for _ in 0..200 {
             if shared.lock().stop {
                 break;
