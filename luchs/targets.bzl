@@ -172,6 +172,7 @@ def _cef():
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS,
         incremental_enabled = incremental(),
+        use_content_based_paths = not incremental(),
         target_compatible_with = CEF,
     )
 
@@ -186,6 +187,7 @@ def _cef():
         rustc_flags = rustc_flags,
         deps = LUCHS_DEPS + [":luchs-cef"],
         incremental_enabled = incremental(),
+        use_content_based_paths = not incremental(),
         target_compatible_with = CEF,
     )
 
