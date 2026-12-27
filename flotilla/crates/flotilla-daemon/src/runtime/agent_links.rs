@@ -66,6 +66,14 @@ impl AgentLinks {
         self.links().remove(&agent_of(environment, vessel));
     }
 
+    /// Why `environment`'s agent did not answer when it was last looked at, if it did not.
+    pub(super) fn silent(&self, environment: &str) -> Option<String> {
+        match self.links().get(&agent_of(environment, None))? {
+            Link::Up => None,
+            Link::Down { reason, .. } => Some(reason.clone()),
+        }
+    }
+
     /// How `vessel`'s agent in `environment` last answered: its own, else its environment's.
     fn of(&self, environment: &str, vessel: &str) -> Option<Link> {
         let links = self.links();

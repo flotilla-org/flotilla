@@ -1253,6 +1253,7 @@ fn counted<F: std::future::Future>(state: &ControllerRuntimeState, caller: &str,
 /// realising them through the host's providers and told by its probes what became of them.
 fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &ProvisioningLifecycles) -> Option<JoinHandle<()>> {
     use flotilla_provisioning::engine::{controller::Controller, environment_actuator::EnvironmentActuator, reads::StoreReads};
+    let rechecks = state.environment_recheck_events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
     let mut observed = state.environment_backing_events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
     // The probes report without waiting on the controller, which takes their reports in order
     // from here.
@@ -1282,7 +1283,7 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
     )
     .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
     {
-        Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run(backings))))),
+        Ok(controller) => Some(tokio::spawn(counted(state, "engine Environment", reported(controller.run_with(backings, rechecks))))),
         Err(error) => {
             error!(%error, "the Environment controller could not start; environments will not launch");
             None

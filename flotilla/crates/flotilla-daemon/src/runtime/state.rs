@@ -107,10 +107,8 @@ pub(super) struct RuntimeFields {
     pub(super) environment_looks: StdMutex<HashMap<EnvironmentId, Weak<Mutex<()>>>>,
     /// The running cloud environments not taken back here yet, and why.
     pub(super) unadopted: Arc<super::unadopted::UnadoptedEnvironments>,
-    /// Each registered environment whose agent did not answer when it was last looked at, and why:
-    /// nothing starts in it until it answers.
-    pub(super) silent_agents: StdMutex<HashMap<EnvironmentId, String>>,
-    /// How long each vessel's agent has not answered, for telling a person.
+    /// How each vessel's agent last looked at answered: nothing starts in an environment whose agent
+    /// does not, and a person is told of one that has not for a while.
     pub(super) agent_links: super::agent_links::AgentLinks,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
@@ -145,6 +143,9 @@ pub(super) struct RuntimeFields {
     /// The checkout launches a host probe saw change, for the Checkout controller to observe
     /// again, or a person's archive ruling: the sender the probe and the ruling use, and the
     /// receiver its controller takes once.
+    /// The environments the host's probe asks its controller to try again.
+    pub(super) environment_rechecks: tokio::sync::mpsc::Sender<String>,
+    pub(super) environment_recheck_events: StdMutex<Option<tokio::sync::mpsc::Receiver<String>>>,
     pub(super) checkout_rechecks: tokio::sync::mpsc::Sender<String>,
     pub(super) checkout_recheck_events: StdMutex<Option<tokio::sync::mpsc::Receiver<String>>>,
     /// The vessel launches to plan again, as their convoys, crews' bindings or seats change: the
@@ -427,19 +428,13 @@ impl ControllerRuntimeState {
         let _ = self.environments_taken_up.send(env_id.clone());
     }
 
-    fn silent_agents(&self) -> std::sync::MutexGuard<'_, HashMap<EnvironmentId, String>> {
-        self.silent_agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     /// Environment `env_id`'s agent did not answer, for `reason`: what would start there waits.
     pub(super) fn agent_silent(&self, env_id: &EnvironmentId, reason: &str) {
-        self.silent_agents().insert(env_id.clone(), reason.to_owned());
         self.agent_links.down(env_id.as_str(), None, reason);
     }
 
     /// Environment `env_id`'s agent answers: what waited for it is tried again.
     pub(super) fn agent_answers(&self, env_id: &EnvironmentId) {
-        self.silent_agents().remove(env_id);
         self.agent_links.up(env_id.as_str(), None);
         // No receiver is nothing waiting.
         let _ = self.agents_answering.send(env_id.clone());
@@ -447,14 +442,13 @@ impl ControllerRuntimeState {
 
     /// Forgets the agent of environment `env_id`, which is gone.
     pub(super) fn forget_agent(&self, env_id: &EnvironmentId) {
-        self.silent_agents().remove(env_id);
         self.agent_links.forget(env_id.as_str(), None);
     }
 
     /// Why a launch in environment `env_ref` waits, while that environment's agent, which readies
     /// everything a launch needs there, does not answer.
     pub(super) fn waits_for_agent(&self, env_ref: &str) -> Option<String> {
-        let reason = self.silent_agents().get(&EnvironmentId::new(env_ref)).cloned()?;
+        let reason = self.agent_links.silent(env_ref)?;
         Some(format!("the agent of environment {env_ref} does not answer yet: {reason}"))
     }
 
@@ -554,6 +548,7 @@ impl ControllerRuntimeState {
             config.state_dir().as_path().join("skill-source-cache"),
         ));
         let (environment_backings, environment_backing_events) = tokio::sync::mpsc::unbounded_channel();
+        let (environment_rechecks, environment_recheck_events) = tokio::sync::mpsc::channel(64);
         let (checkout_rechecks, checkout_recheck_events) = tokio::sync::mpsc::channel(64);
         let (vessel_rechecks, vessel_recheck_events) = tokio::sync::mpsc::channel(64);
         Self(Proven::new(RuntimeFields {
@@ -583,7 +578,6 @@ impl ControllerRuntimeState {
             environments_taken_up: tokio::sync::broadcast::Sender::new(64),
             environment_looks: StdMutex::default(),
             unadopted: Arc::default(),
-            silent_agents: StdMutex::default(),
             agent_links: Default::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
@@ -600,6 +594,8 @@ impl ControllerRuntimeState {
             controller_metrics: Arc::default(),
             environment_backings,
             environment_backing_events: StdMutex::new(Some(environment_backing_events)),
+            environment_rechecks,
+            environment_recheck_events: StdMutex::new(Some(environment_recheck_events)),
             checkout_rechecks,
             checkout_recheck_events: StdMutex::new(Some(checkout_recheck_events)),
             vessel_rechecks,

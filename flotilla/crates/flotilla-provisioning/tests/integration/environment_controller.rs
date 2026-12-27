@@ -180,6 +180,8 @@ struct World {
     commits: Arc<Notify>,
     _listener: Arc<CommitListener>,
     backing: tokio::sync::mpsc::Sender<BackingEvent>,
+    /// The host's probe naming an environment to look at again.
+    rechecks: tokio::sync::mpsc::Sender<String>,
 }
 
 fn now() -> Timestamp {
@@ -229,7 +231,8 @@ impl World {
         )
         .expect("controller");
         let (backing, receiver) = tokio::sync::mpsc::channel(8);
-        tokio::spawn(controller.run(receiver));
+        let (rechecks, rechecked) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(controller.run_with(receiver, rechecked));
         Self {
             environments: Arc::new(EngineEnvironments::over(lifecycles, Arc::clone(&service))),
             vessels: Arc::new(LifecycleHome::new(HOME, flotilla_state_machines::Home::with_log(HOME, log()).expect("vessels"))),
@@ -242,6 +245,7 @@ impl World {
             commits,
             _listener: listener,
             backing,
+            rechecks,
         }
     }
 
@@ -841,4 +845,28 @@ fn follow_home(from: &Service, home: &str, target: &Service) {
             flotilla_engine_store::stream::Follower::new(store).receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
         })
         .expect("receive home");
+}
+
+// The host's own environment outlives any failure (#3606): nothing requests it again, so one given
+// up stayed failed until the daemon restarted. Its cause stands while it fails, however often, and
+// the host's next probe after the cause is gone makes it ready.
+#[tokio::test]
+async fn a_failed_host_direct_environment_is_ready_once_its_cause_is_gone() {
+    const FAILURES: usize = 5;
+    let world = World::start(None);
+    let refuse = |n: usize| world.provider.asked().failures.push_back(format!("provider refused {n}").into());
+    refuse(1);
+    world.environments.request("host-direct-alpha", &host_direct("/repos"), None).expect("request");
+    for n in 1..=FAILURES {
+        let cause = format!("provider refused {n}");
+        world.until(&cause, |world| world.failed("host-direct-alpha").as_deref() == Some(&cause)).await;
+        // Nothing but the probe tries it again.
+        world.passed(&format!("marker-{n}")).await;
+        assert_eq!(world.provider.provisioned("host-direct-alpha").len(), n);
+        if n < FAILURES {
+            refuse(n + 1);
+        }
+        world.rechecks.send("host-direct-alpha".into()).await.expect("recheck");
+    }
+    world.until("ready", |world| world.ready("host-direct-alpha")).await;
 }

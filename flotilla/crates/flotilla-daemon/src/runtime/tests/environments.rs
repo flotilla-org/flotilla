@@ -922,7 +922,7 @@ async fn cloud_scheduler_bounds_refills_and_cancels_without_starving_siblings() 
         })
         .collect();
     drop(started);
-    let mut batch = start_cloud_reconciliations(jobs);
+    let mut batch = start_cloud_reconciliations(jobs, |_, _| {});
     for id in 0..CLOUD_RECONCILIATION_LIMIT {
         assert_eq!(next_start(&mut starts).await, id);
     }

@@ -85,12 +85,27 @@ pub(super) async fn reconcile_agent_ready_environment(
     reconcile_environments(state, namespace, Some(env_id)).await
 }
 
+/// Has the controller try each host's own environment that failed once more: what failed it may be
+/// gone, and nothing else asks for it again (#3606).
+fn retry_failed_hosts(state: &ControllerRuntimeState, environments: &[EnvironmentRecord]) {
+    for environment in environments {
+        if environment.spec.host_direct.is_none() || !matches!(environment.reading, LifecycleReading::Exhausted { .. }) {
+            continue;
+        }
+        // The next pass asks again for one that is not taken now.
+        if let Err(error) = state.environment_rechecks.try_send(environment.name.clone()) {
+            warn!(environment = %environment.name, %error, "a failed host environment is not tried again this pass");
+        }
+    }
+}
+
 async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: &str, only: Option<&EnvironmentId>) -> Result<(), String> {
     // This home's environments: the ones its providers realise.
     let (mut candidates, whole) =
         state.readable_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
-    if let Some(only) = only {
-        candidates.retain(|environment| environment.name == only.as_str());
+    match only {
+        Some(only) => candidates.retain(|environment| environment.name == only.as_str()),
+        None => retry_failed_hosts(state, &candidates),
     }
     let local_host_id = CanonicalHostId::resolved(&state.local_host_ref);
     let mut environments = Vec::new();
@@ -110,14 +125,7 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
         cloud_jobs.push((environment.name.clone(), async move {
             let look = state.environment_look(&EnvironmentId::new(&environment.name));
             let _looking = look.lock().await;
-            match tokio::time::timeout(CLOUD_LOOK_TIMEOUT, reconcile_cloud_environment(&state, &environment)).await {
-                Ok(result) => result,
-                Err(_) => {
-                    let error = format!("cloud environment {} did not answer within {CLOUD_LOOK_TIMEOUT:?}", environment.name);
-                    state.agent_links.down(&environment.name, None, &error);
-                    Err(error)
-                }
-            }
+            reconcile_cloud_environment(&state, &environment).await
         }));
     }
     if only.is_none() {
@@ -125,7 +133,10 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     }
     // Start cloud work before any Docker inventory/SSH awaits. Dropping this
     // JoinSet aborts its coordinator, which in turn aborts its active jobs.
-    let cloud_reconciliations = start_cloud_reconciliations(cloud_jobs);
+    let cloud_reconciliations = start_cloud_reconciliations(cloud_jobs, {
+        let state = Arc::clone(state);
+        move |name, reason| state.agent_silent(&EnvironmentId::new(name), reason)
+    });
     for environment in candidates {
         let Some(spec) = environment.spec.docker.as_ref() else {
             continue;
@@ -203,7 +214,7 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
                     Ok(result) => result,
                     Err(_) => {
                         let seconds = ENVIRONMENT_ADOPTION_TIMEOUT.as_secs();
-                        state.agent_links.down(env_id.as_str(), None, &format!("looking at its environment took over {seconds}s"));
+                        state.agent_silent(&env_id, &look_timed_out());
                         Err(format!("environment {env_id} adoption timed out after {seconds}s; will retry"))
                     }
                 }
@@ -236,7 +247,11 @@ pub(super) const CLOUD_RECONCILIATION_LIMIT: usize = 16;
 /// Admit jobs in FIFO listing order and refill each completed slot.
 /// Each deadline starts at admission; the returned set owns the coordinator
 /// and its children, so dropping it cancels all outstanding work.
-pub(super) fn start_cloud_reconciliations<F>(jobs: Vec<(String, F)>) -> tokio::task::JoinSet<Result<(), String>>
+/// `timed_out` is told the name of each job its deadline ended, and why.
+pub(super) fn start_cloud_reconciliations<F>(
+    jobs: Vec<(String, F)>,
+    timed_out: impl Fn(&str, &str) + Clone + Send + 'static,
+) -> tokio::task::JoinSet<Result<(), String>>
 where
     F: std::future::Future<Output = Result<(), String>> + Send + 'static,
 {
@@ -250,12 +265,16 @@ where
                 let Some((name, job)) = queued.next() else {
                     break;
                 };
+                let timed_out = timed_out.clone();
                 active.spawn(async move {
                     match tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, job).await {
                         Ok(result) => result,
                         // Drop never destroys backing; the next pass label-adopts
                         // it if timeout followed creation but preceded publication.
-                        Err(_) => Err(format!("cloud environment {name} adoption timed out; will retry")),
+                        Err(_) => {
+                            timed_out(&name, &look_timed_out());
+                            Err(format!("cloud environment {name} adoption timed out; will retry"))
+                        }
                     }
                 });
             }
@@ -273,6 +292,10 @@ where
         }
     });
     batch
+}
+
+fn look_timed_out() -> String {
+    format!("looking at its environment took over {}s", ENVIRONMENT_ADOPTION_TIMEOUT.as_secs())
 }
 
 async fn collect_cloud_reconciliations(mut jobs: tokio::task::JoinSet<Result<(), String>>, mut errors: Vec<String>) -> Result<(), String> {
@@ -459,16 +482,16 @@ async fn judge_cloud_environment(
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
                     match handle.reach_agent().await {
-                        Ok(_) => state.agent_links.up(id.as_str(), None),
+                        Ok(_) => state.agent_answers(&id),
                         Err(reason) => {
-                            state.agent_links.down(id.as_str(), None, &reason);
+                            state.agent_silent(&id, &reason);
                             warn!(environment = %environment.name, %reason, "cloud sandbox agent does not answer; will retry");
                         }
                     }
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {
-                        state.agent_links.down(id.as_str(), None, &error);
+                        state.agent_silent(&id, &error);
                         warn!(environment = %environment.name, %error, "cloud sandbox adoption failed; will retry");
                         return Err(error);
                     }
@@ -651,6 +674,3 @@ async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) ->
 
 // Allow the 60-second SSH/agent connect budget plus asset and credential setup.
 pub(super) const ENVIRONMENT_ADOPTION_TIMEOUT: Duration = Duration::from_secs(120);
-/// One look at a cloud environment, just inside the bound its job is given, so that a look that
-/// hangs is noted as one its agent did not answer.
-const CLOUD_LOOK_TIMEOUT: Duration = Duration::from_secs(ENVIRONMENT_ADOPTION_TIMEOUT.as_secs() - 1);
