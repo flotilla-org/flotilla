@@ -1,0 +1,21 @@
+# A workspace of its own: winit stays out of the shared Cargo.lock.
+[workspace]
+
+[package]
+name = "prism-shot-viewer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+window = ["dep:prism-native-surface", "dep:winit", "dep:glam"]
+
+[dependencies]
+prism-native-surface = { path = "../native-surface", optional = true }
+prism-world = { path = "../../crates/world" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+glam = { version = "0.33", optional = true }
+winit = { optional = true, version = "=0.30.13", default-features = false, features = ["rwh_06"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
