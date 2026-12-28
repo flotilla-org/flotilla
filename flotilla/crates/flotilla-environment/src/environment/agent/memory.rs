@@ -333,6 +333,8 @@ impl AgentClient for Agent {
             None => Err(io::Error::new(io::ErrorKind::NotFound, format!("outward forward {id}"))),
         }
     }
+    /// Every connection is this one agent, whose endpoints are never claimed.
+    fn retire(&self) {}
     async fn put_inward_forward(&self, forward: InwardForward) -> io::Result<()> {
         self.live()?;
         self.inwards.lock().expect("inwards").insert(forward.id, forward.endpoint);

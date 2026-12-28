@@ -18,7 +18,7 @@
 //! A pass runs on the runner's turn: the changes committed meanwhile are taken together for the
 //! next.
 
-use std::{collections::BTreeMap, collections::BTreeSet, convert::Infallible, ops::ControlFlow, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, collections::BTreeSet, ops::ControlFlow, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_admission::reconcilers::vessel_requests::{ConvoyKey, VesselRequests};
@@ -108,7 +108,8 @@ fn backoff(failures: u32) -> Duration {
 #[async_trait]
 impl Policy for VesselRequestsPolicy {
     type Done = ();
-    type Wake = Infallible;
+    /// A host this home serves was taken up: every convoy is passed again, for the works placed there.
+    type Wake = ();
     type Name = ConvoyKey;
 
     fn kind(&self) -> &'static str {
@@ -195,7 +196,12 @@ impl Policy for VesselRequestsPolicy {
     /// It runs no flights.
     async fn landed(&mut self, _runner: &mut Runner<(), ConvoyKey>, _convoy: ConvoyKey, (): ()) {}
 
-    async fn woken(&mut self, _runner: &mut Runner<(), ConvoyKey>, wake: Infallible) -> ControlFlow<()> {
-        match wake {}
+    async fn woken(&mut self, runner: &mut Runner<(), ConvoyKey>, (): ()) -> ControlFlow<()> {
+        let now = Timestamp::from_datetime(&runner.clock().now());
+        match self.live() {
+            Ok(convoys) => convoys.iter().for_each(|convoy| runner.retry_at(convoy, now)),
+            Err(error) => warn!(%error, "the live convoys could not be read as a host was taken up"),
+        }
+        ControlFlow::Continue(())
     }
 }

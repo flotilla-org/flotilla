@@ -598,8 +598,8 @@ impl TerminalControllerRuntime {
             // Rendered last, so nothing after it adds to PATH or sets a base
             // variable. Every SSH host launch reaches here with its vessel:
             // without one it returned above.
-            let bound = BoundLayer::delivered(&bound_material, &vessel_base(profile, &access.paths)?)?;
-            compose_session_environment(&mut env, &access.paths, profile, bound)?;
+            let bound = BoundLayer::delivered(&bound_material, &vessel_base(&profile, &access.paths)?)?;
+            compose_session_environment(&mut env, &access.paths, &profile, bound)?;
         }
         // A dead generation may retain a recording with the old ID. Launch
         // under a fresh ID so cleat cannot resolve the name ambiguously, then
@@ -918,7 +918,7 @@ impl TerminalControllerRuntime {
         let Some(profile) = self.state.ssh_host.get(&launch.environment) else { return Ok(None) };
         let vessel =
             launch.vessel.as_deref().ok_or_else(|| format!("SSH host {} requires a session vessel identity", launch.environment))?;
-        self.state.vessel_access(profile, vessel).await.map(Some)
+        self.state.vessel_access(&profile, vessel).await.map(Some)
     }
 
     /// The vessel agent a session's access layer runs through: the SSH host's
