@@ -5,14 +5,16 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    ext::IdentExt, punctuated::Punctuated, Attribute, Data, DeriveInput, Expr, ExprLit, Field, Fields, Lit, LitInt, LitStr, Meta, Path,
-    Token,
+    ext::IdentExt,
+    parse::{Parse, ParseStream},
+    punctuated::Punctuated,
+    Attribute, Data, DeriveInput, Expr, ExprLit, Field, Fields, Lit, LitStr, Meta, Path, Token, Type,
 };
 
 use crate::serde_names::{snake_case, RenameRule};
 
 const SUPPORTED: &str = "Shaped supports the serde attributes rename, rename_all, tag, content, transparent, default, \
-                         skip_serializing_if and flatten, and the shape attributes number, reference, intern, held and serde";
+                         skip_serializing_if and flatten, and the shape attributes reference, intern, held and serde";
 
 fn refuse(tokens: impl quote::ToTokens, what: impl std::fmt::Display) -> syn::Error {
     syn::Error::new_spanned(tokens, format!("{what}; {SUPPORTED}"))
@@ -33,7 +35,6 @@ struct Attrs {
     default: Option<Default>,
     omit: Option<TokenStream>,
     flatten: bool,
-    number: Option<u32>,
     meaning: Option<TokenStream>,
     /// `#[shape(serde)]`: serde's traits are answered from the description.
     serde: bool,
@@ -72,10 +73,6 @@ impl Attrs {
                         };
                         parsed.omit = Some(when);
                     }
-                    (false, "number", Meta::NameValue(value)) => match &value.value {
-                        Expr::Lit(ExprLit { lit: Lit::Int(number), .. }) => parsed.number = Some(LitInt::base10_parse(number)?),
-                        other => return Err(refuse(other, "a number is an integer")),
-                    },
                     (false, "reference", Meta::NameValue(value)) => {
                         let kind = text(&value.value)?;
                         parsed.meaning = Some(quote!(Reference(#kind)));
@@ -84,7 +81,13 @@ impl Attrs {
                         let domain = text(&value.value)?;
                         parsed.meaning = Some(quote!(Name(#domain)));
                     }
-                    (false, "held", Meta::Path(_)) => parsed.meaning = Some(quote!(Held)),
+                    (false, "held", Meta::List(held)) => {
+                        let Held { ty, format } = held.parse_args()?;
+                        parsed.meaning = Some(quote!(Held {
+                            shape: <#ty as ::flotilla_schema::shape::Shaped>::SHAPE,
+                            format: ::flotilla_schema::shape::Format::#format,
+                        }));
+                    }
                     (false, "serde", Meta::Path(_)) => parsed.serde = true,
                     // The table description's own words, which `Describe` reads beside this derive.
                     (false, "child" | "flatten" | "key" | "code", _) => {}
@@ -103,18 +106,29 @@ fn text(value: &Expr) -> syn::Result<LitStr> {
     }
 }
 
-fn numbers<'a>(all: impl Iterator<Item = (&'a syn::Ident, Option<u32>)>) -> syn::Result<()> {
-    let mut seen = std::collections::BTreeSet::new();
-    for (ident, number) in all {
-        if number.is_some_and(|number| !seen.insert(number)) {
-            return Err(refuse(ident, "a number names one field or variant"));
-        }
-    }
-    Ok(())
+/// `held(Type, json)`: what the key's document is and how it is written.
+struct Held {
+    ty: Type,
+    format: syn::Ident,
 }
 
-fn number(number: Option<u32>) -> TokenStream {
-    number.map_or(quote!(::core::option::Option::None), |number| quote!(::core::option::Option::Some(#number)))
+impl Parse for Held {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let ty = input.parse()?;
+        input.parse::<Token![,]>()?;
+        let format: syn::Ident = input.parse()?;
+        let format = match format.to_string().as_str() {
+            "json" => format_ident!("Json"),
+            "cbor" => format_ident!("Cbor"),
+            _ => return Err(refuse(format, "a held document is `json` or `cbor`")),
+        };
+        Ok(Self { ty, format })
+    }
+}
+
+/// The meaning written on a value of `body`, given to the innermost value there.
+fn meaning_on(meaning: &TokenStream, body: &TokenStream) -> TokenStream {
+    quote!(::flotilla_schema::shape::Meaning::#meaning.on(#body))
 }
 
 /// A record's fields: their table, and the expressions that build each in turn.
@@ -129,7 +143,6 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
     let mut table = Vec::new();
     let mut idents = Vec::new();
     let mut takes = Vec::new();
-    let mut seen = Vec::new();
     let mut flattened = false;
     for field in fields {
         let attrs = Attrs::parse(&field.attrs)?;
@@ -154,14 +167,12 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
         }
         let omit = attrs.omit.clone().unwrap_or(quote!(Never));
         let flatten = attrs.flatten;
-        let number = number(attrs.number);
-        let meaning = attrs.meaning.as_ref().map_or(
-            quote!(::core::option::Option::None),
-            |meaning| quote!(::core::option::Option::Some(::flotilla_schema::shape::Meaning::#meaning)),
-        );
+        let meaning = attrs.meaning.as_ref().map_or(quote!(::core::option::Option::None), |meaning| {
+            let meaning = meaning_on(meaning, &quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.body));
+            quote!(::core::option::Option::Some(#meaning))
+        });
         table.push(quote!(::flotilla_schema::shape::Field {
             name: #name,
-            number: #number,
             shape: <#ty as ::flotilla_schema::shape::Shaped>::SHAPE,
             missing: ::flotilla_schema::shape::Missing::#missing,
             omit: ::flotilla_schema::shape::Omit::#omit,
@@ -169,10 +180,8 @@ fn record<'a>(fields: impl Iterator<Item = &'a Field>, container: bool) -> syn::
             meaning: #meaning,
         }));
         takes.push(quote!(#ident: #take));
-        seen.push((ident.clone(), attrs.number));
         idents.push(ident);
     }
-    numbers(seen.iter().map(|(ident, number)| (ident, *number)))?;
     Ok(Record { table: quote!(&[#(#table),*]), idents, takes })
 }
 
@@ -183,14 +192,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     let attrs = Attrs::parse(&input.attrs)?;
     let ident = &input.ident;
     let name = ident.unraw().to_string();
-    let meaning = attrs.meaning.clone().unwrap_or(quote!(Plain));
-    let shape = |body: TokenStream| {
+    // Without a meaning of its own, a newtype has that of what it holds.
+    let shape = |body: TokenStream, inner: TokenStream| {
+        let meaning = attrs.meaning.as_ref().map_or(inner, |meaning| meaning_on(meaning, &body));
         quote!(const SHAPE: &'static ::flotilla_schema::shape::Shape = &::flotilla_schema::shape::Shape {
             name: #name,
             body: #body,
-            meaning: ::flotilla_schema::shape::Meaning::#meaning,
+            meaning: #meaning,
         };)
     };
+    let plain = quote!(::flotilla_schema::shape::Meaning::Plain);
     if let (Data::Struct(_), Some(value)) = (&input.data, attrs.of_an_enum()) {
         return Err(refuse(value, ENUM_ALONE));
     }
@@ -198,13 +209,16 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         Data::Struct(data) => match &data.fields {
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
                 let ty = &fields.unnamed[0].ty;
-                let shape = shape(quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.body));
+                let shape = shape(
+                    quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.body),
+                    quote!(<#ty as ::flotilla_schema::shape::Shaped>::SHAPE.meaning),
+                );
                 let shaped = quote! {
                     #shape
                     fn view(&self) -> ::flotilla_schema::shape::View<'_> {
                         ::flotilla_schema::shape::Shaped::view(&self.0)
                     }
-                    fn build(cell: ::flotilla_schema::shape::Cell) -> ::core::result::Result<Self, ::flotilla_schema::shape::Refused> {
+                    fn build(cell: ::flotilla_schema::shape::Cell<'_>) -> ::core::result::Result<Self, ::flotilla_schema::shape::Refused> {
                         ::flotilla_schema::shape::Shaped::build(cell).map(Self)
                     }
                 };
@@ -213,7 +227,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             Fields::Named(fields) if !attrs.transparent => {
                 let container = attrs.default.is_some();
                 let Record { table, idents, takes } = record(fields.named.iter(), container)?;
-                let shape = shape(quote!(::flotilla_schema::shape::Body::Record(#table)));
+                let shape = shape(quote!(::flotilla_schema::shape::Body::Record(#table)), plain);
                 let default = container.then(|| quote!(let default = <Self as ::core::default::Default>::default();));
                 let index = 0..idents.len();
                 let shaped = quote! {
@@ -221,7 +235,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     fn view(&self) -> ::flotilla_schema::shape::View<'_> {
                         ::flotilla_schema::shape::View::Record(self)
                     }
-                    fn build(cell: ::flotilla_schema::shape::Cell) -> ::core::result::Result<Self, ::flotilla_schema::shape::Refused> {
+                    fn build(cell: ::flotilla_schema::shape::Cell<'_>) -> ::core::result::Result<Self, ::flotilla_schema::shape::Refused> {
                         #default
                         #[allow(unused_mut)]
                         let mut cells = ::flotilla_schema::shape::Cells::of_record(cell)?;
@@ -238,7 +252,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         },
         Data::Enum(data) => {
             let rule = RenameRule::parse(attrs.rename_all.clone())?;
-            let (mut table, mut views, mut fields, mut builds, mut seen) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut table, mut views, mut fields, mut builds) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for (position, variant) in data.variants.iter().enumerate() {
                 let given = Attrs::parse(&variant.attrs)?;
                 if let Some(value) = given.of_an_enum() {
@@ -274,32 +288,31 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     }
                     other => return Err(refuse(other, "use named fields or a single-field variant")),
                 };
-                let number = number(given.number);
-                seen.push((label.clone(), given.number));
                 table.push(quote!(::flotilla_schema::shape::Variant {
                     name: #name,
-                    number: #number,
                     payload: ::flotilla_schema::shape::Payload::#payload,
                 }));
             }
-            numbers(seen.iter().map(|(ident, number)| (ident, *number)))?;
             let tagging = match (&attrs.tag, &attrs.content) {
                 (None, None) => quote!(Outside),
                 (Some(tag), None) => quote!(Beside { tag: #tag }),
                 (Some(tag), Some(content)) => quote!(Apart { tag: #tag, content: #content }),
                 (None, Some(content)) => return Err(refuse(content, "`content` needs a `tag`")),
             };
-            let shape = shape(quote!(::flotilla_schema::shape::Body::Choice(::flotilla_schema::shape::Choice {
-                tagging: ::flotilla_schema::shape::Tagging::#tagging,
-                variants: &[#(#table),*],
-            })));
+            let shape = shape(
+                quote!(::flotilla_schema::shape::Body::Choice(::flotilla_schema::shape::Choice {
+                    tagging: ::flotilla_schema::shape::Tagging::#tagging,
+                    variants: &[#(#table),*],
+                })),
+                plain,
+            );
             let shaped = quote! {
                 #shape
                 fn view(&self) -> ::flotilla_schema::shape::View<'_> {
                     let variant = match self { #(#views),* };
                     ::flotilla_schema::shape::View::Choice(variant, self)
                 }
-                fn build(cell: ::flotilla_schema::shape::Cell) -> ::core::result::Result<Self, ::flotilla_schema::shape::Refused> {
+                fn build(cell: ::flotilla_schema::shape::Cell<'_>) -> ::core::result::Result<Self, ::flotilla_schema::shape::Refused> {
                     #[allow(unused_mut, unused_variables)]
                     let (variant, mut cells) = ::flotilla_schema::shape::Cells::of_choice(cell)?;
                     ::core::result::Result::Ok(match variant {
@@ -365,16 +378,12 @@ mod tests {
                 struct A {
                     #[shape(number = 1)]
                     a: u8,
-                    #[shape(number = 1)]
-                    b: u8,
                 }
             ),
             quote!(
-                enum A {
-                    #[shape(number = 2)]
-                    B,
-                    #[shape(number = 2)]
-                    C,
+                struct A {
+                    #[shape(held(B, yaml))]
+                    a: String,
                 }
             ),
             quote!(
@@ -446,14 +455,12 @@ mod tests {
             let refused = expand(&syn::parse2(case.clone()).expect("parse")).expect_err("refused").to_string();
             assert!(refused.contains(ENUM_ALONE), "{case} was refused for another reason: {refused}");
         }
-        let numbered = quote!(
+        let held = quote!(
             struct A {
-                #[shape(number = 1)]
-                a: u8,
-                #[shape(number = 2)]
-                b: u8,
+                #[shape(held(B, json))]
+                a: String,
             }
         );
-        assert!(expand(&syn::parse2(numbered).expect("parse")).is_ok());
+        assert!(expand(&syn::parse2(held).expect("parse")).is_ok());
     }
 }

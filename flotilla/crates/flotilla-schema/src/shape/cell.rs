@@ -1,10 +1,15 @@
 use std::borrow::Cow;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
+use super::Refused;
+
 /// A value as its description lays it out: what every reader makes and every type is built from.
+/// Its text and bytes are borrowed where they lie as they are, so a field can be handed over
+/// without copying it.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Cell {
+pub enum Cell<'a> {
     /// Nothing was written.
     Missing,
     Null,
@@ -13,18 +18,18 @@ pub enum Cell {
     Int(i64),
     Uint(u64),
     Float(f64),
-    Text(String),
-    Bytes(Vec<u8>),
+    Text(Cow<'a, str>),
+    Bytes(Cow<'a, [u8]>),
     Json(Value),
-    List(Vec<Cell>),
-    Map(Vec<(String, Cell)>),
+    List(Vec<Cell<'a>>),
+    Map(Vec<(Cell<'a>, Cell<'a>)>),
     /// One cell per field, in the description's order.
-    Record(Vec<Cell>),
+    Record(Vec<Cell<'a>>),
     /// A variant's position, and its fields' cells or its one value.
-    Choice(usize, Vec<Cell>),
+    Choice(usize, Vec<Cell<'a>>),
     /// After a record's or variant's own cells, what a reader that keeps it found and the
     /// description does not name.
-    Unknown(Vec<(String, Cell)>),
+    Unknown(Vec<(String, Cell<'a>)>),
 }
 
 /// A borrowed [`Cell`]: what every writer writes. The parts of a composite are asked for one at a
@@ -40,6 +45,7 @@ pub enum View<'a> {
     Text(Cow<'a, str>),
     Bytes(&'a [u8]),
     Uuid(&'a uuid::Uuid),
+    Time(&'a DateTime<Utc>),
     Json(&'a Value),
     List(&'a dyn Items),
     Map(&'a dyn Entries),
@@ -54,7 +60,7 @@ pub trait Fields {
     fn field(&self, index: usize) -> View<'_>;
 
     /// What was read that the description does not name.
-    fn unknown(&self) -> &[(String, Cell)] {
+    fn unknown(&self) -> &[(String, Cell<'_>)] {
         &[]
     }
 }
@@ -77,7 +83,14 @@ pub trait Entries {
     }
 }
 
-impl Cell {
+impl<'a> Cell<'a> {
+    pub fn into_text(self) -> Result<Cow<'a, str>, Refused> {
+        match self {
+            Cell::Text(text) => Ok(text),
+            other => Err(Refused::found("a string", &other)),
+        }
+    }
+
     pub fn view(&self) -> View<'_> {
         match self {
             Cell::Missing | Cell::Unknown(_) => View::Missing,
@@ -114,12 +127,12 @@ impl Cell {
     }
 }
 
-impl Fields for Vec<Cell> {
+impl Fields for Vec<Cell<'_>> {
     fn field(&self, index: usize) -> View<'_> {
         self.get(index).map_or(View::Missing, Cell::view)
     }
 
-    fn unknown(&self) -> &[(String, Cell)] {
+    fn unknown(&self) -> &[(String, Cell<'_>)] {
         match self.last() {
             Some(Cell::Unknown(entries)) => entries,
             _ => &[],
@@ -127,7 +140,7 @@ impl Fields for Vec<Cell> {
     }
 }
 
-impl Items for Vec<Cell> {
+impl Items for Vec<Cell<'_>> {
     fn len(&self) -> usize {
         Vec::len(self)
     }
@@ -136,11 +149,11 @@ impl Items for Vec<Cell> {
     }
 }
 
-impl Entries for Vec<(String, Cell)> {
+impl Entries for Vec<(Cell<'_>, Cell<'_>)> {
     fn len(&self) -> usize {
         Vec::len(self)
     }
     fn entries(&self, each: &mut dyn FnMut(View<'_>, View<'_>) -> bool) {
-        let _ = self.iter().all(|(key, value)| each(View::Text(Cow::Borrowed(key)), value.view()));
+        let _ = self.iter().all(|(key, value)| each(key.view(), value.view()));
     }
 }

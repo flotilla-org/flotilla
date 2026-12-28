@@ -42,13 +42,14 @@ pub trait Shaped: Sized {
     fn view(&self) -> View<'_>;
 
     /// The value a cell holds; the cell was read against [`Shaped::SHAPE`].
-    fn build(cell: Cell) -> Result<Self, Refused>;
+    fn build(cell: Cell<'_>) -> Result<Self, Refused>;
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Shape {
     pub name: &'static str,
     pub body: Body,
+    /// What its innermost value means; see [`Meaning`].
     pub meaning: Meaning,
 }
 
@@ -65,16 +66,20 @@ pub enum Body {
     Text,
     /// Text, or sixteen bytes in a format that is not for people.
     Uuid,
+    /// An instant. Text in RFC 3339 in the formats there are; each may choose.
+    Time,
     /// Any JSON document.
     Json,
     /// Anything at all, kept as it was read.
     Any,
     Optional(&'static Shape),
     List(&'static Shape),
+    /// A list that holds each item once, in no order that says anything.
+    Set(&'static Shape),
     /// A fixed list, each place with a shape of its own.
     Tuple(&'static [&'static Shape]),
-    /// Keyed by text.
-    Map(&'static Shape),
+    /// Its keys, which every format writes as text, and its values.
+    Map(&'static Shape, &'static Shape),
     Record(&'static [Field]),
     Choice(Choice),
 }
@@ -84,9 +89,6 @@ pub enum Body {
 pub struct Field {
     /// Its name in every format for people.
     pub name: &'static str,
-    /// Its stable number (`#[shape(number = 4)]`), for a format that writes no names. No format
-    /// does yet, so a field needs none.
-    pub number: Option<u32>,
     pub shape: &'static Shape,
     pub missing: Missing,
     pub omit: Omit,
@@ -97,23 +99,94 @@ pub struct Field {
 }
 
 impl Field {
+    /// What its innermost value means.
     pub fn meaning(&self) -> Meaning {
         self.meaning.unwrap_or(self.shape.meaning)
     }
 }
 
 /// What a value is, beyond how it is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// It belongs to the innermost value, and what stands around that passes it on: a newtype, an
+/// option, a list and a set have the meaning of what they hold, a map that of its keys. So
+/// `#[shape(intern = "nm")]` on a set of names says it of each name. A map's values say their own.
+#[derive(Debug, Clone, Copy)]
 pub enum Meaning {
-    /// What its [`Body`] says: a choice's codes, a list, a map and a record say it themselves.
+    /// What its [`Body`] says: a time, a choice's codes and a record say it themselves.
     Plain,
-    Time,
     /// A reference to a record of this kind; empty for an address of any kind.
     Reference(&'static str),
     /// A name many records share, of this interning domain.
     Name(&'static str),
-    /// The key of a document held elsewhere.
-    Held,
+    /// The key of a document held elsewhere, and what is found there.
+    Held { shape: &'static Shape, format: Format },
+}
+
+/// How a document held elsewhere is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Json,
+    Cbor,
+}
+
+impl Meaning {
+    /// This meaning, given to a value of `body`. Only text has room for one, so on anything else
+    /// it is refused while the constant is made, rather than lost.
+    pub const fn on(self, mut body: Body) -> Self {
+        loop {
+            body = match body {
+                Body::Optional(inner) | Body::List(inner) | Body::Set(inner) | Body::Map(inner, _) => inner.body,
+                Body::Text => return self,
+                _ => panic!("`reference`, `intern` and `held` say what text means"),
+            };
+        }
+    }
+}
+
+impl Body {
+    /// Whether every format writes it as text, so that it can be a map's key.
+    const fn is_name(&self) -> bool {
+        match self {
+            Body::Text | Body::Time => true,
+            Body::Choice(Choice { tagging: Tagging::Outside, variants }) => {
+                let mut at = 0;
+                while at < variants.len() {
+                    if !matches!(variants[at].payload, Payload::Nothing) {
+                        return false;
+                    }
+                    at += 1;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a field of its own, of one of its variants or of a value flattened into it has this name.
+    fn names(&self, name: &str) -> bool {
+        match self {
+            Body::Record(fields) => {
+                fields.iter().any(|field| if field.flatten { field.shape.body.names(name) } else { field.name == name })
+            }
+            Body::Choice(choice) => choice.variants.iter().any(|variant| match variant.payload {
+                Payload::Nothing => false,
+                Payload::One(shape) => shape.body.names(name),
+                Payload::Record(fields) => Body::Record(fields).names(name),
+            }),
+            _ => false,
+        }
+    }
+}
+
+impl Shape {
+    /// Refuses a name that no field has: a slip in the name, not a field that was not written.
+    fn expect(&self, name: &str) -> Result<(), Refused> {
+        if self.body.names(name) {
+            Ok(())
+        } else {
+            Err(Refused::new(format!("{} has no field `{name}`", self.name)))
+        }
+    }
 }
 
 /// What it means that a field was not written.
@@ -156,8 +229,6 @@ pub enum Tagging {
 #[derive(Debug, Clone, Copy)]
 pub struct Variant {
     pub name: &'static str,
-    /// Its stable number, as [`Field::number`].
-    pub number: Option<u32>,
     pub payload: Payload,
 }
 

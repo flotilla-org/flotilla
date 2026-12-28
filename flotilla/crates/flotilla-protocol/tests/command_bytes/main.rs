@@ -30,18 +30,19 @@ impl Sample {
             Body::Int { signed, bits } => json!(if signed { -5 } else { 1_i64 << (bits.min(42) - 2) }),
             Body::Float => json!(2.5),
             Body::Text => json!(match shape.name {
-                "DateTime<Utc>" => "2026-12-27T01:02:03.450Z",
                 "Address" => "host:feta/terminal:t1",
                 "EnvironmentId" => ["host:h1", "prov:e1"][self.round % 2],
                 "ViewAddress" => "overview",
                 _ => "some \"text\"/é",
             }),
+            Body::Time => json!("2026-12-27T01:02:03.450Z"),
             Body::Uuid => json!("67e55044-10b1-426f-9247-bb680e5fe0c8"),
             Body::Json | Body::Any => json!({"any": [1, null, -2.5, {"thing": "x"}]}),
             Body::Optional(inner) => self.value(inner),
-            Body::List(item) => json!([self.value(item)]),
+            Body::List(item) | Body::Set(item) => json!([self.value(item)]),
             Body::Tuple(places) => places.iter().map(|place| self.value(place)).collect(),
-            Body::Map(value) => json!({"a key": self.value(value)}),
+            // Every key a command holds is text that takes this.
+            Body::Map(_, value) => json!({"a key": self.value(value)}),
             Body::Record(fields) => Value::Object(self.record(fields)),
             Body::Choice(choice) => {
                 let (round, count) = (self.round, choice.variants.len());
@@ -90,7 +91,11 @@ impl Sample {
 /// The variants of every choice a shape holds.
 fn variants(shape: &Shape, into: &mut BTreeSet<(&'static str, &'static str)>) {
     match shape.body {
-        Body::Optional(inner) | Body::List(inner) | Body::Map(inner) => variants(inner, into),
+        Body::Optional(inner) | Body::List(inner) | Body::Set(inner) => variants(inner, into),
+        Body::Map(key, value) => {
+            variants(key, into);
+            variants(value, into);
+        }
         Body::Tuple(places) => places.iter().for_each(|place| variants(place, into)),
         Body::Record(record) => record.iter().for_each(|field| variants(field.shape, into)),
         Body::Choice(choice) => {

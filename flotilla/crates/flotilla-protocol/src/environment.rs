@@ -124,7 +124,7 @@ flotilla_schema::shaped_as_text!(
     EnvironmentId,
     flotilla_schema::shape::Meaning::Plain,
     |id| Cow::Owned(id.canonical_string()),
-    |text: String| text.parse::<EnvironmentId>()
+    |text: &str| text.parse::<EnvironmentId>()
 );
 
 /// Specification for how to provision a sandbox environment.

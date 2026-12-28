@@ -16,7 +16,7 @@ impl Refused {
         Self { path: String::new(), reason: reason.into() }
     }
 
-    pub(super) fn found(expected: &str, cell: &Cell) -> Self {
+    pub(super) fn found(expected: &str, cell: &Cell<'_>) -> Self {
         Self::new(format!("invalid type: {}, expected {expected}", cell.kind()))
     }
 
@@ -46,14 +46,14 @@ impl de::Error for Refused {
 }
 
 /// A record's or variant's cells, taken in the description's order by the code the derive writes.
-pub struct Cells(vec::IntoIter<Cell>);
+pub struct Cells<'a>(vec::IntoIter<Cell<'a>>);
 
-impl Cells {
-    pub fn new(cells: Vec<Cell>) -> Self {
+impl<'a> Cells<'a> {
+    pub fn new(cells: Vec<Cell<'a>>) -> Self {
         Self(cells.into_iter())
     }
 
-    pub fn of_record(cell: Cell) -> Result<Self, Refused> {
+    pub fn of_record(cell: Cell<'a>) -> Result<Self, Refused> {
         match cell {
             Cell::Record(cells) => Ok(Self::new(cells)),
             other => Err(Refused::found("a record", &other)),
@@ -61,14 +61,14 @@ impl Cells {
     }
 
     /// The variant's position and its cells.
-    pub fn of_choice(cell: Cell) -> Result<(usize, Self), Refused> {
+    pub fn of_choice(cell: Cell<'a>) -> Result<(usize, Self), Refused> {
         match cell {
             Cell::Choice(variant, cells) => Ok((variant, Self::new(cells))),
             other => Err(Refused::found("a variant", &other)),
         }
     }
 
-    fn cell(&mut self) -> Cell {
+    fn cell(&mut self) -> Cell<'a> {
         self.0.next().unwrap_or(Cell::Missing)
     }
 
