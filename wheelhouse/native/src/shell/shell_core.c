@@ -10957,6 +10957,17 @@ rd_window_frame(void)
             node->last_was_preserved = !changed;
             if(ws_entry != 0)
             {
+#if WH_PRISM_PAGES
+              // A wrapper drawing again is not itself a new producer frame.
+              U64 tick = rd_state->frame_index + 1;
+              if(ws->workspace_observe_tick == tick && ws->workspace_change_tick != tick &&
+                 (node->workspace_content_version != ws_entry->content_version_accum ||
+                  (changed && !ws_entry->composite && !ws_entry->full_res)))
+              {
+                ws->workspace_change_tick = tick;
+                rd_request_frame();
+              }
+#endif
               node->workspace_content_version = ws_entry->content_version_accum;
               node->last_render_frame_index = rd_state->frame_index;
             }

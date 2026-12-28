@@ -7,7 +7,6 @@ use std::{
     collections::BTreeSet,
     error::Error,
     fmt,
-    path::{Path, PathBuf},
     str::{FromStr, from_utf8},
 };
 
@@ -15,6 +14,8 @@ use serde::{Deserialize, Serialize};
 
 pub mod api;
 pub mod paths;
+pub mod protection;
+pub mod reason;
 
 /// Fingerprint of a persisted instance key, independent of its current route.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -112,27 +113,6 @@ impl FromStr for PublicationId {
             Some((scope, name)) if !scope.is_empty() && !name.is_empty() => Ok(Self::new(scope, name)),
             _ => Err(NotAPublication(text.to_owned())),
         }
-    }
-}
-
-/// Where this machine reaches a publication, whether or not Tender has a Binding of it now.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Binding {
-    pub publication: PublicationId,
-    /// The Binding's Local Endpoint.
-    pub endpoint: PathBuf,
-    /// The runtime directory of the Tender that holds the Binding.
-    pub runtime: PathBuf,
-}
-
-impl Binding {
-    pub fn new(publication: PublicationId, runtime: &Path) -> Self {
-        Self { endpoint: paths::binding_path(runtime, &publication), publication, runtime: runtime.to_owned() }
-    }
-
-    /// The Local Endpoint of the control API that says how the Binding stands.
-    pub fn control(&self) -> PathBuf {
-        paths::control_socket(&self.runtime)
     }
 }
 

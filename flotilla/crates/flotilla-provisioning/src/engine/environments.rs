@@ -11,7 +11,7 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
+use flotilla_schema::{Frozen, Identity, Kind, Ref, Text, Timestamp};
 use flotilla_state_machines::Resource;
 
 use super::{
@@ -337,6 +337,11 @@ impl EnvironmentRecords for EngineEnvironments {
         self.reads
             .read(|read| keyed::<EnvironmentKind>(read, name, &home)?.map(|view| record(read, view)).transpose())
             .map_err(|error| format!("engine Environment/{name}: {error}"))
+    }
+
+    fn archived(&self, name: &str) -> Result<bool, String> {
+        let identity = Identity { kind: <Resource<Environment> as Kind>::CODE, name: name.to_owned(), home: self.home().to_owned() };
+        self.reads.read(|read| read.archived(&identity)).map_err(|error| format!("engine Environment/{name}'s archive: {error}"))
     }
 
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String> {

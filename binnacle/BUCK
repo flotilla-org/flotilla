@@ -4564,6 +4564,7 @@ rust_library(
     ],
     deps = [
         "//binnacle:binnacle-described",
+        "//rigging:rigging-stream",
         "//third-party:bytes",
         "//third-party:http-body-util",
         "//third-party:hyper",
@@ -4610,6 +4611,7 @@ rust_test(
         "//binnacle:binnacle-described",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-stream",
         "//third-party:bytes",
         "//third-party:http-body-util",
         "//third-party:hyper",
@@ -4664,6 +4666,7 @@ rust_test(
         "//binnacle:binnacle-described",
         "//binnacle:binnacle-memory",
         "//binnacle:binnacle-testkit",
+        "//rigging:rigging-stream",
         "//third-party:bytes",
         "//third-party:http-body-util",
         "//third-party:hyper",

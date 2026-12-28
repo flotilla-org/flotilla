@@ -3,7 +3,8 @@
     //wheelhouse:wheelhouse          the native app (Linux, macOS, Windows)
     //wheelhouse:wheelhouse-release  the same, its C optimised
                                      (with -c flotilla.release=true, its Rust too)
-    //wheelhouse:wheelhouse-prism  the app with the optional Prism client (macOS)
+    //wheelhouse:wheelhouse-prism  the app with the optional Prism client (macOS);
+                                   -pages, -controls and -pages-controls add its optional parts
     //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned and without Tender
                                      (native/package-mac.sh finishes it)
     //wheelhouse:wheelhouse-windows  wheelhouse.exe with the bundled ConPTY beside it
@@ -107,6 +108,15 @@ RELEASE_FLAGS = select({
     "DEFAULT": ["-O2", "-DBUILD_DEBUG=0"],
     "prelude//os:windows": ["/O2", "/DBUILD_DEBUG=0"],
 })
+
+# The app with the optional Prism client, by the parts it adds: its C flags. Each links
+# wheelhouse-ffi's variant of the same name (VARIANTS, buck2/gen_first_party.py).
+PRISM_APPS = {
+    "prism": ["-DWH_PRISM=1"],
+    "prism-controls": ["-DWH_PRISM=1"],
+    "prism-pages": ["-DWH_PRISM=1", "-DWH_PRISM_PAGES=1"],
+    "prism-pages-controls": ["-DWH_PRISM=1", "-DWH_PRISM_PAGES=1"],
+}
 
 # What Wheelhouse.app runs, beside each other as `flotilla` looks for its
 # siblings; wheelhouse-suite's PROGRAMS are the ones beside wheelhouse.
@@ -350,7 +360,7 @@ def targets():
     )
 
     # --- the native app -------------------------------------------------------
-    for name, ffi in [("rust-c", ":wheelhouse-ffi"), ("rust-c-prism", ":wheelhouse-ffi--prism")]:
+    for name, ffi in [("rust-c", ":wheelhouse-ffi")] + [("rust-c-" + prism, ":wheelhouse-ffi--" + prism) for prism in PRISM_APPS]:
         native.cxx_library(
             name = name,
             exported_headers = {
@@ -437,8 +447,10 @@ def targets():
     for name, optimisation, rust, compatible in [
         ("wheelhouse", DEBUG_FLAGS, ":rust-c", []),
         ("wheelhouse-release", RELEASE_FLAGS, ":rust-c", []),
-        ("wheelhouse-prism", DEBUG_FLAGS + ["-DWH_PRISM=1"], ":rust-c-prism", ["prelude//os:macos"]),
-        ("wheelhouse-prism-release", RELEASE_FLAGS + ["-DWH_PRISM=1"], ":rust-c-prism", ["prelude//os:macos"]),
+    ] + [
+        ("wheelhouse-" + prism + suffix, optimisation + flags, ":rust-c-" + prism, ["prelude//os:macos"])
+        for prism, flags in PRISM_APPS.items()
+        for suffix, optimisation in [("", DEBUG_FLAGS), ("-release", RELEASE_FLAGS)]
     ]:
         native.cxx_binary(
             name = name,

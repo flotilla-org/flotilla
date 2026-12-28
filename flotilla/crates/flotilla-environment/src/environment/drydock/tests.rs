@@ -23,7 +23,6 @@ impl Fixture {
     }
     fn provider(&self) -> DrydockEnvironmentProvider {
         DrydockEnvironmentProvider::new(self.api.clone(), Arc::new(MemoryLink(self.agent.clone())), "memory".into(), "memory".into())
-            .with_agent_build(b"agent build".to_vec())
             .with_agent_timeout(Duration::from_secs(1))
     }
 }
@@ -326,10 +325,10 @@ async fn stale_snapshot_absence_is_confirmed_by_inspect() {
     let handle = provider.provision(EnvironmentId::new("snapshot-race"), &prepared, Default::default()).await.unwrap();
     let backing = fixture.api.inspect("memory", handle.backing_id()).await.unwrap();
     let adopted = provider.handle(backing, spec().cloud_sandbox.unwrap().image, BTreeMap::new(), None).unwrap();
-    *adopted.watch.state.write().unwrap() = Some(ObservationState::Gone { cause: GoneCause::MissingOnList });
+    *adopted.watch.state.write().unwrap() = Some(ObservationState::Gone { cause: Some(GoneCause::MissingOnList) });
     assert!(matches!(adopted.observe().await.state, ObservationState::Running));
     fixture.api.environments.lock().unwrap().clear();
-    assert_eq!(adopted.observe().await.state, ObservationState::Gone { cause: GoneCause::MissingOnList });
+    assert_eq!(adopted.observe().await.state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) });
 }
 
 // The lab service is a named outward exposure at its own name in the guest;
@@ -427,11 +426,11 @@ fn terminal_observations_are_gone(tc: hegel::TestCase) {
         wire::GoneCause::ParentGone { provider: "parent".into(), environment: "vessel".into() },
     ];
     let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(causes.len() - 1));
-    let mapped = observation(wire::Observation::Gone { cause: causes[index].clone() });
+    let mapped = observation(wire::Observation::Gone { cause: Some(causes[index].clone()) });
     assert!(matches!(mapped, ObservationState::Gone { .. }));
     assert_eq!(
-        observation(wire::Observation::Gone { cause: wire::GoneCause::LifetimeCapReached }),
-        ObservationState::Gone { cause: GoneCause::LifetimeCapReached }
+        observation(wire::Observation::Gone { cause: Some(wire::GoneCause::LifetimeCapReached) }),
+        ObservationState::Gone { cause: Some(GoneCause::LifetimeCapReached) }
     );
     assert_eq!(
         observation(wire::Observation::Unknown { reason: wire::UnknownReason::HostUnreachable }),

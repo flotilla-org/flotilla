@@ -49,7 +49,7 @@ PLATFORMS = {
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
-        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios"],
+        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -140,8 +140,9 @@ PLATFORMS = {
         "host": "macos",
         "serial": True,
         "clippy": [],
-        # Neither has a test of its own.
-        "build": ["//porthole:PortholeHelper", "//wheelhouse:wheelhouse-prism"],
+        # None has a test of its own. The app with Prism is also built with its optional parts:
+        # nothing else compiles their C.
+        "build": ["//porthole:PortholeHelper", "//wheelhouse:wheelhouse-prism", "//wheelhouse:wheelhouse-prism-pages-controls"],
         "test": [],
         "scripts": ["//wheelhouse:", "//jackstay:", "//luchs:"],
     },
@@ -178,12 +179,12 @@ PLATFORMS = {
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
-# What a `build` list names: those, a crate configured for another platform and
-# a program another compiler builds.
-BUILD = 'kind("rust_library|rust_binary|rust_test|configured_alias|genrule", {})'
+# What a `build` list names: those, a C program, a crate configured for another
+# platform and a program another compiler builds.
+BUILD = 'kind("rust_library|rust_binary|rust_test|cxx_binary|configured_alias|genrule", {})'
 SCRIPTS = 'kind("script_test", {})'
 # What a change can affect: those, and the script_tests a table names.
-AFFECTED = 'kind("rust_library|rust_binary|rust_test|configured_alias|genrule|script_test", {})'
+AFFECTED = 'kind("rust_library|rust_binary|rust_test|cxx_binary|configured_alias|genrule|script_test", {})'
 
 # Variables a provisioning step sets for the tests: Buck's test runner passes
 # them neither from the caller's environment nor from its daemon's.

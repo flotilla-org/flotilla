@@ -6,7 +6,8 @@
 #   native/build.sh cleat [release]        build/cleat, for tools that run a daemon of their own
 #   native/build.sh meta                   the generated sources under native/src, rewritten
 #
-# WHEELHOUSE_PRISM_BUILD=1 builds the app with the optional Prism client (macOS).
+# WHEELHOUSE_PRISM_BUILD=1 builds the app with the optional Prism client (macOS). With it,
+# WHEELHOUSE_PRISM_PAGES=1 adds the world pages and WHEELHOUSE_PRISM_CONTROLS=1 the control panel.
 # WHEELHOUSE_CFLAGS adds C compiler flags, such as -DSOME_SWITCH=1. On macOS the app is signed
 # ad hoc with the entitlements a debugger needs; WHEELHOUSE_CODESIGN_IDENTITY and
 # WHEELHOUSE_CODESIGN_ENTITLEMENTS change either.
@@ -45,7 +46,11 @@ if [ -n "$watcher" ]; then buck_build //wheelhouse:wheelhouse-git-watcher-bin-wh
 if [ -n "$cleat" ]; then buck_build //cleat:cleat-bin-cleat "$build/cleat"; fi
 if [ -n "$wheelhouse" ]; then
   app=wheelhouse
-  if [ "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]; then app=wheelhouse-prism; fi
+  if [ "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]; then
+    app=wheelhouse-prism
+    if [ "${WHEELHOUSE_PRISM_PAGES:-0}" = 1 ]; then app="$app-pages"; fi
+    if [ "${WHEELHOUSE_PRISM_CONTROLS:-0}" = 1 ]; then app="$app-controls"; fi
+  fi
   buck_build "//wheelhouse:$app$suffix" "$build/wheelhouse"
   if [ "$(uname -s)" = Darwin ]; then
     codesign --force --sign "${WHEELHOUSE_CODESIGN_IDENTITY:--}" \

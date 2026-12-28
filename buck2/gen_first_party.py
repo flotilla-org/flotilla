@@ -88,7 +88,8 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # `buildscript_env` sets variables for its build script; `link_search` gives
 # its executables a platform's library directories, where its build script
 # finds a system library outside the tree (the prelude keeps a build script's
-# search path only inside its out dir).
+# search path only inside its out dir); `deps` names the variant it takes of
+# another package here, whose own features Cargo would drop for the platform.
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
     # As a browser or a phone builds it (//cleat:protocol-wasm32 and -ios).
@@ -98,6 +99,18 @@ VARIANTS = {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
         # The GPU tests (#[ignore]d), which //prism:dx12-gpu runs on WARP by hand (#5404).
         "gpu": {"add": ["performance", "surface-map", "lakeside-shaders"], "platforms": ["windows"], "tests": ["unittest"]},
+        # What the overview's optional parts, below, take of it. One for all of them.
+        "overview": {"add": ["surface-map", "equipment"], "platforms": ["linux", "macos"], "tests": []},
+    },
+    "prism-panels": {"study": {"add": ["study"], "platforms": ["linux", "macos"], "tests": [], "deps": {"prism-world": "overview"}}},
+    # The overview with its world pages, its control panel, or both, as
+    # `wheelhouse-ffi`'s variants take it. Only a Mac uses the pages.
+    "prism-overview": {
+        name: {"add": features, "platforms": platforms, "tests": ["unittest"],
+               "deps": {"prism-world": "overview", "prism-panels": "study"}}
+        for name, features, platforms in (
+            ("pages", ["world-pages"], ["macos"]), ("controls", ["control-study"], ["linux", "macos"]),
+            ("pages-controls", ["world-pages", "control-study"], ["macos"]))
     },
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
     # libvpx from Homebrew on macOS (`brew install libvpx`).
@@ -107,6 +120,9 @@ VARIANTS = {
     # keeps rustls (without a provider) and the local client would panic in a
     # test, as it never does in a Buck build, where `tls` is always on.
     "rigging-http-client": {"no-default": {"remove": ["default", "tls"], "tests": []}},
+    # As a browser or a phone builds it (//rigging:tender-client-wasm32 and -ios).
+    "tender-client": {"no-local": {"remove": ["default", "local"], "deps": {"tender-types": "no-local"}}},
+    "tender-types": {"no-local": {"remove": ["default", "local"], "tests": []}},
     # The real-SSH Cleat proof (rigging-tender-ssh-cleat.yml before #5004).
     "tender": {"ssh-cleat-proof": {"add": ["ssh-cleat-proof"], "platforms": ["linux"], "tests": ["ssh_cleat"]}},
     # A tools image named at compile time, as a release names the published one.
@@ -116,7 +132,13 @@ VARIANTS = {
     }},
     # The overview's panels, which only the optional Prism client
     # (//wheelhouse:wheelhouse-prism, a Mac's) calls.
-    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux", "macos"], "tests": ["unittest", "overview_allocations"]}},
+    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux", "macos"], "tests": ["unittest", "overview_allocations"]}} | {
+        # native/build.sh's WHEELHOUSE_PRISM_PAGES and WHEELHOUSE_PRISM_CONTROLS.
+        f"prism-{name}": {"add": features, "platforms": platforms, "tests": [], "deps": {"prism-overview": name}}
+        for name, features, platforms in (
+            ("pages", ["world-pages"], ["macos"]), ("controls", ["prism-controls"], ["linux", "macos"]),
+            ("pages-controls", ["world-pages", "prism-controls"], ["macos"]))
+    },
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
@@ -662,10 +684,12 @@ for pid, variant in jobs:
         for dpid, extern in sorted(deps.items(), key=lambda kv: label(kv[0])):
             lt = lib_target(pk[dpid])
             natural = (lt["name"] if lt else pk[dpid]["name"]).replace("-", "_")
+            theirs = spec.get("deps", {}).get(pk[dpid]["name"])
+            target = label(dpid) if theirs is None else f"{label(dpid)}--{theirs}"
             if extern != natural:
-                named[extern] = label(dpid)
+                named[extern] = target
             else:
-                plain.append(label(dpid))
+                plain.append(target)
         return plain, named
 
     nested = [relpath(d, proj_dir) + "/**" for d in MEMBER_DIRS if d.startswith(crate_dir + os.sep)]

@@ -14,11 +14,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use binnacle_described::{Schema, Wire};
-use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{Addr, FakeTable, FakeTables, Running, Step};
 use serde_json::{json, Value as Json};
 use support::*;
-use tender_types::api::{BindingEntry, Event, Instance, PeerState, PeerStatus};
+use tender_types::api::{self, BindingEntry, Diagnostics, Event, Instance, PeerState, PeerStatus};
 use tender_types::{paths, BindingState, Fingerprint, Label, PublicKey, PublicationId, Route, UnavailableReason};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, oneshot};
@@ -121,32 +120,39 @@ impl Drop for FakeTender {
     }
 }
 
+fn entry(state: BindingState) -> BindingEntry {
+    BindingEntry {
+        publication: publication(),
+        label: Label("http".into()),
+        display: String::new(),
+        local_endpoint: PathBuf::new(),
+        protection: None,
+        state,
+    }
+}
+
+fn member(state: PeerState) -> PeerStatus {
+    PeerStatus { fingerprint: Fingerprint("ab12".into()), name: "feta".into(), state }
+}
+
 fn binding_event(state: Option<BindingState>) -> String {
     let event = match state {
-        Some(state) => Event::Binding {
-            binding: BindingEntry {
-                publication: publication(),
-                label: Label("http".into()),
-                display: String::new(),
-                local_endpoint: PathBuf::new(),
-                state,
-            },
-        },
+        Some(state) => Event::Binding { binding: entry(state) },
         None => Event::BindingRemoved { publication: publication() },
     };
     serde_json::to_string(&event).unwrap() + "\n"
 }
 
 fn peer_event(state: PeerState) -> String {
-    let peer = PeerStatus { fingerprint: Fingerprint("ab12".into()), name: "feta".into(), state };
-    serde_json::to_string(&Event::Peer { peer }).unwrap() + "\n"
+    serde_json::to_string(&Event::Peer { peer: member(state) }).unwrap() + "\n"
 }
 
 fn instance() -> Instance {
     Instance { key: PublicKey("ed25519 key".into()), fingerprint: Fingerprint("mac1".into()), peer_socket: PathBuf::from("/run/peer") }
 }
 
-/// `GET /v1/identity`, and `GET /v1/events`: the epoch, the Binding if there is one, `current`,
+/// `GET` of `/v1/identity`, `/v1/diagnostics` and `/v1/bindings`, which say what the opener asks,
+/// and `GET /v1/events`: the epoch, the Binding if there is one, `current`,
 /// then each change, as JSON Lines.
 async fn serve_control(
     mut conn: Box<dyn Stream>,
@@ -164,8 +170,21 @@ async fn serve_control(
     }
     // As Tender does, serve only the representations it has.
     let head = String::from_utf8_lossy(&head).to_lowercase();
-    if head.starts_with("get /v1/identity ") {
-        let body = serde_json::to_string(&instance()).unwrap();
+    let asked = head.split(' ').nth(1).unwrap_or_default();
+    let body = match asked {
+        api::IDENTITY => Some(serde_json::to_string(&instance()).unwrap()),
+        api::DIAGNOSTICS => {
+            let peers = peer.lock().unwrap().clone().map(member).into_iter().collect();
+            let diagnostics = Diagnostics { instance: instance(), publications: 0, trusted: 1, bindings: 1, peers, routes: vec![] };
+            Some(serde_json::to_string(&diagnostics).unwrap())
+        }
+        api::BINDINGS => {
+            let bindings: Vec<BindingEntry> = state.lock().unwrap().clone().map(entry).into_iter().collect();
+            Some(serde_json::to_string(&bindings).unwrap())
+        }
+        _ => None,
+    };
+    if let Some(body) = body {
         let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         let _ = conn.write_all(answer.as_bytes()).await;
         return;
@@ -293,7 +312,6 @@ impl Remote {
         let runtime = tender_runtime(name);
         let tender = FakeTender::start(runtime.clone(), addr, state);
         let binding = Binding::new(PUBLICATION, &runtime).unwrap();
-        assert!(matches!(binding.endpoint, Endpoint::Unix(_) | Endpoint::Pipe(_)));
         let (wake, woken) = channel();
         let wake = Mutex::new(wake);
         let provider = ServedProvider::through(

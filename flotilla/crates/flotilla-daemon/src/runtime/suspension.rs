@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use flotilla_crew::ports::{Suspendable, VesselSuspension};
 use flotilla_environment::environment::{ObservationState, ProvisionedEnvironment, StoppedCause};
 use flotilla_protocol::EnvironmentId;
-use flotilla_resources::{convoy::vessel_fulfilment_kind, convoy_reads, vessel_reads::VesselRead, FulfilmentCostClass};
+use flotilla_resources::{
+    convoy::vessel_fulfilment_kind, convoy_reads, vessel_reads::VesselRead, FulfilmentCostClass, VesselPower, VesselPowerState,
+};
 
 use super::state::ControllerRuntimeState;
 use crate::kind_reads::card_records;
@@ -50,8 +52,32 @@ pub(super) async fn handle(state: &Arc<ControllerRuntimeState>, name: &str) -> R
     }
 }
 
-/// Whether `handle`, observed as `observed`, is suspended at its home's request with its memory
-/// kept, to be resumed: not lost.
-pub(super) fn suspended(handle: &dyn ProvisionedEnvironment, observed: &ObservationState) -> bool {
-    handle.power().is_some() && matches!(observed, ObservationState::Stopped { cause: StoppedCause::SuspendedByRequest })
+/// Whether `handle`'s vessel, observed as `observed`, stopped because its home suspended it with its
+/// memory kept, to be resumed: then it is not lost. `before` is its power as recorded before that
+/// look.
+pub(super) async fn is_suspended(
+    state: &Arc<ControllerRuntimeState>,
+    handle: &dyn ProvisionedEnvironment,
+    before: Option<&VesselPower>,
+    observed: &ObservationState,
+) -> Result<bool, String> {
+    let ObservationState::Stopped { cause } = observed else { return Ok(false) };
+    if handle.power().is_none() {
+        return Ok(false);
+    }
+    match cause {
+        Some(cause) => Ok(*cause == StoppedCause::SuspendedByRequest),
+        // A suspend is recorded before it is made, and a resume after: a suspend made during the look
+        // is in the record as it is now, and one resumed since is in the record as it was.
+        None => Ok(records_suspended(before) || records_suspended(recorded_power(state, handle.id().as_str()).await?.as_ref())),
+    }
+}
+
+fn records_suspended(power: Option<&VesselPower>) -> bool {
+    power.is_some_and(|power| power.state == VesselPowerState::Suspended)
+}
+
+/// Environment `name`'s power as recorded now.
+pub(super) async fn recorded_power(state: &Arc<ControllerRuntimeState>, name: &str) -> Result<Option<VesselPower>, String> {
+    Ok(state.environment(name).await?.and_then(|environment| environment.power))
 }

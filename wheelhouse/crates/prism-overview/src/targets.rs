@@ -37,7 +37,7 @@ impl<T, const N: usize> Targets<T, N> {
             .sum()
     }
 
-    #[cfg(test)]
+    #[cfg(any(all(feature = "world-pages", target_os = "macos"), test))]
     pub fn take(&mut self, size: [u32; 2], make: impl FnOnce() -> T) -> Option<Arc<T>> {
         self.acquire::<std::convert::Infallible>(size, || Ok(make())).unwrap()
     }

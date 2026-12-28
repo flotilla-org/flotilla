@@ -398,12 +398,12 @@ async fn each_reason_a_front_door_cannot_be_used_is_told_apart() {
     machine.daemon = Some(door.clone());
     let this = machine.tender().identity().await;
     let refused = machine.refusal(&["convoy", "list"]).await;
-    assert!(refused.contains("has no Binding of") && refused.contains("tender trust pair"), "{refused}");
+    assert!(refused.contains("is not paired with") && refused.contains("tender trust pair"), "{refused}");
 
     let mut unreachable = home.clone();
     unreachable.peer_socket = machine.home.path().join("nothing-listens");
     machine.tender().trust(&unreachable, "lab").await;
-    refused_with(&machine, &["convoy", "list"], "no route to the home").await;
+    refused_with(&machine, &["convoy", "list"], "cannot reach lab").await;
 
     daemon.account_tender().trust(&this, "studio").await;
     machine.tender().trust(&home, "lab").await;

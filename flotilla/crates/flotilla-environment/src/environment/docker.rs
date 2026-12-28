@@ -970,7 +970,7 @@ fn classify_provider_state(status: &str, runtime: &flotilla_protocol::Environmen
     match status {
         "running" => ObservationState::Running,
         "created" | "restarting" => ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive },
-        "paused" => ObservationState::Stopped { cause: StoppedCause::PausedByProvider },
+        "paused" => ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) },
         "exited" | "dead" => {
             let cause = match runtime.termination.as_ref() {
                 Some(exit) => match exit.cause {
@@ -985,7 +985,7 @@ fn classify_provider_state(status: &str, runtime: &flotilla_protocol::Environmen
                     }
                 }
             };
-            ObservationState::Gone { cause }
+            ObservationState::Gone { cause: Some(cause) }
         }
         other => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: format!("Docker status {other}") } },
     }
@@ -1382,8 +1382,8 @@ mod seam_tests {
         match status {
             "running" => assert_eq!(actual, ObservationState::Running),
             "created" | "restarting" => assert_eq!(actual, ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive }),
-            "paused" => assert_eq!(actual, ObservationState::Stopped { cause: StoppedCause::PausedByProvider }),
-            "exited" | "dead" => assert_eq!(actual, ObservationState::Gone { cause: expected.clone() }),
+            "paused" => assert_eq!(actual, ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) }),
+            "exited" | "dead" => assert_eq!(actual, ObservationState::Gone { cause: Some(expected.clone()) }),
             _ => assert!(matches!(actual, ObservationState::Unknown { reason: UnknownReason::ProviderApiError { .. } })),
         }
     }

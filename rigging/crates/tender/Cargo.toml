@@ -48,6 +48,7 @@ reqwest = {workspace = true}
 http = {workspace = true}
 flotilla-cbor = {workspace = true}
 rigging-process = {workspace = true}
+tender-client = {workspace = true}
 
 [features]
 # Dedicated provisioned Linux CI job; normal contracts need neither cleat nor sshd.
