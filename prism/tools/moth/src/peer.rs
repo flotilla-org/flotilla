@@ -23,7 +23,7 @@ pub struct Step {
 }
 
 fn write_floats(dst: &mut [u8], values: &[f32]) {
-    for (bytes, value) in dst.chunks_exact_mut(4).zip(values) {
+    for (bytes, value) in dst.as_chunks_mut::<4>().0.iter_mut().zip(values) {
         bytes.copy_from_slice(&value.to_le_bytes());
     }
 }
@@ -53,11 +53,11 @@ fn load(src: &[u8]) -> io::Result<Motion> {
 pub fn request(stream: &mut UnixStream, step: Step) -> io::Result<Motion> {
     let mut input = [0; REQUEST];
     input[..4].copy_from_slice(b"MOT1");
-    for (bytes, v) in
-        input[4..HEADER]
-            .chunks_exact_mut(8)
-            .zip([step.occurrence, step.epoch, step.us])
-    {
+    for (bytes, v) in input[4..HEADER].as_chunks_mut::<8>().0.iter_mut().zip([
+        step.occurrence,
+        step.epoch,
+        step.us,
+    ]) {
         bytes.copy_from_slice(&v.to_le_bytes());
     }
     store(&mut input[HEADER..REPLY], step.previous);

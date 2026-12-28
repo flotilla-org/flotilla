@@ -58,8 +58,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         capture.still(&format!("{out}/receiver-{cast}.png"), &pixels)?;
         if cast {
             let changed = pixels
-                .chunks_exact(4)
-                .zip(baseline.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(baseline.as_chunks::<4>().0.iter())
                 .filter(|(a, b)| a != b)
                 .count();
             println!("changed {changed}");
@@ -187,8 +189,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 capture.still(&format!("{out}/{label}-{name}-{enable}.png"), &pixels)?;
                 if enable {
                     let changes = pixels
-                        .chunks_exact(4)
-                        .zip(held.chunks_exact(4))
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(held.as_chunks::<4>().0.iter())
                         .filter(|(a, b)| a != b)
                         .count();
                     println!("{label} {name} changed {changes}");
