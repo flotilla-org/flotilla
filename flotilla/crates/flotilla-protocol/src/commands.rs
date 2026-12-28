@@ -745,6 +745,19 @@ pub struct SessionLogListing {
     pub closed: bool,
 }
 
+/// A running crew whose session log its host is not saving (#5632), and why: what
+/// `flotilla session-log list` shows beside the logs the stores hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionLogUnsaved {
+    pub convoy: String,
+    pub role: String,
+    /// The harness and its id for the thread, as the crew's session names them.
+    pub harness: String,
+    pub thread: String,
+    /// Why it is not saved, in words a person reads.
+    pub reason: String,
+}
+
 /// A page of one thread's shipped session log (#4960), from a cursor: what
 /// `flotilla session-log read` prints.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1858,6 +1871,9 @@ pub enum CommandValue {
     },
     SessionLogs {
         streams: Vec<SessionLogListing>,
+        /// The running crews among them whose logs are not being saved.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unsaved: Vec<SessionLogUnsaved>,
     },
     SessionLog(Box<SessionLogPage>),
     ConvoyExplanation(Box<ConvoyExplanation>),
