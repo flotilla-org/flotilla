@@ -10,6 +10,10 @@
 //! [`UNATTRIBUTED`]. Counting is an increment on a counter the caller already holds, after one
 //! map lookup by kind; nothing switches it off.
 //!
+//! A scope of a named caller is an operation as well: it runs in a tracing span of
+//! [`OPERATION_TARGET`], by which what the work allocates counts for it. [`carry`] takes the
+//! current span onto the blocking thread with the scope.
+//!
 //! Named callers ([`caller`]) are process-wide: one daemon runs per process, and tests that run
 //! several in one process see the named callers summed over them. A controller keeps its own
 //! [`CallerReads`], so its counts stay with its daemon.
@@ -27,9 +31,20 @@ use std::{
 };
 
 use serde::Serialize;
+use tracing::Span;
 
 /// The caller that counts reads made outside every scope.
 pub const UNATTRIBUTED: &str = "unattributed";
+
+/// The target of the span a named scope runs in. Its field `operation` is the caller's name, and it
+/// is for counting alone: a caller may be a loop as long-lived as its process, so its span belongs
+/// in no trace.
+pub const OPERATION_TARGET: &str = "flotilla::operation";
+
+/// A span that only names the operation `name`: see [`OPERATION_TARGET`].
+pub fn operation(name: &str) -> Span {
+    tracing::info_span!(target: OPERATION_TARGET, "operation", operation = name)
+}
 
 /// How a read finds its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +147,17 @@ impl CallerReads {
         self.name.as_ref()
     }
 
+    /// The span one scope of this caller runs in, under the span current here; none where the
+    /// caller names no operation of its own.
+    fn span(&self) -> Span {
+        match self.name.as_deref() {
+            Some(name) if !self.measure && name != UNATTRIBUTED => {
+                operation(name)
+            }
+            _ => Span::none(),
+        }
+    }
+
     fn kind(&self, kind: &str) -> Arc<KindCounters> {
         if let Some(counters) = self.kinds.read().unwrap_or_else(PoisonError::into_inner).get(kind) {
             return Arc::clone(counters);
@@ -222,6 +248,11 @@ impl Drop for RestoreWaiting {
 
 /// Runs `work` on this thread with its reads counted for `caller`.
 pub fn within<T>(caller: &Arc<CallerReads>, work: impl FnOnce() -> T) -> T {
+    caller.span().in_scope(|| scoped(caller, work))
+}
+
+/// [`within`], in the span already current here.
+fn scoped<T>(caller: &Arc<CallerReads>, work: impl FnOnce() -> T) -> T {
     let _restore = Restore(CURRENT.with(|current| current.replace(Some(Arc::clone(caller)))));
     work()
 }
@@ -237,10 +268,13 @@ fn waited_on<T>(waiting: Vec<Arc<CallerReads>>, work: impl FnOnce() -> T) -> T {
 pub fn carry<T>(work: impl FnOnce() -> T) -> impl FnOnce() -> T {
     let scope = CURRENT.with(|current| current.borrow().clone());
     let waiting = WAITING.with(|waiting| waiting.borrow().clone());
+    let span = Span::current();
     move || {
-        waited_on(waiting, || match scope {
-            Some(caller) => within(&caller, work),
-            None => work(),
+        span.in_scope(|| {
+            waited_on(waiting, || match scope {
+                Some(caller) => scoped(&caller, work),
+                None => work(),
+            })
         })
     }
 }
@@ -329,7 +363,7 @@ impl<F: Future> Future for Served<'_, F> {
 
 /// `work` with its reads counted for `caller` each time it is polled.
 pub fn attributed<F: Future>(caller: Arc<CallerReads>, work: F) -> Attributed<F> {
-    Attributed { caller, waiting: None, work: Box::pin(work) }
+    Attributed { caller, span: None, waiting: None, work: Box::pin(work) }
 }
 
 /// `work`, to be spawned, counted for `caller`, and for the measures waiting where it is made: a
@@ -337,7 +371,7 @@ pub fn attributed<F: Future>(caller: Arc<CallerReads>, work: F) -> Attributed<F>
 /// was spawned, such as the call whose command spawned it (#5113).
 pub fn attributed_inheriting<F: Future>(caller: Arc<CallerReads>, work: F) -> Attributed<F> {
     let waiting = WAITING.with(|waiting| waiting.borrow().clone());
-    Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }
+    Attributed { caller, span: None, waiting: Some(waiting), work: Box::pin(work) }
 }
 
 /// `work`, to be spawned, counted for the caller current where it is made, and for the measures
@@ -346,7 +380,7 @@ pub fn attributed_inheriting<F: Future>(caller: Arc<CallerReads>, work: F) -> At
 pub fn inherit<F: Future>(work: F) -> Attributed<F> {
     let caller = CURRENT.with(|current| current.borrow().clone()).unwrap_or_else(|| caller(UNATTRIBUTED));
     let waiting = WAITING.with(|waiting| waiting.borrow().clone());
-    Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }
+    Attributed { caller, span: None, waiting: Some(waiting), work: Box::pin(work) }
 }
 
 /// `work`, counted as [`inherit`] counts it where a caller is current, and for `fallback` where
@@ -356,7 +390,7 @@ pub fn inherit_or<F: Future>(fallback: &'static str, work: F) -> Attributed<F> {
     let current = CURRENT.with(|current| current.borrow().clone());
     let caller = current.unwrap_or_else(|| caller(fallback));
     let waiting = WAITING.with(|waiting| waiting.borrow().clone());
-    Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }
+    Attributed { caller, span: None, waiting: Some(waiting), work: Box::pin(work) }
 }
 
 /// `work`'s output and the reads it made, counted for a caller of its own: the reads of the work
@@ -442,6 +476,9 @@ pub fn measure_now<T>(work: impl FnOnce() -> T) -> (T, ReadCounts) {
 /// A future whose reads count for one caller: see [`attributed`].
 pub struct Attributed<F> {
     caller: Arc<CallerReads>,
+    /// Made at the first poll, so that spawned work is in no span of its spawner's, which may end
+    /// long before it.
+    span: Option<Span>,
     /// The measures waiting where it was spawned; none keeps those where it is polled.
     waiting: Option<Vec<Arc<CallerReads>>>,
     work: Pin<Box<F>>,
@@ -452,9 +489,10 @@ impl<F: Future> Future for Attributed<F> {
 
     fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<F::Output> {
         let this = self.get_mut();
+        let _entered = this.span.get_or_insert_with(|| this.caller.span()).enter();
         match &this.waiting {
-            Some(waiting) => waited_on(waiting.clone(), || within(&this.caller, || this.work.as_mut().poll(context))),
-            None => within(&this.caller, || this.work.as_mut().poll(context)),
+            Some(waiting) => waited_on(waiting.clone(), || scoped(&this.caller, || this.work.as_mut().poll(context))),
+            None => scoped(&this.caller, || this.work.as_mut().poll(context)),
         }
     }
 }

@@ -17,6 +17,7 @@ serde = {workspace = true, features = ["derive", "rc"]}
 sha2 = {workspace = true}
 hex = {workspace = true}
 thiserror = {workspace = true}
+tracing = {workspace = true}
 
 [dev-dependencies]
 hegeltest = {workspace = true}
