@@ -615,7 +615,7 @@
 "prism-dynamics 0.1.0": {"binaries": [], "dependencies": ["box3d-rust 0.5.0", "glam 0.33.12"], "directory": "prism/crates/dynamics"},
 "prism-fathom 0.1.0": {"binaries": [], "dependencies": ["bytemuck 1.25.2", "glam 0.33.12", "prism-world 0.1.0", "wgpu 31.0.1"], "directory": "prism/crates/fathom"},
 "prism-loom 0.1.0": {"binaries": [], "dependencies": ["bytemuck 1.25.2", "glam 0.33.12", "prism-world 0.1.0", "wgpu 31.0.1"], "directory": "prism/crates/loom"},
-"prism-overview 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "pollster 0.4.0", "prism-core 0.1.0", "prism-world 0.1.0", "wgpu 31.0.1", "wheelhouse-core 0.1.0"], "directory": "wheelhouse/crates/prism-overview"},
+"prism-overview 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "pollster 0.4.0", "prism-core 0.1.0", "prism-panels 0.1.0", "prism-world 0.1.0", "wgpu 31.0.1", "wheelhouse-core 0.1.0"], "directory": "wheelhouse/crates/prism-overview"},
 "prism-panels 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "prism-world 0.1.0", "serde 1.0.230", "serde_json 1.0.157"], "directory": "prism/crates/panels"},
 "prism-world 0.1.0": {"binaries": [], "dependencies": ["bytemuck 1.25.2", "glam 0.33.12", "prism-core 0.1.0", "wgpu 31.0.1"], "directory": "prism/crates/world"},
 "proc-macro-crate 3.5.0": {"dependencies": ["toml_edit 0.25.22+spec-1.1.0"]},

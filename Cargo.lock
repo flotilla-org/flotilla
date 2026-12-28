@@ -8638,6 +8638,7 @@ dependencies = [
  "glam",
  "pollster",
  "prism-core",
+ "prism-panels",
  "prism-world",
  "wgpu",
  "wheelhouse-core",

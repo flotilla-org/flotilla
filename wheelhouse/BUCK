@@ -33,7 +33,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"control-study\",\"world-pages\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -79,7 +79,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"control-study\",\"world-pages\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2021,7 +2021,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2076,7 +2076,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2143,7 +2143,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2211,7 +2211,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2279,7 +2279,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2347,7 +2347,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2415,7 +2415,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2483,7 +2483,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2551,7 +2551,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2619,7 +2619,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2687,7 +2687,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2755,7 +2755,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2823,7 +2823,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2891,7 +2891,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2959,7 +2959,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3027,7 +3027,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3095,7 +3095,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3163,7 +3163,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3231,7 +3231,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3299,7 +3299,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3367,7 +3367,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3435,7 +3435,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3502,7 +3502,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3563,7 +3563,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7086,7 +7086,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7146,7 +7146,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7218,7 +7218,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7290,7 +7290,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7356,7 +7356,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
