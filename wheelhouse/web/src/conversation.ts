@@ -145,7 +145,7 @@ export function createConversation(root: HTMLElement, page: Page, streams: Strea
       root.dataset.follows = view.follows;
       say(says, view.says);
       follows.hidden = !view.says;
-      again.hidden = view.follows !== "refused";
+      again.hidden = view.follows !== "refused" && view.follows !== "lost";
       drawReply(view.reply ?? undefined);
     },
 

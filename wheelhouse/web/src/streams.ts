@@ -9,7 +9,7 @@ export interface Sink {
   /// JSON Lines, cut anywhere.
   came(events: Uint8Array): void;
   refused(status: number, body: string): void;
-  /// It ended after the line `last`, or was lost for the reason `why`.
+  /// It ended after the line `last`: it was lost, if there is a reason `why`.
   ended(last: string, why?: string): void;
 }
 
@@ -66,7 +66,7 @@ export const flotillad: Streams = {
       }
     };
     follow().catch((error: unknown) => {
-      if (!signal.aborted) sink.ended("", error instanceof Error ? error.message : String(error));
+      if (!signal.aborted) sink.ended(last.text(), error instanceof Error ? error.message : String(error));
     });
     return () => abort.abort();
   },

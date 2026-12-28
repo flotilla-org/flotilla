@@ -362,11 +362,13 @@ test("a conversation outlives its connection", async ({ page }) => {
   talk.refuse(503, { error: "its machine is away" });
   await follows(page, "lost");
   const says = page.locator(".conversation .follows");
-  await expect(says).toContainText("Reconnecting: its machine is away");
+  await expect(says).toContainText("its machine is away");
   // Each try gives its reason, and the last is said until the next.
   const tries = talk.requests.length;
   await expect.poll(() => talk.requests.length).toBeGreaterThan(tries + 1);
-  await expect(says).toContainText("Reconnecting: its machine is away");
+  await expect(says).toContainText("its machine is away");
+  // The user need not wait for the next.
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   // Whether the agent is working isn't known now.
   await expect(page.getByText("Working…")).toBeHidden();
   talk.refuse(404, { error: "no such session" });
@@ -389,14 +391,14 @@ test("a conversation that can't be read says why", async ({ page }) => {
   talk.refuse(501, { error: { code: "not_served", message: "Codex conversations are not served yet" } });
   await page.goto(`/?subject=${encodeURIComponent(CONVOY)}`);
   await follows(page, "refused");
-  await expect(page.locator(".conversation .follows")).toContainText("This conversation can't be read: Codex conversations are not served yet");
+  await expect(page.locator(".conversation .follows")).toContainText("Codex conversations are not served yet");
   await expect(page.getByLabel("Message reviewer")).toBeEditable();
   expect(talk.requests).toHaveLength(1);
 
   // Nor does the server want another of these.
   talk.refuse(500, { error: "its log is damaged" });
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(page.locator(".conversation .follows")).toContainText("This conversation can't be read: its log is damaged");
+  await expect(page.locator(".conversation .follows")).toContainText("its log is damaged");
   expect(talk.requests).toHaveLength(2);
 
   talk.refuse();
@@ -414,7 +416,7 @@ test("a conversation that can't be read says why", async ({ page }) => {
   // Its coder hasn't started.
   await page.getByRole("button", { name: "coder" }).click();
   await follows(page, "nothing-yet");
-  await expect(page.locator(".conversation .follows")).toContainText("No conversation yet: its agent has not started");
+  await expect(page.locator(".conversation .follows")).toContainText("its agent has not started");
 });
 
 // A finished convoy leaves every table with its crew, and its stream breaks.
@@ -424,16 +426,16 @@ test("a finished conversation that wasn't saved says so", async ({ page }) => {
   const talk = await conversations(page, { [reviewer]: said("r", "assistant", "The north berth is clear.", 20) });
   await page.goto(`/?subject=${encodeURIComponent(CONVOY)}`);
   await follows(page, "live");
-  // As flotillad words it.
-  talk.refuse(500, { code: "not_saved", message: "reviewer#4 has ended and its transcript was not shipped" });
+  // flotillad writes it for the person reading: it is all that is said.
+  const why = 'The reviewer of "Berths" has ended, and its conversation was not saved.';
+  talk.refuse(500, { code: "not_saved", message: why });
   fleet.remove("agent_session", "coder#1", 2);
   fleet.remove("agent_session", "reviewer#4", 3);
   fleet.remove("convoys", "c", 2);
   await follows(page, "finished");
   talk.cut();
   const says = page.locator(".conversation .follows");
-  const why = "This conversation wasn't saved: reviewer#4 has ended and its transcript was not shipped";
-  await expect(says).toContainText(why);
+  await expect(says).toHaveText(`${why}Try again`);
   await expect(page.locator(".conversation h1")).toHaveText("c");
   await expect(page.locator(".conversation .role")).toHaveText("reviewer");
   await expect(page.locator(".events")).toContainText("The north berth is clear.");
@@ -443,7 +445,7 @@ test("a finished conversation that wasn't saved says so", async ({ page }) => {
   // One that was, but is no use, isn't said to be lost.
   talk.refuse(500, { code: "unreadable", message: "its records are of another version" });
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(says).toContainText("This conversation can't be read: its records are of another version");
+  await expect(says).toContainText("its records are of another version");
 });
 
 // A log saved without its end is read as far as it goes and closes: it stays,
@@ -458,11 +460,11 @@ test("a saved conversation without its end says so", async ({ page }) => {
   await follows(page, "live");
   await expect(page.getByText("Working…")).toBeVisible();
   talk.say(reviewer, notClosed(100));
-  await expect(page.locator(".events")).toContainText("The saved conversation stops here.");
+  await expect(page.locator(".events")).toContainText("The end of this conversation was not saved. What followed may be missing.");
   await expect(page.getByText("Working…")).toBeHidden();
   talk.end();
   await follows(page, "finished");
-  await expect(page.locator(".conversation .follows")).toHaveText(/^This session has finished\. The end of its conversation may be missing\./);
+  await expect(page.locator(".conversation .follows")).toHaveText(/^This session has finished\.(Try again)?$/);
   await expect(page.locator(".events")).toContainText("The north berth is clear.");
   await expect(page.getByRole("button", { name: "Try again" })).toBeHidden();
   // Longer than the first wait before a lost one is asked for again.
@@ -476,8 +478,9 @@ test("a message from another crew or from flotilla names its sender", async ({ p
   const aide = "project:p/convoy:c/role:aide";
   await conversations(page, {
     [reviewer]: [
-      ...said("p", "user", "The south berth is done.", 20, { kind: "peer", name: aide }),
-      ...said("o", "user", "Carry on with the north berth.", 40, { kind: "orchestrator" }),
+      ...said("p", "system", "The south berth is done.", 20, { kind: "peer", name: aide }),
+      ...said("o", "system", "Carry on with the north berth.", 40, { kind: "orchestrator" }),
+      ...said("m", "system", "[from flotilla (rule)]\n\nTwo came.\n\n[from aide (peer)]\n\nAt once.", 50, { kind: "orchestrator", name: "flotilla" }),
       ...said("h", "user", "Measure it in metres.", 60, { kind: "human" }),
       ...said("n", "user", "And note the depth.", 80),
     ],
@@ -487,7 +490,7 @@ test("a message from another crew or from flotilla names its sender", async ({ p
   const events = page.locator(".events .fn-scroller");
   await expect(events).toContainText("And note the depth.");
   const read = (await events.innerText()).split("\n").filter((line) => line.trim());
-  expect(read).toEqual([aide, "The south berth is done.", "orchestrator", "Carry on with the north berth.", "You", "Measure it in metres.", "You", "And note the depth."]);
+  expect(read).toEqual([aide, "The south berth is done.", "orchestrator", "Carry on with the north berth.", "flotilla", "[from flotilla (rule)]", "Two came.", "[from aide (peer)]", "At once.", "You", "Measure it in metres.", "You", "And note the depth."]);
 });
 
 // What is typed stays until it is accepted, and with whom it is for; it is

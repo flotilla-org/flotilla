@@ -100,14 +100,14 @@ struct Stream {
 struct Lost {
     kind: Kind,
     why: String,
+    /// flotillad gave the reason, which it writes for the person reading.
+    said: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     /// There is no conversation yet.
     NothingYet,
-    /// Its session has ended, and nothing was kept of it.
-    NotSaved,
     /// The server doesn't know who asks.
     SignedOut,
     Other,
@@ -223,7 +223,6 @@ impl Conversation {
         let kind = match status {
             404 => Kind::NothingYet,
             401 | 403 => Kind::SignedOut,
-            500 if code(body).as_deref() == Some("not_saved") => Kind::NotSaved,
             _ => Kind::Other,
         };
         let again = match status {
@@ -233,7 +232,7 @@ impl Conversation {
             // it won't; the rest are of what stands before it.
             _ => status > 501,
         };
-        stream.lost = Some(Lost { kind, why: reason(status, body) });
+        stream.lost = Some(Lost { kind, why: reason(status, body), said: message(body).is_some() });
         match again {
             true => self.again(now),
             false => stream.phase = Phase::Refused,
@@ -249,7 +248,7 @@ impl Conversation {
             stream.failures = 0;
         }
         // The tables may not have it as ended yet.
-        if why.is_none() && not_closed(last) {
+        if not_closed(last) {
             stream.phase = Phase::CutShort;
             return;
         }
@@ -257,7 +256,7 @@ impl Conversation {
             stream.phase = Phase::Done;
             return;
         }
-        stream.lost = Some(Lost { kind: Kind::Other, why: why.unwrap_or("it was closed").to_owned() });
+        stream.lost = Some(Lost { kind: Kind::Other, why: why.unwrap_or("it was closed").to_owned(), said: false });
         self.again(now);
     }
 
@@ -314,30 +313,29 @@ impl Conversation {
             };
         };
         match (&stream.phase, &stream.lost) {
-            (Phase::Refused, Some(Lost { why, kind: Kind::NothingYet })) => {
-                (Follows::Refused, format!("There is no conversation to read: {why}"))
-            }
             (Phase::Refused, Some(Lost { kind: Kind::SignedOut, .. })) => {
                 (Follows::Refused, "Sign in again to follow this conversation.".to_owned())
             }
-            (Phase::Refused, Some(Lost { why, kind: Kind::NotSaved })) => {
-                (Follows::Refused, format!("This conversation wasn't saved: {why}"))
-            }
-            (Phase::Refused, lost) => {
-                let why = lost.as_ref().map_or("", |lost| &lost.why);
-                (Follows::Refused, format!("This conversation can't be read: {why}"))
-            }
-            (Phase::CutShort, _) => {
-                (Follows::Finished, "This session has finished. The end of its conversation may be missing.".to_owned())
-            }
+            (Phase::Refused, lost) => (Follows::Refused, says(lost.as_ref(), "This conversation can't be read")),
+            // Its last event says that its end may be missing.
+            (Phase::CutShort, _) => (Follows::Finished, "This session has finished.".to_owned()),
             (Phase::Done, _) | (Phase::Open(_), _) if !stream.session.running => {
                 (Follows::Finished, "This session has finished.".to_owned())
             }
             (Phase::Done, _) | (Phase::Open(_), _) => (Follows::Live, String::new()),
             (_, None) => (Follows::Connecting, "Connecting…".to_owned()),
-            (_, Some(Lost { why, kind: Kind::NothingYet })) => (Follows::NothingYet, format!("No conversation yet: {why}")),
-            (_, Some(Lost { why, .. })) => (Follows::Lost, format!("Reconnecting: {why}")),
+            (_, lost @ Some(Lost { kind: Kind::NothingYet, .. })) => (Follows::NothingYet, says(lost.as_ref(), "No conversation yet")),
+            (_, lost) => (Follows::Lost, says(lost.as_ref(), "Reconnecting")),
         }
+    }
+}
+
+/// What stood in the way, as flotillad says it, or else after what it means.
+fn says(lost: Option<&Lost>, means: &str) -> String {
+    match lost {
+        Some(Lost { why, said: true, .. }) => why.clone(),
+        Some(Lost { why, .. }) => format!("{means}: {why}"),
+        None => format!("{means}."),
     }
 }
 
@@ -360,21 +358,19 @@ fn reply_box(reply: Reply, inbox: &str) -> Option<ReplyBox> {
 /// theirs, or its status.
 #[wasm_bindgen(js_name = refusalReason)]
 pub fn reason(status: u16, body: &str) -> String {
-    let json: Value = serde_json::from_str(body).unwrap_or_default();
+    message(body).unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+fn message(body: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(body).ok()?;
     let said = [&json["error"]["message"], &json["message"], &json["error"]].into_iter().find_map(Value::as_str);
-    said.filter(|said| !said.is_empty()).map_or_else(|| format!("HTTP {status}"), str::to_owned)
+    said.filter(|said| !said.is_empty()).map(str::to_owned)
 }
 
 /// Whether an event says that the saved conversation it ends was not closed.
 fn not_closed(event: &str) -> bool {
     let json: Value = serde_json::from_str(event).unwrap_or_default();
     json["type"] == "RunError" && json["code"] == "log_not_closed"
-}
-
-/// The code flotillad gives with a refusal.
-fn code(body: &str) -> Option<String> {
-    let json: Value = serde_json::from_str(body).ok()?;
-    json["code"].as_str().or_else(|| json["error"]["code"].as_str()).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -466,22 +462,28 @@ mod tests {
         let (stream, _) = followed(&mut open, AT);
         open.refused(stream, 404, r#"{"code":"none","message":"its agent has not started"}"#, AT);
         let view = open.view(None);
-        assert_eq!((view.follows, view.says.as_str()), (Follows::NothingYet, "No conversation yet: its agent has not started"));
+        assert_eq!((view.follows, view.says.as_str()), (Follows::NothingYet, "its agent has not started"));
 
         // One that may pass says so throughout, though it is asked again.
         for _ in 0..2 {
             let now = open.due().expect("it tries again");
             let (stream, _) = followed(&mut open, now);
             open.refused(stream, 503, r#"{"error":"its log is on a machine that is away"}"#, now);
-            assert_eq!(open.view(None).says, "Reconnecting: its log is on a machine that is away");
+            assert_eq!(open.view(None).says, "its log is on a machine that is away");
         }
         let now = open.due().unwrap();
         let (stream, _) = followed(&mut open, now);
-        assert_eq!(open.view(None).says, "Reconnecting: its log is on a machine that is away");
+        assert_eq!(open.view(None).says, "its log is on a machine that is away");
         open.refused(stream, 500, r#"{"error":"its log is damaged"}"#, now);
         let view = open.view(None);
-        assert_eq!((view.follows, view.says.as_str()), (Follows::Refused, "This conversation can't be read: its log is damaged"));
+        assert_eq!((view.follows, view.says.as_str()), (Follows::Refused, "its log is damaged"));
         assert_eq!(open.due(), None);
+
+        // Only what gives no reason of its own is explained.
+        open.retry(now);
+        let (stream, _) = followed(&mut open, now);
+        open.refused(stream, 500, "<html>", now);
+        assert_eq!(open.view(None).says, "This conversation can't be read: HTTP 500");
     }
 
     #[test]
@@ -492,7 +494,7 @@ mod tests {
         open.ended(stream, None, not_closed, AT);
         let view = open.view(None);
         assert_eq!(view.follows, Follows::Finished, "though it is listed as running");
-        assert_eq!(view.says, "This session has finished. The end of its conversation may be missing.");
+        assert_eq!(view.says, "This session has finished.");
         open.retry(AT);
         assert_eq!(open.due(), None);
 
@@ -527,11 +529,11 @@ mod tests {
         let now = open.due().expect("it asks what was saved");
         let (stream, _) = followed(&mut open, now);
         open.refused(stream, 500, r#"{"code":"not_saved","message":"its transcript was not shipped"}"#, now);
-        assert_eq!(open.view(None).says, "This conversation wasn't saved: its transcript was not shipped");
+        assert_eq!(open.view(None).says, "its transcript was not shipped");
         open.retry(now);
         let (stream, _) = followed(&mut open, now);
         open.refused(stream, 500, r#"{"code":"unreadable","message":"its records are of another version"}"#, now);
-        assert_eq!(open.view(None).says, "This conversation can't be read: its records are of another version");
+        assert_eq!(open.view(None).says, "its records are of another version");
         assert_eq!(open.due(), None);
 
         // Opened by its address alone, and followed again once it is listed.
