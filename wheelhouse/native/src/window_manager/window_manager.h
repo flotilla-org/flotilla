@@ -271,10 +271,31 @@ struct WM_EventList
   B32 frame_ready; // presentation wake only; does not dirty other windows
 };
 
+// What a frame that isn't ready to build answers: when to call it again.
+typedef enum WM_WaitKind
+{
+  WM_WaitKind_Now,   // with the events there are, without waiting for one
+  WM_WaitKind_Event, // when there is an event, a wake or a display's frame
+  WM_WaitKind_Time,  // the same, or at until_us if that comes first
+  WM_WaitKind_Stop,  // never: the app is done
+}
+WM_WaitKind;
+
+typedef struct WM_Wait WM_Wait;
+struct WM_Wait
+{
+  WM_WaitKind kind;
+  U64 until_us; // on now_time_us's clock
+};
+
 ////////////////////////////////
 //~ rjf: Application-Defined Frame Hook Forward Declaration
 
+// The app's loop, as far as its next built frame: whether it is done.
 internal B32 frame(void);
+// A frame the window manager needs before its event wait returns, through
+// update_live.
+internal void frame_live(void);
 
 ////////////////////////////////
 //~ rjf: Handle Type Helpers
@@ -291,6 +312,23 @@ internal F32 wm_layout_scale_from_window(WM_Window window);
 //~ rjf: Event Functions (Helpers, Implemented Once)
 
 internal String8 wm_string_from_event_kind(WM_EventKind kind);
+// The answer to a wm_request_*. A wake comes with it.
+typedef struct WM_RequestResult WM_RequestResult;
+struct WM_RequestResult
+{
+  WM_RequestResult *next;
+  U64 id;
+  B32 accepted;
+  String8 path; // the file picked
+};
+
+// Main thread only. The next answer, if there is one.
+internal B32 wm_take_request_result(Arena *arena, WM_RequestResult *out);
+// For a system's layer: a new request's id, and its answer.
+internal U64 wm_request_begin(void);
+internal void wm_request_end(U64 id, B32 accepted, String8 path);
+// Takes the system's events as an answer asked: the one place that waits.
+internal WM_EventList wm_next_events(Arena *arena, WM_Wait wait);
 internal void wm_set_wait_deadline(U64 until_us);
 internal U64 wm_take_wait_timeout_us(void);
 internal void wm_count_wakeup(void);
@@ -508,8 +546,13 @@ internal void           wm_set_cursor(WM_Cursor cursor);
 ////////////////////////////////
 //~ rjf: @os_hooks Native User-Facing Graphical Messages (Implemented Per-OS)
 
+// Holds up the program until it is read: only for one about to end.
 internal void           wm_graphical_message(B32 error, String8 title, String8 message);
-internal String8        wm_graphical_pick_file(Arena *arena, String8 initial_path);
+// Ask the person through the system's own dialog, over `window`, which takes
+// no input until they answer. Each returns at once, with an id for the answer
+// (wm_take_request_result), or 0 where the system can't ask.
+internal U64            wm_request_message(WM_Window window, B32 error, String8 title, String8 message);
+internal U64            wm_request_file(WM_Window window, String8 initial_path);
 
 ////////////////////////////////
 //~ rjf: @os_hooks Shell Operations

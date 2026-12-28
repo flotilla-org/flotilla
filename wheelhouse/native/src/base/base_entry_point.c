@@ -158,30 +158,41 @@ update_tick_idx(void)
   return result;
 }
 
-internal B32
-update(void)
+internal void
+update_tick(void)
 {
-#if OS_MAC && defined(__OBJC__)
-  // The custom AppKit loop does not run NSApplication's per-event pool.
-  // Drain autoreleased Cocoa/Metal objects after every update, including
-  // updates entered from native resize callbacks. GPU work retains its own
-  // dependencies; explicit cross-frame renderer ownership remains unchanged.
-  @autoreleasepool
-  {
-#endif
   ProfTick(0);
   ins_atomic_u64_inc_eval(&global_update_tick_idx);
 #if defined(FONT_CACHE_H)
   fnt_frame();
 #endif
-#if OS_FEATURE_GRAPHICAL
-  B32 result = frame();
+}
+
+// The custom AppKit loop does not run NSApplication's per-event pool. Drain
+// autoreleased Cocoa/Metal objects after every update, including those
+// native resize callbacks ask for. GPU work retains its own dependencies;
+// explicit cross-frame renderer ownership remains unchanged.
+#if OS_MAC && defined(__OBJC__)
+# define UpdateScope @autoreleasepool
 #else
+# define UpdateScope
+#endif
+
+internal B32
+update(void)
+{
   B32 result = 0;
+#if OS_FEATURE_GRAPHICAL
+  UpdateScope { result = frame(); }
 #endif
   return result;
-#if OS_MAC && defined(__OBJC__)
-  }
+}
+
+internal void
+update_live(void)
+{
+#if OS_FEATURE_GRAPHICAL
+  UpdateScope { frame_live(); }
 #endif
 }
 

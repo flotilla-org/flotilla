@@ -209,7 +209,8 @@ WM_HookTable:
   {set_preferred_native_menu_bar                `B32` `B32 enabled` `enabled`}
   {set_cursor                                   `void` `WM_Cursor cursor` `cursor`}
   {graphical_message                            `void` `B32 error, String8 title, String8 message` `error, title, message`}
-  {graphical_pick_file                          `String8` `Arena *arena, String8 initial_path` `arena, initial_path`}
+  {request_message                              `U64` `WM_Window window, B32 error, String8 title, String8 message` `window, error, title, message`}
+  {request_file                                 `U64` `WM_Window window, String8 initial_path` `window, initial_path`}
   {show_in_filesystem_ui                        `B32` `String8 path` `path`}
   {open_in_browser                              `B32` `String8 url` `url`}
   {quit_finished                                `B32` `void` ` `}

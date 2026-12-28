@@ -335,10 +335,17 @@ wm_graphical_message(B32 error, String8 title, String8 message)
 {
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
 {
-  return str8_zero();
+  return 0;
+}
+
+// The test answers it (wm_request_end).
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  return wm_request_begin();
 }
 
 ////////////////////////////////

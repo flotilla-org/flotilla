@@ -571,7 +571,7 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         PAINTSTRUCT ps = {0};
         BeginPaint(hwnd, &ps);
         w32_wm_read_facts();
-        update();
+        update_live();
         EndPaint(hwnd, &ps);
         DwmFlush();
       }break;
@@ -1897,11 +1897,14 @@ wm_send_frame_ready_event(WM_Window window)
   return 0;
 }
 
+internal void w32_wm_open_requests(void);
+
 internal WM_EventList
 wm_get_events(Arena *arena, B32 wait)
 {
   w32_wm_event_arena = arena;
   MemoryZeroStruct(&w32_wm_event_list);
+  w32_wm_open_requests();
   MSG msg = {0};
   U64 timeout_us = wait ? wm_take_wait_timeout_us() : 0;
   B32 bounded = wait && timeout_us != max_U64;
@@ -2089,28 +2092,61 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   scratch_end(scratch);
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+// MessageBoxW and GetOpenFileNameW run a message loop of their own until they
+// are answered. The event wait opens them, not the frame that asked: that loop
+// can ask for a frame, and none is built inside another.
+internal U64
+w32_wm_push_request(B32 file, B32 error, String8 title, String8 text)
 {
-  String8 result = {0};
+  if(w32_wm_request_arena == 0) { w32_wm_request_arena = arena_alloc(); }
+  W32_WM_Request *request = push_array(w32_wm_request_arena, W32_WM_Request, 1);
+  request->id = wm_request_begin();
+  request->file = file;
+  request->error = error;
+  request->title = str16_from_8(w32_wm_request_arena, title);
+  request->text = str16_from_8(w32_wm_request_arena, text);
+  SLLQueuePush(w32_wm_first_request, w32_wm_last_request, request);
+  wm_send_wakeup_event();
+  return request->id;
+}
+
+internal void
+w32_wm_open_requests(void)
+{
+  // One at a time: a dialog's own loop can't come here, but its frames can ask.
+  for(;w32_wm_first_request != 0;)
   {
-    Temp scratch = scratch_begin(&arena, 1);
-    U64 buffer_size = 4096;
-    U16 *buffer = push_array(scratch.arena, U16, buffer_size);
-    OPENFILENAMEW params = {sizeof(params)};
+    Temp scratch = scratch_begin(0, 0);
+    W32_WM_Request *request = w32_wm_first_request;
+    String8 path = {0};
+    if(request->file)
     {
+      U64 buffer_size = 4096;
+      U16 *buffer = push_array(scratch.arena, U16, buffer_size);
+      OPENFILENAMEW params = {sizeof(params)};
       params.lpstrFile = (WCHAR *)buffer;
       params.nMaxFile = buffer_size;
-      params.lpstrInitialDir = (WCHAR *)str16_from_8(scratch.arena, initial_path).str;
+      params.lpstrInitialDir = (WCHAR *)request->text.str;
+      if(GetOpenFileNameW(&params)) { path = str8_from_16(scratch.arena, str16_cstring((U16 *)buffer)); }
     }
-    if(GetOpenFileNameW(&params))
-    {
-      result = str8_from_16(arena, str16_cstring((U16 *)buffer));
-    }
-    w32_wm_read_facts();
+    else { MessageBoxW(0, (WCHAR *)request->text.str, (WCHAR *)request->title.str, MB_OK|(!!request->error*MB_ICONERROR)); }
+    wm_request_end(request->id, !request->file || path.size != 0, path);
+    SLLQueuePop(w32_wm_first_request, w32_wm_last_request);
     scratch_end(scratch);
   }
-  return result;
+  if(w32_wm_request_arena != 0) { arena_clear(w32_wm_request_arena); }
+}
+
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
+{
+  return w32_wm_push_request(0, error, title, message);
+}
+
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  return w32_wm_push_request(1, 0, str8_zero(), initial_path);
 }
 
 ////////////////////////////////

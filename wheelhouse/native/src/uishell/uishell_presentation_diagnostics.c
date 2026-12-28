@@ -15,7 +15,7 @@ uishell_presentation_wait(WM_Window window, R_Handle renderer)
   U64 end = now_time_us()+UISHELL_DISPLAY_WAIT_US;
   while(!r_window_frame_ready(window, renderer) && now_time_us() < end)
   {
-    wm_get_events(scratch.arena, 0);
+    wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
     r_window_request_frame(window, renderer, 1);
     sleep_ms(1);
   }
@@ -52,9 +52,6 @@ uishell_live_resize_diagnostics(void)
   if(r_mtl_state->presentation_log_fd<0)
   { r_mtl_state->presentation_log_fd = open("/dev/null", O_WRONLY); }
   U64 first=r_mtl_state->presentation_log_serial;
-  U64 depth=rd_state->frame_depth;
-  // AppKit normally enters tracking from inside wm_get_events in rd_frame.
-  rd_state->frame_depth=1;
   rd_request_frame();
   ws->render_pending = 1;
   NSSize original=window.contentView.frame.size;
@@ -72,7 +69,6 @@ uishell_live_resize_diagnostics(void)
   U64 during=r_mtl_state->presentation_log_serial-first;
   [timer invalidate];
   [(MAC_WM_WindowDelegate *)window.delegate macLiveResizeStopDisplayLink];
-  rd_state->frame_depth=depth;
   [window setContentSize:original];
   fprintf(stderr,"live resize: %llu submissions during %u geometry changes: %s\n",during,step,during>=3?"passed":"FAILED");
   return during>=3;
@@ -559,9 +555,9 @@ uishell_presentation_diagnostics(void)
     r_window_request_frame(windows[i], renderers[i], 0);
   }
   // The same pump can return input/content wakes while no drawable is ready.
-  wm_get_events(scratch.arena, 0);
+  wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   wm_send_wakeup_event();
-  WM_EventList events = wm_get_events(scratch.arena, 1);
+  WM_EventList events = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Event});
   PresentationCheck(events.count > 0, "ordinary wake does not wait for presentation");
   PresentationCheck(!events.frame_ready, "paused links do not generate display wakes");
 
@@ -591,7 +587,7 @@ uishell_presentation_diagnostics(void)
   // Miniaturization is an asynchronous AppKit/Dock transition.
   U64 minimize_deadline = now_time_us()+3000000;
   while(!wm_window_facts(windows[0])->minimized && now_time_us() < minimize_deadline)
-  { wm_get_events(scratch.arena, 0); sleep_ms(1); }
+  { wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now}); sleep_ms(1); }
   PresentationCheck(wm_window_facts(windows[0])->minimized, "native minimization completed");
   r_window_request_frame(windows[0], renderers[0], 1);
   PresentationCheck(!r_window_frame_ready(windows[0], renderers[0]) && native->display_link.paused,
@@ -599,6 +595,35 @@ uishell_presentation_diagnostics(void)
   wm_window_set_minimized(windows[0], 0);
   r_window_request_frame(windows[0], renderers[0], 1);
   PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "restored window becomes ready");
+
+  // A dialog of the system's takes its window's input, holds up nothing, and
+  // gives one answer.
+  for(U64 file = 0; file < 2; file += 1)
+  {
+    U64 id = file ? wm_request_file(windows[1], str8_lit("/tmp")) :
+                    wm_request_message(windows[1], 0, str8_lit("Presentation diagnostics"), str8_lit("Closes itself."));
+    WM_RequestResult answer = {0};
+    PresentationCheck(id != 0 && !wm_take_request_result(scratch.arena, &answer), "a dialog opens without an answer");
+    PresentationCheck(wm_request_message(windows[1], 0, str8_lit("Second"), str8_zero()) == 0, "a window has one dialog at a time");
+    NSWindow *parent = mac_wm_test_ns_window(windows[1]);
+    NSEvent *press = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+      timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[parent windowNumber]
+      context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+    [NSApp postEvent:press atStart:NO];
+    WM_EventList under = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
+    B32 pressed = 0;
+    for(WM_Event *e = under.first; e != 0; e = e->next) { pressed |= e->kind == WM_EventKind_Press; }
+    PresentationCheck(!pressed, "a window under a dialog takes no keys");
+    if([parent attachedSheet] != 0) { [parent endSheet:[parent attachedSheet] returnCode:NSModalResponseCancel]; }
+    B32 answered = 0;
+    for(U64 end = now_time_us()+3000000; !answered && now_time_us() < end;)
+    {
+      wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Time, end});
+      answered = wm_take_request_result(scratch.arena, &answer);
+    }
+    PresentationCheck(answered && answer.id == id && answer.accepted == !file && answer.path.size == 0, "a dialog's answer comes later, once");
+    PresentationCheck(!wm_take_request_result(scratch.arena, &answer), "and only once");
+  }
   for(U64 i = 0; i < 2; i += 1)
   {
     // Close with an outstanding request/drawable; callbacks must be invalidated
@@ -606,7 +631,7 @@ uishell_presentation_diagnostics(void)
     r_window_unequip(windows[i], renderers[i]);
     wm_window_close(windows[i]);
   }
-  wm_get_events(scratch.arena, 0);
+  wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   scratch_end(scratch);
 #undef PresentationCheck
   fprintf(stderr, "presentation diagnostics %s\n", ok ? "passed" : "failed");
