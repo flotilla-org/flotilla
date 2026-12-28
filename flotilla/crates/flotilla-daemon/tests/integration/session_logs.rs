@@ -162,16 +162,16 @@ async fn an_operator_lists_and_reads_a_convoys_shipped_session_log() {
     }
 
     let list = |convoy: Option<String>| daemon.execute(CommandAction::QuerySessionLogs { convoy });
-    let CommandValue::SessionLogs { streams } = list(Some(convoy.clone())).await else { panic!("a listing") };
+    let CommandValue::SessionLogs { streams, .. } = list(Some(convoy.clone())).await else { panic!("a listing") };
     let [stream] = streams.as_slice() else { panic!("the convoy's one thread: {streams:?}") };
     assert_eq!(
         (stream.harness.as_str(), stream.thread.as_str(), stream.convoy.as_deref(), stream.role.as_deref(), stream.generations),
         ("claude-code", thread.as_str(), Some(convoy.as_str()), Some("coder"), 1)
     );
     assert!(!stream.closed, "its crew still runs");
-    let CommandValue::SessionLogs { streams: every } = list(None).await else { panic!("a listing") };
+    let CommandValue::SessionLogs { streams: every, .. } = list(None).await else { panic!("a listing") };
     assert!(every.iter().any(|listed| listed == stream), "every stream includes the convoy's: {every:?}");
-    let CommandValue::SessionLogs { streams: none } = list(Some("no-such-convoy".into())).await else { panic!("a listing") };
+    let CommandValue::SessionLogs { streams: none, .. } = list(Some("no-such-convoy".into())).await else { panic!("a listing") };
     assert!(none.is_empty(), "{none:?}");
 
     let read = |from: Option<String>, convoy: Option<String>| {
