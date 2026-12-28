@@ -5463,6 +5463,7 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
+        "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
@@ -5521,6 +5522,7 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
+        "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
@@ -5579,6 +5581,7 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
+        "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
@@ -5637,6 +5640,7 @@ rust_test(
     incremental_enabled = incremental(),
     run_env = {
         "CARGO_MANIFEST_DIR": "flotilla/crates/flotilla-connector-claude-code",
+        "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
         "HEGEL_CONFIG": "flotilla/hegel.toml",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",

@@ -512,12 +512,8 @@ fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], 
                 starts.push(*at);
                 message = Some(String::new());
             }
-            Some(Start::Message(id)) => {
-                if message.replace(id.clone()).is_some_and(|last| last != id) {
-                    starts.push(*at);
-                }
-            }
-            None => {}
+            Some(Start::Message(id)) if message.replace(id.clone()).is_some_and(|last| last != id) => starts.push(*at),
+            _ => {}
         }
     }
     let read_from = |start: u64| {

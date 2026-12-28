@@ -1,7 +1,7 @@
 //! The recordings Fearnought's `claude-to-events.py` is held to, read by the Rust translator.
 
 use std::{
-    fs,
+    env, fs,
     path::{Path, PathBuf},
 };
 
@@ -21,7 +21,11 @@ struct Case {
 }
 
 fn cases() -> Vec<Case> {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fearnought/crates/conversation-events/fixtures/claude-code");
+    // Buck names the directory: these are another project's files.
+    let fixtures = env::var_os("CLAUDE_CODE_RECORDINGS").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fearnought/crates/conversation-events/fixtures/claude-code"),
+        PathBuf::from,
+    );
     let files = |directory: &Path| -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = fs::read_dir(directory).expect("a directory").map(|entry| entry.expect("an entry").path()).collect();
         files.sort();
