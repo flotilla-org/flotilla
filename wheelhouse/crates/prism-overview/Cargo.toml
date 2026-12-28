@@ -5,7 +5,12 @@ edition = "2021"
 version = "0.1.0"
 publish = false
 
+[features]
+world-pages = ["prism-world/surface-map"]
+control-study = ["dep:prism-panels"]
+
 [dependencies]
+prism-panels = { optional = true, path = "../../../prism/crates/panels", features = ["study"] }
 wheelhouse-core = {path="../wheelhouse-core"}
 prism-core = {path="../../../prism/crates/core"}
 prism-world = {default-features=false, path="../../../prism/crates/world"}
@@ -19,6 +24,3 @@ pollster = "0.4"
 pollster = "0.4"
 # A device that runs no GPU work, for the tests that need no pixels.
 wgpu = {version="=31.0.1",default-features=false,features=["noop"]}
-
-[features]
-world-pages = ["prism-world/surface-map"]
