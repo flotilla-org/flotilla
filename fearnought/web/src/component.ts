@@ -105,6 +105,7 @@ export class ConversationWidget {
       answer: (key, id, input, value) => this.answer(key, id, input, value),
       open: (target, event) => this.callbacks.onOpen?.(target, event),
       opens: () => this.callbacks.onOpen !== undefined,
+      answers: () => this.callbacks.onAnswer !== undefined,
     });
     this.findBar = new FindBar({
       find: (query, { regex, caseSensitive }) => {
@@ -203,6 +204,7 @@ export class ConversationWidget {
   /** Replaces the callbacks given, and leaves the others. */
   update(callbacks: ConversationCallbacks) {
     Object.assign(this.callbacks, callbacks);
+    this.schedule();
   }
 
   scrollToEnd() {
@@ -363,8 +365,11 @@ export class ConversationWidget {
   }
 
   private answer(key: bigint, id: string, input: FormInput, value: string) {
+    const { onAnswer } = this.callbacks;
+    // Taken away since the last frame: the next one shows the form without its buttons.
+    if (!onAnswer) return;
     const body = this.conversation.answer(key, id, input, value);
-    if (body !== undefined) this.callbacks.onAnswer?.(body);
+    if (body !== undefined) onAnswer(body);
     this.schedule();
   }
 

@@ -11,6 +11,8 @@ export interface Events {
   open(target: OpenTarget, event: MouseEvent): void;
   /** Whether the host opens files and subagents' threads. */
   opens(): boolean;
+  /** Whether the host takes answers. */
+  answers(): boolean;
 }
 
 export type OpenTarget =
@@ -72,6 +74,7 @@ export class Page {
 
   /** Draws `placed` and returns the height of each row it shows. */
   draw(placed: Placed[]): Float32Array {
+    for (const { form } of this.drawn.values()) form?.takes(this.events.answers());
     const keys = new Set(placed.map((p) => p.key));
     for (const [key, drawn] of this.drawn) {
       if (keys.has(key)) continue;
@@ -180,7 +183,7 @@ export class Page {
         return drawn;
       }
       case "form": {
-        const form = new FormView((id, input, value) => this.events.answer(key, id, input, value));
+        const form = new FormView((id, input, value) => this.events.answer(key, id, input, value), this.events.answers());
         const drawn = block(form.el, "form");
         drawn.form = form;
         form.update(node.items);
