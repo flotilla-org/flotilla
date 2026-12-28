@@ -3,31 +3,33 @@ use crate::cli::args::{ArtifactSubCommand, Cli};
 use color_eyre::Result;
 use flotilla_client::DaemonEndpoint;
 use flotilla_protocol::{output::OutputFormat, Response, ARTIFACT_VIEW_HEADER};
-use std::path::{Path, PathBuf};
+use std::{
+    io::{ErrorKind, Write},
+    path::Path,
+};
 use tokio::io::AsyncWriteExt;
 
 pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format: OutputFormat) -> Result<()> {
+    if let ArtifactSubCommand::Get { reference, output } = command {
+        return match output {
+            Some(path) => {
+                let (size, view_url) = get(cli, &reference, &path).await?;
+                print_get(&path, size, view_url, &reference, format);
+                Ok(())
+            }
+            None => {
+                let held = tempfile::tempdir()?;
+                let path = held.path().join("body");
+                get(cli, &reference, &path).await?;
+                print_body(&path)
+            }
+        };
+    }
     // A crew in its vessel puts and lists its convoy's artifacts as verbs, as itself (#4967).
     #[cfg(unix)]
     if let Some(seat) = super::verbs::crew_seat() {
         if let Some(answer) = crew_artifact(cli, &command, &seat).await {
-            match answer.map_err(|error| color_eyre::eyre::eyre!(error))? {
-                Response::ArtifactGet { size, view_url } => {
-                    let ArtifactSubCommand::Get { reference, output } = command else { unreachable!("a get answered") };
-                    print_get(&output.unwrap_or_else(|| default_output(&reference)), size, view_url, &reference, format);
-                }
-                answer => print_answer(answer, format)?,
-            }
-            return Ok(());
-        }
-    }
-    if let ArtifactSubCommand::Get { reference, output } = &command {
-        let endpoint = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
-        if !matches!(endpoint, DaemonEndpoint::Local(_)) {
-            let path = output.clone().unwrap_or_else(|| default_output(reference));
-            let (size, view_url) = download(&endpoint, reference, &path).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-            print_get(&path, size, view_url, reference, format);
-            return Ok(());
+            return print_answer(answer.map_err(|error| color_eyre::eyre::eyre!(error))?, format);
         }
     }
     let daemon = connect_socket(cli).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
@@ -45,13 +47,7 @@ pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format
                 .map_err(|error| color_eyre::eyre::eyre!(error))?;
             print_answer(Response::ArtifactPut { address, digest, view_url }, format)?;
         }
-        ArtifactSubCommand::Get { reference, output } => {
-            let path = output.unwrap_or_else(|| default_output(&reference));
-            let destination = if path.is_absolute() { path.clone() } else { std::env::current_dir()?.join(&path) };
-            let (size, view_url) =
-                daemon.artifact_get(reference.clone(), destination).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-            print_get(&path, size, view_url, &reference, format);
-        }
+        ArtifactSubCommand::Get { .. } => unreachable!("a get is run above"),
         ArtifactSubCommand::List { convoy, kind, about, project } => {
             if project.is_some() {
                 return Err(color_eyre::eyre::eyre!("--project lists a crew's project; an operator lists with --convoy"));
@@ -61,6 +57,30 @@ pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format
         }
     }
     Ok(())
+}
+
+/// Writes the artifact `reference` names to `path`, relative to this process's directory.
+async fn get(cli: &Cli, reference: &str, path: &Path) -> Result<(u64, Option<String>)> {
+    let absolute = std::env::current_dir()?.join(path);
+    #[cfg(unix)]
+    if let Some(seat) = super::verbs::crew_seat() {
+        let written = async {
+            let seat = seated(cli, &seat, true).await?;
+            answered(cli, flotilla_client::crew_verbs::artifact_get(&seat, reference, &absolute)?).await
+        };
+        return match written.await.map_err(|error| color_eyre::eyre::eyre!(error))? {
+            Response::ArtifactGet { size, view_url } => Ok((size, view_url)),
+            other => Err(color_eyre::eyre::eyre!("the daemon answered {other:?}")),
+        };
+    }
+    let endpoint = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let written = if matches!(endpoint, DaemonEndpoint::Local(_)) {
+        let daemon = connect_socket(cli).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
+        daemon.artifact_get(reference.to_owned(), absolute).await
+    } else {
+        download(&endpoint, reference, path).await
+    };
+    written.map_err(|error| color_eyre::eyre::eyre!(error))
 }
 
 /// Writes the artifact `reference` names at `daemon` to `path` here: a daemon on another machine
@@ -89,8 +109,14 @@ pub async fn download(daemon: &DaemonEndpoint, reference: &str, path: &Path) -> 
     Ok((size, view_url))
 }
 
-fn default_output(reference: &str) -> PathBuf {
-    PathBuf::from(reference.rsplit('/').next().unwrap_or(reference))
+fn print_body(path: &Path) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    let printed = std::fs::File::open(path).and_then(|mut body| std::io::copy(&mut body, &mut out)).and_then(|_| out.flush());
+    match printed {
+        // Whoever read it has had enough, as `head` does.
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(()),
+        printed => Ok(printed?),
+    }
 }
 
 fn print_get(path: &std::path::Path, size: u64, view_url: Option<String>, reference: &str, format: OutputFormat) {
@@ -156,25 +182,18 @@ async fn crew_artifact(
                 })
             }
         }
-        ArtifactSubCommand::Get { reference, output } => {
-            // Relative to the crew's shell, not the session's directory the daemon would join.
-            let path = output.clone().unwrap_or_else(|| default_output(reference));
-            let path = if path.is_absolute() {
-                path
-            } else {
-                match std::env::current_dir() {
-                    Ok(cwd) => cwd.join(path),
-                    Err(error) => return Some(Err(error.to_string())),
-                }
-            };
-            seated(cli, seat, true).await.and_then(|seat| crew_verbs::artifact_get(&seat, reference, &path))
-        }
+        ArtifactSubCommand::Get { .. } => return None,
     };
-    let answer = async {
-        let call = call?;
-        crew_verbs::response(super::verbs::crew_invoke(cli, call.verb, &call.invocation()).await?)
-    };
-    Some(answer.await)
+    Some(match call {
+        Ok(call) => answered(cli, call).await,
+        Err(error) => Err(error),
+    })
+}
+
+/// What the daemon answers `call`, the crew's own.
+#[cfg(unix)]
+async fn answered(cli: &Cli, call: flotilla_client::crew_verbs::CrewCall) -> Result<Response, String> {
+    flotilla_client::crew_verbs::response(super::verbs::crew_invoke(cli, call.verb, &call.invocation()).await?)
 }
 
 /// `seat` with its project read when `needed`: a call on the crew's project names it.
