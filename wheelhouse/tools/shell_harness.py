@@ -3,11 +3,11 @@
 amalgamation (native/src/uishell/uishell_main.c) with its entry point replaced
 by a test's, so the command routing and UI collaborators stay real.
 
-    shell_harness.py docking_integration|state_behaviour OUT
+    shell_harness.py docking_integration|state_behaviour|frame_loop OUT
 
 writes the harness's source to OUT; Buck compiles it (targets.bzl's
-docking-integration-harness and state-behaviour-harness), and
-tools/test-docking-integration.py and tools/test-state-behaviour.py import
+docking-integration-harness, state-behaviour-harness and frame-loop-harness),
+and tools/test-docking-integration.py and tools/test-state-behaviour.py import
 harness_source() to compile it themselves after native/build.sh.
 """
 from pathlib import Path
@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HARNESSES = {
     'docking_integration': 'shell/tests/docking_integration.c',
     'state_behaviour': 'uishell/tests/state_behaviour.c',
+    'frame_loop': 'shell/tests/frame_loop.c',
 }
 
 

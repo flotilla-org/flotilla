@@ -4742,9 +4742,8 @@ rd_autosave(void)
 // each idle poll. A frame can change config, or Presentation State only
 // rd_autosave sees, after its own autosave: one is always due after it.
 internal void
-rd_autosave_when_due(B32 built)
+rd_autosave_when_due(B32 built, U64 now_us)
 {
-  U64 now_us = now_time_us();
   if(rd_state->autosave_due_us != 0 && now_us >= rd_state->autosave_due_us)
   {
     rd_autosave();
@@ -12552,7 +12551,7 @@ uishell_route_command_activation(Arena *arena, RD_WindowState *ws, WM_Event *eve
             cmd_name = RD_APP_BINDING_VERSION_REMAP_NEW_NAME_TABLE[idx];
           }
         }
-        // rd_frame derives focused_view from this same current view register.
+        // rd_frame_build derives focused_view from this same current view register.
         if(terminal)
         { uishell_terminal_page_binding_accept(ws, event->key, cmd_name, uishell_regs()->view); }
         uishell_cmd("run_command", .cmd_name = cmd_name);
@@ -12635,12 +12634,11 @@ rd_window_state_release(RD_WindowState *ws)
 }
 
 internal void
-rd_frame(void)
+rd_frame_begin(RD_Turn *turn)
 {
   ProfBeginFunction();
-  Temp scratch = scratch_begin(0, 0);
+  // Ends with the build, so what a wait's callbacks log is the frame's.
   log_scope_begin();
-  rd_state->frame_depth += 1;
   
   //////////////////////////////
   //- rjf: (DEBUG) take top-level cfg roots, stringize them, and store them to hash store
@@ -12693,20 +12691,21 @@ rd_frame(void)
     rd_state->hover_regs = push_array(rd_frame_arena(), UIShell_Regs, 1);
     rd_state->hover_regs_slot = UIShell_ContextRegSlot_Null;
   }
-  B32 allow_text_hotkeys = !rd_state->text_edit_mode;
+  turn->allow_text_hotkeys = !rd_state->text_edit_mode;
+  turn->was_idle = 1;
   rd_state->text_edit_mode = 0;
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     arena_clear(rd_state->cmd_output_arena);
     MemoryZeroStruct(&rd_state->cmd_outputs);
   }
   
-  if(rd_state->frame_depth == 1) { rd_dock_restore_layouts(); }
+  if(!turn->live) { rd_dock_restore_layouts(); }
 
   //////////////////////////////
   //- rjf: select a shown tab in each of the Visible Workspace's panels that has none
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     Temp scratch = scratch_begin(0, 0);
     CFG_NodePtrList windows = cfg_node_top_level_list_from_string(scratch.arena, str8_lit("window"));
@@ -12732,7 +12731,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: garbage collect untouched immediate cfg trees
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     CFG_Node *transient = cfg_node_child_from_string(cfg_node_root(), str8_lit("transient"));
     B32 keep_all = rd_state->hot_immediates_count > ArrayCount(rd_state->hot_immediates);
@@ -12759,7 +12758,7 @@ rd_frame(void)
   //- release the states of Views that left a live place, and the
   // arrangements of owners that went
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     rd_view_states_release_unowned();
     rd_arrangements_release_unowned();
@@ -12768,7 +12767,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: animate all views
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     B32 any_window_is_focused = 0;
     for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
@@ -12819,81 +12818,92 @@ rd_frame(void)
       }
     }
   }
-  
-  //////////////////////////////
-  //- rjf: get events from the OS
-  //
-  WM_EventList events = {0};
-  B32 frame_was_idle = 1;
-  if(rd_state->frame_depth == 1)
+  ProfEnd();
+}
+
+internal B32
+rd_frame_due(RD_Turn *turn, WM_EventList *batch, U64 now_us, WM_Wait *wait)
+{
+  if(batch != 0)
   {
-    // One build per presented frame. Input that arrives between display
-    // opportunities waits, with whatever follows it, for the next one: a
-    // build that is never presented still advances caches as if it had drawn.
-    for(B32 pumped = 0;;)
+    B32 timed_out = turn->polls_next;
+    turn->events.frame_ready |= batch->frame_ready;
+    wm_event_list_concat_in_place(&turn->events, batch);
+    turn->pumped = 1;
+    // Windows' timed waits can end up to a timer tick early.
+    if(timed_out && turn->events.count == 0 && !turn->events.frame_ready && wm_wakeups_sent() == rd_state->wakeups_built &&
+       now_us + RD_IDLE_POLL_EARLY_US >= rd_state->idle_poll_due_us)
     {
-      // No window state exists before the first frame makes one.
-      B32 any_ready = 0, any_pending = 0, any_requested = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
-      if(rd_state->frame_deadline_us != 0 && now_time_us() >= rd_state->frame_deadline_us)
-      {
-        rd_state->frame_deadline_us = 0;
-        rd_state->num_frames_requested = Max(rd_state->num_frames_requested, 1);
-      }
-      for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
-      {
-        B32 requested = rd_state->num_frames_requested != 0 || DEV_always_refresh || w->render_pending || events.count != 0;
-        r_window_request_frame(w->os, w->r, requested);
-        if(!pumped) { frame_was_idle &= !requested; }
-        any_requested |= requested;
-        B32 presentable = !rd_state->frame_replay.no_presentation;
-        any_ready |= requested && presentable && r_window_frame_ready(w->os, w->r);
-        any_pending |= presentable && r_window_frame_pending(w->os, w->r);
-        any_unshown |= w->frames_alive == 0;
-      }
-      if(pumped && (any_ready || !any_pending)) { break; }
-      // Presentation callbacks wake the same pump as input.
-      B32 wait = pumped || (rd_state->num_frames_requested == 0 && !DEV_always_refresh) || (any_pending && !any_ready);
-      // A timed request bounds the wait; when it comes due the next pass
-      // requests its frame.
-      U64 wait_deadline_us = wait ? rd_state->frame_deadline_us : 0;
-      // A request no window can present (each one covered or its display
-      // asleep, with no drawable coming) builds unseen, and an unseen build
-      // doesn't use up the request. Pace those builds rather than pumping
-      // without a wait: input still wakes the pump at once. A window is shown
-      // after its first build, so that one comes at once.
-      if(!wait && !any_ready && !any_pending && !any_unshown)
-      {
-        wait = 1;
-        U64 unseen_due_us = now_time_us() + RD_UNSEEN_FRAME_INTERVAL_US;
-        wait_deadline_us = rd_state->frame_deadline_us != 0 ? Min(rd_state->frame_deadline_us, unseen_due_us) : unseen_due_us;
-      }
-      // With no frame coming, the idle poll bounds the wait as well. When the
-      // wait ends at its time with nothing to show for it (no event, no wake,
-      // no display callback), it runs and the pump waits again: nothing asks
-      // for a frame because time passed, only the poll if what it polled
-      // changed. With a frame coming, the app polls before building it.
-      B32 poll_bounds_wait = wait && !any_requested && rd_state->idle_poll_due_us != 0 &&
-                             (wait_deadline_us == 0 || rd_state->idle_poll_due_us < wait_deadline_us);
-      if(poll_bounds_wait) { wait_deadline_us = rd_state->idle_poll_due_us; }
-      if(wait && wait_deadline_us != 0) { wm_set_wait_deadline(wait_deadline_us); }
-      WM_EventList batch = wm_get_events(scratch.arena, wait);
-      events.frame_ready |= batch.frame_ready;
-      wm_event_list_concat_in_place(&events, &batch);
-      pumped = 1;
-      // Windows' timed waits can end up to a timer tick early.
-      if(poll_bounds_wait && events.count == 0 && !events.frame_ready && wm_wakeups_sent() == rd_state->wakeups_built &&
-         now_time_us() + RD_IDLE_POLL_EARLY_US >= rd_state->idle_poll_due_us)
-      {
-        rd_state->idle_poll_due_us = 0;
-        if(rd_state->idle_poll != 0) { rd_state->idle_poll(); }
-        rd_autosave_when_due(0);
-        pumped = 0;
-      }
+      rd_state->idle_poll_due_us = 0;
+      if(rd_state->idle_poll != 0) { rd_state->idle_poll(); }
+      rd_autosave_when_due(0, now_us);
+      turn->pumped = 0;
     }
-    rd_state->wakeups_built = wm_wakeups_sent();
-    if(rd_state->frame_metrics != 0) { rd_state->frame_metrics->event_wait_us += events.wait_time_us; }
   }
-  
+  // One build per presented frame. Input that arrives between display
+  // opportunities waits, with whatever follows it, for the next one: a
+  // build that is never presented still advances caches as if it had drawn.
+  // No window state exists before the first frame makes one.
+  B32 any_ready = 0, any_pending = 0, any_requested = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
+  if(rd_state->frame_deadline_us != 0 && now_us >= rd_state->frame_deadline_us)
+  {
+    rd_state->frame_deadline_us = 0;
+    rd_state->num_frames_requested = Max(rd_state->num_frames_requested, 1);
+  }
+  for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
+  {
+    B32 requested = rd_state->num_frames_requested != 0 || DEV_always_refresh || w->render_pending || turn->events.count != 0;
+    r_window_request_frame(w->os, w->r, requested);
+    if(!turn->pumped) { turn->was_idle &= !requested; }
+    any_requested |= requested;
+    B32 presentable = !rd_state->frame_replay.no_presentation;
+    any_ready |= requested && presentable && r_window_frame_ready(w->os, w->r);
+    any_pending |= presentable && r_window_frame_pending(w->os, w->r);
+    any_unshown |= w->frames_alive == 0;
+  }
+  if(turn->pumped && (any_ready || !any_pending))
+  {
+    rd_state->wakeups_built = wm_wakeups_sent();
+    if(rd_state->frame_metrics != 0) { rd_state->frame_metrics->event_wait_us += turn->events.wait_time_us; }
+    return 1;
+  }
+  // Presentation callbacks wake the same wait as input.
+  B32 waits = turn->pumped || (rd_state->num_frames_requested == 0 && !DEV_always_refresh) || (any_pending && !any_ready);
+  // A timed request bounds the wait; when it comes due the next call
+  // requests its frame.
+  U64 until_us = waits ? rd_state->frame_deadline_us : 0;
+  // A request no window can present (each one covered or its display
+  // asleep, with no drawable coming) builds unseen, and an unseen build
+  // doesn't use up the request. Pace those builds rather than calling
+  // without a wait: input still wakes the loop at once. A window is shown
+  // after its first build, so that one comes at once.
+  if(!waits && !any_ready && !any_pending && !any_unshown)
+  {
+    waits = 1;
+    U64 unseen_due_us = now_us + RD_UNSEEN_FRAME_INTERVAL_US;
+    until_us = rd_state->frame_deadline_us != 0 ? Min(rd_state->frame_deadline_us, unseen_due_us) : unseen_due_us;
+  }
+  // With no frame coming, the idle poll bounds the wait as well. When the
+  // wait ends at its time with nothing to show for it (no event, no wake,
+  // no display callback), it runs and the frame waits again: nothing asks
+  // for a frame because time passed, only the poll if what it polled
+  // changed. With a frame coming, the app polls before building it.
+  turn->polls_next = waits && !any_requested && rd_state->idle_poll_due_us != 0 &&
+                     (until_us == 0 || rd_state->idle_poll_due_us < until_us);
+  if(turn->polls_next) { until_us = rd_state->idle_poll_due_us; }
+  wait->kind = !waits ? WM_WaitKind_Now : until_us != 0 ? WM_WaitKind_Time : WM_WaitKind_Event;
+  wait->until_us = until_us;
+  return 0;
+}
+
+internal void
+rd_frame_build(RD_Turn *turn)
+{
+  ProfBeginFunction();
+  Temp scratch = scratch_begin(0, 0);
+  WM_EventList events = turn->events;
+  B32 allow_text_hotkeys = turn->allow_text_hotkeys;
+
   //////////////////////////////
   //- rjf: push frame scopes
   //
@@ -12953,7 +12963,7 @@ rd_frame(void)
   //- rjf: target Hz -> delta time
   //
   U64 frame_now_us = now_time_us();
-  F32 elapsed_dt = !frame_was_idle && rd_state->frame_last_time_us ? (F32)(frame_now_us-rd_state->frame_last_time_us)/1000000.f : 1.f/target_hz;
+  F32 elapsed_dt = !turn->was_idle && rd_state->frame_last_time_us ? (F32)(frame_now_us-rd_state->frame_last_time_us)/1000000.f : 1.f/target_hz;
   rd_state->frame_last_time_us = frame_now_us;
   rd_state->frame_dt = rd_state->frame_replay.fixed_dt > 0 ? rd_state->frame_replay.fixed_dt : Clamp(0.f, elapsed_dt, 0.1f);
   
@@ -13221,7 +13231,7 @@ rd_frame(void)
     ////////////////////////////
     //- rjf: process top-level graphical commands
     //
-    if(rd_state->frame_depth == 1) ProfScope("process top-level graphical commands")
+    if(!turn->live) ProfScope("process top-level graphical commands")
     {
       for(;uishell_next_cmd(&cmd);) UIShell_RegsScope()
       {
@@ -13270,18 +13280,18 @@ rd_frame(void)
     }
   }
   
-  if(rd_state->frame_depth == 1) { rd_dock_restore_layouts(); }
+  if(!turn->live) { rd_dock_restore_layouts(); }
 
   //////////////////////////////
   //- rjf: autosave if needed
   //
   // After the frame's commands, so it saves what they changed.
-  if(rd_state->frame_depth == 1) { rd_autosave_when_due(1); }
+  if(!turn->live) { rd_autosave_when_due(1, now_time_us()); }
 
   //////////////////////////////
   //- rjf: update window titles
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     Temp scratch = scratch_begin(0, 0);
     String8 window_title = rd_push_window_title(scratch.arena);
@@ -13316,7 +13326,7 @@ rd_frame(void)
   // the commands pushed by the view will be in the queue, and the core can
   // treat that queue as r/w again.
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     // rjf: rotate
     {
@@ -13593,7 +13603,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: show windows after first frame
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     CFG_IDList windows_to_show = {0};
     for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
@@ -13638,7 +13648,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: bump command batch ring buffer generation
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     rd_state->cmds_gen += 1;
   }
@@ -13666,7 +13676,6 @@ rd_frame(void)
     }
   }
   
-  rd_state->frame_depth -= 1;
   scratch_end(scratch);
   ProfEnd();
 }

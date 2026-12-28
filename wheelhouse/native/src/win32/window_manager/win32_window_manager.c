@@ -571,7 +571,7 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
         PAINTSTRUCT ps = {0};
         BeginPaint(hwnd, &ps);
         w32_wm_read_facts();
-        update();
+        update_live();
         EndPaint(hwnd, &ps);
         DwmFlush();
       }break;

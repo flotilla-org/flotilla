@@ -17,7 +17,7 @@
   {
     live_resize_update_in_progress = 1;
     mac_wm_read_facts();
-    update();
+    update_live();
     live_resize_update_in_progress = 0;
   }
 }
@@ -58,7 +58,7 @@
   if(window != 0 && !(mac_wm_state != 0 && mac_wm_state->suppress_reentrant_frame))
   {
     mac_wm_read_facts();
-    update();
+    update_live();
   }
 }
 - (BOOL)windowShouldClose:(id)sender
@@ -1182,7 +1182,7 @@ wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
     // NOTE: -[NSWindow toggleFullScreen:] drives the enter/exit transition
     // synchronously and posts NSWindowDidEndLiveResizeNotification before it
     // returns. The window delegate handles that notification by re-entering the
-    // application frame hook (update()). On the project-restoration path this
+    // application frame hook (update_live()). On the project-restoration path this
     // call originates from inside the frame hook itself, so the re-entry would
     // recurse back into window creation/fullscreen restoration without bound and
     // overflow the stack. Suppress re-entrant frame execution while the toggle

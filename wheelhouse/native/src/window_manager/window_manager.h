@@ -271,10 +271,31 @@ struct WM_EventList
   B32 frame_ready; // presentation wake only; does not dirty other windows
 };
 
+// What a frame that isn't ready to build answers: when to call it again.
+typedef enum WM_WaitKind
+{
+  WM_WaitKind_Now,   // with the events there are, without waiting for one
+  WM_WaitKind_Event, // when there is an event, a wake or a display's frame
+  WM_WaitKind_Time,  // the same, or at until_us if that comes first
+  WM_WaitKind_Stop,  // never: the app is done
+}
+WM_WaitKind;
+
+typedef struct WM_Wait WM_Wait;
+struct WM_Wait
+{
+  WM_WaitKind kind;
+  U64 until_us; // on now_time_us's clock
+};
+
 ////////////////////////////////
 //~ rjf: Application-Defined Frame Hook Forward Declaration
 
+// The app's loop, as far as its next built frame: whether it is done.
 internal B32 frame(void);
+// A frame the window manager needs before its event wait returns, through
+// update_live.
+internal void frame_live(void);
 
 ////////////////////////////////
 //~ rjf: Handle Type Helpers
@@ -291,6 +312,8 @@ internal F32 wm_layout_scale_from_window(WM_Window window);
 //~ rjf: Event Functions (Helpers, Implemented Once)
 
 internal String8 wm_string_from_event_kind(WM_EventKind kind);
+// Takes the system's events as an answer asked: the one place that waits.
+internal WM_EventList wm_next_events(Arena *arena, WM_Wait wait);
 internal void wm_set_wait_deadline(U64 until_us);
 internal U64 wm_take_wait_timeout_us(void);
 internal void wm_count_wakeup(void);

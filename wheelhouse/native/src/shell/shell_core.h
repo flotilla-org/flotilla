@@ -1020,6 +1020,21 @@ struct RD_BoundaryResize
   U64 frame_index;         // the last frame the drag was seen
 };
 
+// One frame, from its beginning to its build (rd_frame_begin).
+typedef struct RD_Turn RD_Turn;
+struct RD_Turn
+{
+  // The window manager asked for it in the middle of a wait (a live resize).
+  // It takes no events, runs no commands, saves nothing, and leaves those to
+  // the frame that is waiting.
+  B32 live;
+  B32 pumped;     // it has had a batch of events since it began or last polled
+  B32 polls_next; // the wait it last asked for ends at the idle poll's time
+  B32 was_idle;   // nothing had asked for it when it began
+  B32 allow_text_hotkeys;
+  WM_EventList events;
+};
+
 typedef struct RD_State RD_State;
 struct RD_State
 {
@@ -1040,7 +1055,6 @@ struct RD_State
   B32 terminal_glyph_trace_enabled;
   B32 terminal_glyph_trace_all_rows;
   U64 terminal_glyph_trace_row;
-  S32 frame_depth;
   // The immediate trees used since the last frame's end, which keeps them.
   // Held outside the config so that using a tree doesn't move its
   // generation every frame. One past the capacity keeps them all.
@@ -1784,7 +1798,7 @@ internal void rd_window_save_presentation(RD_WindowState *ws);
 internal void rd_window_restore_presentation(RD_WindowState *ws);
 internal void rd_save_presentation(void);
 internal B32 rd_autosave(void);
-internal void rd_autosave_when_due(B32 built);
+internal void rd_autosave_when_due(B32 built, U64 now_us);
 internal void uishell_sidebar_reset_regions(CFG_Node *owner);
 internal B32 uishell_controlled_split_workspace_can_close(UIShell_ControlledSplit *split, UIShell_MaterializedWorkspace *workspace);
 internal B32 uishell_workspace_cfg_has_subject(CFG_Node *workspace);
@@ -1893,7 +1907,14 @@ internal RD_ViewAddress rd_new_view_tab(RD_Arrangement *arrangement, RD_PanelID 
 //~ rjf: Main Layer Top-Level Calls
 
 internal void rd_init(CmdLine *cmdln);
-internal void rd_frame(void);
+// A frame in three steps, none of which waits or takes events from the
+// system: what comes before its events (settling layouts, animating); whether
+// to build it yet; and the build. rd_frame_due is called first with no batch,
+// then with each batch of events the loop's wait gave. While it returns 0,
+// `wait` says when to call it next. A live frame is only begun and built.
+internal void rd_frame_begin(RD_Turn *turn);
+internal B32 rd_frame_due(RD_Turn *turn, WM_EventList *batch, U64 now_us, WM_Wait *wait);
+internal void rd_frame_build(RD_Turn *turn);
 
 internal F32 rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_ViewAddress view, B32 *unavailable);
 internal F32 rd_panel_inset_px(F32 font_size);

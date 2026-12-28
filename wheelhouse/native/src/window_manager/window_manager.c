@@ -71,6 +71,13 @@ wm_set_wait_deadline(U64 until_us)
   wm_wait_deadline_us = until_us;
 }
 
+internal WM_EventList
+wm_next_events(Arena *arena, WM_Wait wait)
+{
+  if(wait.kind == WM_WaitKind_Time) { wm_set_wait_deadline(wait.until_us); }
+  return wm_get_events(arena, wait.kind != WM_WaitKind_Now);
+}
+
 // For a platform's blocking wait: the microseconds it may wait, or max_U64
 // for no bound. The bound applies to one wait.
 internal U64

@@ -75,7 +75,7 @@ uishell_edit_bindings(Arena *arena, CFG_State *cfg, CFG_Node *user, B32 rebound)
   rd_state->key_map = cfg_key_map_from_cfg(arena);
 }
 
-// Drive the same registry loop as rd_frame, including run_command expansion.
+// Drive the same registry loop as rd_frame_build, including run_command expansion.
 internal U64
 uishell_edit_drain_commands(void)
 {
@@ -684,7 +684,7 @@ uishell_edit_command_diagnostics(B32 native)
       NSWindow *target = mac_wm_test_ns_window(ws->os);
       [target makeKeyAndOrderFront:0];
       mac_wm_test_focus(ws->os);
-      wm_get_events(arena, 0);
+      wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       WM_MenuItem items[9] = {0};
       for(U64 i = 0; i < edit_spec->item_count; i++)
       { items[i] = uishell_menu_item_from_spec(&edit_spec->items[i], ws); }
@@ -696,7 +696,7 @@ uishell_edit_command_diagnostics(B32 native)
       // A disabled native item is ineffective even when its target is called directly.
       U64 writes = clip.writes;
       [mac_wm_test_menu_target() menuItemSelected:[edit_menu itemAtIndex:0]];
-      WM_EventList disabled_events = wm_get_events(arena, 0);
+      WM_EventList disabled_events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       for(WM_Event *e = disabled_events.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_MenuCommand); }
       NSEvent *press = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
@@ -714,7 +714,7 @@ uishell_edit_command_diagnostics(B32 native)
         windowNumber:[target windowNumber] context:0 characters:[press characters]
         charactersIgnoringModifiers:[press charactersIgnoringModifiers] isARepeat:YES keyCode:[press keyCode]];
       [NSApp postEvent:repeat atStart:NO];
-      WM_EventList tracked = wm_get_events(arena, 0);
+      WM_EventList tracked = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       U64 activations = 0;
       for(WM_Event *e = tracked.first; e; e = e->next)
       {
@@ -736,7 +736,7 @@ uishell_edit_command_diagnostics(B32 native)
         context:0 characters:rebound ? @"k" : @"c" charactersIgnoringModifiers:rebound ? @"k" : @"c"
         isARepeat:NO keyCode:rebound ? 40 : 8];
       [NSApp postEvent:release atStart:NO];
-      WM_EventList released = wm_get_events(arena, 0);
+      WM_EventList released = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       for(WM_Event *e = released.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_Release && e->kind != WM_EventKind_Text); }
       // Clicking the item reaches the same semantic consumer and writes once.
@@ -745,7 +745,7 @@ uishell_edit_command_diagnostics(B32 native)
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
       [edit_menu performActionForItemAtIndex:4];
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:[NSApp mainMenu]];
-      tracked = wm_get_events(arena, 0);
+      tracked = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       activations = 0;
       for(WM_Event *e = tracked.first; e; e = e->next)
       {
@@ -765,7 +765,7 @@ uishell_edit_command_diagnostics(B32 native)
         timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
       [NSApp postEvent:fresh atStart:NO];
-      WM_EventList events = wm_get_events(arena, 0);
+      WM_EventList events = wm_next_events(arena, (WM_Wait){WM_WaitKind_Now});
       U64 presses = 0;
       for(WM_Event *event = events.first; event; event = event->next)
       { if(event->kind == WM_EventKind_Press && event->key == WM_Key_K) { presses++; } }
@@ -907,7 +907,7 @@ internal B32
 uishell_edit_x11_text_diagnostics(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
-  wm_get_events(scratch.arena, 0);
+  wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   WM_NativeSurface native = wm_native_surface(ws->os);
   Display *display = (Display *)native.x11.display;
   Window window = (Window)native.x11.window;
@@ -927,7 +927,7 @@ uishell_edit_x11_text_diagnostics(RD_WindowState *ws)
     XSendEvent(display, window, False, release ? KeyReleaseMask : KeyPressMask, &event);
   }
   XSync(display, False);
-  WM_EventList events = wm_get_events(scratch.arena, 0);
+  WM_EventList events = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   UI_State *saved_ui = ui_state, *test = ui_state_alloc();
   ui_select_state(test); UI_InitStacks(test);
   UI_EventList text_events = {0}; test->events = &text_events;
