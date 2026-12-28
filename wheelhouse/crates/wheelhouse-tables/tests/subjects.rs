@@ -9,8 +9,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 use support::*;
-use wheelhouse_core::sidebar::Action;
-use wheelhouse_core::{MetadataPatch, MetadataTarget, PlacementKey, Sidebar};
+use wheelhouse_core::{MetadataPatch, MetadataTarget, Sidebar};
 
 const CR: &str = "forge:github/repo:org%2Frepo/cr:5";
 const ISSUE: &str = "forge:github/repo:org%2Frepo/issue:7";
@@ -44,14 +43,11 @@ fn the_tree_is_projects_and_their_convoys_by_parent() {
     assert_eq!(crewed().tree(), crewed_tree());
 }
 
-/// A convoy's running sessions are rows under it; an ended one isn't,
-/// whatever its view's Show finished says.
+/// A convoy's running sessions are rows under it; an ended one isn't.
 #[test]
 fn a_convoy_shows_only_its_running_sessions() {
     let mut fleet = crewed();
     fleet.upsert("agent_session", json!(["feta", "s2"]), session("s2", "c1", "ended", "Ended"));
-    let key = PlacementKey::Subject(fleet.entity("convoy", "project:wheelhouse/convoy:c1"));
-    fleet.sidebar.dispatch(Action::SetLevelShow { key, name: "finished".into(), show: true }).unwrap();
     assert_eq!(fleet.tree(), crewed_tree());
     fleet.upsert("agent_session", json!(["feta", "s1"]), session("s1", "c1", "coder", "Ended"));
     assert_eq!(fleet.tree(), convoy_tree());
@@ -102,21 +98,6 @@ fn a_deleted_row_takes_its_entity_away() {
     fleet.send("convoys", json!({"type": "delete", "key": ["c1"]}));
     assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "reviewer")]));
     assert!(fleet.sidebar.detail_card(&fleet.entity("convoy", "project:wheelhouse/convoy:c1")).is_none());
-}
-
-#[test]
-fn finished_convoys_show_only_with_show_finished() {
-    let mut fleet = Fleet::new();
-    fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
-    fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active"), convoy("c2", "wheelhouse", "landed", "Landed")]);
-    // The level ends with a summary of what it hides (sidebar-rules.md, decision 12).
-    assert_eq!(fleet.tree(), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (1, ".summary", "1 finished")]));
-    let key = PlacementKey::Subject(fleet.entity("project", "project:wheelhouse"));
-    fleet.sidebar.dispatch(Action::SetLevelShow { key, name: "finished".into(), show: true }).unwrap();
-    assert_eq!(
-        fleet.tree(),
-        tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder"), (1, "convoy", "landed"), (1, ".summary", "Hide 1 finished")])
-    );
 }
 
 /// A convoy's chip is coloured by the state its row has.

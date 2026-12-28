@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(test)]
 use crate::census::Census;
-use crate::lifecycle::CloseKind;
+use crate::lifecycle::{CloseKind, Outcome};
 #[cfg(test)]
 use crate::state::variables_census;
-use crate::state::{ControllerTab, EvaluatedPlacement, EvaluatedSection, LevelSummary, NodeVariables};
+use crate::state::{crew_outcome, ControllerTab, EvaluatedPlacement, EvaluatedSection, LevelSummary, NodeVariables};
 use crate::template_config::{
     AbbreviationTier, ChromeSpec, Presents, SectionTable, SurfaceRegionDefinition, TemplateConfigFieldClass, TemplateConfigMatchContext,
     TemplateConfigNodeKind, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot, TemplateControlSpec,
@@ -306,6 +306,9 @@ pub struct PlacementNode {
     /// The subject it presents is a failed convoy that Dismiss can abandon.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissible: bool,
+    /// How the crew it presents ended, once it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
     /// What its close control offers (lifecycle::close_kind), if anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub close: Option<CloseKind>,
@@ -345,7 +348,7 @@ pub struct PlacementNode {
 
 /// The node for a summary ending `parent`'s level (sidebar-rules.md,
 /// decision 12): a muted row, or a chip in its row, that activates to show
-/// or hide again what its filter matches.
+/// what its filter hides.
 fn summary_node(
     parent: &EvaluatedPlacement,
     parent_key: &PlacementKey,
@@ -380,6 +383,7 @@ fn summary_node(
         stale: false,
         has_url: false,
         dismissible: false,
+        outcome: None,
         close: None,
         role: Role::Row,
         depth: 0,
@@ -397,6 +401,10 @@ fn summary_node(
     }
     Rc::new(node)
 }
+
+/// The entity kind of the group of finished crews a level ends with
+/// (sidebar-rules.md, decision 13).
+pub const FINISHED_KIND: &str = ".finished";
 
 /// A summary node's entity kind, and its layout, which frontends draw muted.
 pub const SUMMARY_KIND: &str = ".summary";
@@ -631,6 +639,7 @@ impl SurfaceSnapshot {
                 // A workspace has no forge URL.
                 has_url: false,
                 dismissible: false,
+                outcome: None,
                 stale: is_stale,
                 role: Role::Row,
                 depth: 0,
@@ -1109,6 +1118,7 @@ fn resolve_node(
         stale,
         has_url,
         dismissible,
+        outcome: crew_outcome(&entity.metadata),
         close,
         role: Role::Row,
         depth: 0,

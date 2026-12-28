@@ -1280,10 +1280,14 @@ pub struct ChildEntry {
     /// Listed, so not given the default, but not shown.
     #[serde(default)]
     pub hidden: bool,
-    /// What it hides until its parent's view shows it (sidebar-rules.md,
-    /// decision 12).
+    /// What its parent's view can hide (sidebar-rules.md, decision 12).
     #[serde(default)]
     pub hides: Vec<HideFilter>,
+    /// Its finished crews leave the level: each shows only while a workspace
+    /// of its own is open, in the group with this label ending the outermost
+    /// level that has one (decision 13).
+    #[serde(default)]
+    pub finished: Option<String>,
     #[serde(default)]
     pub order: Vec<PlacementOrder>,
     #[serde(default)]
@@ -1291,18 +1295,15 @@ pub struct ChildEntry {
 }
 
 /// A named Show filter on a children entry: the children it matches are
-/// hidden while their parent's view doesn't show the name. Its matches all
+/// hidden while their parent's view has the name turned off. Its matches all
 /// hold; several with one name hide what any of them matches. With no
-/// matches it hides them all. `shown`: the view shows it until you turn it
-/// off.
+/// matches it hides them all.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct HideFilter {
     pub name: String,
     #[serde(default)]
     pub predicates: Vec<PlacementPredicate>,
-    #[serde(default)]
-    pub shown: bool,
     /// How its summary names one of what it hides ("1 issue"), when the name
     /// reads only as a plural; the name otherwise.
     #[serde(default)]
@@ -1350,6 +1351,9 @@ impl TreeRules {
             if let Some(entry) = block.entries.iter().find(|entry| !entry.hides.is_empty()) {
                 return invalid(format!("roots {} entry {} hides; only a rule's children do", block.name, entry.name));
             }
+            if let Some(entry) = block.entries.iter().find(|entry| entry.finished.is_some()) {
+                return invalid(format!("roots {} entry {} groups what finished; only a rule's children do", block.name, entry.name));
+            }
             validate_entries(&format!("roots {}", block.name), &block.entries)?;
         }
         let mut names = BTreeSet::new();
@@ -1386,12 +1390,6 @@ fn validate_entries(owner: &str, entries: &[ChildEntry]) -> Result<(), TemplateC
         }
         if entry.hides.iter().any(|hide| hide.name.is_empty()) {
             return Err(TemplateConfigError::Validation(format!("{owner} entry {} hides under an empty name", entry.name)));
-        }
-    }
-    // One name is one Show filter, so it is shown by default or not.
-    for hide in entries.iter().flat_map(|entry| &entry.hides) {
-        if entries.iter().flat_map(|entry| &entry.hides).any(|other| other.name == hide.name && other.shown != hide.shown) {
-            return Err(TemplateConfigError::Validation(format!("{owner} hides {} both shown and not by default", hide.name)));
         }
     }
     Ok(())
@@ -1492,7 +1490,7 @@ fn parse_kdl_rule_role(value: &str) -> Result<RuleRole, TemplateConfigError> {
 }
 
 /// `kind "<kind>" …` or `any …`, each with `name=`, `role=`, `inline=`,
-/// `collapsed=`, `hidden=`, `order=` (with `natural=`) and `tier=`, and a
+/// `collapsed=`, `hidden=`, `finished=`, `order=` (with `natural=`) and `tier=`, and a
 /// block of constant `match`es, `order`s and `hide "<name>"` filters (each
 /// with its own `match`es); and `sort "<key>" label=…`, the sorts the
 /// level's view menu offers.
@@ -1542,12 +1540,7 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<(Vec<ChildEn
                         }
                         matches.push(parse_kdl_placement_predicate(test, &name, &BTreeSet::new())?);
                     }
-                    hides.push(HideFilter {
-                        name: hide,
-                        predicates: matches,
-                        shown: flag(child, "shown")?,
-                        one: kdl_optional_string(child, "one")?,
-                    });
+                    hides.push(HideFilter { name: hide, predicates: matches, one: kdl_optional_string(child, "one")? });
                 }
                 other => return Err(invalid(format!("{owner} entry {name} has unsupported child {other}"))),
             }
@@ -1566,6 +1559,7 @@ fn parse_kdl_entries(children: &KdlDocument, owner: &str) -> Result<(Vec<ChildEn
             collapsed: flag(node, "collapsed")?,
             hidden: flag(node, "hidden")?,
             hides,
+            finished: kdl_optional_string(node, "finished")?,
             name,
             kind,
             predicates,
