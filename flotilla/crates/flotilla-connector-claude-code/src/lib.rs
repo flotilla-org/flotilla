@@ -1,11 +1,13 @@
 //! The Claude Code connector: a session in its TUI (the default), or a conversation through the
 //! Claude Agent SDK fed to Fearnought (`sdk`), on the account's OAuth credentials.
 
+mod conversation;
+
 use std::collections::BTreeMap;
 
 use chrono::DateTime;
 use flotilla_agent_connector::{
-    push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, PromptFate, PromptRecord,
+    push_turn, Conversation, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, PromptFate, PromptRecord,
     SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 use serde_json::Value;
@@ -167,6 +169,10 @@ impl SessionLog for Transcripts {
             push_turn(&mut turns, speaker, &text, line["timestamp"].as_str());
         }
         turns
+    }
+
+    fn conversation(&self) -> Option<&'static dyn Conversation> {
+        Some(&conversation::Transcript)
     }
 
     /// A prompt typed to an idle session is a `user` line. One typed behind a turn is queued
