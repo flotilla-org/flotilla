@@ -106,7 +106,6 @@ const LOOKS: [&str; 2] = [VARIABLES, "git --version"];
 /// A crew aboard a vessel placed by `kind`, its first turn over and its session waiting.
 struct WaitingCrew {
     daemon: TestDaemon,
-    kind: String,
     convoy: String,
     environment: String,
     turns: u64,
@@ -124,7 +123,7 @@ impl WaitingCrew {
         daemon.wait_row("the crew's hooks report it idle", "agent_session", "", idle).await;
         let environment = realised(&daemon).await;
         let turns = daemon.counts().turns_received;
-        Self { daemon, kind: kind.to_owned(), convoy, environment, turns }
+        Self { daemon, convoy, environment, turns }
     }
 
     /// The daemon restarts, and `times` of its commands containing `naming` in the vessel fail.
@@ -174,10 +173,6 @@ impl WaitingCrew {
         let sessions = self.daemon.rows("agent_session", "").await;
         let session = sessions.iter().find(|row| text(row, "convoy") == self.convoy).expect("the crew's session");
         assert!(session.get("attachable").is_some_and(|attach| !attach.is_null()), "{case}: {session:?}");
-        // A dummy drydock's launch records no harness version, and without one no log ships.
-        if self.kind != DUMMY_FULFILMENT_KIND {
-            return;
-        }
         let log = self.daemon.session_log("claude-code", text(session, "thread_id")).await.expect("a shipped transcript");
         let shipped = String::from_utf8(log.last().expect("a generation").bytes.clone()).expect("a transcript is text");
         assert!(shipped.contains("Carry on."), "{case}: {shipped}");

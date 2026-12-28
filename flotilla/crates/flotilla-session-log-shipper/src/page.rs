@@ -177,6 +177,8 @@ pub struct StreamSummary {
     /// When its first and its last chunk were written.
     pub first: DateTime<Utc>,
     pub last: DateTime<Utc>,
+    /// The launch (AgentSession) that wrote its newest generation.
+    pub launch: String,
     /// Its newest generation ends with a close marker.
     pub closed: bool,
 }
@@ -236,6 +238,7 @@ impl Chunks {
             first: self.first.expect("a stream with a chunk"),
             last: self.latest.expect("a stream with a chunk"),
             closed: header.close,
+            launch: header.launch,
         })
     }
 }

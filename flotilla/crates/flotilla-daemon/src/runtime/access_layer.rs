@@ -44,6 +44,8 @@ use self::{
 mod harness;
 pub(super) mod status;
 
+pub(super) use self::harness::delivered_executable;
+
 use super::account_access::{forget_landed, AccountLaunch, BoundAccount};
 use super::credentials::agent_material_environment;
 use super::state::ControllerRuntimeState;
@@ -78,8 +80,16 @@ pub(super) struct AccessLaunch<'a> {
 pub(super) struct AccessDelivered {
     /// The variables that point the harness at what landed: its home, and its account material.
     pub environment: Vec<(String, String)>,
-    /// The pinned harness's executable aboard, where the place does not carry it.
-    pub executable: Option<PathBuf>,
+    /// The pinned harness aboard, where the place does not carry it.
+    pub harness: Option<DeliveredHarness>,
+}
+
+/// A pinned harness as the access layer left it aboard.
+#[derive(Debug)]
+pub(super) struct DeliveredHarness {
+    pub executable: PathBuf,
+    /// The version its pin names.
+    pub version: String,
 }
 
 /// Deliver the crew's access layer aboard its vessel through `agent`. `delivered` is the
@@ -97,9 +107,9 @@ pub(super) async fn deliver_access(
     let status = AccessStatus::read(state, &launch.account, &crew.access, launch.adapter).await?;
     status.due(state)?;
     match deliver_crew(state, launch, material, &harness, crew, agent, delivered).await {
-        Ok((plan, home, environment, executable)) => {
+        Ok((plan, home, environment, harness)) => {
             status.delivered(state, &plan, &home).await?;
-            Ok(AccessDelivered { environment, executable })
+            Ok(AccessDelivered { environment, harness })
         }
         Err(Failed { need, error, permanent }) => {
             status.failed(state, need, &error, permanent).await?;
@@ -124,7 +134,7 @@ pub(super) async fn deliver_host_account(
     let dir = requester_material(&store.writable_base(runner).await?, launch.convoy, launch.role, "claude").display().to_string();
     vessel_ops::create_dir(runner, &home, 0o700).await?;
     bound.deliver(state, launch, &dir, runner).await?;
-    Ok(AccessDelivered { environment: bound.environment(&home.display().to_string(), &dir), executable: None })
+    Ok(AccessDelivered { environment: bound.environment(&home.display().to_string(), &dir), harness: None })
 }
 
 /// A delivery that failed at one need: the need it was preparing or delivering, and
@@ -147,7 +157,7 @@ async fn deliver_crew(
     crew: FrozenCrew,
     agent: Arc<dyn VesselAgent>,
     delivered: &[(String, String)],
-) -> Result<(Plan, String, Vec<(String, String)>, Option<PathBuf>), Failed> {
+) -> Result<(Plan, String, Vec<(String, String)>, Option<DeliveredHarness>), Failed> {
     let access = AccessKey::new(crew.access);
     let (convoy, role) = (launch.account.convoy, launch.account.role);
     let home = |name: &str, key: std::path::PathBuf, base: HomeBase| -> Result<Need, Failed> {
@@ -271,8 +281,8 @@ async fn deliver_crew(
         environment.retain(|(name, _)| !bound.iter().any(|(bound, _)| bound == name));
         environment.extend(bound);
     }
-    let executable = pinned.map(|pinned| pinned.executable(&Path::new(&home).join(HARNESS_PATH)));
-    Ok((delivered.plan, home, environment, executable))
+    let harness = pinned.map(|pinned| DeliveredHarness { executable: pinned.executable(Path::new(&home)), version: pinned.version });
+    Ok((delivered.plan, home, environment, harness))
 }
 
 /// What a place offers vessel delivery beyond the mandatory agent fetch and push. An SSH
