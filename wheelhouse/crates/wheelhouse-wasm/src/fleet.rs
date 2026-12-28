@@ -2,6 +2,7 @@
 //! of one table and the crew of one conversation, all on one connection. The
 //! page carries the bytes and gives the time; everything else about reading
 //! is here.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use binnacle_core::Grid;
@@ -10,9 +11,11 @@ use binnacle_format::Timestamp;
 use binnacle_layout::{JsonId, Layout};
 use serde::Serialize;
 use tsify::Tsify;
-use wheelhouse_core::Sidebar;
+use wheelhouse_core::sidebar::Workspace;
+use wheelhouse_core::state::KEY_DISPLAY_LABEL;
+use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, Sidebar, WorkspaceId};
 use wheelhouse_tables::{
-    first_layout, has_crew, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket,
+    first_layout, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket,
 };
 
 use crate::conversation::{Conversation, ConversationView, Follow};
@@ -21,6 +24,8 @@ use crate::inbox::{Inbox, InboxView};
 
 /// The Content Provider the sidebar's facts come from.
 pub const PROVIDER: &str = "flotilla";
+/// The page shows one thing at a time, so it is one workspace.
+const WORKSPACE: WorkspaceId = WorkspaceId::from_bytes([1; 16]);
 /// The namespace every table is read in.
 pub const NAMESPACE: &str = "flotilla";
 
@@ -83,6 +88,9 @@ pub struct Fleet {
     /// Once flotillad has said who is reading.
     inbox: Option<Inbox>,
     rows: Option<Rows>,
+    /// The subject the page shows, and the one the sidebar has as open.
+    shown: Option<EntityRef>,
+    marked: Option<EntityRef>,
     conversation: Option<Conversation>,
     /// The view of it last given.
     conversed: Option<ConversationView>,
@@ -117,6 +125,8 @@ impl Fleet {
             provider: Provider::new(random),
             inbox: None,
             rows: None,
+            shown: None,
+            marked: None,
             conversation: None,
             conversed: None,
             stale: false,
@@ -156,6 +166,39 @@ impl Fleet {
         for answer in self.provider.answers() {
             sidebar.complete(answer.ticket.request, answer.outcome.map(|_| None));
         }
+        self.mark(sidebar, ms)
+    }
+
+    /// The page shows the subject at `address`, or none.
+    pub fn show(&mut self, address: Option<&str>) {
+        self.shown = address.and_then(|address| Some(EntityRef::new(PROVIDER, address_kind(address)?, address)));
+    }
+
+    /// Has the sidebar show what the page shows as open, by its own rules for
+    /// an open workspace. One no table has listed yet waits, or it would have
+    /// a row of its own at the top until its parents came.
+    fn mark(&mut self, sidebar: &mut Sidebar, ms: u64) -> Result<(), String> {
+        if self.marked == self.shown {
+            return Ok(());
+        }
+        let named = self.shown.as_ref().and_then(|shown| Some((shown, sidebar.subject_text(shown, KEY_DISPLAY_LABEL)?)));
+        let Some((shown, name)) = named else {
+            if self.marked.take().is_some() {
+                sidebar.observe(Vec::new(), Vec::new());
+            }
+            return Ok(());
+        };
+        let set = [("entity.kind", &shown.kind), ("entity.id", &shown.id)];
+        let text =
+            |value: &str| MetadataValueUpdate { value: MetadataValue::Text(value.into()), ttl_ms: None, precedence: None, ordinal: None };
+        let set: BTreeMap<_, _> = set.into_iter().map(|(key, value)| (key.to_owned(), text(value))).collect();
+        let subject = MetadataPatch { target: MetadataTarget::Tab(WORKSPACE), source_id: "page".to_owned(), set, unset: Vec::new() };
+        // The last subject's workspace closes first, and takes its row.
+        sidebar.observe(Vec::new(), Vec::new());
+        sidebar.observe(vec![Workspace { id: WORKSPACE, position: 0, name, selected: true }], Vec::new());
+        // From the tables' provider, whose entity it names.
+        sidebar.apply(ms, PROVIDER, [subject])?;
+        self.marked.clone_from(&self.shown);
         Ok(())
     }
 
@@ -204,11 +247,6 @@ impl Fleet {
     /// The inbox, for the user to act on; each act goes with the next frame.
     pub fn inbox_mut(&mut self) -> Option<&mut Inbox> {
         self.inbox.as_mut()
-    }
-
-    /// Whether the subject at `address` opens as its crew's conversation.
-    pub fn converses(&self, address: &str) -> bool {
-        has_crew(address)
     }
 
     /// The page shows the conversation of the convoy or session at `address`,

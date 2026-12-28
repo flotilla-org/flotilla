@@ -7,6 +7,7 @@ use binnacle_described::{jitter, Backoff};
 use serde::Serialize;
 use serde_json::Value;
 use tsify::Tsify;
+use wasm_bindgen::prelude::*;
 use wheelhouse_tables::{Crew, Member, Reply, Sending};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Tsify)]
@@ -192,7 +193,9 @@ impl Conversation {
         let again = match status {
             404 => stream.session.running,
             408 | 429 => true,
-            _ => status >= 500 && status != 501,
+            // flotillad gives 503 where trying again may help, and 500 where
+            // it won't; the rest are of what stands before it.
+            _ => status > 501,
         };
         stream.lost = Some(Lost { nothing_yet, why: reason(status, body) });
         match again {
@@ -304,7 +307,8 @@ fn reply_box(reply: Reply, inbox: &str) -> Option<ReplyBox> {
 
 /// The reason a refusal's `body` gives, as flotillad and Fearnought write
 /// theirs, or its status.
-fn reason(status: u16, body: &str) -> String {
+#[wasm_bindgen(js_name = refusalReason)]
+pub fn reason(status: u16, body: &str) -> String {
     let json: Value = serde_json::from_str(body).unwrap_or_default();
     let said = [&json["error"]["message"], &json["message"], &json["error"]].into_iter().find_map(Value::as_str);
     said.filter(|said| !said.is_empty()).map_or_else(|| format!("HTTP {status}"), str::to_owned)
@@ -400,7 +404,21 @@ mod tests {
         open.refused(stream, 404, r#"{"code":"none","message":"its agent has not started"}"#, AT);
         let view = open.view(None);
         assert_eq!((view.follows, view.says.as_str()), (Follows::NothingYet, "No conversation yet: its agent has not started"));
-        assert!(open.due().is_some());
+
+        // One that may pass says so throughout, though it is asked again.
+        for _ in 0..2 {
+            let now = open.due().expect("it tries again");
+            let (stream, _) = followed(&mut open, now);
+            open.refused(stream, 503, r#"{"error":"its log is on a machine that is away"}"#, now);
+            assert_eq!(open.view(None).says, "Reconnecting: its log is on a machine that is away");
+        }
+        let now = open.due().unwrap();
+        let (stream, _) = followed(&mut open, now);
+        assert_eq!(open.view(None).says, "Reconnecting: its log is on a machine that is away");
+        open.refused(stream, 500, r#"{"error":"its log is damaged"}"#, now);
+        let view = open.view(None);
+        assert_eq!((view.follows, view.says.as_str()), (Follows::Refused, "This conversation can't be read: its log is damaged"));
+        assert_eq!(open.due(), None);
     }
 
     #[test]

@@ -2,16 +2,14 @@
 //! what their row in the crew table offers, and the messages on their way.
 use std::collections::BTreeMap;
 
-use binnacle_described::{Event, HostRequest, Scope, Verbs};
+use binnacle_described::{Event, Scope, Verbs};
 
 use crate::acts::Acting;
 use crate::addressee::Addressee;
-use crate::feed::VERB_TABLES;
-use crate::port::{Ask, Came, Port, Reads, Slot};
+use crate::feed::VerbPort;
+use crate::port::{Ask, Came, Reads, Slot};
 use crate::Random;
 
-/// The first slot past the verbs tables'.
-const FIRST: Slot = 16;
 /// What no answer means: a repeat would be a second message.
 const LOST: &str = "No answer came, so it may have been sent. Check the conversation before you send it again.";
 
@@ -34,7 +32,9 @@ pub enum Sending {
 
 struct Held {
     addressee: Addressee,
-    slots: Vec<Slot>,
+    /// Their row's watch.
+    watch: Slot,
+    /// No answer came to the last message.
     lost: bool,
 }
 
@@ -52,11 +52,7 @@ impl Held {
 pub struct Replies {
     namespace: String,
     random: Random,
-    verbs: Verbs,
-    /// Counts what came for `verbs`.
-    catalogue: u64,
-    port: Port,
-    next: Slot,
+    served: VerbPort,
     boxes: BTreeMap<String, Held>,
 }
 
@@ -65,10 +61,7 @@ impl Replies {
         Replies {
             namespace: namespace.to_owned(),
             random,
-            verbs: Verbs::new(Scope::new(namespace)),
-            catalogue: 0,
-            port: Port::default(),
-            next: FIRST,
+            served: VerbPort::new(Verbs::new(Scope::new(namespace))),
             boxes: BTreeMap::new(),
         }
     }
@@ -76,24 +69,25 @@ impl Replies {
     /// Follows what the crew member with `inbox` takes. Others are let go,
     /// but for one whose message has no answer, or failed.
     pub fn open(&mut self, inbox: &str) {
-        let port = &mut self.port;
+        let port = &mut self.served.port;
         self.boxes.retain(|address, held| {
             let keep = address == inbox || held.sending() != Sending::Idle;
             if !keep {
-                held.slots.iter().for_each(|&slot| port.close(slot));
+                port.close(held.watch);
             }
             keep
         });
         if !self.boxes.contains_key(inbox) {
-            let addressee = Addressee::open(inbox.to_owned(), &self.namespace, self.verbs.clone(), self.random);
-            self.boxes.insert(inbox.to_owned(), Held { addressee, slots: Vec::new(), lost: false });
+            let addressee = Addressee::open(inbox.to_owned(), &self.namespace, self.served.verbs.clone(), self.random);
+            let watch = self.served.slot();
+            self.boxes.insert(inbox.to_owned(), Held { addressee, watch, lost: false });
         }
         self.serve();
     }
 
     pub fn reply(&mut self, inbox: &str) -> Option<Reply> {
         let held = self.boxes.get_mut(inbox)?;
-        held.addressee.read(&self.verbs, self.catalogue);
+        held.addressee.read(&self.served.verbs, self.served.catalogue);
         let offers = held.addressee.offers().and_then(|acts| Some((acts.text.clone()?, acts.buttons.last()?.label.clone())));
         Some(Reply { offers, sending: held.sending() })
     }
@@ -101,9 +95,9 @@ impl Replies {
     /// Sends `text` to `inbox`: refused while the last one has no answer.
     pub fn send(&mut self, inbox: &str, text: &str) -> Result<(), String> {
         let held = self.boxes.get_mut(inbox).ok_or("no such inbox")?;
-        held.addressee.read(&self.verbs, self.catalogue);
+        held.addressee.read(&self.served.verbs, self.served.catalogue);
         let last = held.addressee.offers().map_or(0, |acts| acts.buttons.len().saturating_sub(1));
-        held.addressee.send(last, text, &self.verbs, self.catalogue)?;
+        held.addressee.send(last, text, &self.served.verbs, self.served.catalogue)?;
         held.lost = false;
         self.serve();
         Ok(())
@@ -111,27 +105,16 @@ impl Replies {
 
     /// Takes in what came; whether anything did.
     pub fn pump(&mut self) -> bool {
-        let mut any = false;
-        while let Some((slot, came)) = self.port.take() {
-            any = true;
-            let Came::Event(event) = came else { continue };
-            if let Some(&(_, table)) = VERB_TABLES.iter().find(|(of, _)| *of == slot) {
-                match event {
-                    Event::Message(message) => {
-                        self.verbs.receive(table, message);
-                        self.catalogue += 1;
-                    }
-                    Event::Ended => self.verbs.ended(table),
-                    _ => {}
-                }
+        let any = self.served.port.has_come();
+        while let Some((slot, event)) = self.served.take() {
+            if let Some(held) = self.boxes.values_mut().find(|held| held.watch == slot) {
+                held.addressee.receive(event);
                 continue;
             }
-            let Some(held) = self.boxes.values_mut().find(|held| held.slots.contains(&slot)) else { continue };
-            if held.slots[0] == slot {
-                held.addressee.receive(event);
-            } else {
-                held.lost |= matches!(event, Event::Lost { .. });
+            for held in self.boxes.values_mut() {
+                let pending = held.sending() == Sending::Pending;
                 held.addressee.answered(&event);
+                held.lost |= pending && matches!(event, Event::Lost { .. }) && held.sending() != Sending::Pending;
             }
         }
         if any {
@@ -143,37 +126,19 @@ impl Replies {
     fn serve(&mut self) {
         for held in self.boxes.values_mut() {
             while let Some(request) = held.addressee.poll_request() {
-                // Its row's watch is asked for first, and again in its slot.
-                let watch = matches!(request, HostRequest::OpenWatch(_));
-                let slot = match held.slots.first() {
-                    Some(&slot) if watch => slot,
-                    _ => {
-                        self.next += 1;
-                        held.slots.push(self.next - 1);
-                        self.next - 1
-                    }
-                };
-                match watch {
-                    true => self.port.watch(slot, request),
-                    false => self.port.invoke(slot, request),
-                }
+                self.served.ask(held.watch, request);
             }
         }
-        while let Some(request) = self.verbs.poll_request() {
-            let HostRequest::OpenWatch(watch) = &request else { continue };
-            if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
-                self.port.watch(slot, request);
-            }
-        }
+        self.served.serve();
     }
 }
 
 impl Reads for Replies {
     fn poll_ask(&mut self) -> Option<(Slot, Ask)> {
-        self.port.poll_ask()
+        self.served.port.poll_ask()
     }
 
     fn receive(&mut self, slot: Slot, came: Came) {
-        self.port.receive(slot, came);
+        self.served.port.receive(slot, came);
     }
 }

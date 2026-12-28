@@ -232,11 +232,6 @@ test("a reply is kept while it is written and sent once", async ({ page }) => {
   await tab.press("Enter");
   await expect(tab).toHaveAttribute("aria-pressed", "true");
   await expect(tab).toBeFocused();
-  const box = page.locator(".variables input").first();
-  const was = await box.isChecked();
-  await box.press("Space");
-  await expect(box).toBeChecked({ checked: !was });
-  await expect(box).toBeFocused();
 });
 
 // A convoy a verb made opens as its conversation, and a subject that has none
@@ -309,6 +304,40 @@ test("a crew opens as its conversation, which follows and loads what came before
   expect(errors).toEqual([]);
 });
 
+// The sidebar marks what the page shows, and only that: a session under its
+// convoy, though it is collapsed, and one that finished, which has no row
+// till it is opened. The Tables menu names a table only while one is shown.
+test("the sidebar marks what is open", async ({ page }) => {
+  const fleet = await flotillad(page);
+  await conversations(page, { [reviewer]: recorded(["parallel-tools"]), [coder]: [] });
+  await page.goto("/");
+  const current = page.locator(".sidebar [aria-current]");
+  const tables = page.getByRole("combobox", { name: "Table" });
+  const convoy = page.locator(".sidebar .label", { hasText: /^c$/ });
+  await expect(convoy).toBeVisible();
+  await expect(tables).toHaveValue("convoys");
+  await expect(current).toHaveCount(0);
+  await expect(page.locator(".variables label")).toHaveCount(0);
+
+  await convoy.click();
+  await expect(current).toHaveText(["c"]);
+  await expect(tables).toHaveValue("");
+  await expect(tables.locator("option:checked")).toHaveText("Tables");
+  await page.getByRole("navigation", { name: "Crew" }).getByRole("button", { name: "coder" }).click();
+  await expect(current).toHaveText(["coder"]);
+  fleet.upsert("agent_session", "coder#1", session("coder", 1, "Ended"), 2);
+  await expect(page.locator(".crew button").first()).toHaveText("coder (finished)");
+  await expect(current).toHaveText(["coder"]);
+
+  await convoy.click();
+  await expect(current).toHaveText(["c"]);
+  await expect(page.locator(".sidebar .label", { hasText: "coder" })).toHaveCount(0);
+  await tables.selectOption("projects");
+  await expect(tables).toHaveValue("projects");
+  await expect(current).toHaveCount(0);
+  await expect(page.locator(".conversation")).toBeHidden();
+});
+
 // A dropped stream leaves what was read, says so, and is taken up from the
 // last whole event, with nothing lost or said twice.
 test("a conversation outlives its connection", async ({ page }) => {
@@ -318,9 +347,16 @@ test("a conversation outlives its connection", async ({ page }) => {
   await follows(page, "live");
   const last = recorded(["parallel-tools"]).at(-1)!.seq;
   talk.cut();
-  talk.refuse(503, { error: "restarting" });
+  talk.refuse(503, { error: "its machine is away" });
   await follows(page, "lost");
-  await expect(page.locator(".conversation .follows")).toContainText("Reconnecting: restarting");
+  const says = page.locator(".conversation .follows");
+  await expect(says).toContainText("Reconnecting: its machine is away");
+  // Each try gives its reason, and the last is said until the next.
+  const tries = talk.requests.length;
+  await expect.poll(() => talk.requests.length).toBeGreaterThan(tries + 1);
+  await expect(says).toContainText("Reconnecting: its machine is away");
+  talk.refuse(404, { error: "no such session" });
+  await expect(says).toContainText("no such session");
   const events = page.locator(".events .fn-scroller");
   await expect(events).toContainText("Looking in three places at once.");
   talk.say(reviewer, said("missed", "assistant", "Said while nobody listened.", last + 10));
@@ -343,6 +379,12 @@ test("a conversation that can't be read says why", async ({ page }) => {
   await expect(page.getByLabel("Message reviewer")).toBeEditable();
   expect(talk.requests).toHaveLength(1);
 
+  // Nor does the server want another of these.
+  talk.refuse(500, { error: "its log is damaged" });
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.locator(".conversation .follows")).toContainText("This conversation can't be read: its log is damaged");
+  expect(talk.requests).toHaveLength(2);
+
   talk.refuse();
   await page.getByRole("button", { name: "Try again" }).click();
   await follows(page, "live");
@@ -354,7 +396,7 @@ test("a conversation that can't be read says why", async ({ page }) => {
   talk.end();
   await expect.poll(() => talk.open.size).toBe(0);
   await expect(page.locator(".conversation .follows")).toContainText("This session has finished.");
-  expect(talk.requests.filter((request) => request.before === undefined)).toHaveLength(2);
+  expect(talk.requests.filter((request) => request.before === undefined)).toHaveLength(3);
   // Its coder hasn't started.
   await page.getByRole("button", { name: "coder" }).click();
   await follows(page, "nothing-yet");

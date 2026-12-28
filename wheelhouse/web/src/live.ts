@@ -15,12 +15,20 @@ const MOMENT = 1000;
 
 export function live(core: Core, root: HTMLElement) {
   const page = new Page(-60 * new Date().getTimezoneOffset());
-  const [side, main, aside] = [element("div", "sidebar"), element("div", "table"), element("aside", "inbox")];
-  const [bar, standing, note, frame] = [element("header"), element("output", "standing"), element("output", "says"), element("div", "grid")];
+  const [side, main, aside] = [element("div", "side"), element("div", "table"), element("aside", "inbox")];
+  const [tree, foot] = [element("div", "sidebar"), element("footer")];
+  const [bar, titled, standing, note] = [element("header"), element("h1"), element("output", "standing"), element("output", "says")];
+  const frame = element("div", "grid");
   const talk = element("section", "conversation");
   const picker = element("select");
   picker.setAttribute("aria-label", "Table");
-  bar.append(picker, standing, note);
+  // Shown while no table is, and not among those to choose.
+  const none = new Option("Tables", "");
+  none.hidden = true;
+  picker.add(none);
+  foot.append(picker);
+  side.append(tree, foot);
+  bar.append(titled, standing, note);
   main.append(bar, frame, talk);
   document.body.classList.add("live");
   root.replaceChildren(side, main, aside);
@@ -77,7 +85,7 @@ export function live(core: Core, root: HTMLElement) {
         break;
     }
   };
-  const sidebar = createSidebar(side, core, carryOut);
+  const sidebar = createSidebar(tree, core, carryOut);
   const drawInbox = createInbox(aside, page, openSubject, soon);
   const rows = createRows(frame, page, { openSubject: openNext, say: (text) => say(note, text) }, soon);
   const conversation = createConversation(talk, page, flotillad, openSubject, soon);
@@ -91,6 +99,8 @@ export function live(core: Core, root: HTMLElement) {
       else url.searchParams.set(key, value);
     }
     history.replaceState(null, "", url);
+    page.show(subject);
+    say(titled, table ?? "");
     [frame.hidden, talk.hidden] = [table === undefined, table !== undefined];
   }
   /// Shows `table`, or only the row of the subject at `address`.
@@ -112,7 +122,7 @@ export function live(core: Core, root: HTMLElement) {
     soon();
   }
   function choose(table: string) {
-    if (![...picker.options].some((option) => option.value === table)) picker.add(new Option(table || "Tables", table));
+    if (![...picker.options].some((option) => option.value === table)) picker.add(new Option(table, table));
     picker.value = table;
   }
   picker.addEventListener("change", () => picker.value && show(picker.value));
@@ -134,7 +144,7 @@ export function live(core: Core, root: HTMLElement) {
     const tables = page.tables();
     if (tables) {
       const table = picker.value;
-      picker.replaceChildren(...tables.map((name) => new Option(name, name)));
+      picker.replaceChildren(none, ...tables.map((name) => new Option(name, name)));
       choose(table);
     }
     const conversed = page.conversation(now);

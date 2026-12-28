@@ -1,6 +1,7 @@
 // The way to a crew's conversation: flotillad's route, which gives
 // Fearnought's events. Nothing else knows the way, so that another can take
 // its place.
+import { refusalReason } from "./core/wheelhouse_wasm";
 
 /// What comes of one stream. Nothing does once it is given up.
 export interface Sink {
@@ -52,7 +53,7 @@ export const flotillad: Streams = {
 
   async earlier(session, before) {
     const response = await fetch(route(session, `?before=${before}&limit=50`), { headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) throw new Error(refusalReason(response.status, await response.text()));
     return new Uint8Array(await response.arrayBuffer());
   },
 };

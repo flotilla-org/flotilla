@@ -140,7 +140,7 @@ impl Table {
     pub fn message(&mut self) -> Option<(&str, &Acts)> {
         let Kind::Described(d) = &mut self.kind else { return None };
         let addressee = d.feed.addressee.as_mut()?;
-        addressee.read(&d.feed.verbs, d.feed.catalogue);
+        addressee.read(&d.feed.served.verbs, d.feed.served.catalogue);
         Some((addressee.address.as_str(), addressee.offers()?))
     }
 
@@ -149,7 +149,7 @@ impl Table {
     pub fn send(&mut self, button: usize, text: &str) -> Result<(), String> {
         let Kind::Described(d) = &mut self.kind else { return Err(GONE.to_owned()) };
         let addressee = d.feed.addressee.as_mut().ok_or(GONE)?;
-        addressee.send(button, text, &d.feed.verbs, d.feed.catalogue)?;
+        addressee.send(button, text, &d.feed.served.verbs, d.feed.served.catalogue)?;
         d.serve();
         Ok(())
     }

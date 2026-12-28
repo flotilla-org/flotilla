@@ -8,7 +8,7 @@ use binnacle_wasm::{WebDescribed, WebGrid};
 use serde::Serialize;
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
-use wheelhouse_tables::Subject;
+use wheelhouse_tables::{has_crew, Subject};
 
 use crate::conversation::{ConversationView, Follow};
 use crate::fleet::{Fleet, Leads, Standing, NAMESPACE};
@@ -172,9 +172,15 @@ impl Page {
         self.fleet.inbox_mut()?.run(act, &given).err()
     }
 
+    /// The page shows the subject at `address`, or none: the sidebar has it as
+    /// open from the next `pump`.
+    pub fn show(&mut self, address: Option<String>) {
+        self.fleet.show(address.as_deref());
+    }
+
     /// Whether the subject at `address` opens as its crew's conversation.
     pub fn converses(&self, address: &str) -> bool {
-        self.fleet.converses(address)
+        has_crew(address)
     }
 
     /// The page shows the conversation of the convoy or session at `address`,

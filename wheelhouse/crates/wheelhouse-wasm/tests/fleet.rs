@@ -16,7 +16,7 @@ use wheelhouse_tables::Subject;
 use wheelhouse_wasm::conversation::{ConversationView, Follow, Follows, Sent};
 use wheelhouse_wasm::fleet::{Fleet, Reading, Standing, NAMESPACE};
 use wheelhouse_wasm::inbox::InboxView;
-use wheelhouse_wasm::types::View;
+use wheelhouse_wasm::types::{State, View};
 
 const CONFIG: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 const MINUTE: Duration = Duration::from_secs(60);
@@ -104,7 +104,8 @@ fn described(table: &str) -> (Json, Vec<Json>) {
         ),
         "convoys" => (
             json!({"fields": [field("name", &["caption"]), field("project", &[]), field("address", &[])], "primaryKey": ["name"],
-                "subject": {"kind": "convoy", "field": "address"}}),
+                "subject": {"kind": "convoy", "field": "address"},
+                "foreignKeys": [{"fields": ["project"], "reference": {"resource": "projects", "fields": ["name"]}, "relation": "parent"}]}),
             vec![json!({"name": "Berths", "project": "p", "address": CONVOY})],
         ),
         "agent_session" => (
@@ -148,6 +149,7 @@ impl Page {
     /// A page that shows its convoy's conversation.
     fn conversing() -> Page {
         let mut page = Page::served(Server { admits: true, crewed: true, ..Server::default() });
+        page.fleet.show(Some(CONVOY));
         page.fleet.converse(Some(CONVOY));
         page.settle();
         page
@@ -212,6 +214,8 @@ impl Page {
             if let Some(follow) = self.fleet.poll_stream(self.now) {
                 self.follow = Some(follow);
             }
+            // As the page's sidebar follows it.
+            self.sidebar.snapshot_shared();
             let mut asked = false;
             while let Some(socket) = self.fleet.hub.surface.poll_socket() {
                 asked = true;
@@ -388,6 +392,36 @@ fn the_page_says_what_its_table_is_without() {
     shown.turn(&mut page);
     let refused = page.fleet.standing();
     assert!(refused.reading == Reading::Behind && refused.says.contains("no such field"), "{refused:?}");
+}
+
+// What the page shows is the sidebar's one open row: under its parents from
+// the first, however late its tables come, and gone when it is left.
+#[test]
+fn the_sidebar_has_what_the_page_shows_as_open() {
+    let mut page = Page::served(Server { admits: true, crewed: true, ..Server::default() });
+    let open = |page: &Page| {
+        let view = View::from(&StreamView::of(page.sidebar.snapshot_shared()));
+        let nodes = view.sections.iter().flat_map(|section| section.nodes.values());
+        let open = nodes.filter(|node| matches!(node.state, State::Live { selected: true, .. }));
+        open.map(|node| (node.entity.id.clone(), node.depth)).collect::<Vec<_>>()
+    };
+    for (address, depth) in [(CONVOY, 1), (SESSION, 2)] {
+        page.fleet.show(Some(address));
+        page.settle();
+        assert_eq!(open(&page), [(address.to_owned(), depth)]);
+    }
+    // One that finishes while it is open stays till another is opened.
+    page.message("agent_session", json!({"type": "upsert", "sequence": 2, "key": ["c#1"], "row": session("Ended")}));
+    page.settle();
+    assert_eq!(open(&page), [(SESSION.to_owned(), 2)]);
+    let rows = page.rows().len();
+    page.fleet.show(Some("project:p/convoy:unlisted"));
+    page.settle();
+    assert_eq!(open(&page), []);
+    assert_eq!(page.rows().len(), rows - 1);
+    page.fleet.show(None);
+    page.settle();
+    assert_eq!(open(&page), []);
 }
 
 // A verb goes as its own request, and the sidebar's request ends with it.

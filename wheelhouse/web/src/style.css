@@ -86,12 +86,25 @@ body {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
 }
+.variables:empty {
+  display: none;
+}
 .error {
   color: var(--attention);
 }
 /* Shown past a filter: on an open subject's line, or by a Show filter. */
 .revealed > .row .label {
   color: var(--muted);
+}
+/* What the page shows. */
+.row:has(> [aria-current]) {
+  margin-inline: -4px;
+  padding-inline: 4px;
+  background: var(--line);
+  border-radius: 6px;
+}
+.row > [aria-current] {
+  font-weight: 600;
 }
 /* A summary of what a level's filter hides. */
 [data-layout="summary"] > .row .label {
@@ -135,6 +148,24 @@ body {
 .inbox {
   overflow: auto;
 }
+.side {
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+.side > footer {
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+}
+.side select {
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 8px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
 .table {
   display: grid;
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
@@ -153,6 +184,13 @@ body {
 .table > header > * {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* With nothing to say it takes no room from a conversation. */
+.table > header:not(:has(> :not(:empty))) {
+  display: none;
+}
+.table > :is(.grid, .conversation) {
+  grid-row: 2;
 }
 .grid {
   position: relative;
@@ -253,9 +291,9 @@ body {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 12px;
-  padding-block: 4px 10px;
+  padding-block: 10px;
 }
-.conversation h1 {
+.table h1 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
