@@ -202,6 +202,8 @@ fn assemble(out: &mut Mesh, mesh: &Mesh, (vertices, indices): (usize, usize), sp
     if vertices == 0 {
         return;
     }
+    #[cfg(feature = "control-study")]
+    out.copy_contact_surfaces_from(mesh);
     out.assemblies.snapshot_from(&mesh.assemblies);
     let mut joints = vec![count as u32; vertices];
     for span in spans {
