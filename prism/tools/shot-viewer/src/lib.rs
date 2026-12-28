@@ -5,7 +5,16 @@ use wgpu::{Device, Queue, TextureView};
 #[cfg(feature = "window")]
 mod window;
 #[cfg(feature = "window")]
-pub use window::{Draw, Film};
+pub use window::Film;
+#[cfg(feature = "offline")]
+mod offline;
+#[cfg(feature = "offline")]
+pub use offline::export;
+
+use prism_world::Camera;
+
+/// The scene owns rendering and returns the current camera for manual takeover.
+pub type Draw = Box<dyn FnMut(&mut Desk<'_>, f32, Option<Camera>) -> Camera>;
 
 /// One borrowed render target. The scene owns encoding and submission.
 pub struct Desk<'a> {

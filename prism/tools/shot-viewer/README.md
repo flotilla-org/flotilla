@@ -20,3 +20,12 @@ Use preview for interactive checks. Use the film examples for headless frames.
 
 A playable scene needs its own input and simulation clock. Keep film transport
 separate from player actions. Replay timestamped actions to capture the ride.
+
+The examples enable the independent `offline` feature through their dev
+dependencies. Both `export` and the window host use the same `Draw` callback.
+The scene chooses its renderer options and consumes its own flags once.
+The exporter owns camera overrides, stills, benchmarks and movie timing.
+
+```sh
+cargo run --locked --release --no-default-features --manifest-path prism/tools/vesper/Cargo.toml --example vesper-film -- /tmp/vesper at=16.5,17,18 depth=grains
+```
