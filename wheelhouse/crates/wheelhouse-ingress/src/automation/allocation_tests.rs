@@ -3,7 +3,7 @@
 //! frame's allocations don't grow with the frame count. Counted by this test
 //! binary's global allocator, on the measuring thread only, so tests running
 //! beside it don't count.
-use std::sync::Arc;
+use std::{cell::Cell, sync::Arc};
 
 use axum::http::StatusCode;
 use rigging_alloc::{set_inside, thread};

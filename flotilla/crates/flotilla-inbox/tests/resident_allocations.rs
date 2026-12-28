@@ -27,7 +27,7 @@ fn message(block: usize, n: usize) -> MessageSpec {
 
 /// What the store alone retains of one block of the workload's messages: it holds every record's
 /// rows in memory (#5081).
-fn retained_by_the_store() -> isize {
+fn retained_by_the_store() -> i64 {
     use flotilla_schema::{NewChange, State, Timestamp};
     use flotilla_state_machines::{machines::message::MessageState, Resource, Version};
     let mut store = Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store");
@@ -72,7 +72,7 @@ async fn bounded_resident_allocation_workload() {
         retained.push(live());
         eprintln!("messages={} retained_rust_bytes={} residency={residency:?}", (block + 1) * 32, retained[block]);
     }
-    assert!(retained[2] - retained[1] - stored < BUDGET as isize, "resident allocations plateau: {retained:?}, the store's {stored}");
+    assert!(retained[2] - retained[1] - stored < BUDGET as i64, "resident allocations plateau: {retained:?}, the store's {stored}");
     log.reset_read_counts();
     let mut pending = backend.pending(&inbox(), &consumer("a"), &Rules::default()).await.expect("pending");
     let mut count = 0;
