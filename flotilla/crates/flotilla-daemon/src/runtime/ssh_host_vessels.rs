@@ -890,7 +890,7 @@ impl VesselSessions {
         let Some(vessel) = vessel else {
             return Some(Err(format!("SSH host {environment} requires a session vessel identity")));
         };
-        Some(state.vessel_access(profile, vessel).await)
+        Some(state.vessel_access(&profile, vessel).await)
     }
 }
 

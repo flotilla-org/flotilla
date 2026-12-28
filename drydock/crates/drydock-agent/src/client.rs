@@ -10,9 +10,12 @@ use drydock_transport::http::{self as link, BYTE_STREAM};
 use http_body_util::{BodyExt, Empty, Full, StreamBody, combinators::UnsyncBoxBody};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use tokio::{io::AsyncRead, task::JoinSet};
 
@@ -32,12 +35,14 @@ enum EndpointKey {
     UnixPath(PathBuf),
     Tcp(u16),
 }
-fn claims() -> &'static Mutex<HashSet<EndpointKey>> {
-    static CLAIMS: OnceLock<Mutex<HashSet<EndpointKey>>> = OnceLock::new();
+/// Each claimed host endpoint, with the [`Targets`] that claimed it.
+fn claims() -> &'static Mutex<HashMap<EndpointKey, u64>> {
+    static CLAIMS: OnceLock<Mutex<HashMap<EndpointKey, u64>>> = OnceLock::new();
     CLAIMS.get_or_init(Mutex::default)
 }
 struct Claim {
     endpoint: Endpoint,
+    owner: u64,
     keys: Vec<EndpointKey>,
     // Keep an unlinked socket inode alive until the last stream claim closes.
     #[cfg(target_os = "linux")]
@@ -46,8 +51,11 @@ struct Claim {
 impl Drop for Claim {
     fn drop(&mut self) {
         let mut claims = claims().lock().unwrap();
+        // A retired client's endpoints may be another client's by now.
         for key in &self.keys {
-            claims.remove(key);
+            if claims.get(key) == Some(&self.owner) {
+                claims.remove(key);
+            }
         }
     }
 }
@@ -79,7 +87,7 @@ fn resolved(mut path: PathBuf) -> io::Result<PathBuf> {
     }
     Err(io::Error::from_raw_os_error(libc::ELOOP))
 }
-fn claim(endpoint: Endpoint) -> io::Result<Claim> {
+fn claim(endpoint: Endpoint, owner: u64) -> io::Result<Claim> {
     let endpoint = canonical(endpoint)?;
     #[cfg(target_os = "linux")]
     let inode = if let Endpoint::Unix(path) = &endpoint {
@@ -113,12 +121,13 @@ fn claim(endpoint: Endpoint) -> io::Result<Claim> {
         }
     };
     let mut claims = claims().lock().unwrap();
-    if keys.iter().any(|key| claims.contains(key)) {
+    if keys.iter().any(|key| claims.contains_key(key)) {
         return Err(io::Error::new(io::ErrorKind::AddrInUse, "host endpoint already serves a vessel"));
     }
-    claims.extend(keys.iter().cloned());
+    claims.extend(keys.iter().map(|key| (key.clone(), owner)));
     Ok(Claim {
         endpoint,
+        owner,
         keys,
         #[cfg(target_os = "linux")]
         _inode: inode,
@@ -128,12 +137,53 @@ fn claim(endpoint: Endpoint) -> io::Result<Claim> {
 fn unclaimed(endpoint: Endpoint) -> Claim {
     Claim {
         endpoint,
+        owner: 0,
         keys: vec![],
         #[cfg(target_os = "linux")]
         _inode: None,
     }
 }
-type Targets = Arc<Mutex<HashMap<String, Arc<Claim>>>>;
+/// The host endpoints registered on one client, by forward ID.
+struct Targets {
+    /// Names this client among the claims of the process.
+    owner: u64,
+    registered: Mutex<Registered>,
+}
+#[derive(Default)]
+struct Registered {
+    /// Set for good by [`Client::retire`].
+    retired: bool,
+    by_id: HashMap<String, Arc<Claim>>,
+}
+impl Targets {
+    fn new() -> Arc<Self> {
+        static OWNERS: AtomicU64 = AtomicU64::new(1);
+        Arc::new(Self { owner: OWNERS.fetch_add(1, Ordering::Relaxed), registered: Mutex::default() })
+    }
+    fn get(&self, id: &str) -> Option<Arc<Claim>> {
+        self.registered.lock().unwrap().by_id.get(id).cloned()
+    }
+    /// The registrations, for a change to them; a retired client takes none.
+    fn live(&self) -> io::Result<std::sync::MutexGuard<'_, Registered>> {
+        let registered = self.registered.lock().unwrap();
+        if registered.retired {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "this agent connection was replaced and registers no host endpoints"));
+        }
+        Ok(registered)
+    }
+    fn claim(&self, endpoint: Endpoint) -> io::Result<Arc<Claim>> {
+        // Held across the claim, so a retirement cannot miss it.
+        let _live = self.live()?;
+        claim(endpoint, self.owner).map(Arc::new)
+    }
+    fn retire(&self) {
+        let mut registered = self.registered.lock().unwrap();
+        registered.retired = true;
+        claims().lock().unwrap().retain(|_, owner| *owner != self.owner);
+        // Dropped once the claims are unlocked: a claim's drop takes that lock.
+        registered.by_id.clear();
+    }
+}
 type RequestBody = UnsyncBoxBody<Bytes, io::Error>;
 
 /// A transport failure on the control link, keeping the underlying error.
@@ -275,14 +325,15 @@ fn header(response: &http::Response<axum::body::Body>, name: &str) -> Option<Str
 }
 
 /// One vessel per client, on one HTTP/2 connection. A host endpoint stays
-/// exclusively claimed until all streams using it close. Controllers in
+/// exclusively claimed until all streams using it close, or until
+/// [`Client::retire`]. Controllers in
 /// separate processes must allocate separate endpoints; direct
 /// multi-controller connections are out of scope.
 pub struct Client {
     link: Control,
     hello: Hello,
     expected: String,
-    targets: Targets,
+    targets: Arc<Targets>,
     driver: tokio::task::AbortHandle,
     /// Becomes true once the connection to the agent has ended.
     closed: tokio::sync::watch::Receiver<bool>,
@@ -292,10 +343,8 @@ pub struct Client {
 }
 impl Drop for Client {
     fn drop(&mut self) {
+        self.retire();
         self.driver.abort();
-        if let Some(follower) = self.follower.get() {
-            follower.abort();
-        }
     }
 }
 /// What [`Client::connect_current`] has seen of the agent, for the error of a
@@ -430,7 +479,7 @@ impl Client {
             link: Control { sender, compatible: false },
             hello: Hello { fingerprint: String::new(), features: vec![], platform: None, boot_id: String::new(), probation: false },
             expected: String::new(),
-            targets: Arc::default(),
+            targets: Targets::new(),
             driver: abort,
             closed,
             follower: OnceLock::new(),
@@ -506,7 +555,7 @@ impl Client {
     fn check_egress(&self, egress: Option<&crate::Egress>) -> io::Result<()> {
         if let Some(egress) = egress {
             check_id(&egress.upstream)?;
-            if !self.targets.lock().unwrap().contains_key(&egress.upstream) {
+            if self.targets.get(&egress.upstream).is_none() {
                 return Err(crate::error::context(
                     "configuration",
                     &egress.upstream,
@@ -896,14 +945,14 @@ impl Client {
         self.require_compatible()?;
         check_id(&id)?;
         {
-            let mut targets = self.targets.lock().unwrap();
-            if let Some(existing) = targets.get(&id) {
+            let mut targets = self.targets.live()?;
+            if let Some(existing) = targets.by_id.get(&id) {
                 if canonical(endpoint)? == existing.endpoint {
                     return Ok(());
                 }
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("forward ID {id} already names another host endpoint")));
             }
-            targets.insert(id, Arc::new(claim(endpoint)?));
+            targets.by_id.insert(id, Arc::new(claim(endpoint, self.targets.owner)?));
         }
         self.follow();
         Ok(())
@@ -918,13 +967,24 @@ impl Client {
         if matches!(&endpoint, Endpoint::Tcp(address) if address.port() == 0) {
             return Err(invalid("host endpoint TCP port must be nonzero"));
         }
-        self.targets.lock().unwrap().insert(id, Arc::new(unclaimed(endpoint)));
+        self.targets.live()?.by_id.insert(id, Arc::new(unclaimed(endpoint)));
         self.follow();
         Ok(())
     }
     /// Release a host endpoint; live streams keep their claim until they close.
     pub fn release_host_endpoint(&self, id: &str) {
-        self.targets.lock().unwrap().remove(id);
+        self.targets.registered.lock().unwrap().by_id.remove(id);
+    }
+    /// Give up this client's host endpoints for the connection that replaces
+    /// it. The endpoints can be claimed again as soon as this returns, whatever
+    /// calls still hold this client and however long they take. Its outward
+    /// connections end, it claims no more of them, and it registers no more
+    /// endpoints. Calls in flight go on.
+    pub fn retire(&self) {
+        self.targets.retire();
+        if let Some(follower) = self.follower.get() {
+            follower.abort();
+        }
     }
     fn require_compatible(&self) -> io::Result<()> {
         if !self.is_compatible() {
@@ -937,17 +997,17 @@ impl Client {
     pub async fn put_outward_forward(&self, forward: OutwardForward, endpoint: Endpoint) -> io::Result<()> {
         self.require_compatible()?;
         check_id(&forward.id)?;
-        let registered = self.targets.lock().unwrap().get(&forward.id).cloned();
+        let registered = self.targets.get(&forward.id);
         // The same endpoint, already registered under this ID, is kept.
         let fresh = match registered {
             Some(existing) if canonical(endpoint.clone())? == existing.endpoint => None,
-            _ => Some(Arc::new(claim(endpoint)?)),
+            _ => Some(self.targets.claim(endpoint)?),
         };
         self.follow();
         let uri = format!("/forwards/outward/{}", encode_segment(&forward.id));
         self.link.empty("PUT", &uri, json_body(&forward)?).await?;
         if let Some(fresh) = fresh {
-            self.targets.lock().unwrap().insert(forward.id, fresh);
+            self.targets.live()?.by_id.insert(forward.id, fresh);
         }
         Ok(())
     }
@@ -964,7 +1024,7 @@ impl Client {
         self.follow();
         let uri = format!("/forwards/outward/{}", encode_segment(&forward.id));
         self.link.empty("PUT", &uri, json_body(&forward)?).await?;
-        self.targets.lock().unwrap().insert(forward.id, Arc::new(unclaimed(destination)));
+        self.targets.live()?.by_id.insert(forward.id, Arc::new(unclaimed(destination)));
         Ok(())
     }
     pub async fn outward_forward(&self, id: &str) -> io::Result<OutwardForward> {
@@ -974,13 +1034,13 @@ impl Client {
         self.link.json("GET", "/forwards/outward", empty()).await
     }
     pub async fn remove_outward_forward(&self, id: &str) -> io::Result<()> {
-        let original = self.targets.lock().unwrap().get(id).cloned();
+        let original = self.targets.get(id);
         self.link.empty("DELETE", &format!("/forwards/outward/{}", encode_segment(id)), empty()).await?;
-        let mut targets = self.targets.lock().unwrap();
+        let mut targets = self.targets.registered.lock().unwrap();
         if let Some(original) = original
-            && targets.get(id).is_some_and(|current| Arc::ptr_eq(current, &original))
+            && targets.by_id.get(id).is_some_and(|current| Arc::ptr_eq(current, &original))
         {
-            targets.remove(id);
+            targets.by_id.remove(id);
         }
         Ok(())
     }
@@ -1009,7 +1069,7 @@ impl Client {
 /// Follow the agent's events for as long as the client lives, claiming each
 /// outward connection whose forward has a registered host endpoint. A
 /// connection with none is left for the agent to close at its deadline.
-async fn follow(link: Control, targets: Targets) {
+async fn follow(link: Control, targets: Arc<Targets>) {
     use tokio::io::AsyncBufReadExt;
     let mut cursor: Option<String> = None;
     let mut streams = JoinSet::new();
@@ -1047,7 +1107,7 @@ async fn follow(link: Control, targets: Targets) {
                                 tracing::warn!(forward = %forward, %reason, "agent reports a forward failed");
                             }
                             if let crate::events::Event::OutwardConnection { forward, connection } = record.event {
-                                let target = targets.lock().unwrap().get(&forward).cloned();
+                                let target = targets.get(&forward);
                                 let Some(target) = target else {
                                     // Left for the agent to close at its claim deadline.
                                     tracing::debug!(forward = %forward, connection, "no host endpoint registered for this outward connection");
@@ -1341,7 +1401,7 @@ mod claim_tests {
         for index in 0..256 {
             let path = dir.path().join(format!("endpoint-{index}"));
             let socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
-            retained.push(claim(Endpoint::Unix(path.clone())).unwrap());
+            retained.push(claim(Endpoint::Unix(path.clone()), 1).unwrap());
             drop(socket);
             std::fs::remove_file(path).unwrap();
         }

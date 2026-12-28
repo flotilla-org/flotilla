@@ -1,6 +1,7 @@
 use flotilla_cloud_agent::detectors::{self as cloud_agent, claude, codex, cursor};
 use flotilla_discovery_api::host_environment_keys;
 use flotilla_discovery_api::{HostDetector, RepoDetector};
+use flotilla_environment::factories::docker::{docker_detector, BuildxDetector};
 use flotilla_protocol::agent_choice::FEARNOUGHT_PROGRAMS;
 
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
@@ -24,6 +25,8 @@ pub fn default_host_detectors() -> Vec<Box<dyn HostDetector>> {
         Box::new(cursor::binary_detector()),
         Box::new(CommandDetector::new("cleat", &["--version"], parse_first_dotted_version)),
         Box::new(cloud_agent::binary_presence_detector("gemini")),
+        Box::new(docker_detector()),
+        Box::new(BuildxDetector),
         Box::new(EnvVarDetector::new("TERM")),
         Box::new(EnvVarDetector::new("COLORTERM")),
     ];
