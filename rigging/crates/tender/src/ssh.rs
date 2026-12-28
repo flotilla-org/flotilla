@@ -44,8 +44,9 @@ use crate::{
     Published, Router, Session, Tender, UnavailableReason, Watch,
     api::{PeerRoute, PinnedSsh},
     bridge::{Bridge, BridgeError},
-    links::Links,
+    links::{Arrival, Links},
     memory::MemoryTender,
+    protection::{Carried, HostKey},
     runtime::{Clock, FileStore},
     until,
 };
@@ -257,7 +258,7 @@ pub struct Server {
     path: Option<PathBuf>,
     router: Relays,
     links: Links,
-    incoming: mpsc::UnboundedSender<ByteStream>,
+    incoming: mpsc::UnboundedSender<Arrival>,
     /// Closes once nothing holds the authority's store any more; none when
     /// the authority was supplied.
     store: Option<watch::Receiver<()>>,
@@ -270,13 +271,13 @@ const IN_PROCESS_BUFFER: usize = 64 * 1024;
 
 /// Dials a server within this process, whichever instance is named: each
 /// stream is one end of an in-memory pipe whose other end the server accepts.
-struct InProcess(mpsc::UnboundedSender<ByteStream>);
+struct InProcess(mpsc::UnboundedSender<Arrival>);
 
 #[async_trait]
 impl Dial for InProcess {
     async fn dial(&self, _: &Fingerprint) -> io::Result<ByteStream> {
         let (near, far) = tokio::io::duplex(IN_PROCESS_BUFFER);
-        self.0.send(Box::new(far)).map_err(|_| io::Error::from(io::ErrorKind::ConnectionRefused))?;
+        self.0.send((Box::new(far), None)).map_err(|_| io::Error::from(io::ErrorKind::ConnectionRefused))?;
         Ok(Box::new(near))
     }
 }
@@ -353,7 +354,7 @@ impl Server {
         let own = identity.clone();
         let router: Relays = Arc::new(Mutex::new(None));
         let relays = router.clone();
-        let (incoming, mut streams) = mpsc::unbounded_channel::<ByteStream>();
+        let (incoming, mut streams) = mpsc::unbounded_channel::<Arrival>();
         let links = Links::new(identity.clone(), incoming.clone());
         let held = links.clone();
         let task = tokio::spawn(async move {
@@ -368,10 +369,10 @@ impl Server {
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 let expiry = authority.until_expiry(None);
-                let stream: ByteStream = tokio::select! {
+                let (stream, carried): Arrival = tokio::select! {
                     accepted = accept(listener.as_mut()) => {
                         let Ok(stream) = accepted else { break };
-                        stream
+                        (stream, None)
                     }
                     // In-process streams, and those this instance opened back
                     // over a link for the end that accepted it.
@@ -400,7 +401,7 @@ impl Server {
                 let router = relays.lock().expect("router lock").clone();
                 connections.spawn(async move {
                     let _permit = permit;
-                    let _ = serve(stream, identity, policy, registrations, router, links).await;
+                    let _ = serve(stream, carried, identity, policy, registrations, router, links).await;
                 });
             }
         });
@@ -490,6 +491,7 @@ impl Drop for Server {
 
 async fn serve(
     mut stream: ByteStream,
+    carried: Option<Carried>,
     identity: Identity,
     policy: MemoryTender,
     registrations: Registrations,
@@ -585,7 +587,7 @@ async fn serve(
             Ok(binding) => Response::Binding(binding),
             Err(error) => Response::Error(error),
         },
-        Request::Connect(id) => match policy.connect(&session, &id).await {
+        Request::Connect(id) => match policy.connect_over(&session, &id, carried).await {
             Ok(mut service) => {
                 write_control(&mut stream, &Response::Open).await?;
                 tokio::io::copy_bidirectional(&mut stream, &mut service).await?;
@@ -608,7 +610,7 @@ async fn serve(
                     tokio::select! {
                         service = incoming.recv() => {
                             match service {
-                                Some(Incoming { caller, via, stream: mut service }) => {
+                                Some(Incoming { caller, via, stream: mut service, .. }) => {
                                     drop(incoming);
                                     write_control(&mut stream, &Response::Accepted { caller, via }).await?;
                                     tokio::io::copy_bidirectional(&mut stream, &mut service).await?;
@@ -763,12 +765,23 @@ pub fn target(destination: &str, pinned: Option<&PinnedSsh>) -> Result<Target, S
     })
 }
 
+/// SSH to `target`, and how it accepts the machine there.
+fn carried(target: &Target) -> Carried {
+    Carried::ssh(match target {
+        Target::Ambient { .. } => HostKey::SshConfig,
+        Target::Pinned { .. } => HostKey::Pinned,
+    })
+}
+
 /// Dials the Tender instance on an SSH destination's machine: one `ssh`
 /// running `tender bridge` there carries every stream. An ordinary login runs
 /// the command; a restricted key forces its own, whatever is asked for. Losing
 /// SSH ends the streams it carries, which is how a link over it learns of the
 /// loss, and dropping this ends SSH.
-pub struct SshDial(Bridge);
+pub struct SshDial {
+    bridge: Bridge,
+    carried: Carried,
+}
 
 /// Why [`SshDial::start`] failed.
 #[derive(Debug)]
@@ -794,6 +807,7 @@ impl SshDial {
     /// far account's PATH, or where the fleet's installer puts it.
     pub async fn start(target: Target, tender: Option<&str>) -> Result<Self, SshDialError> {
         let failed = |error: io::Error| SshDialError::Failed(error.to_string());
+        let carried = carried(&target);
         let command = format!("{} bridge", tender.unwrap_or(FAR_TENDER));
         let command = RemoteCommand::start(target, &command, OPEN_TIMEOUT).await.map_err(failed)?;
         let mut command = BufReader::new(command);
@@ -801,7 +815,7 @@ impl SshDial {
         // accepts and then says nothing.
         match timeout(OPEN_TIMEOUT * 2, Bridge::greeted(&mut command)).await {
             Err(_) => Err(SshDialError::Failed("the far side did not answer in time".into())),
-            Ok(Ok(())) => Bridge::over(command).await.map(Self).map_err(failed),
+            Ok(Ok(())) => Bridge::over(command).await.map(|bridge| Self { bridge, carried }).map_err(failed),
             Ok(Err(BridgeError::Refused(reason))) => Err(SshDialError::Failed(reason)),
             Ok(Err(BridgeError::Io(error))) => Err(failed(error)),
             Ok(Err(BridgeError::Silent)) => match timeout(OPEN_TIMEOUT, command.get_mut().ended()).await {
@@ -819,7 +833,11 @@ impl SshDial {
 #[async_trait]
 impl Dial for SshDial {
     async fn dial(&self, instance: &Fingerprint) -> io::Result<ByteStream> {
-        self.0.dial(instance).await
+        self.bridge.dial(instance).await
+    }
+
+    fn carried(&self) -> Option<Carried> {
+        Some(self.carried.clone())
     }
 }
 
@@ -836,16 +854,18 @@ pub struct ForwardDial {
     remote: PathBuf,
     #[cfg_attr(unix, allow(dead_code))]
     session: OpenSsh,
+    carried: Carried,
 }
 
 impl ForwardDial {
     /// The target is trusted operator configuration, not publisher input.
     pub async fn start(target: Target, remote: &Path) -> io::Result<Self> {
+        let carried = carried(&target);
         let session = OpenSsh::connect(target, OPEN_TIMEOUT).await?;
         #[cfg(unix)]
-        return Ok(Self { forward: session.forward_unix(remote).await?, session });
+        return Ok(Self { forward: session.forward_unix(remote).await?, session, carried });
         #[cfg(windows)]
-        return Ok(Self { remote: remote.to_owned(), session });
+        return Ok(Self { remote: remote.to_owned(), session, carried });
     }
 }
 
@@ -856,6 +876,10 @@ impl Dial for ForwardDial {
         return local::connect(self.forward.local_path()).await;
         #[cfg(windows)]
         return self.session.open_unix(&self.remote).await;
+    }
+
+    fn carried(&self) -> Option<Carried> {
+        Some(self.carried.clone())
     }
 }
 
@@ -872,6 +896,10 @@ pub struct LocalDial(pub PathBuf);
 impl Dial for LocalDial {
     async fn dial(&self, _: &Fingerprint) -> io::Result<ByteStream> {
         local::connect(&self.0).await
+    }
+
+    fn carried(&self) -> Option<Carried> {
+        Some(Carried::local())
     }
 }
 
@@ -1096,7 +1124,7 @@ impl Tender for SshTender {
                 let accept = async {
                     let mut stream = adapter.request(&session, Request::Accept(held_lease.clone())).await?;
                     match read_control(&mut stream).await.map_err(|_| Error::Unavailable)? {
-                        Response::Accepted { caller, via } => Ok(Incoming { caller, via, stream }),
+                        Response::Accepted { caller, via } => Ok(Incoming { caller, via, carried: None, stream }),
                         Response::Error(error) => Err(error),
                         _ => Err(Error::Unavailable),
                     }
@@ -1428,7 +1456,7 @@ mod tests {
         let authority = policy.clone();
         let server_identity = host.clone();
         let links = Links::new(server_identity.clone(), mpsc::unbounded_channel().0);
-        let pending = spawn(async move { serve(Box::new(server), server_identity, authority, registrations, None, links).await });
+        let pending = spawn(async move { serve(Box::new(server), None, server_identity, authority, registrations, None, links).await });
         client_handshake(&mut client, &publisher, &host.fingerprint()).await.expect("authenticate publisher");
         write_control(&mut client, &Request::Accept(lease)).await.expect("duplicate accept request");
         drop(client);
@@ -1453,7 +1481,8 @@ mod tests {
         for (relay, admitted) in [(trusted, true), (Identity::generate(), false)] {
             let (mut client, server) = duplex(64 * 1024);
             let links = Links::new(host.clone(), mpsc::unbounded_channel().0);
-            let pending = spawn(serve(Box::new(server), host.clone(), policy.clone(), Arc::new(Mutex::new(BTreeMap::new())), None, links));
+            let pending =
+                spawn(serve(Box::new(server), None, host.clone(), policy.clone(), Arc::new(Mutex::new(BTreeMap::new())), None, links));
             client_handshake(&mut client, &relay, &host.fingerprint()).await.expect("authenticate relay");
             write_control(&mut client, &Request::Relay { host: host.fingerprint(), hops: 1 }).await.expect("relay request");
             match read_control(&mut client).await.expect("admission") {

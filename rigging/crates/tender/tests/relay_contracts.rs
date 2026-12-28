@@ -143,7 +143,7 @@ fn relay_chain_opens_only_through_admitted_and_trusted_hops(tc: TestCase) {
         let opened = timeout(Duration::from_secs(5), client.connect(&session, &published.lease.id)).await.expect("open deadline");
         match (opened, expected) {
             (Ok(mut stream), Ok(())) => {
-                let Incoming { caller: from, via, stream: mut service } = published.incoming.recv().await.expect("accepted stream");
+                let Incoming { caller: from, via, stream: mut service, .. } = published.incoming.recv().await.expect("accepted stream");
                 // The host names the original caller, and the relay that delivered it.
                 assert_eq!((from, via), (caller.fingerprint(), count.checked_sub(1).map(relay_id)));
                 stream.write_all(b"ping").await.expect("caller write");
