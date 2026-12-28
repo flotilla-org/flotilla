@@ -600,7 +600,8 @@ pub trait EnvironmentProvider: Send + Sync {
     }
     /// Whether [`list_backings`](Self::list_backings) can hold environments this daemon never made:
     /// a drydockd answers a person's own sandboxes beside flotilla's, under labels of their choosing.
-    /// Only this home's record of an environment then shows the backing is the daemon's to reclaim.
+    /// Only this home's record of an environment, held or archived, then shows the backing is the
+    /// daemon's to reclaim.
     fn inventory_is_shared(&self) -> bool {
         false
     }
