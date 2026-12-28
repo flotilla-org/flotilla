@@ -15,7 +15,7 @@ async fn remote_rustc_wrapper_stages_once_in_a_private_directory() {
     assert_eq!(path.parent().expect("wrapper parent").parent(), Some(temp.path()));
     assert_eq!(fs::metadata(path.parent().expect("wrapper parent")).expect("directory metadata").permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(&path).expect("wrapper metadata").permissions().mode() & 0o777, 0o700);
-    assert_eq!(fs::read_to_string(&path).expect("wrapper contents"), super::RUSTC_LINKER_WRAPPER);
+    assert_eq!(fs::read_to_string(&path).expect("wrapper contents"), flotilla_environment::rust_build_limits::RUSTC_WRAPPER);
 
     let inode = fs::metadata(&path).expect("wrapper metadata").ino();
     let second = super::stage_remote_rustc_wrapper(&runner, temp.path()).await.expect("reuse remote wrapper");

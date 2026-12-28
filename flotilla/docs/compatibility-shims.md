@@ -73,6 +73,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
 | `resource-validate-handoff` | `src/cli/resource.rs`, `run_validate`; `crates/flotilla-client/src/sibling.rs`, `hand_off_to_daemon_binary` | `flotilla resource validate`, which runs the `flotillad validate` beside it, for scripts from before that command | Every host's installed generation, and every release tool an operator keeps outside one, calls `flotillad validate` |
 | `agent-hello-without-versions` | `drydock/crates/drydock-agent/src/lib.rs` at the repository root, `Hello::spoken` | A vessel agent whose hello states no `versions`, from a release before they were stated: version 1 if it lists `activity`, refused otherwise | No `drydockd` that `flotillad` uses installs such an agent, and no vessel runs one |
+| `container-without-tools-mount` | `crates/flotilla-daemon/src/runtime/environments.rs`, `reconcile_provisioned_environment` | A Docker container made before the host's tools were mounted (#5626), sent them through its agent instead | No host runs a container made by such a build |
 | `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
 
 ## Host-local config

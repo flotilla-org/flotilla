@@ -351,6 +351,10 @@ impl AgentClient for DrydockClient {
     async fn stat(&self, path: &Path) -> io::Result<EntryKind> {
         Ok(entry_kind(self.0.stat(path).await?.kind))
     }
+    async fn read_link(&self, path: &Path) -> io::Result<std::path::PathBuf> {
+        let target = self.0.stat(path).await?.target;
+        target.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a link", path.display())))
+    }
     async fn create_dir(&self, path: &Path, file: &flotilla::FileOptions) -> io::Result<()> {
         self.0.create_dir(path, &options(file)).await.map(drop)
     }

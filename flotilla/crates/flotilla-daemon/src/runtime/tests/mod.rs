@@ -100,9 +100,8 @@ use super::{
 };
 use crate::{
     environment_tools::{
-        tests::with_fourth_tool, EnvironmentToolProvisioner, CONTAINED_CARGO_SHIM_DIRECTORY, CONTAINED_CARGO_SHIM_PATH,
-        CONTAINED_RUSTC_WRAPPER_PATH, ENVIRONMENT_CLEAT_GHOSTTY_LIBRARY_PATH, ENVIRONMENT_CLEAT_LIBRARY_DIR, ENVIRONMENT_CLEAT_PATH,
-        ENVIRONMENT_CLEAT_RUNTIME_DIR, ENVIRONMENT_FLOTILLA_PATH, RUSTC_LINKER_WRAPPER,
+        tests::{release_tools, with_fourth_tool},
+        EnvironmentToolProvisioner, CONTAINED_RUST_BUILD_LIMITS, ENVIRONMENT_CLEAT_RUNTIME_DIR,
     },
     resource_manifest::materialize_manifest_root,
     startup::{phase, test_support::GatedCredentialPreflight, PENDING_WARNING_THRESHOLD},

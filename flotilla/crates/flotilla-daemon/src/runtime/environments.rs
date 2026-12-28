@@ -8,6 +8,7 @@ use std::{
 };
 
 use flotilla_environment::environment::EnvironmentHandle;
+use flotilla_environment::rust_build_limits::RUSTC_WRAPPER;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
@@ -18,7 +19,6 @@ use tracing::{debug, info, warn};
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
 use super::suspension::{is_suspended, recorded_power};
-use crate::environment_tools::RUSTC_LINKER_WRAPPER;
 
 pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base: &Path) -> Result<PathBuf, String> {
     let directory = base.join("environment-tools");
@@ -29,7 +29,7 @@ pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base:
     let path = directory.join("rustc-linker-cap");
     let path_text = path.to_str().ok_or("remote wrapper path is not UTF-8")?;
     let current = runner.run("cat", &[path_text], Path::new("/"), &ChannelLabel::Default).await.ok();
-    if current.as_deref() == Some(RUSTC_LINKER_WRAPPER)
+    if current.as_deref() == Some(RUSTC_WRAPPER)
         && runner.run("test", &["-x", path_text], Path::new("/"), &ChannelLabel::Default).await.is_ok()
     {
         return Ok(path);
@@ -39,7 +39,7 @@ pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base:
     // a complete executable. Concurrent launches may race safely.
     let staged = directory.join(format!(".rustc-linker-cap-{}", uuid::Uuid::new_v4()));
     let staged_text = staged.to_str().ok_or("staged remote wrapper path is not UTF-8")?;
-    runner.write_file(&staged, RUSTC_LINKER_WRAPPER).await?;
+    runner.write_file(&staged, RUSTC_WRAPPER).await?;
     runner.run("chmod", &["700", staged_text], Path::new("/"), &ChannelLabel::Default).await?;
     runner.run("mv", &["-f", staged_text, path_text], Path::new("/"), &ChannelLabel::Default).await?;
     Ok(path)
@@ -365,7 +365,13 @@ pub(super) async fn reconcile_provisioned_environment(
     if let Some(agent) = agent.as_ref().filter(|_| receives_host_tools) {
         let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
-        agent.push_tools(&tools).await?;
+        // Preparing published this release's tools where a container made since #5626 mounts them.
+        // Shim `container-without-tools-mount`: one made before has no such mount and is sent them.
+        let mounted = handle.provisioned_mounts();
+        let mut shared = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
+        if !shared.any(|asset| mounted.iter().any(|mount| mount.environment_path == asset.environment_path)) {
+            agent.push_tools(&tools).await?;
+        }
     }
 
     // Retry the socket even when the interior registry was already adopted.
