@@ -26,11 +26,11 @@ reach it. Before dispatching, check that the body states:
   …"). A crew vessel has no Docker, no SSH to fleet hosts and no running daemon,
   so everything needing those belongs to the operator.
 
-Rewrite the body until it alone is dispatchable. To see the issues a project
-already judges ready:
+Rewrite the body until it alone is dispatchable. The `ready` label marks the
+issues already judged so:
 
 ```sh
-flotilla dispatch ready --project PROJECT
+gh issue list -R OWNER/REPO --label ready
 ```
 
 ## 2. Start the convoy

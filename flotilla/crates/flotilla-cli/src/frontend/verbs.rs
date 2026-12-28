@@ -16,7 +16,6 @@ use flotilla_client::{
 use flotilla_commands::commands::{
     convoy::{ConvoyResumeArgs, ConvoyVerb},
     crew::CrewRequest,
-    dispatch::DispatchVerb,
     project::{ProjectNoun, ProjectVerb},
 };
 #[cfg(any(unix, test))]
@@ -163,10 +162,6 @@ pub fn ask_of(command: &DomainCommand, crew: bool) -> Result<Option<Result<Ask, 
             MessageVerb::Answer { message, body, namespace } if crew || namespace.is_none() => Ok(Ask::answer(message, body)),
             _ => return Ok(None),
         },
-        DomainCommand::Dispatch(noun) if crew => Ok(match &noun.verb {
-            DispatchVerb::Board { project } => Ask::dispatch_board(project.clone()),
-            DispatchVerb::Queue { project } => Ask::dispatch_queue(project.clone()),
-        }),
         DomainCommand::Project(ProjectNoun { verb: ProjectVerb::Explain { name } }) if crew => Ok(Ask::explain_project(name)),
         _ => return Ok(None),
     }))
@@ -605,9 +600,7 @@ mod tests {
         ] {
             assert_eq!((called(line, false), called(line, true)), (None, None), "{line:?}");
         }
-        for line in
-            [&["convoy", "rename", "fix", "t"][..], &["convoy", "start", "--project", "p"], &["crew", "list"], &["dispatch", "board"]]
-        {
+        for line in [&["convoy", "rename", "fix", "t"][..], &["convoy", "start", "--project", "p"], &["crew", "list"]] {
             assert_eq!(called(line, false), None, "{line:?} is an operator's command");
         }
         assert!(operator_calls_verbs(true, None, false));
@@ -659,8 +652,6 @@ mod tests {
             (&["convoy", "rename", "own#1", "t"], "convoy.rename", own, json!({"title": "t"})),
             (&["convoy", "explain", "c"], "convoy.explain", "convoy:c", json!({})),
             (&["convoy", "list"], "project.fleet", "project:p", json!({})),
-            (&["dispatch", "board"], "project.dispatch_board", "project:p", json!({})),
-            (&["dispatch", "ready", "--project", "q"], "project.dispatch_queue", "project:q", json!({})),
             (&["project", "explain", "q"], "project.explain", "project:q", json!({})),
         ] {
             assert_eq!(called(line, true), Some((verb, subject.into(), params)), "{line:?}");

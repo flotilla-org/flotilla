@@ -10,7 +10,6 @@ use flotilla_protocol::CommandAction;
 use flotilla_protocol::CommandValue;
 use flotilla_protocol::CrewStallsResponse;
 use flotilla_protocol::DaemonEvent;
-use flotilla_protocol::DispatchQueueResponse;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::ResourceCursor;
 use flotilla_protocol::ResourceRecordType;
@@ -123,12 +122,6 @@ impl ProjectionsActions<'_> {
         Ok(serde_json::json!({ "namespace": self.namespace, "project": name, "cascade": cascade }))
     }
 
-    /// The dispatch queue of `project`, or of every project.
-    pub async fn dispatch_queue(&self, project: Option<&str>) -> Result<DispatchQueueResponse, String> {
-        let projects = self.resource_reads.listed::<flotilla_resources::Project>();
-        read_projections::ReadProjections::dispatch_queue(&*projects, &self.namespace, project, flotilla_resources::clock::now()).await
-    }
-
     /// The fleet's stalled crew work.
     pub async fn crew_stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
         read_projections::ReadProjections::crew_stalls(
@@ -155,10 +148,6 @@ impl ProjectionsActions<'_> {
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
             }
-            CommandAction::QueryDispatchQueue { project } => match self.dispatch_queue(project.as_deref()).await {
-                Ok(v) => Ok(CommandValue::DispatchQueue(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
             CommandAction::QueryFulfilmentList {} => match self.read.fulfilment_list(&self.namespace).await {
                 Ok(v) => Ok(CommandValue::FulfilmentList(Box::new(v))),
                 Err(message) => Ok(CommandValue::Error { message }),

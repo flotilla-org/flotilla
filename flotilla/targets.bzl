@@ -130,20 +130,6 @@ def _quint_targets():
 def targets():
     _quint_targets()
 
-    # scripts/dag-fetch and scripts/dag-compose.
-    script_test(
-        name = "dag-scripts",
-        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_dag_fetch", "scripts.tests.test_dag_compose"],
-        srcs = [
-            "scripts/dag-compose",
-            "scripts/dag-fetch",
-            "scripts/flotilla-tickets-dag.authored.json",
-            "scripts/flotilla-tickets-dag.template.html",
-            "scripts/tests/test_dag_compose.py",
-            "scripts/tests/test_dag_fetch.py",
-        ],
-    )
-
     # scripts/capture-stored-corpus: masking and one record per shape, on made-up records.
     script_test(
         name = "capture-stored-corpus",

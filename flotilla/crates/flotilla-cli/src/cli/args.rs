@@ -355,8 +355,6 @@ pub enum DomainCommand {
     Checkout(flotilla_commands::commands::checkout::CheckoutNoun),
     /// Manage convoys
     Convoy(flotilla_commands::commands::convoy::ConvoyNoun),
-    /// Inspect proposed dispatch work
-    Dispatch(flotilla_commands::commands::dispatch::DispatchNoun),
     /// Communicate with crew members
     Crew(Box<flotilla_commands::commands::crew::CrewNoun>),
     /// Inspect live message relationships
@@ -456,7 +454,6 @@ impl DomainCommand {
             DomainCommand::Environment(noun) => noun.resolve(),
             DomainCommand::Checkout(noun) => noun.resolve(),
             DomainCommand::Convoy(noun) => noun.resolve(),
-            DomainCommand::Dispatch(noun) => noun.resolve(),
             DomainCommand::Message(noun) => noun.resolve(),
             DomainCommand::Crew(noun) => noun.resolve_with_crew_id(std::env::var("FLOTILLA_CREW_ID").ok()),
             DomainCommand::Cr(noun) => noun.resolve(),
@@ -1504,13 +1501,6 @@ mod tests {
         ])
         .expect("convoy create cli should parse");
         assert!(matches!(cli.command, Some(SubCommand::Domain(DomainCommand::Convoy(_)))));
-    }
-
-    #[test]
-    fn cli_parses_dispatch_queue_with_json() {
-        let cli = Cli::try_parse_from(["flotilla", "--json", "dispatch", "queue"]).expect("dispatch queue should parse");
-        assert!(cli.json);
-        assert!(matches!(cli.command, Some(SubCommand::Domain(DomainCommand::Dispatch(_)))));
     }
 
     #[test]

@@ -1108,7 +1108,7 @@ host has rolled. The `github-app` source, with `app_id_path` and
 ### Which credential reads a project's GitHub
 
 `flotillad` itself reads GitHub: default branches, change requests with their
-checks and reviews, issues, the dispatch board, and the check that a credential
+checks and reviews, issues, and the check that a credential
 is there before a convoy is admitted. One rule decides who makes each read:
 
 - **A project granted a `flotilla-work` credential** is read with a token minted

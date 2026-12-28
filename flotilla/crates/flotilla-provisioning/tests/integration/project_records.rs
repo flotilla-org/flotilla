@@ -1,6 +1,6 @@
 //! Project's reads and writes through the read surface, served by the engine's records, the
-//! daemon's only path for the kind. Project's writers (declarations, project operations'
-//! conditions, the dispatch reconciler's queue) and readers hold to one contract.
+//! daemon's only path for the kind. Project's writers (declarations and project operations'
+//! conditions) and readers hold to one contract.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -11,8 +11,8 @@ use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     definition_provenance::{BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION},
-    Clock, DeclarationRefusedCondition, DispatchQueueEntry, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch,
-    RepositoryKey, ResourceError,
+    Clock, DeclarationRefusedCondition, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, RepositoryKey,
+    ResourceError,
 };
 use flotilla_store::{apply_status_patch, kind_ports::ApplyMeta, StoreQuery};
 use flotilla_store_testkit::PausedClock;
@@ -42,14 +42,6 @@ fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000 + seconds, 0).expect("time")
 }
 
-fn entry(issue: &str) -> DispatchQueueEntry {
-    serde_json::from_value(serde_json::json!({
-        "issue": {"source": {"service": "github", "scope": "acme/widgets"}, "id": issue},
-        "title": "ready", "issue_as_of": at(1), "ready_observed_at": at(2), "observed_at": at(3), "provenance": "test",
-    }))
-    .expect("entry")
-}
-
 /// The contract. Each step states the behaviour it checks.
 async fn contract(reads: &ResourceReads) {
     let projects = reads.listed::<Project>();
@@ -76,30 +68,21 @@ async fn contract(reads: &ResourceReads) {
     found.sort();
     assert_eq!(found, ["acme", "widgets"]);
 
-    // Project operations' conditions and the dispatch reconciler's queue are its status, and a
-    // watcher sees a change of either alone.
+    // Project operations' conditions are its status, and a watcher sees a change of them.
     let refused =
         DeclarationRefusedCondition { entry_path: "ops.yaml".into(), message: "duplicate".into(), since: at(4), observed_at: at(5) };
     let operations = [
         ProjectStatusPatch::ReplaceOperationalEntries { ready: false, message: "duplicate".into() },
         ProjectStatusPatch::DeclarationRefused { condition: Some(refused.clone()) },
     ];
-    let queue = [
-        ProjectStatusPatch::ReplaceDispatchQueue { queue: vec![entry("7")], attention: None },
-        ProjectStatusPatch::DispatchQueueError { message: Some("forge unavailable".into()) },
-    ];
-    for patches in [&operations[..], &queue[..]] {
-        while tokio::time::timeout(Duration::from_millis(1200), watch.next()).await.is_ok() {}
-        for patch in patches {
-            apply_status_patch(&*projects, NS, "widgets", patch).await.expect("status");
-        }
-        tokio::time::timeout(Duration::from_secs(10), watch.next()).await.expect("a status change is seen").expect("open").expect("event");
+    while tokio::time::timeout(Duration::from_millis(1200), watch.next()).await.is_ok() {}
+    for patch in &operations {
+        apply_status_patch(&*projects, NS, "widgets", patch).await.expect("status");
     }
+    tokio::time::timeout(Duration::from_secs(10), watch.next()).await.expect("a status change is seen").expect("open").expect("event");
     let status = projects.get(NS, "widgets").await.expect("read").status.expect("status");
-    assert_eq!(status.declaration_refused, Some(refused));
+    assert_eq!(status.declaration_refused.as_ref(), Some(&refused));
     assert_eq!(status.operational_entries.map(|entries| (entries.ready, entries.message)), Some((false, "duplicate".into())));
-    assert_eq!(status.dispatch_queue, [entry("7")]);
-    assert_eq!(status.dispatch_queue_error.as_deref(), Some("forge unavailable"));
 
     // A spec write keeps the status.
     let current = projects.get(NS, "widgets").await.expect("read");
@@ -108,7 +91,7 @@ async fn contract(reads: &ResourceReads) {
     projects.apply(NS, ApplyMeta::of(&meta), edited).await.expect("edit");
     let read = projects.get(NS, "widgets").await.expect("read");
     assert_eq!(read.spec.display_name, "Widgets");
-    assert_eq!(read.status.expect("status").dispatch_queue, [entry("7")], "a spec write keeps the status");
+    assert_eq!(read.status.expect("status").declaration_refused, Some(refused), "a spec write keeps the status");
 
     // A status write at a version that moved on is refused.
     let stale = current.metadata.resource_version;
@@ -178,20 +161,16 @@ async fn a_project_edited_from_a_read_it_has_moved_past_is_refused() {
     assert_eq!(current.spec.display_name, "renamed");
 }
 
-// Behaviour (#3824 layer 3b, the 2026-10-26 ruling): the dispatch queue is a judgement, not stored.
-// Reopened over the same store, a Project keeps project operations' record and recomputes the queue.
+// Behaviour (#3824 layer 3b): reopened over the same store, a Project keeps project operations' record.
 #[tokio::test(start_paused = true)]
-async fn the_engine_stores_project_operations_but_not_the_queue() {
+async fn the_engine_stores_project_operations() {
     let directory = tempfile::tempdir().expect("temp dir");
     let (service, reads) = engine(directory.path());
     let projects = reads.keyed::<Project>();
     projects.apply(NS, ApplyMeta::named("widgets"), spec("widgets", None)).await.expect("declare");
-    for patch in [
-        ProjectStatusPatch::ReplaceOperationalEntries { ready: true, message: "ready".into() },
-        ProjectStatusPatch::ReplaceDispatchQueue { queue: vec![entry("7")], attention: None },
-    ] {
-        apply_status_patch(&*projects, NS, "widgets", &patch).await.expect("status");
-    }
+    apply_status_patch(&*projects, NS, "widgets", &ProjectStatusPatch::ReplaceOperationalEntries { ready: true, message: "ready".into() })
+        .await
+        .expect("status");
     // An operations record left behind by a delete stopped part-way is not a new Project's.
     flotilla_engine_store::plain::PlainLog::new(service.store())
         .create(
@@ -214,5 +193,4 @@ async fn the_engine_stores_project_operations_but_not_the_queue() {
     let reopened = surface(&service);
     let status = reopened.keyed::<Project>().get(NS, "widgets").await.expect("read").status.expect("status");
     assert_eq!(status.operational_entries.map(|entries| entries.ready), Some(true));
-    assert!(status.dispatch_queue.is_empty());
 }

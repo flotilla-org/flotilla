@@ -25,7 +25,7 @@ use flotilla_issue_tracker::IssueProvider;
 // GitHubIssueProviderFactory
 // ---------------------------------------------------------------------------
 
-/// Holds the boards its providers read, across the times they are rebuilt.
+/// Holds the REST replies its providers read, across the times they are rebuilt.
 #[derive(Default)]
 pub struct GitHubIssueProviderFactory {
     caches: ForgeCaches,
@@ -54,12 +54,10 @@ impl Factory for GitHubIssueProviderFactory {
         if env.find_binary("gh").is_none() {
             return Err(vec![env.lacks_binary("gh")]);
         }
-        let cache = self.caches.of(env.github_reader(), config.state_dir().as_path(), "boards");
+        let cache = self.caches.of(env.github_reader(), config.state_dir().as_path());
         let identity = env.github_reader().map_or_else(|| HOST_IDENTITY.into(), credential_identity);
-        let api = Arc::new(GhApiClient::new(runner.clone()).with_identity(Arc::clone(&identity)).with_persistence(cache.rest.clone()));
-        Ok(Arc::new(
-            GitHubIssueProvider::new(api, runner, config.base_path().as_path()).with_polls(cache.polls.clone()).with_identity(identity),
-        ))
+        let api = Arc::new(GhApiClient::new(runner.clone()).with_identity(identity).with_persistence(cache.rest));
+        Ok(Arc::new(GitHubIssueProvider::new(api, runner, config.base_path().as_path())))
     }
 }
 

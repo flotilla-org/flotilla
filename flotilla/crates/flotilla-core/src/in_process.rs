@@ -376,9 +376,6 @@ fn static_ssh_environment_id(config_key: &str) -> EnvironmentId {
     EnvironmentId::new(format!("static-ssh-{suffix}"))
 }
 
-use flotilla_projections::dispatch_board;
-#[cfg(test)]
-mod dispatch_board_tests;
 use flotilla_projections::read_projections;
 #[cfg(test)]
 mod read_projection_tests;
@@ -815,8 +812,6 @@ impl flotilla_vcs::vcs::CheckoutVcsResolver for InProcessDaemon {
     }
 }
 
-use flotilla_projections::dispatch_board::DispatchBoardInputs;
-
 const ENVIRONMENT_ADOPTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub struct InProcessDaemon(Proven<DaemonState>);
@@ -915,7 +910,6 @@ pub struct DaemonState {
     /// The changes the convoy, vessel and crew tables count.
     crew_changes: Arc<crew_changes_count::CrewChangesCount>,
     keyed_tables: std::sync::Mutex<Vec<Arc<dyn KeyedTable>>>,
-    dispatch_board_cache: dispatch_board::DispatchBoardCache,
     /// VCS capabilities are selected once for each checkout in its execution environment.
     checkout_providers: Arc<CheckoutProviders>,
     repository_providers: Mutex<HashMap<(String, RepositoryKey), Arc<repository_operations::RepositoryProviderLease>>>,
@@ -1676,11 +1670,6 @@ impl InProcessDaemon {
             flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default(),
             Arc::clone(&clock),
         );
-        // A board change marks the source's other forge reads out of date, so a pass it wakes reads current facts.
-        let dispatch_board_cache = dispatch_board::DispatchBoardCache::new({
-            let forge_reads = forge_reads.clone();
-            move |source: &flotilla_protocol::IssueSource| forge_reads.source_changed(source)
-        });
         let issue_query_port: Arc<dyn IssueQueryPort> = Arc::new(ProviderIssueQueryPort {
             forge_reads,
             host_providers: Mutex::new(HashMap::new()),
@@ -1822,7 +1811,6 @@ impl InProcessDaemon {
         // reads (#5046).
         let account_usage = Arc::new(flotilla_resources::account_usage::AccountUsage::default());
         let state = |self_weak: &Weak<Self>| DaemonState {
-            dispatch_board_cache,
             repos: Arc::clone(&repos),
             repo_order: RwLock::new(order),
             event_source,
@@ -4690,43 +4678,6 @@ impl InProcessDaemon {
         self.read_projections().list_hosts(&self.local_host_counts().await).await
     }
 
-    /// Marked changed when a dispatch board probe sees its issues change.
-    pub fn dispatch_board_changes(&self) -> tokio::sync::watch::Receiver<()> {
-        self.dispatch_board_cache.changes()
-    }
-
-    /// Reads every Project's boards: enrols each source in the board probe and, once all are
-    /// observed, retires sources no Project binds.
-    pub async fn refresh_dispatch_boards_internal(&self) -> Result<(), String> {
-        self.dispatch_board_repositories_internal(None).await.map(|_| ())
-    }
-
-    pub async fn dispatch_board_repositories_internal(
-        &self,
-        project_filter: Option<&str>,
-    ) -> Result<Vec<flotilla_protocol::DispatchBoardRepository>, String> {
-        self.dispatch_board_projection().await.dispatch_board_repositories_internal(project_filter).await
-    }
-    /// The boards and bindings of `projects`, observing `running`, the issues their live convoys
-    /// run, whatever their labels.
-    #[tracing::instrument(name = "dispatch_board", skip_all)]
-    pub async fn collect_dispatch_board_inputs(
-        &self,
-        projects: &[ResourceObject<Project>],
-        running: std::collections::BTreeSet<flotilla_protocol::IssueRef>,
-    ) -> Result<DispatchBoardInputs, String> {
-        self.dispatch_board_projection().await.collect_dispatch_board_inputs(projects, running).await
-    }
-    pub async fn dispatch_board_projection(&self) -> flotilla_projections::dispatch_board::DispatchBoard<'_> {
-        flotilla_projections::dispatch_board::DispatchBoard {
-            projects: self.listed(),
-            lifecycles: self.lifecycle_reads(),
-            repositories: self.listed(),
-            cache: &self.dispatch_board_cache,
-            resolver: self.self_weak.clone(),
-            namespace: self.provisioning_namespace().await,
-        }
-    }
     pub fn forge_budget_counter_rows(&self) -> Vec<flotilla_protocol::ForgeBudgetRow> {
         self.forge_budgets.counter_rows(self.host_name().as_str())
     }
@@ -6002,11 +5953,6 @@ impl InProcessDaemon {
             CommandAction::QueryCliList { kind } => {
                 answer(self.list_cli_items_internal(*kind).await, |v| CommandValue::CliList(Box::new(v)))
             }
-            CommandAction::QueryDispatchBoard { project } => {
-                answer(self.dispatch_board_projection().await.dispatch_board_internal(project.as_deref()).await, |board| {
-                    CommandValue::DispatchBoard(Box::new(board))
-                })
-            }
             CommandAction::QueryHostStatus { target_environment_id } => {
                 answer(self.get_host_status_internal(target_environment_id).await, |v| CommandValue::HostStatus(Box::new(v)))
             }
@@ -6104,10 +6050,6 @@ impl InProcessDaemon {
             Ok(wait) => explanation.warnings.extend(wait),
             Err(error) => explanation.warnings.push(format!("message delivery readiness is unknown: {error}")),
         }
-        match self.convoy_dispatch_scores(&namespace, &convoy).await {
-            Ok(scores) => explanation.dispatch_scores = scores,
-            Err(error) => explanation.dispatch_score_error = Some(error),
-        }
         Ok(explanation)
     }
 
@@ -6134,44 +6076,6 @@ impl InProcessDaemon {
                     .blocks_readiness(false)
                     .blocks_forge_observation(false)
                     .build()
-            })
-            .collect()
-    }
-
-    async fn convoy_dispatch_scores(
-        &self,
-        namespace: &str,
-        convoy: &ConvoyRead,
-    ) -> Result<BTreeMap<String, flotilla_protocol::DispatchScore>, String> {
-        use flotilla_admission::dispatch_missions::{issue_from_convoy, MissionBoard, MissionOccupancy};
-        let project_name = &convoy.launch.project;
-        let projects = self
-            .listed::<Project>()
-            .query(namespace, &flotilla_store::StoreQuery::names([project_name.clone()], true))
-            .await
-            .map_err(|e| e.to_string())?;
-        let project = &projects.first().ok_or("convoy project unavailable")?.object;
-        let Some(policy) = &project.spec.dispatch_policy else {
-            return Ok(BTreeMap::new());
-        };
-        // This reads the shared immutable board snapshot, scheduling background
-        // warming when cold/stale; it never waits for HTTP. Explanation rebuilds
-        // one project's mission graph and reads only its live convoy subset, once:
-        // the board's running issues and the occupancy both come from it.
-        let reads = self.lifecycle_reads();
-        let convoys = flotilla_projections::dispatch_board::live_project_convoys(reads.as_ref(), project_name)?;
-        let running = flotilla_projections::dispatch_board::running_issues(&convoys);
-        let inputs = self.collect_dispatch_board_inputs(std::slice::from_ref(project), running).await?;
-        let (_, snapshots) = inputs.get(project_name).ok_or("project board unavailable")?.as_ref().map_err(Clone::clone)?;
-        let board = MissionBoard::new(&snapshots.iter().map(|(_, board)| board.as_ref().clone()).collect::<Vec<_>>())?;
-        let occupancy = MissionOccupancy::collect(&board, policy, &convoys)?;
-        convoy
-            .launch
-            .issues()
-            .map(|served| {
-                let mut score = board.score(&issue_from_convoy(served), policy)?;
-                occupancy.apply(&mut score);
-                Ok((format!("{}/{}#{}", served.reference.source.service, served.reference.source.scope, served.reference.id), score))
             })
             .collect()
     }

@@ -521,7 +521,7 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         };
         let mut state = poll
             .open(&format!("{}/bound", self.repo_slug), |state| {
-                state.pulls.upgrade(PullRevision::upgraded, str::to_owned, |item| Ok(item.clone()), |_| ());
+                state.pulls.upgrade(PullRevision::upgraded);
             })
             .await?;
         state.pulls.forget_unasked(numbers.iter().map(u64::to_string));
