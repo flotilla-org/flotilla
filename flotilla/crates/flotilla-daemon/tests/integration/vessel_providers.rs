@@ -1,7 +1,7 @@
 //! What a vessel gets from its host, whichever provider makes it: flotilla's own Docker provider,
 //! or a drydockd (#5159). Each behaviour is written once and run over both.
 
-use crate::{message_delivery::operator_message, text};
+use crate::{message_delivery::operator_message, moved_crews::down_for_a_week, text};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
@@ -65,6 +65,43 @@ async fn a_leftover_environment_is_reclaimed_after_its_grace(kind: &str) {
     let counts = daemon.counts();
     assert_eq!((counts.environments_destroyed, counts.live_environments), (1, 1), "past the grace: {counts:?}");
     assert_ne!(realised(&daemon).await, left);
+}
+
+// #5628: an environment whose record has been archived is still this home's to reclaim, and one the
+// drydockd made for another of its clients never is.
+#[tokio::test(start_paused = true)]
+async fn a_leftover_environment_is_reclaimed_after_its_record_is_archived() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000000").archive_store(true).start().await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let left = realised(&daemon).await;
+    daemon.vendor().make_untold("somebody-elses");
+    assert!(daemon.vendor().stop(&left));
+    daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == left && text(row, "ending") == "Lost").await;
+    let next = realised(&daemon).await;
+
+    let daemon = down_for_a_week(daemon).await;
+    let recorded = daemon.rows("environment", "").await;
+    assert!(recorded.iter().all(|row| text(row, "resource.name") != left), "its record is archived: {recorded:?}");
+    let held = [&left, &next, "somebody-elses"].map(|name| daemon.vendor().vanish(name));
+    assert_eq!(held, [false, true, true], "only the leftover is reclaimed");
+}
+
+// #5628: a drydockd lists an environment before it answers the provision that makes it. However
+// long that takes, the sweep leaves it alone.
+#[tokio::test(start_paused = true)]
+async fn an_environment_still_being_provisioned_is_not_reclaimed() {
+    let provisioning = format!("realise_delay_ms = {}", 60 * 60 * 1000);
+    let daemon = TestDaemon::builder().environment(&provisioning).start().await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
+    let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
+    let name = text(&row, "resource.name");
+    daemon.vendor().make_untold(name);
+    tokio::time::sleep(Duration::from_secs(55 * 60)).await;
+    assert_eq!(daemon.counts().environments_destroyed, 0);
+    let waiting = daemon.rows("environment", "").await;
+    assert!(waiting.iter().any(|row| requested(row) && text(row, "resource.name") == name), "still in flight: {waiting:?}");
+    assert_eq!(realised(&daemon).await, name);
 }
 
 async fn landed(daemon: &TestDaemon, convoy: &str) {

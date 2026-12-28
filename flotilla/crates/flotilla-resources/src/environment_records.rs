@@ -63,6 +63,9 @@ pub trait EnvironmentRecords: Send + Sync {
     fn codes(&self) -> Vec<flotilla_schema::KindCode>;
     /// `name` held at `home`, or at this home when `None`.
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<EnvironmentRecord>, String>;
+    /// Whether this home held `name` and archived it: its record is gone, and the archive left its
+    /// tombstone. One this home never held was not. It reads the store's log, not only its views.
+    fn archived(&self, name: &str) -> Result<bool, String>;
     /// `name` at whichever home holds it. Environment names are fleet-unique by construction
     /// (`host-direct-<host>`, `env-<vessel>`); when two homes hold one, this home's is preferred.
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String>;
