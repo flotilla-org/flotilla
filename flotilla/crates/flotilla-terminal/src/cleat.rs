@@ -23,21 +23,36 @@ const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(1);
 /// Matches a recognized composer that holds no draft.
 const EMPTY_COMPOSER: &str = "composer[value='']";
 const RECORDING_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
-/// `$1`/`$2` name the dead daemon generation, whose registered PID must still be dead; the rest are
-/// the session directories cleat lists for it.
-const RECORDING_PRUNE_SCRIPT: &str = r#"pid=$(cat "$1/$2/daemon.pid" 2>/dev/null) || exit 0
-case "$pid" in *[!0-9]*|"") exit 0 ;; esac
+/// `$1`/`$2` name the daemon; the rest are the session directories cleat lists for it.
+/// Cleat does not list a session that ended normally, but leaves an `ended` file in its
+/// directory until the session is launched again. A recording marked under an older cleat,
+/// which did list those, may be one.
+///
+/// Shim `cleat-numbered-daemons`: a daemon named with an `@` is one dead generation, whose
+/// registered PID must still be dead.
+const RECORDING_PRUNE_SCRIPT: &str = r#"pid=
+case "$2" in *@*)
+  pid=$(cat "$1/$2/daemon.pid" 2>/dev/null) || exit 0
+  case "$pid" in *[!0-9]*|"") exit 0 ;; esac
+esac
 sessions="$1/$2/sessions/"
 shift 2
+if [ -z "$pid" ]; then
+  for ended in "$sessions"*/ended; do
+    [ ! -f "$ended" ] || set -- "$@" "${ended%/ended}"
+  done
+fi
 for session in "$@"; do
   case "$session" in "$sessions"*) ;; *) continue ;; esac
   marker="$session/.flotilla-recovered"
   [ -f "$marker" ] && [ ! -L "$marker" ] || continue
   [ -n "$(find "$marker" -prune -mtime +6 -print)" ] || continue
-  # Cleat and its runner share a PID namespace. PID reuse and EPERM both
-  # conservatively retain the recording.
-  if signal_error=$(kill -0 "$pid" 2>&1); then continue; fi
-  case "$signal_error" in *[Pp]ermiss*|*permitted*) continue ;; esac
+  if [ -n "$pid" ]; then
+    # Cleat and its runner share a PID namespace. PID reuse and EPERM both
+    # conservatively retain the recording.
+    if signal_error=$(kill -0 "$pid" 2>&1); then continue; fi
+    case "$signal_error" in *[Pp]ermiss*|*permitted*) continue ;; esac
+  fi
   rm -rf -- "$session"
 done"#;
 /// Each argument is a session directory cleat lists.
@@ -183,25 +198,29 @@ impl CleatTerminalPool {
         }
     }
 
-    /// Each dead daemon generation, with the sessions cleat retains for it. Listing a dead
-    /// generation starts nothing; a pre-generation (`@legacy`) daemon would be started, so it is
-    /// left alone.
-    async fn dead_recording_daemons(runner: &dyn CommandRunner, binary: &str) -> Result<Vec<(DaemonInfo, Vec<SessionInfo>)>, String> {
+    /// Each daemon that may retain recordings of sessions no process has, with what cleat lists for
+    /// it. A daemon has one directory whatever process serves it, so cleat lists such a session,
+    /// with its error, while the daemon runs too.
+    ///
+    /// Shim `cleat-numbered-daemons`: an older cleat gives each process a directory of its own,
+    /// `<name>@N`, and retains recordings only in dead ones. Listing a dead one starts nothing; a
+    /// pre-generation (`@legacy`) daemon would be started, so it is left alone.
+    async fn recording_daemons(runner: &dyn CommandRunner, binary: &str) -> Result<Vec<(DaemonInfo, Vec<SessionInfo>)>, String> {
         let output = runner.run(binary, &["daemons", "--json"], Path::new("/"), &ChannelLabel::Default).await?;
         let daemons: Vec<DaemonInfo> = serde_json::from_str(&output).map_err(|error| format!("parse cleat daemon list: {error}"))?;
-        let mut dead = Vec::new();
-        for daemon in daemons.into_iter().filter(|daemon| !daemon.alive && valid_recording_daemon(daemon)) {
+        let mut retaining = Vec::new();
+        for daemon in daemons.into_iter().filter(valid_recording_daemon) {
             let args = ["--runtime-root", daemon.runtime_root.as_str(), "--server", daemon.name.as_str(), "list", "--json"];
             let output = runner.run(binary, &args, Path::new("/"), &ChannelLabel::Default).await?;
-            dead.push((daemon, Self::parse_list_output(&output)?));
+            retaining.push((daemon, Self::parse_list_output(&output)?));
         }
-        Ok(dead)
+        Ok(retaining)
     }
 
     async fn prune_retained_recordings_with(runner: &dyn CommandRunner, binary: &str) -> Result<(), String> {
-        for (daemon, sessions) in Self::dead_recording_daemons(runner, binary).await? {
+        for (daemon, sessions) in Self::recording_daemons(runner, binary).await? {
             let directories = sessions.iter().filter_map(retained_directory).collect::<Vec<_>>();
-            if directories.is_empty() {
+            if directories.is_empty() && daemon.name.contains('@') {
                 continue;
             }
             let mut args = vec!["-c", RECORDING_PRUNE_SCRIPT, "flotilla-prune-cleat-recordings", &daemon.runtime_root, &daemon.name];
@@ -303,11 +322,19 @@ fn valid_recording_daemon(daemon: &DaemonInfo) -> bool {
         && daemon.name != "."
         && daemon.name != ".."
         && !daemon.name.contains('/')
-        && daemon.name.contains('@')
-        && !daemon.name.ends_with("@legacy")
+        && (!daemon.name.contains('@') || (!daemon.alive && !daemon.name.ends_with("@legacy")))
 }
 
-/// The directory of a session a dead generation retains, as cleat lists it.
+/// Whether `listed` is a recording of `session_id`. When cleat gathers a daemon's numbered
+/// directories into one, it keeps older recordings of an id as `<id>.earlier-N`.
+fn records_session(listed: &str, session_id: &str) -> bool {
+    listed.strip_prefix(session_id).is_some_and(|rest| {
+        rest.is_empty()
+            || rest.strip_prefix(".earlier-").is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
+/// The directory of a session no process has, as cleat lists it.
 fn retained_directory(session: &SessionInfo) -> Option<&str> {
     session.error.as_ref()?;
     session.directory.as_deref().filter(|directory| directory.is_absolute()).and_then(Path::to_str)
@@ -319,11 +346,11 @@ impl TerminalPool for CleatTerminalPool {
         if session_id.is_empty() {
             return Err("invalid recovered cleat session id".to_string());
         }
-        // The session may have recordings in more than one dead generation.
-        for (_, sessions) in Self::dead_recording_daemons(self.runner.as_ref(), &self.binary).await? {
+        // The session may have more than one recording.
+        for (_, sessions) in Self::recording_daemons(self.runner.as_ref(), &self.binary).await? {
             let directories = sessions
                 .into_iter()
-                .filter(|session| session.id == session_id)
+                .filter(|session| records_session(&session.id, session_id))
                 .filter_map(|session| retained_directory(&session).map(str::to_owned))
                 .collect::<Vec<_>>();
             if directories.is_empty() {
@@ -587,6 +614,75 @@ mod tests {
         assert_eq!(calls.len(), 3, "{calls:?}");
         assert_eq!(calls[2].0, "sh");
         assert_eq!(calls[2].1[3..], ["/state/cleat/work@2/sessions/~crew%231"]);
+    }
+
+    const ONE_ROOT_DAEMON: &str = r#"[{"name":"default","runtime_root":"/state/cleat","alive":true}]"#;
+
+    /// What cleat lists for a running daemon: a hosted session, then recordings no process has.
+    const LISTED_BY_DEFAULT: &str = r#"[
+        {"id":"crew","status":"Detached","directory":"/state/cleat/default/sessions/crew"},
+        {"id":"lost","status":"Detached","error":"the process that hosted it is gone; session is recreatable","directory":"/state/cleat/default/sessions/lost"},
+        {"id":"lost.earlier-1","status":"Detached","error":"the process that hosted it is gone; session is recreatable","directory":"/state/cleat/default/sessions/lost.earlier-1"},
+        {"id":"lost.earlier-x","status":"Detached","error":"the process that hosted it is gone; session is recreatable","directory":"/state/cleat/default/sessions/lost.earlier-x"}
+    ]"#;
+
+    // A daemon keeps one directory across updates, so the recordings of sessions that no process
+    // has are pruned while it runs; a hosted session is never a candidate.
+    #[tokio::test]
+    async fn recording_prune_targets_lost_sessions_of_a_running_daemon() {
+        let runner = Arc::new(MockRunner::new(vec![Ok(ONE_ROOT_DAEMON.into()), Ok(LISTED_BY_DEFAULT.into()), Ok(String::new())]));
+        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
+        pool.prune_retained_recordings().await.expect("prune retained recordings");
+        let calls = logical_calls(&runner);
+        assert_eq!(calls[1].1, ["--runtime-root", "/state/cleat", "--server", "default", "list", "--json"]);
+        let sessions = ["lost", "lost.earlier-1", "lost.earlier-x"].map(|id| format!("/state/cleat/default/sessions/{id}"));
+        assert_eq!(calls[2].1[3..5], ["/state/cleat", "default"]);
+        assert_eq!(calls[2].1[5..], sessions);
+    }
+
+    #[tokio::test]
+    async fn retain_marks_every_recording_of_a_session_a_running_daemon_lost() {
+        let runner = Arc::new(MockRunner::new(vec![Ok(ONE_ROOT_DAEMON.into()), Ok(LISTED_BY_DEFAULT.into()), Ok(String::new())]));
+        let pool = test_pool(Arc::clone(&runner) as Arc<dyn CommandRunner>, "cleat");
+        pool.retain_recovered_recording("lost").await.expect("retain");
+        let calls = logical_calls(&runner);
+        assert_eq!(calls[2].1[3..], ["/state/cleat/default/sessions/lost", "/state/cleat/default/sessions/lost.earlier-1"]);
+    }
+
+    #[test]
+    fn expired_recovered_recordings_of_a_running_daemon_are_removed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let daemon = temp.path().join("default");
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        // Cleat lists neither of the last two: one ended normally, the other runs again.
+        for id in ["expired", "unmarked", "recent", "~ended%231", "running"] {
+            let session = daemon.join("sessions").join(id);
+            std::fs::create_dir_all(&session).expect("session directory");
+            if id == "~ended%231" {
+                std::fs::write(session.join("ended"), "").expect("cleat's note");
+            }
+            std::fs::write(session.join("session.cast"), "recovery evidence").expect("recording");
+            if id != "unmarked" {
+                let marker = std::fs::File::create(session.join(".flotilla-recovered")).expect("retention marker");
+                if id != "recent" {
+                    marker.set_modified(old).expect("age marker");
+                }
+            }
+        }
+        std::fs::write(daemon.join("daemon.pid"), std::process::id().to_string()).expect("live pid");
+        let output = std::process::Command::new("sh")
+            .args(["-c", RECORDING_PRUNE_SCRIPT, "flotilla-prune-cleat-recordings"])
+            .arg(temp.path())
+            .arg("default")
+            .args(["expired", "unmarked", "recent"].map(|id| daemon.join("sessions").join(id)))
+            .output()
+            .expect("run prune script");
+        assert!(output.status.success());
+        assert!(!daemon.join("sessions/expired").exists());
+        assert!(!daemon.join("sessions/~ended%231").exists());
+        assert!(daemon.join("sessions/running/session.cast").exists());
+        assert!(daemon.join("sessions/unmarked/session.cast").exists());
+        assert!(daemon.join("sessions/recent/session.cast").exists());
     }
 
     #[test]

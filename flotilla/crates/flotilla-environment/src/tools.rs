@@ -1,214 +1,97 @@
-//! Provider-owned generation delivery. Mount/copy stable real directories,
-//! preserving relative links. Never mount a resolved generation or mask the
-//! image's sibling harnesses. Publish a complete tree before flipping current.
-//! What is published, and where, comes from the layer's composition
-//! declaration ([`crate::composition`]); nothing here names a tool.
+//! The tools a release brings its vessels, published on this host as versions: each a folder
+//! under `tools` named by a checksum of what it holds, one of them named by `tools/current`.
+//! Vessels here mount the published directories; others are sent the version `current` names.
+//! Mount the stable directories, never a version's own, which would pin a vessel to it, nor
+//! their parent, which would hide what the image keeps beside them. What a version holds, and
+//! where, comes from its composition ([`crate::composition`]); nothing here names a tool.
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::composition::{Composition, Source};
+use crate::composition::Composition;
 
-/// A complete verified payload: its declaration and the tree its members'
-/// generation paths are relative to. No image or Docker dependency is involved.
-#[derive(Clone, Copy)]
-pub struct Payload<'a> {
-    pub composition: &'a Composition,
-    pub root: &'a Path,
+/// One version of the tools: what it holds, and the name that says so.
+#[derive(Clone)]
+pub struct Version {
+    name: String,
+    /// The release's files, by where they are published.
+    files: BTreeMap<PathBuf, PathBuf>,
+    /// The real directories whose entries link into the current version.
+    exposed: BTreeSet<PathBuf>,
 }
 
-impl<'a> From<&'a crate::guest_tools::GuestTools> for Payload<'a> {
-    fn from(tools: &'a crate::guest_tools::GuestTools) -> Self {
-        Self { composition: tools.composition(), root: tools.root() }
-    }
-}
-
-/// Cache generation publication by source file identity. One publisher is
-/// shared by the daemon's tool factory across all vessels and reconciles.
-#[derive(Default)]
-pub struct Publisher {
-    published: std::sync::Mutex<Option<(String, PathBuf)>>,
-}
-impl Publisher {
-    pub fn publish(&self, root: &Path, source: Payload<'_>) -> io::Result<PathBuf> {
-        self.publish_with(root, source, |input, output, hash, expected| copy_asset(input, output, hash, expected))
-    }
-
-    fn publish_with(
-        &self,
-        root: &Path,
-        source: Payload<'_>,
-        transfer: impl FnMut(&mut fs::File, &mut fs::File, &mut Sha256, u64) -> io::Result<()>,
-    ) -> io::Result<PathBuf> {
-        use std::os::unix::fs::MetadataExt;
-        let mut cached = self.published.lock().map_err(|_| io::Error::other("tool publisher lock poisoned"))?;
-        let mut identity = Sha256::new();
-        identity.update(root.as_os_str().as_encoded_bytes());
-        for (name, path) in source_files(source)? {
-            let metadata = fs::metadata(&path)?;
-            for path in [&name, &path] {
-                identity.update((path.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-                identity.update(path.as_os_str().as_encoded_bytes());
-            }
-            for value in [
-                metadata.dev(),
-                metadata.ino(),
-                metadata.len(),
-                u64::from(metadata.mode()),
-                metadata.mtime() as u64,
-                metadata.mtime_nsec() as u64,
-                metadata.ctime() as u64,
-                metadata.ctime_nsec() as u64,
-            ] {
-                identity.update(value.to_le_bytes());
-            }
+impl Version {
+    /// `files` are where each is published, where it is now, and its checksum as the release
+    /// records it: nothing is read to name the version.
+    pub fn new(composition: &Composition, files: impl IntoIterator<Item = (PathBuf, PathBuf, String)>) -> Self {
+        let recorded = files.into_iter().map(|(path, source, sha256)| (path, (source, sha256))).collect::<BTreeMap<_, _>>();
+        let mut name = Sha256::new();
+        for part in recorded.iter().flat_map(|(path, (_, sha256))| [path.as_os_str().as_encoded_bytes(), sha256.as_bytes()]) {
+            name.update((part.len() as u64).to_le_bytes());
+            name.update(part);
         }
-        let identity = format!("{:x}", identity.finalize());
-        if let Some((previous, target)) = cached.as_ref() {
-            if previous == &identity {
-                let _lock = publication_lock(root)?;
-                if published_links_intact(root, target, source.composition) {
-                    clear_staging(root)?;
-                    return Ok(target.clone());
-                }
-            }
+        Self {
+            name: format!("{:x}", name.finalize()),
+            files: recorded.into_iter().map(|(path, (source, _))| (path, source)).collect(),
+            exposed: composition.exposed_directories(),
         }
-        let target = publish_with(root, source, transfer)?;
-        *cached = Some((identity, target.clone()));
-        Ok(target)
+    }
+
+    /// The directories a vessel has of the published tools, relative to where they are published.
+    pub fn directories(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(Path::new("tools")).chain(self.exposed.iter().map(PathBuf::as_path))
+    }
+
+    /// The stable entry points: what each exposed directory holds directly.
+    fn entry_points(&self) -> BTreeSet<PathBuf> {
+        let entry = |path: &PathBuf| {
+            let exposed = path.ancestors().skip(1).find(|directory| self.exposed.contains(*directory))?;
+            Some(exposed.join(path.strip_prefix(exposed).ok()?.components().next()?))
+        };
+        self.files.keys().filter_map(entry).collect()
+    }
+
+    /// Lay the version out in `directory`.
+    fn write(&self, directory: &Path) -> io::Result<()> {
+        for (path, source) in &self.files {
+            let destination = directory.join(path);
+            fs::create_dir_all(destination.parent().expect("a published path has a parent"))?;
+            fs::copy(source, &destination).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))?;
+        }
+        Ok(())
     }
 }
 
-/// The relative target of a stable entry point at `link` (root-relative) for
-/// the published path `path` inside the current generation.
-fn current_target(link: &Path, path: &Path) -> PathBuf {
+/// How an entry point at `link` (relative to where the tools are published) names the current version.
+fn current_from(link: &Path) -> PathBuf {
     let depth = link.parent().map_or(0, |parent| parent.components().count());
-    let mut target = PathBuf::new();
-    for _ in 0..depth {
-        target.push("..");
-    }
-    target.join("tools/current").join(path)
+    std::iter::repeat_n("..", depth).collect::<PathBuf>().join("tools/current")
 }
 
-/// Every stable entry point of a published generation: one link per published
-/// file, and one per top-level entry of each published tree.
-fn entry_points(target: &Path, composition: &Composition) -> io::Result<Vec<PathBuf>> {
-    let mut links = Vec::new();
-    for (member, install) in composition.published() {
-        match &member.source {
-            Source::File(_) => links.push(PathBuf::from(install)),
-            Source::Tree(_) => {
-                for entry in fs::read_dir(target.join(install))? {
-                    links.push(Path::new(install).join(entry?.file_name()));
-                }
-            }
-        }
-    }
-    links.sort();
-    Ok(links)
-}
-
-fn published_links_intact(root: &Path, target: &Path, composition: &Composition) -> bool {
-    let matches = |path: PathBuf, expected: &Path| fs::read_link(path).is_ok_and(|actual| actual == expected);
-    if !target.is_dir() || !matches(root.join("tools/current"), Path::new(target.file_name().expect("generation"))) {
-        return false;
-    }
-    let Ok(links) = entry_points(target, composition) else { return false };
-    links.iter().all(|link| matches(root.join(link), &current_target(link, link)))
-}
-
-fn source_files(source: Payload<'_>) -> io::Result<Vec<(PathBuf, PathBuf)>> {
-    let mut files = Vec::new();
-    for (member, install) in source.composition.published() {
-        match &member.source {
-            Source::File(file) => files.push((PathBuf::from(install), source.root.join(file))),
-            Source::Tree(tree) => {
-                collect(&source.root.join(tree), Path::new(install), &mut files)?;
-                for required in &member.requires {
-                    let name = Path::new(install).join(&required.path);
-                    if !files.iter().any(|(published, _)| published == &name) {
-                        return Err(io::Error::new(
-                            io::ErrorKind::NotFound,
-                            format!("{} lacks required entry {}", member.role, required.path),
-                        ));
-                    }
-                }
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
-}
-
-/// Stage a complete immutable generation before publishing it atomically.
-/// A provider-root filesystem lock serializes publication and pruning across
-/// daemon restarts and concurrent provisioning requests.
-pub fn publish(root: &Path, source: Payload<'_>) -> io::Result<PathBuf> {
-    publish_with(root, source, |input, output, hash, expected| copy_asset(input, output, hash, expected))
-}
-
-fn publish_with(
-    root: &Path,
-    source: Payload<'_>,
-    mut transfer: impl FnMut(&mut fs::File, &mut fs::File, &mut Sha256, u64) -> io::Result<()>,
-) -> io::Result<PathBuf> {
+/// Publish `version` under `root` and make it current. A version already there is not read or
+/// copied again. A filesystem lock serializes publishing and pruning across processes.
+pub fn publish(root: &Path, version: &Version) -> io::Result<PathBuf> {
     let _lock = publication_lock(root)?;
     clear_staging(root)?;
-    let files = source_files(source)?;
-    fs::create_dir_all(root.join("tools"))?;
-    let staging = root.join("tools").join(format!(".staging-{}", uuid::Uuid::new_v4()));
-    // Stream each immutable staged snapshot into the framed digest. Memory is
-    // bounded by one buffer rather than the size of the entire release.
-    let result = (|| -> io::Result<PathBuf> {
-        let mut hash = Sha256::new();
-        for (name, path) in &files {
-            let destination = staging.join(name);
-            fs::create_dir_all(destination.parent().expect("asset parent"))?;
-            let mut source = fs::File::open(path)?;
-            let metadata = source.metadata()?;
-            let mut output = fs::File::create(&destination)?;
-            let name = name.to_string_lossy();
-            hash.update((name.len() as u64).to_le_bytes());
-            hash.update(name.as_bytes());
-            use std::os::unix::fs::PermissionsExt;
-            hash.update(metadata.permissions().mode().to_le_bytes());
-            hash.update(metadata.len().to_le_bytes());
-            transfer(&mut source, &mut output, &mut hash, metadata.len())?;
-            fs::set_permissions(&destination, metadata.permissions())?;
-        }
-        let generation = format!("{:x}", hash.finalize());
-        let target = root.join("tools").join(generation);
-        if target.exists() {
-            fs::remove_dir_all(&staging)?;
-        } else {
-            fs::rename(&staging, &target)?;
-        }
-        Ok(target)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&staging);
+    let tools = root.join("tools");
+    let target = tools.join(&version.name);
+    if !target.is_dir() {
+        let staging = tools.join(".staging-next");
+        version.write(&staging)?;
+        fs::rename(&staging, &target)?;
     }
-    let target = result?;
-    let generation = target.file_name().expect("generation name");
-    // Mount these real directories separately, leaving image-owned harnesses
-    // under /opt/flotilla visible. Relative links resolve on both host and guest.
-    let exposed = source.composition.exposed_directories();
-    for directory in &exposed {
-        fs::create_dir_all(root.join(directory))?;
-    }
-    let links = entry_points(&target, source.composition)?;
+    let links = version.entry_points();
     for path in &links {
-        let parent = root.join(path.parent().unwrap_or(Path::new("")));
-        link(&parent, path.file_name().expect("entry point name"), &current_target(path, path))?;
+        fs::create_dir_all(root.join(path).parent().expect("an entry point has a parent"))?;
+        link(&root.join(path), &current_from(path).join(path))?;
     }
-    link(&root.join("tools"), "current", Path::new(generation))?;
+    link(&tools.join("current"), Path::new(&version.name))?;
     // Remove retired entry points only after current is published; active
     // readers still resolve old entries until the atomic generation flip. A
     // retired member's directory may no longer be exposed, so walk the root.
-    let links = links.into_iter().collect::<BTreeSet<_>>();
     remove_retired_links(root, Path::new(""), &links)?;
     Ok(target)
 }
@@ -222,30 +105,9 @@ fn remove_retired_links(root: &Path, relative: &Path, current: &BTreeSet<PathBuf
         let kind = entry.file_type()?;
         if kind.is_dir() && path != Path::new("tools") {
             remove_retired_links(root, &path, current)?;
-        } else if kind.is_symlink()
-            && !current.contains(&path)
-            && fs::read_link(entry.path())?.starts_with(current_target(&path, Path::new("")))
-        {
+        } else if kind.is_symlink() && !current.contains(&path) && fs::read_link(entry.path())?.starts_with(current_from(&path)) {
             fs::remove_file(entry.path())?;
         }
-    }
-    Ok(())
-}
-
-fn copy_asset(mut source: impl io::Read, mut output: impl io::Write, hash: &mut Sha256, expected: u64) -> io::Result<()> {
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut copied = 0_u64;
-    loop {
-        let length = source.read(&mut buffer)?;
-        if length == 0 {
-            break;
-        }
-        output.write_all(&buffer[..length])?;
-        hash.update(&buffer[..length]);
-        copied += length as u64;
-    }
-    if copied != expected {
-        return Err(io::Error::other("tools asset changed length during publication"));
     }
     Ok(())
 }
@@ -274,15 +136,13 @@ fn publication_lock(root: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-fn link(root: &Path, name: impl AsRef<std::ffi::OsStr>, destination: &Path) -> io::Result<()> {
-    let name = name.as_ref();
-    let temporary = root.join(format!(".link-{}", uuid::Uuid::new_v4()));
-    std::os::unix::fs::symlink(destination, &temporary)?;
-    if let Err(error) = fs::rename(&temporary, root.join(name)) {
-        let _ = fs::remove_file(temporary);
-        return Err(error);
+fn link(path: &Path, target: &Path) -> io::Result<()> {
+    if fs::read_link(path).is_ok_and(|held| held == target) {
+        return Ok(());
     }
-    Ok(())
+    let temporary = path.with_file_name(format!(".link-{}", uuid::Uuid::new_v4()));
+    std::os::unix::fs::symlink(target, &temporary)?;
+    fs::rename(&temporary, path).inspect_err(|_| drop(fs::remove_file(&temporary)))
 }
 
 fn collect(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> io::Result<()> {
@@ -414,8 +274,9 @@ fn prune_local_for(root: &Path, processes: &Path, owner: u32) -> io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::composition::Source;
 
-    /// A source tree laid out by the shipped declaration's generation paths.
+    /// A release's files, laid out by the shipped declaration's generation paths.
     fn write_source(source: &Path, contents: &[u8]) {
         for file in [
             "bin/flotilla-vessel",
@@ -430,60 +291,47 @@ mod tests {
         }
     }
 
-    struct Assets {
-        root: PathBuf,
-        flotilla: PathBuf,
-        cleat: PathBuf,
-        terminfo: PathBuf,
-    }
-    impl Assets {
-        fn new(source: &Path) -> Self {
-            Self {
-                root: source.into(),
-                flotilla: source.join("bin/flotilla-vessel"),
-                cleat: source.join("bin/cleat"),
-                terminfo: source.join("share/terminfo"),
+    /// The version `source` holds, as its catalog would record it.
+    fn version_of(composition: &Composition, source: &Path) -> Version {
+        let mut published = Vec::new();
+        for (member, install) in composition.published() {
+            let mut files = Vec::new();
+            match &member.source {
+                Source::File(file) => files.push((PathBuf::from(install), source.join(file))),
+                Source::Tree(tree) => collect(&source.join(tree), Path::new(install), &mut files).unwrap(),
             }
+            published.extend(files.into_iter().map(|(path, file)| {
+                let sha256 = format!("{:x}", Sha256::digest(fs::read(&file).unwrap()));
+                (path, file, sha256)
+            }));
         }
-        fn payload(&self) -> Payload<'_> {
-            Payload { composition: crate::composition::flotilla_tools(), root: &self.root }
-        }
+        Version::new(composition, published)
     }
-    // Scenario: repeated preparation across vessels reuses the published hash
-    // without transferring binary bytes. Equal-size replacement invalidates it;
-    // removing a stable entry point still causes publication to repair it.
+    fn version(source: &Path) -> Version {
+        version_of(crate::composition::flotilla_tools(), source)
+    }
+
+    // A version already published is neither read nor copied, by any process: its source may be
+    // gone. A lost entry point is still put back, and what an interrupted publish left is cleared.
     #[test]
-    fn publisher_caches_file_identity_and_repairs_missing_links() {
+    fn a_version_already_published_is_not_read_again() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("provider");
         let source = temp.path().join("source");
         write_source(&source, b"old");
-        let assets = Assets::new(&source);
-        let publisher = Publisher::default();
-        let transfers = std::cell::Cell::new(0);
-        let transfer = |input: &mut fs::File, output: &mut fs::File, hash: &mut Sha256, expected| {
-            transfers.set(transfers.get() + 1);
-            copy_asset(input, output, hash, expected)
-        };
-        let first = publisher.publish_with(&root, assets.payload(), transfer).unwrap();
-        assert_eq!(transfers.get(), 6);
+        let old = version(&source);
+        let first = publish(&root, &old).unwrap();
+        fs::remove_dir_all(&source).unwrap();
         let abandoned = root.join("tools/.staging-interrupted");
         fs::create_dir_all(&abandoned).unwrap();
         fs::write(abandoned.join("partial"), b"interrupted").unwrap();
-        assert_eq!(publisher.publish_with(&root, assets.payload(), transfer).unwrap(), first);
-        assert!(!abandoned.exists(), "cached publication still reclaims abandoned staging under the root lock");
-        assert_eq!(transfers.get(), 6, "unchanged preparation never rereads binary content");
-        let replacement = source.join("replacement");
-        fs::write(&replacement, b"new").unwrap();
-        fs::rename(replacement, &assets.flotilla).unwrap();
-        let updated = publisher.publish_with(&root, assets.payload(), transfer).unwrap();
-        assert_ne!(first, updated);
-        assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"new");
-        assert_eq!(transfers.get(), 12);
         fs::remove_file(root.join("bin/flotilla")).unwrap();
-        assert_eq!(publisher.publish_with(&root, assets.payload(), transfer).unwrap(), updated);
+        assert_eq!(publish(&root, &old).unwrap(), first);
+        assert!(!abandoned.exists());
+        assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"old");
+        write_source(&source, b"new");
+        assert_ne!(publish(&root, &version(&source)).unwrap(), first);
         assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"new");
-        assert_eq!(transfers.get(), 18);
     }
 
     // #3874 acceptance: a tool and a companion tree added only to the
@@ -502,112 +350,63 @@ mod tests {
         let members = extended["members"].as_array_mut().unwrap();
         members.push(serde_json::json!({"role": "extra", "file": "bin/extra", "install": "bin/extra"}));
         members.push(serde_json::json!({"role": "extra-data", "tree": "share/extra", "install": "share/extra", "requires": [{"path": "data/manifest"}]}));
-        let extended = crate::composition::Composition::parse(&extended.to_string()).unwrap();
-        let publisher = Publisher::default();
-        publisher.publish(&root, Payload { composition: &extended, root: &source }).unwrap();
+        let extended = Composition::parse(&extended.to_string()).unwrap();
+        publish(&root, &version_of(&extended, &source)).unwrap();
         assert_eq!(fs::read_link(root.join("bin/extra")).unwrap(), Path::new("../tools/current/bin/extra"));
         assert_eq!(fs::read(root.join("bin/extra")).unwrap(), b"extra");
         assert_eq!(fs::read_link(root.join("share/extra/data")).unwrap(), Path::new("../../tools/current/share/extra/data"));
         assert_eq!(fs::read(root.join("share/extra/data/manifest")).unwrap(), b"companion");
         assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"tools");
-        fs::remove_file(source.join("share/extra/data/manifest")).unwrap();
-        let error = publish(&root, Payload { composition: &extended, root: &source }).unwrap_err();
-        assert!(error.to_string().contains("extra-data lacks required entry data/manifest"), "{error}");
-        publisher.publish(&root, Assets::new(&source).payload()).unwrap();
+        publish(&root, &version(&source)).unwrap();
         assert!(fs::symlink_metadata(root.join("bin/extra")).is_err(), "retired entry point removed");
         assert!(fs::symlink_metadata(root.join("share/extra/data")).is_err(), "retired companion removed");
         assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), b"tools");
     }
 
-    // Mode-only rolls must publish the requested executable permissions.
-    // Abandoned crash intermediates are collected by publication and pruning.
+    // Releases until #5004 published a folder of Cargo limits beside the versions. Containers they
+    // made still mount it, and their variables name its rustc wrapper, so it must stay.
     #[test]
-    fn mode_changes_publish_new_generations_and_crash_staging_is_collected() {
-        use std::os::unix::fs::PermissionsExt;
+    fn an_earlier_releases_build_limits_stay_for_the_containers_that_mount_them() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("provider");
         let source = temp.path().join("source");
-        write_source(&source, b"unchanged");
-        let assets = Assets::new(&source);
-        fs::set_permissions(&assets.cleat, fs::Permissions::from_mode(0o644)).unwrap();
-        let previous = publish(&root, assets.payload()).unwrap();
-        let crashed = root.join("tools/.staging-crashed");
-        fs::create_dir_all(&crashed).unwrap();
-        fs::write(crashed.join("partial"), b"partial").unwrap();
-        fs::set_permissions(&assets.cleat, fs::Permissions::from_mode(0o755)).unwrap();
-        let current = publish(&root, assets.payload()).unwrap();
-        assert_ne!(previous, current);
-        assert_eq!(fs::metadata(root.join("bin/cleat")).unwrap().permissions().mode() & 0o777, 0o755);
-        assert!(!crashed.exists());
-        fs::create_dir_all(&crashed).unwrap();
-        prune(&root, |_| false).unwrap();
-        assert!(!crashed.exists());
-        assert!(previous.is_dir());
-        assert!(current.is_dir());
+        write_source(&source, b"old");
+        publish(&root, &version(&source)).unwrap();
+        let wrapper = root.join("rust-build-limits/rustc-wrapper");
+        fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        fs::write(&wrapper, b"wrapper").unwrap();
+        write_source(&source, b"new");
+        publish(&root, &version(&source)).unwrap();
+        prune(&root, |_| true).unwrap();
+        assert_eq!(fs::read(wrapper).unwrap(), b"wrapper");
     }
 
-    // Wrap real file readers at the transfer seam to deterministically model
-    // shrink/growth after metadata, plus an I/O failure after a staged copy.
-    // None may flip current or leave behind partial staging directories.
+    // A publish that fails part way leaves the current version selected and whole, and what it
+    // copied is cleared by the next publish or prune.
     #[test]
-    fn streaming_failures_preserve_current_and_remove_staging() {
-        use io::Read;
+    fn a_failed_publish_leaves_the_current_version() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("provider");
+        prune(&root, |_| panic!("nothing was published")).unwrap();
         let source = temp.path().join("source");
         write_source(&source, b"initial");
-        let assets = Assets::new(&source);
-        let current = publish(&root, assets.payload()).unwrap();
-        for failure in ["shrink", "grow", "io"] {
-            fs::write(&assets.cleat, failure).unwrap();
-            let mut count = 0;
-            let error = publish_with(&root, assets.payload(), |input, output, hash, expected| {
-                count += 1;
-                if count != 2 {
-                    return copy_asset(input, output, hash, expected);
-                }
-                match failure {
-                    "shrink" => copy_asset(input.take(expected - 1), output, hash, expected),
-                    "grow" => copy_asset(input.chain(io::Cursor::new(b"extra")), output, hash, expected),
-                    _ => {
-                        copy_asset(input, output, hash, expected)?;
-                        Err(io::Error::other("injected transfer failure"))
-                    }
-                }
-            })
-            .unwrap_err();
-            assert_eq!(count, 2, "failure must occur after staging begins");
-            assert!(error.to_string().contains(if failure == "io" { "injected transfer failure" } else { "changed length" }));
-            assert_eq!(fs::read_link(root.join("tools/current")).unwrap(), current.strip_prefix(root.join("tools")).unwrap());
-            assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), b"initial");
-            let entries: Vec<_> = fs::read_dir(root.join("tools")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
-            assert_eq!(entries.len(), 2, "only current and its complete generation may remain: {entries:?}");
-        }
+        let current = publish(&root, &version(&source)).unwrap();
+        write_source(&source, b"next");
+        let next = version(&source);
+        fs::remove_file(source.join("share/terminfo/x/xterm-ghostty")).unwrap();
+        let error = publish(&root, &next).unwrap_err();
+        assert!(error.to_string().contains("xterm-ghostty"), "{error}");
+        assert_eq!(fs::read_link(root.join("tools/current")).unwrap(), Path::new(current.file_name().unwrap()));
+        assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), b"initial");
+        prune(&root, |_| false).unwrap();
+        assert_eq!(fs::read_dir(root.join("tools")).unwrap().count(), 2, "only current and its version remain");
+        write_source(&source, b"next");
+        publish(&root, &next).unwrap();
+        assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), b"next");
     }
 
-    // An empty/failed first installation is safe to prune. Later publication
-    // removes retired terminfo entries without disturbing the current database.
-    #[test]
-    fn empty_publication_and_retired_terminfo_entries_are_cleaned_up() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("provider");
-        prune(&root, |_| panic!("no generation was published")).unwrap();
-        let source = temp.path().join("source");
-        write_source(&source, b"contents");
-        let assets = Assets::new(&source);
-        publish(&root, assets.payload()).unwrap();
-        fs::write(source.join("share/terminfo/retired"), b"contents").unwrap();
-        publish(&root, assets.payload()).unwrap();
-        assert!(root.join("share/terminfo/retired").is_file());
-        fs::remove_file(source.join("share/terminfo/retired")).unwrap();
-        publish(&root, assets.payload()).unwrap();
-        assert!(fs::symlink_metadata(root.join("share/terminfo/retired")).is_err());
-        assert!(root.join("share/terminfo/LICENSE").is_file());
-        assert_eq!(fs::read(root.join("share/terminfo/x/xterm-ghostty")).unwrap(), b"contents");
-    }
-
-    // Generated rolls span duplicate publications, missing assets, changing
-    // bytes, active leases and lease release. Every step preserves the current
+    // Generated rolls span duplicate publications, changing bytes, active
+    // leases and lease release. Every step preserves the current
     // complete generation and pruning conserves all leased generations.
     #[hegel::test]
     fn generated_rolls_preserve_current_and_leased_generations(tc: hegel::TestCase) {
@@ -616,22 +415,16 @@ mod tests {
         let source = temp.path().join("source");
         write_source(&source, b"initial");
         let root = temp.path().join("provider");
-        let assets = Assets::new(&source);
-        let mut current = publish(&root, assets.payload()).unwrap();
+        let mut current = publish(&root, &version(&source)).unwrap();
         let mut leases = vec![current.clone()];
         let length = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
         for index in 0..length {
-            match tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
-                0 => assert_eq!(publish(&root, assets.payload()).unwrap(), current),
+            match tc.draw(gs::integers::<u8>().min_value(0).max_value(2)) {
+                0 => assert_eq!(publish(&root, &version(&source)).unwrap(), current),
                 1 => {
-                    fs::write(&assets.cleat, format!("build-{index}")).unwrap();
-                    current = publish(&root, assets.payload()).unwrap();
+                    fs::write(source.join("bin/cleat"), format!("build-{index}")).unwrap();
+                    current = publish(&root, &version(&source)).unwrap();
                     leases.push(current.clone());
-                }
-                2 => {
-                    fs::remove_file(assets.terminfo.join("x/xterm-ghostty")).unwrap();
-                    assert!(publish(&root, assets.payload()).is_err());
-                    fs::write(assets.terminfo.join("x/xterm-ghostty"), b"initial").unwrap();
                 }
                 _ => {
                     leases.retain(|lease| lease == &current);
@@ -640,7 +433,7 @@ mod tests {
             prune(&root, |generation| !leases.iter().any(|lease| lease == generation)).unwrap();
             assert!(leases.iter().all(|lease| lease.exists()));
             assert_eq!(fs::read_link(root.join("tools/current")).unwrap(), current.strip_prefix(root.join("tools")).unwrap());
-            assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), fs::read(&assets.cleat).unwrap());
+            assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), fs::read(source.join("bin/cleat")).unwrap());
             assert!(root.join("share/terminfo/x/xterm-ghostty").is_file());
         }
     }
@@ -653,14 +446,13 @@ mod tests {
         let source = temp.path().join("source");
         write_source(&source, b"candidate");
         let root = temp.path().join("provider");
-        let assets = Assets::new(&source);
         let barrier = std::sync::Barrier::new(4);
         let generations = std::thread::scope(|scope| {
             let threads: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        publish(&root, assets.payload()).unwrap()
+                        publish(&root, &version(&source)).unwrap()
                     })
                 })
                 .collect();
@@ -683,10 +475,9 @@ mod tests {
         let source = temp.path().join("source");
         write_source(&source, b"old");
         let root = temp.path().join("provider");
-        let assets = Assets::new(&source);
-        let old = publish(&root, assets.payload()).unwrap();
-        fs::write(&assets.cleat, b"new").unwrap();
-        let new = publish(&root, assets.payload()).unwrap();
+        let old = publish(&root, &version(&source)).unwrap();
+        fs::write(source.join("bin/cleat"), b"new").unwrap();
+        let new = publish(&root, &version(&source)).unwrap();
         let processes = temp.path().join("proc");
         let process = processes.join("123");
         fs::create_dir_all(process.join("fd")).unwrap();
@@ -714,32 +505,6 @@ mod tests {
         prune_local_for(&root, &processes, owner).unwrap();
         assert!(old.exists());
         prune_local_for(&root, &processes, owner.wrapping_add(1)).unwrap();
-        assert!(!old.exists());
-        assert!(new.exists());
-    }
-
-    // A roll exposes a complete new generation through the stable parent while
-    // leased generations survive pruning; failures leave the current link intact.
-    #[test]
-    fn roll_is_atomic_and_pruning_respects_live_users() {
-        let temp = tempfile::tempdir().unwrap();
-        let source = temp.path().join("source");
-        write_source(&source, b"old");
-        let root = temp.path().join("provider");
-        let assets = Assets::new(&source);
-        let old = publish(&root, assets.payload()).unwrap();
-        assert_eq!(publish(&root, assets.payload()).unwrap(), old);
-        fs::write(&assets.cleat, b"new").unwrap();
-        let new = publish(&root, assets.payload()).unwrap();
-        assert_ne!(old, new);
-        assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), b"new");
-        assert_eq!(fs::read(root.join("share/terminfo/x/xterm-ghostty")).unwrap(), b"old");
-        prune(&root, |_| false).unwrap();
-        assert!(old.exists());
-        fs::remove_file(assets.terminfo.join("x/xterm-ghostty")).unwrap();
-        assert!(publish(&root, assets.payload()).is_err());
-        assert_eq!(fs::read_link(root.join("tools/current")).unwrap(), new.strip_prefix(root.join("tools")).unwrap());
-        prune(&root, |_| true).unwrap();
         assert!(!old.exists());
         assert!(new.exists());
     }

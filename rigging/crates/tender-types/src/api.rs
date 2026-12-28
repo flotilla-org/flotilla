@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, protection::Protection};
+use crate::{BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed, protection::Protection};
 
 pub const IDENTITY: &str = "/v1/identity";
 pub const PUBLICATIONS: &str = "/v1/publications";
@@ -43,6 +43,16 @@ pub struct PublishEndpoint {
     /// `None` is this instance's Trusted Group.
     #[serde(default)]
     pub audience: Option<BTreeSet<Fingerprint>>,
+    /// The service relies on [`CALLERS`] naming the caller of every connection
+    /// Tender carries to it, so Tender refuses those it can't name. Without
+    /// this, or with a Tender older than the field, such a connection is made
+    /// with no caller recorded.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_caller: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Replace the audience asked for by a live publication this instance
@@ -73,6 +83,10 @@ pub struct PublicationEntry {
     /// is the Trusted Group, and what a Tender older than [`AUDIENCE`] lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_audience: Option<BTreeSet<Fingerprint>>,
+    /// As asked for in [`PublishEndpoint`], for publications this instance
+    /// publishes itself. A Tender older than the field never lists it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub needs_caller: bool,
 }
 
 /// How this instance reaches a Trusted Group member: over SSH with `ssh`,
@@ -165,6 +179,10 @@ pub struct BindingEntry {
     pub display: String,
     pub local_endpoint: PathBuf,
     pub state: BindingState,
+    /// Why its publisher's Tender refuses every connection, while it does:
+    /// see [`Publication::unnamed`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unnamed: Option<Unnamed>,
     /// How a connection opened now is protected. `None` when it is not known:
     /// no route leads there, or this Tender is older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]

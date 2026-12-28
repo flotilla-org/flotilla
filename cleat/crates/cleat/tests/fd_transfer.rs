@@ -28,7 +28,7 @@ fn manifest() -> FdTransferManifest {
     FdTransferManifest {
         version: 1,
         min_supported_version: 1,
-        fds: [FdRole::pty_master(), FdRole::recording(), FdRole::pidfd(), FdRole::child_status(), FdRole::new("future_optional")]
+        fds: [FdRole::pty_master(), FdRole::recording(), FdRole::pidfd(), FdRole::new("child_status"), FdRole::new("future_optional")]
             .into_iter()
             .enumerate()
             .map(|(index, role)| FdManifestEntry { index, role })
@@ -226,29 +226,24 @@ fn cleanup_on_all_non_commit_paths() {
 }
 
 #[test]
-fn recording_append_and_child_status_descriptors_remain_usable() {
+fn recording_append_and_pidfd_descriptors_remain_usable() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.cast");
     let recording = std::fs::OpenOptions::new().create(true).append(true).open(&path).unwrap();
-    let (status_reader, mut status_writer) = UnixStream::pair().unwrap();
     let pty = nix::pty::openpty(None, None).unwrap();
     #[cfg(target_os = "linux")]
     let process = cleat::child_observation::pidfd_open(std::process::id()).unwrap();
     #[cfg(not(target_os = "linux"))]
     let process: OwnedFd = File::open("/dev/null").unwrap().into();
     let mut sent = manifest();
-    sent.fds.pop();
+    sent.fds.truncate(3);
     sent.child_pid = std::process::id();
     let (mut sender, mut receiver) = pair();
     let send = std::thread::spawn(move || {
-        fd_transfer::send(&mut sender, &sent, &[pty.master.as_fd(), recording.as_fd(), process.as_fd(), status_reader.as_fd()]).unwrap();
+        fd_transfer::send(&mut sender, &sent, &[pty.master.as_fd(), recording.as_fd(), process.as_fd()]).unwrap();
     });
     let (_, mut fds) = fd_transfer::receive(&mut receiver).unwrap().commit();
     send.join().unwrap();
-    let mut status = File::from(fds.pop().unwrap());
-    use std::os::unix::process::ExitStatusExt;
-    cleat::child_observation::forward_status(&mut status_writer, std::process::ExitStatus::from_raw(19 << 8)).unwrap();
-    assert_eq!(cleat::child_observation::receive_status(&mut status).unwrap().unwrap().code(), Some(19));
     let _pidfd = fds.pop().unwrap();
     let mut recording = File::from(fds.pop().unwrap());
     assert_ne!(nix::fcntl::fcntl(&recording, nix::fcntl::FcntlArg::F_GETFL).unwrap() & libc::O_APPEND, 0);

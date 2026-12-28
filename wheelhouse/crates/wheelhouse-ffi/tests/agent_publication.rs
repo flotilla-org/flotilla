@@ -66,6 +66,7 @@ async fn control(path: std::path::PathBuf) {
         local_endpoint: std::path::PathBuf::new(),
         state: BindingState::Available { route: Route { instance: Fingerprint("ab12".into()), via: None } },
         protection: None,
+        unnamed: None,
     };
     let body = serde_json::to_string(&[binding]).unwrap();
     async fn answer(mut conn: impl AsyncRead + AsyncWrite + Unpin, body: String) {

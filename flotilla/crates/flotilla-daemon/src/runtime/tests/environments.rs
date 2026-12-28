@@ -1027,6 +1027,8 @@ async fn docker_readoption_restores_the_daemon_forward() {
         },
         cache: Arc::default(),
         forwards: Arc::clone(&forwards),
+        mounts: Vec::new(),
+        sent: Arc::default(),
     });
     engine_environments(&daemon);
     let state = Arc::new(
@@ -1049,6 +1051,67 @@ async fn docker_readoption_restores_the_daemon_forward() {
     let guest = PathBuf::from(flotilla_environment::environment::CONTAINED_DAEMON_FORWARD_SOCKET);
     let expected = (guest, Some(flotilla_environment::environment::CONTAINED_DAEMON_FORWARD_TCP), host.as_path().to_path_buf());
     assert_eq!(*forwards.lock().expect("forwards"), [expected]);
+}
+
+// #5626: a restarted flotillad publishes its release's tools once, where the containers that
+// mount them see them, and sends them only to a container made before that mount existed. One
+// made by a release with fewer directories is sent nothing either: it cannot write beside them.
+#[tokio::test(start_paused = true)]
+async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"mounted-tools-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let daemon = InProcessDaemon::new(
+        Vec::new(),
+        Arc::clone(&config),
+        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
+        flotilla_protocol::HostName::new("udder"),
+    )
+    .await;
+    let published = temp.path().join("environment-tools/fleet");
+    let directories = ["tools", "bin", "lib", "share/terminfo"];
+    let guest = |directory: &str| Path::new("/opt/flotilla").join(directory);
+    let vessels = [("mounts-all", 4), ("mounts-fewer", 3), ("made-before", 0)].map(|(name, mounts)| {
+        let mount = |directory: &&str| {
+            ProvisionedMount::new(published.join(directory), guest(directory), flotilla_environment::environment::ProvisionedMountMode::Ro)
+        };
+        Arc::new(CachedInterior {
+            inner: TestInteriorEnvironment {
+                id: EnvironmentId::new(name),
+                image: ImageId::new("contained-image"),
+                runner: Arc::new(DiscoveryMockRunner::builder().build()),
+                env_vars: HashMap::new(),
+                destroyed: Arc::new(AtomicBool::new(false)),
+            },
+            cache: Arc::default(),
+            forwards: Arc::default(),
+            mounts: directories[..mounts].iter().map(mount).collect(),
+            sent: Arc::default(),
+        })
+    });
+    for vessel in &vessels {
+        create_ready_docker_environment(&daemon, vessel.id().as_str(), "test-interior", BTreeSet::new()).await;
+    }
+    engine_environments(&daemon);
+    let state = Arc::new(
+        ControllerRuntimeState::new(
+            Arc::clone(&daemon),
+            config,
+            adoption_registry(vessels.iter().map(|vessel| Arc::clone(vessel) as EnvironmentHandle).collect()),
+            None,
+            daemon.local_host_id().expect("local host identity").to_string(),
+            "host-direct-test".to_string(),
+        )
+        .with_environment_tools(fixed_environment_tools(temp.path())),
+    );
+
+    reconcile_provisioned_environments(&state, NAMESPACE).await.expect("readopt the running vessels");
+
+    assert!(fs::read(published.join("bin/flotilla")).is_ok(), "the release's tools are published where vessels mount them");
+    let sent = vessels.each_ref().map(|vessel| vessel.sent.lock().expect("sent").clone());
+    assert_eq!(sent, [vec![], vec![], directories.map(guest).to_vec()]);
 }
 
 // #4163: a cloud backing whose provider gives no descriptor fails its provision

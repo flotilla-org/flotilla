@@ -21,7 +21,7 @@ use serde_json::{from_slice, to_string, to_string_pretty, to_vec};
 use tokio::io::join;
 
 use crate::{
-    BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId,
+    BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Unnamed,
     api::{
         self, BindingEntry, Diagnostics, ErrorBody, Instance, PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, TrustedInstance,
         TrustedMember, Untrust,
@@ -197,6 +197,7 @@ pub async fn main() -> Result<(), String> {
                 // The daemon resolves nothing against this shell's directory.
                 endpoint: absolute(&publish.endpoint).map_err(|error| format!("{}: {error}", publish.endpoint.display()))?,
                 audience,
+                needs_caller: false,
             };
             let publication: Publication = control.post(api::PUBLISH, &request).await?;
             show(json, &publication, || format!("{} {:?} generation {}", publication.id, publication.availability, publication.generation))
@@ -223,10 +224,10 @@ pub async fn main() -> Result<(), String> {
             show(json, &entries, || {
                 entries
                     .iter()
-                    .map(|BindingEntry { publication, label, state, local_endpoint, protection, .. }| {
+                    .map(|BindingEntry { publication, label, state, unnamed, local_endpoint, protection, .. }| {
                         // A Binding no route leads to has no path to describe.
                         let protection = protection.clone().unwrap_or_default();
-                        format!("{publication}\t{}\t{}\t{}\t{protection}", label.0, describe(state), local_endpoint.display())
+                        format!("{publication}\t{}\t{}\t{}\t{protection}", label.0, describe(state, *unnamed), local_endpoint.display())
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -415,9 +416,12 @@ fn show<T: Serialize>(json: bool, value: &T, text: impl FnOnce() -> String) -> R
     Ok(())
 }
 
-fn describe(state: &BindingState) -> String {
+fn describe(state: &BindingState, unnamed: Option<Unnamed>) -> String {
     match state {
         BindingState::Available { route } => format!("available via {}", route.instance.0),
+        BindingState::Unavailable { .. } if let Some(cause) = unnamed => {
+            format!("refused: it needs its callers named, and its publisher's Tender can't name them: {cause}")
+        }
         BindingState::Unavailable { reason, .. } => format!("unavailable ({reason:?})"),
         BindingState::Revoked => "revoked".into(),
     }

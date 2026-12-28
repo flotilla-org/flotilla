@@ -21,12 +21,13 @@ use http::StatusCode;
 use rigging_process::EnvVars;
 use tempfile::TempDir;
 use tender::{
-    BindingState, Fingerprint, PublicationId, Route,
+    Availability, BindingState, Fingerprint, Publication, PublicationId, Route, Unnamed,
     api::{self, BindingEntry, Caller, PeerRoute, PublishEndpoint, TrustedInstance, caller_path},
     daemon::{Daemon, Paths},
     paths::{binding_path, callers_dir},
     protection::{Carrier, Protection, Source},
 };
+use tender_client::{Reason, Tender};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{UnixListener, UnixStream},
@@ -53,6 +54,19 @@ impl Node {
     async fn start() -> Self {
         let root = local::private_root("tc-");
         let paths = Paths::from_env(&Root(root.path())).expect("paths");
+        Self::start_at(root, paths).await
+    }
+
+    /// One whose runtime directory has room for its own sockets and short
+    /// Bindings, and is one byte too long for a caller's.
+    async fn start_too_deep() -> Self {
+        let root = local::private_root("tc-");
+        let paths = Paths::from_env(&Root(root.path())).expect("paths");
+        let runtime = root.path().join("r".repeat(85 - root.path().as_os_str().len() - 1));
+        Self::start_at(root, Paths { runtime, ..paths }).await
+    }
+
+    async fn start_at(root: TempDir, paths: Paths) -> Self {
         let daemon = Daemon::start(paths.clone()).await.expect("daemon");
         let control = Control::new(&paths.control_socket());
         Self { _root: root, paths, daemon, control }
@@ -72,12 +86,22 @@ impl Node {
 
     /// Publishes a service of the test's own, at a socket in this node's runtime directory.
     async fn publish(&self, id: &PublicationId) -> UnixListener {
-        let endpoint = self.paths.runtime.join("service");
+        self.publish_needing(id, true).await.0
+    }
+
+    /// The same, saying whether the service needs its callers named.
+    async fn publish_needing(&self, id: &PublicationId, needs_caller: bool) -> (UnixListener, Publication) {
+        let endpoint = self.paths.runtime.join(&id.name);
         let listener = UnixListener::bind(&endpoint).expect("service");
-        let request =
-            PublishEndpoint { id: id.clone(), label: tender::Label("raw".into()), display: String::new(), endpoint, audience: None };
-        self.control.post::<_, serde_json::Value>(api::PUBLISH, &request).await.expect("publish");
-        listener
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: tender::Label("raw".into()),
+            display: String::new(),
+            endpoint,
+            audience: None,
+            needs_caller,
+        };
+        (listener, self.control.post(api::PUBLISH, &request).await.expect("publish"))
     }
 
     async fn binding(&self, id: &PublicationId) -> Option<BindingEntry> {
@@ -239,4 +263,57 @@ async fn a_relayed_caller_is_named_with_its_relay() {
     for node in [a, b, c] {
         node.daemon.shutdown().await;
     }
+}
+
+// B's runtime directory leaves no room for a caller's name. Its service that
+// needs its callers named gets no connection from A, and a client there is told
+// why; a process of B's own machine, which Tender carries nowhere, still gets
+// in. A service that asks for no caller is reached as ever, with none recorded.
+#[tokio::test]
+async fn a_caller_that_cannot_be_named_is_refused_and_told_why() {
+    let (a, b) = (Node::start().await, Node::start_too_deep().await);
+    a.trust(&b, true).await;
+    b.trust(&a, false).await;
+    let (named, any) = (PublicationId::new("vessel/9", "n"), PublicationId::new("vessel/9", "a"));
+    let (needing, published) = b.publish_needing(&named, true).await;
+    assert_eq!((published.availability, published.unnamed), (Availability::Unavailable, Some(Unnamed::NoRoom)));
+    // The probe of the endpoint as it is published.
+    needing.accept().await.expect("probe");
+
+    let tender = Tender::at(&a.paths.runtime).expect("the library");
+    let opener = tender.publication(named.clone());
+    eventually("the client is told why", || async {
+        opener.connect().await.err().is_some_and(|cannot| cannot.reason == Reason::Unnamed { cause: Unnamed::NoRoom })
+    })
+    .await;
+    let said = opener.connect().await.err().expect("refused").to_string();
+    let publisher = format!("peer ({})", b.fingerprint().0);
+    for part in ["vessel/9:n", publisher.as_str(), "runtime directory is too long", "TENDER_ROOT"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    // One that asks nothing, as an older client, is closed without a byte.
+    assert!(local::refused_promptly(&binding_path(&a.paths.runtime, &named)).await);
+    assert!(timeout(Duration::from_millis(300), needing.accept()).await.is_err(), "a caller reached the service unnamed");
+
+    let at_home = Tender::at(&b.paths.runtime).expect("the library").publication(named.clone());
+    eventually("a process of B's machine gets in", || async { at_home.connect().await.is_ok() }).await;
+    let (_, peer) = needing.accept().await.expect("accept");
+    assert!(peer.as_pathname().is_none());
+
+    let (caring_not, _) = b.publish_needing(&any, false).await;
+    let _client = a.connect(&any, Route { instance: b.fingerprint(), via: None }).await;
+    let served = async {
+        loop {
+            let (mut stream, peer) = caring_not.accept().await.expect("accept");
+            assert!(peer.as_pathname().is_none(), "no caller is recorded");
+            // A probe closes at once.
+            if timeout(Duration::from_millis(300), stream.read_u8()).await.is_err() {
+                return;
+            }
+        }
+    };
+    timeout(Duration::from_secs(10), served).await.expect("the caller connects, unrecorded");
+
+    a.daemon.shutdown().await;
+    b.daemon.shutdown().await;
 }

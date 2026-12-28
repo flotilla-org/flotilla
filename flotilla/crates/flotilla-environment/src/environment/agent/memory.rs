@@ -202,6 +202,10 @@ impl AgentClient for Agent {
         let events = [ExecEvent::Stdout(stdout), ExecEvent::Stderr(stderr), ExecEvent::Exit(status)];
         Ok(Box::pin(futures::stream::iter(events.into_iter().map(Ok))))
     }
+    async fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        self.live()?;
+        tokio::fs::read_link(path).await
+    }
     async fn stat(&self, path: &Path) -> io::Result<EntryKind> {
         self.live()?;
         let kind = tokio::fs::symlink_metadata(path).await?.file_type();

@@ -26,8 +26,7 @@ use tokio::{
 
 #[cfg(test)]
 use super::host_direct::HostVesselAgent;
-use super::{DirEntry, EntryKind, EnvironmentTool, EnvironmentToolAsset, FileFollow, VesselAgent};
-use crate::composition::role;
+use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent};
 
 pub mod client;
 
@@ -61,11 +60,9 @@ impl AgentConnector for UnixAgentConnector {
         let executable = self
             .executable_bytes
             .get_or_try_init(|| async {
-                let bytes = tokio::fs::read(&self.executable)
+                tokio::fs::read(&self.executable)
                     .await
-                    .map_err(|e| format!("read current drydock agent {}: {e}", self.executable.display()))?;
-                crate::guest_tools::validate_native(&bytes, role::AGENT, &self.platform)?;
-                Ok::<_, String>(bytes)
+                    .map_err(|e| format!("read current drydock agent {}: {e}", self.executable.display()))
             })
             .await?;
         let mut open = || Box::pin(async { Ok(Box::new(UnixStream::connect(&self.socket).await?) as ByteStream) }) as _;
@@ -144,7 +141,7 @@ impl std::fmt::Display for ForwardFailure {
 
 impl std::error::Error for ForwardFailure {}
 
-/// What flotilla reads back whole is small: configuration it ensures, and the record of a layer.
+/// What flotilla reads back whole is small: configuration it ensures.
 pub(crate) const ENSURED_FILE_LIMIT: u64 = 16 * 1024 * 1024;
 /// Command output collected in memory, per stream. Generous, but finite.
 pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
@@ -169,7 +166,6 @@ pub struct AgentRunner {
     state: Mutex<Connection>,
     forwards: Mutex<BTreeMap<PathBuf, ForwardListener>>,
     host_directory: PathBuf,
-    layer: Mutex<Option<PublishedLayer>>,
     bases: WritableBases,
     closed: std::sync::atomic::AtomicBool,
     user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
@@ -184,93 +180,16 @@ pub trait DirectoryOwner: Send + Sync {
     async fn own_dir(&self, path: &Path) -> Result<(), String>;
 }
 
-/// The tool layer this handle last saw in its vessel.
-struct PublishedLayer {
-    sources: String,
-    record: LayerRecord,
+/// What a tool puts in a vessel: files, then links, then the link that makes its version current.
+#[derive(Default)]
+struct Sending {
+    files: Vec<FileEntry>,
+    links: Vec<Link>,
+    current: Option<Link>,
 }
 
-/// What a vessel's tool layer holds, by path in the vessel. The vessel keeps it beside the layer,
-/// so the next daemon sends only what differs. An entry is recorded only while the vessel has it.
-type LayerRecord = BTreeMap<PathBuf, LayerEntry>;
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum LayerEntry {
-    File { mode: u32, sha256: String },
-    Link { target: PathBuf },
-}
-
-/// Where the layer of `assets` is recorded: in the directory that holds them all, whatever their
-/// order, so every push of a layer there reads the last one's record; none for no assets.
-fn layer_record_path(assets: &[EnvironmentToolAsset]) -> Option<PathBuf> {
-    let mut directories = assets.iter().filter_map(|asset| asset.environment_path.as_path().parent());
-    let first = directories.next()?.to_path_buf();
-    let common = directories.fold(first, |common, directory| {
-        common.components().zip(directory.components()).take_while(|(held, other)| held == other).map(|(held, _)| held).collect()
-    });
-    Some(common.join(".layer.json"))
-}
-
-// The content digest is cached by file identity, including replacement, length,
-// mode and nanosecond change/modify times. Unchanged reconciles stat assets but
-// never read or hash their bytes. Cache no binary payloads per vessel.
-fn source_identity(entries: &[FileEntry], links: &[(PathBuf, PathBuf)]) -> Result<String, String> {
-    use std::os::unix::fs::MetadataExt;
-    let mut identity = Sha256::new();
-    for (source, destination, mode) in entries {
-        let metadata = std::fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-        for path in [source, destination] {
-            identity.update((path.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-            identity.update(path.as_os_str().as_encoded_bytes());
-        }
-        identity.update(mode.to_le_bytes());
-        for value in [
-            metadata.dev(),
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime() as u64,
-            metadata.mtime_nsec() as u64,
-            metadata.ctime() as u64,
-            metadata.ctime_nsec() as u64,
-        ] {
-            identity.update(value.to_le_bytes());
-        }
-    }
-    for (target, destination) in links {
-        for path in [target, destination] {
-            identity.update((path.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-            identity.update(path.as_os_str().as_encoded_bytes());
-        }
-    }
-    Ok(format!("{:x}", identity.finalize()))
-}
-
-struct LayerSnapshot {
-    /// Each file's bytes, as its entry in `record` digests them.
-    files: BTreeMap<PathBuf, Vec<u8>>,
-    record: LayerRecord,
-    sources: String,
-}
-fn snapshot_layer(
-    entries: Vec<FileEntry>,
-    links: Vec<(PathBuf, PathBuf)>,
-    previous_sources: Option<&String>,
-    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
-) -> Result<Option<LayerSnapshot>, String> {
-    let sources = source_identity(&entries, &links)?;
-    if previous_sources == Some(&sources) {
-        return Ok(None);
-    }
-    let mut record: LayerRecord = links.into_iter().map(|(target, destination)| (destination, LayerEntry::Link { target })).collect();
-    let mut files = BTreeMap::new();
-    for (source, destination, mode) in entries {
-        let bytes = read(&source).map_err(|e| e.to_string())?;
-        record.insert(destination.clone(), LayerEntry::File { mode, sha256: format!("{:x}", Sha256::digest(&bytes)) });
-        files.insert(destination, bytes);
-    }
-    Ok(Some(LayerSnapshot { files, record, sources }))
-}
+/// A link's target and where it goes.
+type Link = (PathBuf, PathBuf);
 
 struct ForwardListener {
     path: PathBuf,
@@ -303,7 +222,6 @@ impl AgentRunner {
             }),
             forwards: Mutex::default(),
             host_directory,
-            layer: Mutex::new(None),
             bases: WritableBases::Contained,
             closed: std::sync::atomic::AtomicBool::new(false),
             user: Default::default(),
@@ -530,85 +448,45 @@ impl AgentRunner {
         self.client().await?.write_bytes(path, bytes, &options).await.map_err(|e| e.to_string())
     }
 
-    /// Bring the vessel's tool layer to `tools`, sending only what differs from what the vessel
-    /// records it has: files first, then the links that select them. Never follow a link on the
-    /// source host while traversing a tree.
+    /// Give the vessel each of `tools` it lacks. One published as versions is sent only when the
+    /// vessel's `current` names another: that version's files straight from disk, and `current`
+    /// last, so a send that breaks off leaves the vessel on the version it had.
     pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
-        let assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount()).cloned().collect::<Vec<_>>();
-        let Some(record_path) = layer_record_path(&assets) else { return Ok(()) };
-        let mut layer = self.layer.lock().await;
-        let previous_sources = layer.as_ref().map(|layer| layer.sources.clone());
-        // Snapshot once off the async executor: identity and publication use
-        // exactly the same bytes even if a mutable source changes meanwhile.
-        let snapshot = tokio::task::spawn_blocking(move || {
-            let mut entries = Vec::new();
-            let mut links = Vec::new();
-            for asset in assets {
-                collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut entries, &mut links)?;
+        for tool in tools {
+            let assets = tool.assets.iter().filter(|asset| !asset.requires_mount()).cloned().collect::<Vec<_>>();
+            if assets.is_empty() {
+                continue;
             }
-            entries.sort();
-            links.sort();
-            snapshot_layer(entries, links, previous_sources.as_ref(), |path| std::fs::read(path))
-        })
-        .await
-        .map_err(|e| e.to_string())??;
-        let Some(LayerSnapshot { mut files, record, sources }) = snapshot else { return Ok(()) };
-        // Forgotten until the vessel has the whole layer, so a push that fails reads what it left.
-        let held = match layer.take() {
-            Some(layer) => layer.record,
-            None => self.recorded_layer(&record_path).await?,
-        };
-        if held != record {
-            let kept = held.iter().filter(|(path, entry)| record.get(*path) == Some(*entry));
-            let kept: LayerRecord = kept.map(|(path, entry)| (path.clone(), entry.clone())).collect();
-            // An interrupted push must not leave recorded what it was replacing.
-            if kept != held {
-                self.record_layer(&record_path, &kept).await?;
-            }
-            let mut links = Vec::new();
-            for (destination, entry) in record.iter().filter(|(path, _)| !kept.contains_key(*path)) {
-                match entry {
-                    LayerEntry::File { mode, .. } => {
-                        let bytes = files.remove(destination).expect("a recorded file has its bytes");
-                        self.publish(destination, bytes, Some(*mode)).await?;
+            let Sending { files, mut links, current } = tokio::task::spawn_blocking(move || {
+                let mut sending = Sending::default();
+                for asset in assets {
+                    collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut sending)?;
+                }
+                Ok::<_, String>(sending)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            let client = self.client().await?;
+            if let Some((version, link)) = current {
+                match client.read_link(&link).await {
+                    Ok(held) if held == version => continue,
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(format!("read the vessel's version of its tools {}: {error}", link.display()));
                     }
-                    LayerEntry::Link { target } => links.push((target, destination)),
+                    _ => links.push((version, link)),
                 }
             }
-            // Flip current last, after every file and every stable entry point exists.
-            links.sort_by_key(|(_, destination)| destination.file_name().is_some_and(|n| n == "current"));
-            let client = self.client().await?;
+            for (source, destination, mode) in files {
+                let options = self.file_options(&destination, Some(mode))?;
+                let send = async { client.write(&destination, Box::new(tokio::fs::File::open(&source).await?), &options).await };
+                send.await.map_err(|error| format!("send {} to {}: {error}", source.display(), destination.display()))?;
+            }
             let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
             for (target, destination) in links {
-                client.symlink(destination, target, &options).await.map_err(|e| e.to_string())?;
+                client.symlink(&destination, &target, &options).await.map_err(|e| e.to_string())?;
             }
-            self.record_layer(&record_path, &record).await?;
         }
-        *layer = Some(PublishedLayer { sources, record });
         Ok(())
-    }
-
-    /// The files the vessel records its tool layer has; none for a vessel without a record it can
-    /// read. Its links are left out, so each new handle sends them: a daemon that keeps no record
-    /// may have selected another generation since.
-    async fn recorded_layer(&self, path: &Path) -> Result<LayerRecord, String> {
-        match self.client().await?.read_bytes(path, ENSURED_FILE_LIMIT).await {
-            Ok(bytes) => {
-                let mut recorded = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                    tracing::warn!(path = %path.display(), %error, "the vessel's record of its tools is unreadable; sending them all");
-                    LayerRecord::new()
-                });
-                recorded.retain(|_, entry| matches!(entry, LayerEntry::File { .. }));
-                Ok(recorded)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(LayerRecord::new()),
-            Err(error) => Err(format!("read the vessel's record of its tools {}: {error}", path.display())),
-        }
-    }
-
-    async fn record_layer(&self, path: &Path, record: &LayerRecord) -> Result<(), String> {
-        let bytes = serde_json::to_vec(record).map_err(|error| format!("record the vessel's tools: {error}"))?;
-        self.publish(path, bytes, Some(0o644)).await
     }
 }
 impl AgentRunner {
@@ -632,39 +510,37 @@ fn absolute_cwd(cwd: &Path) -> Result<PathBuf, String> {
     Ok(cwd.into())
 }
 
+/// A file here, where it goes, and its mode.
 type FileEntry = (PathBuf, PathBuf, u32);
-fn collect(source: &Path, destination: &Path, files: &mut Vec<FileEntry>, links: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+/// Never follows a link on this host.
+fn collect(source: &Path, destination: &Path, sending: &mut Sending) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = std::fs::symlink_metadata(source).map_err(|e| format!("tool asset {}: {e}", source.display()))?;
     if metadata.file_type().is_symlink() {
         let target = std::fs::read_link(source).map_err(|e| e.to_string())?;
-        // Fleet bin links intentionally use ../tools/current. These are trusted
-        // host assets, copied as links without ever following them on the host.
         if target.is_absolute() {
             return Err("tool links must be relative".into());
         }
-        links.push((target, destination.into()));
+        sending.links.push((target, destination.into()));
     } else if metadata.is_dir() {
-        // Snapshot the selected immutable fleet generation once. Enumerating
-        // every historical generation while current changes can miss the new
-        // directory and then publish a dangling current link in the guest.
+        // Of the published versions, only the one `current` names is sent. `current` is read
+        // once: it may move meanwhile.
         if source.file_name().is_some_and(|name| name == "tools") {
-            if let Ok(generation) = std::fs::read_link(source.join("current")) {
-                let name = generation.to_str().ok_or("tool generation must be UTF-8")?;
-                if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    return Err("tool generation must be a single content digest".into());
+            if let Ok(version) = std::fs::read_link(source.join("current")) {
+                if version.components().count() != 1 || version.file_name().is_none() {
+                    return Err(format!("{} must name a version beside it", source.join("current").display()));
                 }
-                collect(&source.join(&generation), &destination.join(&generation), files, links)?;
-                links.push((generation, destination.join("current")));
+                collect(&source.join(&version), &destination.join(&version), sending)?;
+                sending.current = Some((version, destination.join("current")));
                 return Ok(());
             }
         }
         for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
-            collect(&entry.path(), &destination.join(entry.file_name()), files, links)?;
+            collect(&entry.path(), &destination.join(entry.file_name()), sending)?;
         }
     } else if metadata.is_file() {
-        files.push((source.into(), destination.into(), metadata.permissions().mode() & 0o777));
+        sending.files.push((source.into(), destination.into(), metadata.permissions().mode() & 0o777));
     } else {
         return Err("tool assets must be regular files, directories or relative links".into());
     }

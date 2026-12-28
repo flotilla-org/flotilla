@@ -1,9 +1,5 @@
 //! Shared Unix embedded-host Transfer machinery. Ownership changes only at COMMIT.
-use std::{
-    fs::File,
-    os::{fd::OwnedFd, unix::net::UnixStream},
-    path::PathBuf,
-};
+use std::{fs::File, os::fd::OwnedFd, path::PathBuf};
 
 use crate::{
     host::actor::{SessionActor, WakeCallback},
@@ -15,7 +11,6 @@ use crate::{
 pub(crate) struct Offer {
     pub manifest: FdTransferManifest,
     pub fds: Vec<OwnedFd>,
-    pub status_writer: Option<UnixStream>,
 }
 
 pub(crate) fn offer(source: TransferSource) -> Result<Offer, String> {
@@ -30,15 +25,6 @@ pub(crate) fn offer(source: TransferSource) -> Result<Offer, String> {
         fds.push(pidfd);
         roles.push(FdRole::pidfd());
     }
-    let status_writer = if let Some(status) = source.upstream_status {
-        fds.push(status);
-        None
-    } else {
-        let (writer, reader) = UnixStream::pair().map_err(|err| err.to_string())?;
-        fds.push(reader.into());
-        Some(writer)
-    };
-    roles.push(FdRole::child_status());
     Ok(Offer {
         manifest: FdTransferManifest {
             version: MANIFEST_VERSION,
@@ -58,7 +44,6 @@ pub(crate) fn offer(source: TransferSource) -> Result<Offer, String> {
             program_reported: source.program_reported,
         },
         fds,
-        status_writer,
     })
 }
 
@@ -82,7 +67,7 @@ pub(crate) fn actor(
         drop(descriptors.pidfd);
         crate::child_observation::ChildObserver::new(manifest.child_pid).ok()
     };
-    let pty_child = crate::platform::pty::PtyChild::adopt(descriptors.pty_master, manifest.child_pid, observer, descriptors.child_status)?;
+    let pty_child = crate::platform::pty::PtyChild::adopt(descriptors.pty_master, manifest.child_pid, observer)?;
     let size = manifest.size;
     let metadata: SessionMetadata = manifest.session.clone();
     let adopted = AdoptedSession {
