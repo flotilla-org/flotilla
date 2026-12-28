@@ -491,8 +491,8 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.vanish(environment))
     }
 
-    /// The cloud vendor makes a backing labelled `label` that this daemon has been told nothing of:
-    /// another client's, or that of a provision still in flight.
+    /// The cloud vendor makes a backing labelled `label` for another of its clients: this daemon is
+    /// told nothing of it.
     pub fn make_untold(&self, label: &str) {
         let [_, cloud] = &self.factories;
         cloud.restore(DummyVendorChange::Provisioned {

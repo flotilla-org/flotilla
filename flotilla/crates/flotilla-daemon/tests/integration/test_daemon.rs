@@ -222,9 +222,9 @@ async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_
     let a = TestDaemon::builder().agent("stall_rate = 1.0").settings("host_name = \"tables-a\"\n").tender(true).start().await;
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     let b = TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start().await;
-    TestDaemon::trust(&a, &b).await;
-    // Read before the peering, while a holds only its own Host.
+    // Read before the two are joined, while a holds only its own Host: trust alone brings a b's.
     let a_home = home(&a).await;
+    TestDaemon::trust(&a, &b).await;
     let _peering = TestDaemon::link(&a, &b).await;
     let mut convoys = b.watch_table("convoys").await;
     let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
