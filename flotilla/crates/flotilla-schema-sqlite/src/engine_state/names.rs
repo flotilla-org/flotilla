@@ -47,9 +47,6 @@ impl<V: Clone> Names<V> {
     }
 
     pub(super) fn remove(&mut self, record: Named<'_>) {
-        if self.get(record).is_none() {
-            return;
-        }
         let Some(homes) = self.0.get_mut(&record.kind) else { return };
         let Some(names) = homes.get_mut(record.home) else { return };
         names.remove(record.name);
