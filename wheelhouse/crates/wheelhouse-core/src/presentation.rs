@@ -75,6 +75,9 @@ pub mod system {
     pub const TARGET: &str = ".target";
     /// Marks the group that covers tabs nothing else places.
     pub const DEFAULT: &str = ".default";
+    /// The provider itself: what it lists whole ([`crate::listed`]). Never
+    /// in the catalog.
+    pub const PROVIDER: &str = ".provider";
     /// Tab metadata naming the host entity published for that workspace.
     pub const HOST_KIND: &str = ".host.kind";
     pub const HOST_ID: &str = ".host.id";

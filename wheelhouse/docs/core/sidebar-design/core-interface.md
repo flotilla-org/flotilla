@@ -210,6 +210,13 @@ which no host subscription may use.
   as do their detail fields' `stale`. A non-entity TTL fact live when its
   provider became stale stays live until it is fresh again, then renews its
   lease from that moment. Retraction clears staleness.
+- **Listed whole.** Fresh doesn't mean everything is here: a table may be cut
+  at its row limit. A provider says which kinds it names every subject of in a
+  patch of the entity `.provider` (`listed.rs`): `.lists`, just those kinds, or
+  `.lists-all-but`, every kind but those. A retained subject of a kind it lists
+  whole, which it doesn't name, has ended once it is fresh. One of any other
+  kind isn't known, even when its facts are withdrawn. A provider that never
+  says ends a subject only by withdrawing its facts.
 
 Placement keys carry the provider. `PlacementLoopKey::encode`
 (`WheelhouseNode.loop_key`) is length-prefixed parts with each parent
