@@ -297,7 +297,7 @@ fn output_admission_cleans_up_killed_clients_and_verifies_linux_peer_coordinates
             .env("CLEAT_RUNTIME_DIR", a.layout.root())
             .env("CLEAT_DAEMON", a.layout.daemon_name())
             .env("CLEAT_SESSION", "same")
-            .env("CLEAT_OUTPUT_DAEMON", a.layout.resolved().unwrap().daemon_name())
+            .env("CLEAT_OUTPUT_DAEMON", a.layout.daemon_name())
             .env("CLEAT_TEST_OUTPUT_SOCKET", b.layout.socket_path())
             .env(
                 "CLEAT_TEST_OUTPUT_CONTEXT",

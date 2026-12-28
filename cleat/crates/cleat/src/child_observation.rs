@@ -2,26 +2,7 @@
 //! These blocking helpers belong on workers. Observation never reaps a child.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::{
-    io::{self, Read, Write},
-    os::unix::process::ExitStatusExt,
-    process::ExitStatus,
-    time::Duration,
-};
-
-/// Forward a wait status on the manifest's child_status stream (four big-endian
-/// bytes). EOF before a frame means the source died without forwarding status.
-pub fn forward_status(writer: &mut impl Write, status: ExitStatus) -> io::Result<()> {
-    writer.write_all(&status.into_raw().to_be_bytes())
-}
-pub fn receive_status(reader: &mut impl Read) -> io::Result<Option<ExitStatus>> {
-    let mut bytes = [0; 4];
-    match reader.read_exact(&mut bytes) {
-        Ok(()) => Ok(Some(ExitStatus::from_raw(i32::from_be_bytes(bytes)))),
-        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
-        Err(err) => Err(err),
-    }
-}
+use std::{io, os::unix::process::ExitStatusExt, process::ExitStatus, time::Duration};
 
 #[cfg(target_os = "linux")]
 pub fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
@@ -36,9 +17,42 @@ pub fn pidfd_open(pid: u32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
+/// How long an ended program may stay unreaped before its status is unknown.
+#[cfg(target_os = "linux")]
+const UNREAPED_GRACE: Duration = Duration::from_secs(1);
+
+/// `struct pidfd_info` as first published; the kernel fills what fits.
+#[cfg(target_os = "linux")]
+#[repr(C)]
+#[derive(Default)]
+struct PidfdInfo {
+    mask: u64,
+    cgroup_id: u64,
+    pid: u32,
+    tgid: u32,
+    ppid: u32,
+    ids: [u32; 8],
+    exit_code: i32,
+}
+
+/// The wait status of a reaped program, from a kernel that keeps it.
+#[cfg(target_os = "linux")]
+fn exit_status(pidfd: &OwnedFd) -> Option<ExitStatus> {
+    const PIDFD_INFO_EXIT: u64 = 1 << 3;
+    // _IOWR(0xff, 11, struct pidfd_info), which libc does not define.
+    const PIDFD_GET_INFO: libc::Ioctl = ((3 << 30) | ((std::mem::size_of::<PidfdInfo>() as u32) << 16) | (0xff << 8) | 11) as libc::Ioctl;
+    let mut info = PidfdInfo { mask: PIDFD_INFO_EXIT, ..Default::default() };
+    // SAFETY: the request carries the size of the live structure it writes to.
+    let result = unsafe { libc::ioctl(pidfd.as_raw_fd(), PIDFD_GET_INFO, &mut info) };
+    (result == 0 && info.mask & PIDFD_INFO_EXIT != 0).then(|| ExitStatus::from_raw(info.exit_code))
+}
+
 pub struct ChildObserver {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fd: OwnedFd,
+    /// When the exit was first seen.
+    #[cfg(target_os = "linux")]
+    ended: std::sync::OnceLock<std::time::Instant>,
 }
 impl ChildObserver {
     pub fn new(pid: u32) -> io::Result<Self> {
@@ -47,7 +61,7 @@ impl ChildObserver {
         }
         #[cfg(target_os = "linux")]
         {
-            Ok(Self { fd: pidfd_open(pid)? })
+            Ok(Self::from_pidfd(pidfd_open(pid)?))
         }
         #[cfg(target_os = "macos")]
         {
@@ -94,48 +108,60 @@ impl ChildObserver {
     /// Adopt a transferred pidfd, preserving process identity across PID reuse.
     #[cfg(target_os = "linux")]
     pub fn from_pidfd(fd: OwnedFd) -> Self {
-        Self { fd }
+        Self { fd, ended: Default::default() }
     }
 
-    /// Wait for exit. None means exit was observed but status is unavailable;
-    /// timeout is a distinct error. WNOWAIT leaves the source's reaper intact.
+    /// Whether the pidfd reports `event` within `timeout`.
+    #[cfg(target_os = "linux")]
+    fn poll(&self, event: libc::c_short, timeout: Duration) -> io::Result<bool> {
+        // A hang-up is reported whatever is asked for.
+        let events = if event == libc::POLLHUP { 0 } else { event };
+        let mut poll = libc::pollfd { fd: self.fd.as_raw_fd(), events, revents: 0 };
+        // SAFETY: poll points to one initialized pollfd.
+        if unsafe { libc::poll(&mut poll, 1, timeout.as_millis().min(i32::MAX as u128) as i32) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if poll.revents & libc::POLLNVAL != 0 {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
+        Ok(poll.revents & (event | libc::POLLHUP) != 0)
+    }
+
+    /// Whether the process ends within `timeout`, reaped or not.
+    pub(crate) fn exits_within(&self, timeout: Duration) -> bool {
+        #[cfg(target_os = "linux")]
+        return loop {
+            match self.poll(libc::POLLIN, timeout) {
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                ended => break ended.unwrap_or(false),
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        self.wait(timeout.min(Duration::from_secs(u32::MAX.into()))).is_ok()
+    }
+
+    /// Wait for the exit. `None` means the program ended but its status cannot
+    /// be read; a timeout is a distinct error.
+    ///
+    /// On Linux any holder of a pidfd can read the status, parent or not, once
+    /// the parent (or init) has reaped the program (6.15 and later). Reaping is
+    /// signalled as a hang-up, so between the exit and the reaping this reports
+    /// a timeout, until [`UNREAPED_GRACE`] has passed.
     pub fn wait(&self, timeout: Duration) -> io::Result<Option<ExitStatus>> {
         #[cfg(target_os = "linux")]
         {
-            let mut poll = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
-            // SAFETY: poll points to one initialized pollfd.
-            match unsafe { libc::poll(&mut poll, 1, millis) } {
-                -1 => return Err(io::Error::last_os_error()),
-                0 => return Err(io::Error::new(io::ErrorKind::TimedOut, "child still running")),
-                _ => {}
+            let deadline = std::time::Instant::now() + timeout;
+            let pending = || io::Error::new(io::ErrorKind::TimedOut, "child still running");
+            if !self.poll(libc::POLLIN, timeout)? {
+                return Err(pending());
             }
-            if poll.revents & libc::POLLNVAL != 0 {
-                return Err(io::Error::from_raw_os_error(libc::EBADF));
+            let ended = *self.ended.get_or_init(std::time::Instant::now);
+            if !self.poll(libc::POLLHUP, deadline.saturating_duration_since(std::time::Instant::now()))? {
+                // An older kernel never reports the hang-up, and an init that
+                // does not reap never causes one.
+                return if ended.elapsed() < UNREAPED_GRACE { Err(pending()) } else { Ok(None) };
             }
-            // SAFETY: waitid writes a siginfo_t; WNOWAIT does not consume status.
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let result =
-                unsafe { libc::waitid(libc::P_PIDFD, self.fd.as_raw_fd() as _, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
-            if result < 0 {
-                let err = io::Error::last_os_error();
-                if matches!(err.raw_os_error(), Some(libc::ECHILD | libc::EINVAL | libc::ENOSYS)) {
-                    return Ok(None);
-                }
-                return Err(err);
-            }
-            // SAFETY: waitid initialized the SIGCHLD union fields.
-            if unsafe { info.si_pid() } == 0 {
-                return Ok(None);
-            }
-            let status = unsafe { info.si_status() };
-            let raw = match info.si_code {
-                libc::CLD_EXITED => status << 8,
-                libc::CLD_KILLED => status,
-                libc::CLD_DUMPED => status | 0x80,
-                _ => return Ok(None),
-            };
-            Ok(Some(ExitStatus::from_raw(raw)))
+            Ok(exit_status(&self.fd))
         }
         #[cfg(target_os = "macos")]
         {

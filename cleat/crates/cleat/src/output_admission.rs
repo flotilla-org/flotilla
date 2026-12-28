@@ -24,21 +24,23 @@ pub(crate) struct SessionIdentity {
 impl SessionIdentity {
     fn new(layout: &RuntimeLayout, session: &str) -> Result<Self, String> {
         crate::session_name::validate_session_name(session)?;
-        let directory = fs::canonicalize(layout.daemon_dir()).map_err(|e| format!("resolve output daemon: {e}"))?;
-        let daemon = directory.file_name().and_then(|name| name.to_str()).ok_or("invalid output daemon directory")?;
         Ok(Self {
-            runtime_root: directory.parent().ok_or("missing output runtime root")?.to_owned(),
-            daemon: if daemon.contains('@') { daemon.to_owned() } else { format!("{daemon}@legacy") },
+            runtime_root: fs::canonicalize(layout.root()).map_err(|e| format!("resolve output runtime root: {e}"))?,
+            daemon: layout.daemon_name().to_owned(),
             session: session.to_owned(),
         })
     }
 
     fn canonical(self) -> Result<Self, String> {
-        let layout = RuntimeLayout::new(self.runtime_root).with_daemon(self.daemon)?;
-        if !layout.session_dir(&self.session).is_dir() {
-            return Err("output source session does not exist".into());
-        }
-        Self::new(&layout, &self.session)
+        let known = self.unnumbered();
+        Self::new(&RuntimeLayout::new(known.runtime_root).with_daemon(known.daemon)?, &known.session)
+    }
+
+    /// A process of the previous release, and the programs it started, name
+    /// the process that hosted a session rather than its daemon.
+    fn unnumbered(mut self) -> Self {
+        self.daemon.truncate(self.daemon.find('@').unwrap_or(self.daemon.len()));
+        self
     }
 }
 
@@ -82,11 +84,7 @@ pub(crate) fn client_header() -> Result<String, String> {
         match ambient_session_coordinates()? {
             Some(source) => OutputContext::Session {
                 source: SessionIdentity::new(
-                    &RuntimeLayout::new(source.runtime_root().to_owned()).with_daemon(
-                        std::env::var(crate::runtime::OUTPUT_DAEMON_ENV).map_err(|_| {
-                            "physical source daemon coordinate missing; restart the containing session with an upgraded daemon"
-                        })?,
-                    )?,
+                    &RuntimeLayout::new(source.runtime_root().to_owned()).with_daemon(source.daemon_name().to_owned())?,
                     source.session_id(),
                 )?,
             },
@@ -134,10 +132,9 @@ fn verify_peer(context: &OutputContext, stream: &crate::platform::ipc::SessionSt
         .collect();
     if let Some(session) = environment.get(crate::runtime::AMBIENT_SESSION_ENV) {
         let root = environment.get(crate::runtime::RUNTIME_DIR_ENV).ok_or("peer has incomplete session coordinates")?;
-        let daemon = environment
-            .get(crate::runtime::OUTPUT_DAEMON_ENV)
-            .ok_or("peer lacks physical daemon coordinate; restart the containing session")?;
-        let source = SessionIdentity::new(&RuntimeLayout::new(PathBuf::from(root)).with_daemon((*daemon).to_owned())?, session)?;
+        let daemon = environment.get(crate::runtime::AMBIENT_DAEMON_ENV).unwrap_or(&crate::runtime::DEFAULT_DAEMON_NAME);
+        let source =
+            SessionIdentity { runtime_root: root.into(), daemon: (*daemon).to_owned(), session: (*session).to_owned() }.canonical()?;
         if *context != (OutputContext::Session { source }) {
             return Err("output context disagrees with local peer session".into());
         }
@@ -324,7 +321,8 @@ fn admit_held(directory: &Path, _lock: AdmissionLock, new: Vec<Edge>) -> Verdict
                 Err(std::fs::TryLockError::WouldBlock) => {
                     let mut bytes = Vec::new();
                     file.read_to_end(&mut bytes)?;
-                    edges.push(serde_json::from_slice::<Edge>(&bytes)?);
+                    let Edge { source, target } = serde_json::from_slice(&bytes)?;
+                    edges.push(Edge { source: source.unnumbered(), target: target.unnumbered() });
                 }
                 Err(e) => return Err(e.into()),
             }
@@ -475,35 +473,23 @@ mod tests {
         });
     }
 
-    #[test]
-    fn legacy_identity_stays_pinned_when_drain_publishes_a_sidecar_alias() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = RuntimeLayout::new(dir.path().to_owned());
-        fs::create_dir_all(layout.session_dir("a")).unwrap();
-        let legacy = SessionIdentity::new(&layout, "a").unwrap();
-        fs::create_dir_all(dir.path().join("default@2/sessions/a")).unwrap();
-        layout.set_current_generation(2).unwrap();
-        let successor = SessionIdentity::new(&layout, "a").unwrap();
-        assert_ne!(legacy, successor);
-        assert_eq!(legacy.clone().canonical().unwrap(), legacy);
-    }
-
+    // A session keeps its identity across an update, including the first one:
+    // old programs and leases still carry the process number.
     #[cfg(unix)]
     #[test]
-    fn runtime_and_daemon_symlinks_have_one_identity() {
+    fn a_session_has_one_identity_whatever_process_hosts_it() {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("default@1")).unwrap();
-        std::os::unix::fs::symlink("default@1", dir.path().join("default")).unwrap();
-        std::os::unix::fs::symlink("default@1", dir.path().join("alias")).unwrap();
         let link = dir.path().join("root-alias");
         std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        let source = SessionIdentity::new(&RuntimeLayout::new(dir.path().to_owned()), "a").unwrap();
-        let target = SessionIdentity::new(&RuntimeLayout::new(link).with_daemon("alias".into()).unwrap(), "a").unwrap();
-        assert_eq!(source, target);
-        fs::create_dir(dir.path().join("default@2")).unwrap();
-        let successor =
-            SessionIdentity::new(&RuntimeLayout::new(dir.path().to_owned()).with_daemon("default@2".into()).unwrap(), "a").unwrap();
-        assert_ne!(source, successor, "physical generations are distinct daemons");
+        let known = SessionIdentity::new(&RuntimeLayout::new(dir.path().to_owned()), "a").unwrap();
+        assert_eq!(SessionIdentity::new(&RuntimeLayout::new(link), "a").unwrap(), known);
+        for daemon in ["default@1", "default@7", "default@legacy"] {
+            assert_eq!(SessionIdentity { daemon: daemon.into(), ..known.clone() }.canonical().unwrap(), known);
+        }
+        let leases = tempfile::tempdir().unwrap();
+        let old = |session: &str| SessionIdentity { daemon: "default@7".into(), ..identity("default", session) };
+        let _lease = admit_at(leases.path(), Edge { source: old("a"), target: old("b") }).unwrap();
+        assert!(admit_at(leases.path(), edge("b", "a")).is_err());
     }
 }
 

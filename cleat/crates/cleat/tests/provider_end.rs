@@ -29,7 +29,7 @@ impl Fixture {
                 .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap();
-            wait(|| temp.path().join("default@1/socket").exists());
+            wait(|| temp.path().join("default/socket").exists());
             Some(daemon)
         } else {
             None
@@ -110,7 +110,7 @@ fn controller_ends_term_resistant_session_watcher_cannot() {
     let mut fixture = Fixture::new(CLEAT_PROVIDER_BACKEND_DAEMON);
     let service = SessionService::new(RuntimeLayout::new(fixture.temp.path().into()));
     wait(|| service.capture("ending").is_ok_and(|text| text.contains("ready")));
-    let cast = fixture.temp.path().join("default@1/sessions/ending/session.cast");
+    let cast = fixture.temp.path().join("default/sessions/ending/session.cast");
     wait(|| cast.exists());
     unsafe {
         wait(|| cleat_session_role(fixture.controller) == CLEAT_ROLE_CONTROLLER);

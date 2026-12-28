@@ -43,3 +43,32 @@ pub fn set_stream_write_timeout(stream: &SessionStream, timeout: Option<Duration
 pub fn shutdown_stream(stream: &SessionStream) {
     let _ = stream.shutdown(Shutdown::Both);
 }
+
+/// The process at the other end of a connection.
+pub(crate) struct PeerProcess(#[cfg(any(target_os = "linux", target_os = "macos"))] crate::child_observation::ChildObserver);
+
+impl PeerProcess {
+    pub fn of(stream: &SessionStream) -> std::io::Result<Self> {
+        #[cfg(target_os = "linux")]
+        let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials)?.pid();
+        #[cfg(target_os = "macos")]
+        let pid = nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return crate::child_observation::ChildObserver::new(pid as u32).map(Self);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = stream;
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+    }
+
+    pub fn exits_within(&self, timeout: std::time::Duration) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        return self.0.exits_within(timeout);
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = timeout;
+            false
+        }
+    }
+}

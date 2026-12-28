@@ -69,6 +69,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
+| `cleat-numbered-daemons` | `crates/flotilla-terminal/src/cleat.rs`, `RECORDING_PRUNE_SCRIPT` and `recording_daemons` | A Cleat that gives each process a directory of its own, `<name>@N`, and retains recordings only in dead ones (flotilla-org/cleat#439) | No host or vessel has a `<name>@N` directory in a Cleat runtime root; Cleat's own import of them (`cleat/crates/cleat/src/numbered_layout.rs`) retires at the same time |
 | `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
 | `resource-validate-handoff` | `src/cli/resource.rs`, `run_validate`; `crates/flotilla-client/src/sibling.rs`, `hand_off_to_daemon_binary` | `flotilla resource validate`, which runs the `flotillad validate` beside it, for scripts from before that command | Every host's installed generation, and every release tool an operator keeps outside one, calls `flotillad validate` |
 | `agent-hello-without-versions` | `drydock/crates/drydock-agent/src/lib.rs` at the repository root, `Hello::spoken` | A vessel agent whose hello states no `versions`, from a release before they were stated: version 1 if it lists `activity`, refused otherwise | No `drydockd` that `flotillad` uses installs such an agent, and no vessel runs one |
