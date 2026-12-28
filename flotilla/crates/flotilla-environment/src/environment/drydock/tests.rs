@@ -23,7 +23,6 @@ impl Fixture {
     }
     fn provider(&self) -> DrydockEnvironmentProvider {
         DrydockEnvironmentProvider::new(self.api.clone(), Arc::new(MemoryLink(self.agent.clone())), "memory".into(), "memory".into())
-            .with_agent_build(b"agent build".to_vec())
             .with_agent_timeout(Duration::from_secs(1))
     }
 }
