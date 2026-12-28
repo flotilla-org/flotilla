@@ -41,7 +41,8 @@ pub const UNATTRIBUTED: &str = "unattributed";
 /// in no trace.
 pub const OPERATION_TARGET: &str = "flotilla::operation";
 
-/// A span that only names the operation `name`: see [`OPERATION_TARGET`].
+/// A span that only names the operation `name`: see [`OPERATION_TARGET`]. What is allocated in it
+/// counts once it is left, so a thread that loops enters one each time around.
 pub fn operation(name: &str) -> Span {
     tracing::info_span!(target: OPERATION_TARGET, "operation", operation = name)
 }
@@ -151,9 +152,7 @@ impl CallerReads {
     /// caller names no operation of its own.
     fn span(&self) -> Span {
         match self.name.as_deref() {
-            Some(name) if !self.measure && name != UNATTRIBUTED => {
-                operation(name)
-            }
+            Some(name) if !self.measure && name != UNATTRIBUTED => operation(name),
             _ => Span::none(),
         }
     }

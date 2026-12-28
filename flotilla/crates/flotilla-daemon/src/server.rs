@@ -31,6 +31,7 @@ use flotilla_protocol::{
     versions::{Interface, VersionRange},
     ConnectionRole, EnvironmentId, HostName, Message,
 };
+use flotilla_schema::reads::operation;
 use flotilla_store::load_metrics::{attributed, caller as reads_caller};
 use flotilla_transport::message::{unix_message_session_with_prefix, MessageSession};
 use rigging_process::atomic_write::{write_atomic, Durability};
@@ -39,7 +40,7 @@ use tokio::{
     sync::{mpsc, watch, Notify},
     task::JoinSet,
 };
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info, warn, Instrument};
 
 pub use self::remote_commands::RemoteCommandRouter;
 use self::{client_connection::ClientConnection, environment_sockets::EnvironmentSocketRegistry};
@@ -596,7 +597,7 @@ impl DaemonServer {
                             let tender_runtime = Arc::clone(&tender_runtime);
 
                             let shutdown_request_tx = shutdown_request_tx.clone();
-                            connection_tasks.spawn(async move {
+                            let connection = async move {
                                 let members = crate::fleet_members::FleetMembers::new(Arc::clone(&daemon));
                                 let tender_caller = match main_socket_caller(&stream, &tender_runtime, &members).await {
                                     Ok(tender_caller) => tender_caller,
@@ -617,7 +618,8 @@ impl DaemonServer {
                                     tender_caller,
                                 ))
                                 .await;
-                            });
+                            };
+                            connection_tasks.spawn(connection.instrument(operation("client connection")));
                         }
                         Err(e) => {
                             let delay = accept_error_backoff.next_delay();

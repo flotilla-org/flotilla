@@ -5036,6 +5036,7 @@ dependencies = [
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-base",
+ "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-cbor",
  "flotilla-schema-derive",

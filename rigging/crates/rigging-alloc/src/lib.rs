@@ -108,7 +108,12 @@ struct Counters {
 
 impl Counters {
     const fn new() -> Self {
-        Self { allocations: AtomicU64::new(0), allocated_bytes: AtomicU64::new(0), frees: AtomicU64::new(0), freed_bytes: AtomicU64::new(0) }
+        Self {
+            allocations: AtomicU64::new(0),
+            allocated_bytes: AtomicU64::new(0),
+            frees: AtomicU64::new(0),
+            freed_bytes: AtomicU64::new(0),
+        }
     }
 
     fn read(&self) -> Counts {
