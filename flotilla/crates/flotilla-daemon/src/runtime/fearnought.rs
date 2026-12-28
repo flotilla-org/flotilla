@@ -549,8 +549,8 @@ impl FearnoughtServers {
         let vessel_runner = vessel_access.as_ref().map(|access| access.runner());
         build_environment(&self.state, &record.environment, vessel_runner.as_deref(), &mut env).await?;
         if let (Some(profile), Some(access)) = (self.state.ssh_host.get(&record.environment), &vessel_access) {
-            let bound = BoundLayer::delivered(&bound_material, &vessel_base(profile, &access.paths)?)?;
-            compose_session_environment(&mut env, &access.paths, profile, bound)?;
+            let bound = BoundLayer::delivered(&bound_material, &vessel_base(&profile, &access.paths)?)?;
+            compose_session_environment(&mut env, &access.paths, &profile, bound)?;
         }
         Ok((env, adapter))
     }
@@ -558,7 +558,7 @@ impl FearnoughtServers {
     /// The access to the vessel `record`'s feeder is aboard, where it is on an SSH host.
     async fn vessel_access(&self, record: &FeederRecord) -> Result<Option<Arc<VesselAccess>>, String> {
         match self.state.ssh_host.get(&record.environment) {
-            Some(profile) => self.state.vessel_access(profile, &record.vessel).await.map(Some),
+            Some(profile) => self.state.vessel_access(&profile, &record.vessel).await.map(Some),
             None => Ok(None),
         }
     }
@@ -1046,7 +1046,7 @@ async fn place(
         return Ok(Place { at: At::Host { runner: host, binary }, dir });
     }
     let access = match state.ssh_host.get(environment) {
-        Some(profile) => Some(state.vessel_access(profile, vessel).await?),
+        Some(profile) => Some(state.vessel_access(&profile, vessel).await?),
         None => None,
     };
     let agent = state.vessel_agent(environment, access.as_deref()).await?;

@@ -31,7 +31,8 @@
 //! that could change the outcome, or at the time its provider named, no sooner than the kind's
 //! backoff allows. A non-retryable failure, or a spent failure limit, gives up, unless its
 //! failed try may have left what it made ([`Actuator::kept_for_release`]): then the record is kept,
-//! and ends through its release once its holder ends.
+//! and ends through its release once its holder ends. One that nothing would request again
+//! ([`Actuator::stands`]) is kept too, and tried again at each recheck.
 //!
 //! A release's record ends only once the thing is gone. Its teardown is provider work: a try
 //! that fails (an IO error, a container runtime, a host out of reach) is tried again within the
@@ -249,6 +250,11 @@ pub trait Actuator<K: LifecycleKind>: Send + Sync + 'static {
     fn kept_for_release(&self, _request: &K::Request) -> bool {
         false
     }
+    /// Whether `request` stands whatever its failures: nothing would request it again, so it is
+    /// kept with its last cause, and each recheck, a host probe's look at it, is one more try.
+    fn stands(&self, _request: &K::Request) -> bool {
+        false
+    }
     /// Whether this kind holds others: if so, [`Actuator::holdings`] runs before each try.
     fn holds(&self) -> bool {
         false
@@ -348,10 +354,20 @@ impl Found {
     }
 }
 
+/// What becomes of a request whose attempts are spent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spent {
+    GivesUp,
+    /// [`Actuator::kept_for_release`].
+    KeptForRelease,
+    /// [`Actuator::stands`].
+    Stands,
+}
+
 /// The decision for one resource, from its state and what was read for it. Its release is decided
 /// by the `BeginRelease` step, whose gate reads its holders and blockers again; a read here only
 /// says when to try it. One releasing is torn down until it is gone.
-fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, kept: bool) -> Action {
+fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Trigger, usable_again: bool, spent: Spent) -> Action {
     let usable = found.usable();
     match state {
         LifecycleState::Releasing { identity } => {
@@ -364,7 +380,8 @@ fn act(state: &LifecycleState, judgement: &Judgement, found: &Found, trigger: Tr
         _ if found.holder_ended => Action::Nothing,
         LifecycleState::Requested { .. } if trigger == Trigger::Start => Action::Observe,
         LifecycleState::Requested { last_failure, .. } => match judgement {
-            Judgement::Exhausted { .. } if kept => Action::Nothing,
+            Judgement::Exhausted { .. } if spent == Spent::Stands && trigger == Trigger::Recheck && usable => Action::Realise,
+            Judgement::Exhausted { .. } if spent != Spent::GivesUp => Action::Nothing,
             Judgement::Exhausted { last } => {
                 Action::GiveUp { cause: last.clone(), retryable: last_failure.as_ref().is_some_and(|failure| failure.retryable) }
             }
@@ -763,6 +780,16 @@ where
     K::Request: Clone + Send + Sync + 'static,
     A: Actuator<K>,
 {
+    fn spent(&self, request: &K::Request) -> Spent {
+        if self.actuator.stands(request) {
+            Spent::Stands
+        } else if self.actuator.kept_for_release(request) {
+            Spent::KeptForRelease
+        } else {
+            Spent::GivesUp
+        }
+    }
+
     /// Looks at `name` again.
     async fn recheck(&mut self, runner: &mut Runner<Done>, name: String) {
         if runner.flying(&name) {
@@ -853,17 +880,17 @@ where
                 self.end_predecessor(runner, &name).await;
             }
             let judgement = judge::<K>(state);
-            let kept = self.actuator.kept_for_release(resource.spec());
+            let spent = self.spent(resource.spec());
             // A holding kind requests and reads its holdings before any try it would make were
             // it usable, then is judged on them.
             if self.actuator.holds() && trigger != Trigger::Held {
                 let unwaited = Found { usability: Vec::new(), holdings_complete: true, ..found.clone() };
-                if act(state, &judgement, &unwaited, trigger, usable_again, kept) == Action::Realise {
+                if act(state, &judgement, &unwaited, trigger, usable_again, spent) == Action::Realise {
                     self.perform(runner, &name, resource.spec().clone(), Action::Hold).await;
                     continue;
                 }
             }
-            let action = act(state, &judgement, &found, trigger, usable_again, kept);
+            let action = act(state, &judgement, &found, trigger, usable_again, spent);
             self.perform(runner, &name, resource.spec().clone(), action).await;
         }
     }
@@ -997,7 +1024,7 @@ where
             }
         };
         let state = resource.state().clone();
-        let kept = self.actuator.kept_for_release(resource.spec());
+        let kept = self.spent(resource.spec()) != Spent::GivesUp;
         let mut again = false;
         let mut waits = false;
         let observed = matches!(done, Done::Observed(Ok(_), _));
@@ -1116,7 +1143,7 @@ where
     /// retry where it was (`scheduled`): the failure limit counts the kind's retry schedule, not
     /// how often something woke the resource. True when the next try waits: a request that never
     /// reached its home is tried again once that home's front door changes, not at once. A
-    /// request `kept` for its release is not given up when its attempts are spent.
+    /// request `kept`, for its release or because it stands, is not given up when its attempts are spent.
     async fn failed(
         &mut self,
         runner: &mut Runner<Done>,

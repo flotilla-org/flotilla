@@ -27,7 +27,6 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
             daemon.lifecycle_reads(),
             // The host the governor's work is placed on: the standing agent's.
             flotilla_protocol::CanonicalHostId::resolved("standing-agent-host"),
-            [],
         )
     };
     let requested = requests(&daemon).sync_once(flotilla_resources::clock::now()).await.expect("launch the governor").requested;

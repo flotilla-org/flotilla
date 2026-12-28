@@ -712,7 +712,7 @@ pub(super) async fn transcript_source(state: &Arc<ControllerRuntimeState>, launc
 
 async fn crew_agent(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Arc<dyn VesselAgent>, String> {
     let access = match state.ssh_host.get(&launch.environment) {
-        Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
+        Some(profile) => Some(state.vessel_access(&profile, &launch.vessel).await?),
         None => None,
     };
     state.vessel_agent(&launch.environment, access.as_deref()).await

@@ -42,6 +42,9 @@ pub const STARTED_CONVOYS: FleetRole = FleetRole {
     purpose: "Tells the seat or session that started a convoy when it ends, with its report, asks a question or cannot be placed yet.",
 };
 
+pub const VESSELS: FleetRole =
+    FleetRole { name: "vessels", purpose: "Watches each vessel's agent, and tells a person when one has not answered for a while." };
+
 /// The checkout inspector (#3108): each host's service that inspects the checkouts homed there
 /// when a gate asks, through its host's inbox `host:<host>/role:checkout-inspector`.
 pub const CHECKOUT_INSPECTOR: &str = "checkout-inspector";
@@ -67,7 +70,8 @@ pub fn forge_observer(host: &str) -> Result<Address, String> {
 }
 
 /// The defaults the system sends as, in declaration order.
-pub const FLEET_ROLES: [FleetRole; 8] = [TURN_RULES, NUDGE, STALL_JUDGE, CAPABILITIES, FLEET_STORE, STANDING, TEARDOWN, STARTED_CONVOYS];
+pub const FLEET_ROLES: [FleetRole; 9] =
+    [TURN_RULES, NUDGE, STALL_JUDGE, CAPABILITIES, FLEET_STORE, STANDING, TEARDOWN, STARTED_CONVOYS, VESSELS];
 
 /// A person's role for the matters of its context (#3938): crew stalls
 /// escalated past every supervisor, held turns waiting on a ruling, and the
@@ -241,7 +245,10 @@ mod tests {
     fn fleet_roles_are_roles_of_the_fleet() {
         let roles = FleetRoles::declared("fleet").expect("roles");
         let names: Vec<_> = roles.roles().map(|(name, _)| name).collect();
-        assert_eq!(names, ["capabilities", "fleet-store", "nudge", "stall-judge", "standing", "started-convoys", "teardown", "turn-rules"]);
+        assert_eq!(
+            names,
+            ["capabilities", "fleet-store", "nudge", "stall-judge", "standing", "started-convoys", "teardown", "turn-rules", "vessels"]
+        );
         assert!(roles.roles().all(|(_, purpose)| !purpose.is_empty() && !purpose.contains('\n')));
         let turn_rules = roles.address("turn-rules").expect("declared");
         assert_eq!(turn_rules.as_str(), "fleet:fleet/role:turn-rules");
