@@ -413,6 +413,7 @@ missing. The proof still requires every promised reference.
 python3 -B verify-replacements.py "$B" "$D/revisions"
 python3 -B verify-observations.py "$B" "$D/inputs"
 python3 -B verify-observer.py "$B" "$D/inputs"
+python3 -B verify-observer.py "$B" "$D/revisions" --combined
 python3 -B measure-observer.py "$B" "$D/inputs"
 ```
 

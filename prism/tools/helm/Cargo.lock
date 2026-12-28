@@ -193,6 +193,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cbor2"
+version = "1.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddf90b4df9f396c3b5dad07dcdaf0627f2b8ae533ea9be9937f9d6b8713cb888"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "cc"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -359,6 +368,15 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "flotilla-cbor"
+version = "0.1.0"
+dependencies = [
+ "cbor2",
+ "serde",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "foldhash"
@@ -536,6 +554,37 @@ name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+
+[[package]]
+name = "jackstay"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "flotilla-cbor",
+ "jackstay-frame",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "jackstay-frame"
+version = "0.1.0"
+
+[[package]]
+name = "jackstay-wgpu"
+version = "0.1.0"
+dependencies = [
+ "jackstay",
+ "jackstay-frame",
+ "objc2 0.6.5",
+ "objc2-io-surface",
+ "objc2-metal 0.3.2",
+ "pollster",
+ "wgpu",
+]
 
 [[package]]
 name = "jni"
@@ -1032,8 +1081,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -1070,6 +1121,7 @@ dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -1327,7 +1379,10 @@ dependencies = [
  "bytemuck",
  "glam",
  "half",
+ "jackstay",
+ "jackstay-wgpu",
  "pollster",
+ "prism-capture",
  "prism-core",
  "prism-dynamics",
  "prism-native-surface",
@@ -1363,9 +1418,12 @@ dependencies = [
 name = "prism-shot-viewer"
 version = "0.1.0"
 dependencies = [
+ "glam",
  "prism-capture",
+ "prism-native-surface",
  "prism-world",
  "wgpu",
+ "winit",
 ]
 
 [[package]]
@@ -2206,7 +2264,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

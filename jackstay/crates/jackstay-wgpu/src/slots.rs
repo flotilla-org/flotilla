@@ -36,6 +36,41 @@ fn wrap(device: &Device, surface: &IoSurface, attachment: bool) -> Result<Textur
         if storage.unlock(options, std::ptr::null_mut()) != 0 {
             return Err("cannot finish initializing IOSurface".into());
         }
+        // SAFETY: initialized above and the caller owns this writer slot.
+        import(
+            device,
+            surface,
+            size,
+            if attachment {
+                (MTLTextureUsage::RenderTarget, TextureUsages::RENDER_ATTACHMENT)
+            } else {
+                (MTLTextureUsage::ShaderWrite, TextureUsages::STORAGE_BINDING)
+            },
+        )
+    }
+}
+
+/// Import a completed single-plane RGBA8Unorm frame for sampling without clearing it.
+///
+/// # Safety
+/// The caller must verify the format and initialization, ensure producer
+/// writes precede reads (same queue or fence), and retain the frame lease until all reads retire.
+/// Never use the returned texture again after releasing that lease.
+pub unsafe fn sampled_rgba8(device: &Device, surface: &IoSurface) -> Result<Texture> {
+    let size = Extent3d {
+        width: surface.width(),
+        height: surface.height(),
+        depth_or_array_layers: 1,
+    };
+    // SAFETY: caller guarantees initialized contents and lifetime.
+    unsafe { import(device, surface, size, (MTLTextureUsage::ShaderRead, TextureUsages::TEXTURE_BINDING)) }
+}
+
+// SAFETY: the caller has exclusive write access or a live read lease on
+// an initialized RGBA8 surface, with no concurrent unsynchronized writer.
+unsafe fn import(device: &Device, surface: &IoSurface, size: Extent3d, usage: (MTLTextureUsage, TextureUsages)) -> Result<Texture> {
+    let (w, h) = (size.width, size.height);
+    unsafe {
         let hal = device.as_hal::<hal::api::Metal>().ok_or("requires Metal")?;
         let desc = MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
             MTLPixelFormat::RGBA8Unorm,
@@ -44,11 +79,7 @@ fn wrap(device: &Device, surface: &IoSurface, attachment: bool) -> Result<Textur
             false,
         );
         desc.setStorageMode(MTLStorageMode::Shared);
-        desc.setUsage(if attachment {
-            MTLTextureUsage::RenderTarget
-        } else {
-            MTLTextureUsage::ShaderWrite
-        });
+        desc.setUsage(usage.0);
         let raw = hal
             .raw_device()
             .newTextureWithDescriptor_iosurface_plane(&desc, &*surface.as_raw().cast::<objc2_io_surface::IOSurfaceRef>(), 0)
@@ -59,22 +90,18 @@ fn wrap(device: &Device, surface: &IoSurface, attachment: bool) -> Result<Textur
         Ok(device.create_texture_from_hal::<hal::api::Metal>(
             texture,
             &TextureDescriptor {
-                label: Some("Jackstay output"),
+                label: Some("Jackstay slot"),
                 size,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format,
-                usage: if attachment {
-                    TextureUsages::RENDER_ATTACHMENT
-                } else {
-                    TextureUsages::STORAGE_BINDING
-                },
+                usage: usage.1,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },
             TextureUses::UNINITIALIZED,
-            true, // The explicit initialization above covers all pixels.
+            true, // Both writers and readers supply initialized pixels.
         ))
     }
 }
