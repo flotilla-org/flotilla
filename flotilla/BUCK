@@ -17682,6 +17682,7 @@ rust_library(
         "//flotilla:flotilla-build-features-types",
         "//flotilla:flotilla-protocol",
         "//flotilla:flotilla-schema",
+        "//flotilla:flotilla-tracing",
         "//rigging:rigging-http-client",
         "//rigging:rigging-process",
         "//rigging:rigging-tls",
@@ -17754,6 +17755,7 @@ rust_test(
         "//flotilla:flotilla-build-features-types",
         "//flotilla:flotilla-protocol",
         "//flotilla:flotilla-schema",
+        "//flotilla:flotilla-tracing",
         "//rigging:rigging-http-client",
         "//rigging:rigging-process",
         "//rigging:rigging-replay-testkit",
@@ -17768,6 +17770,7 @@ rust_test(
         "//third-party:tempfile",
         "//third-party:tokio",
         "//third-party:tracing",
+        "//third-party:tracing-subscriber",
         "//third-party:uuid",
     ] + select({
         "prelude//os:macos": [
@@ -17837,6 +17840,7 @@ rust_test(
         "//flotilla:flotilla-build-features-types",
         "//flotilla:flotilla-protocol",
         "//flotilla:flotilla-schema",
+        "//flotilla:flotilla-tracing",
         "//rigging:rigging-http-client",
         "//rigging:rigging-process",
         "//rigging:rigging-replay-testkit",
@@ -17851,6 +17855,7 @@ rust_test(
         "//third-party:tempfile",
         "//third-party:tokio",
         "//third-party:tracing",
+        "//third-party:tracing-subscriber",
         "//third-party:uuid",
         ":flotilla-provider-runtime",
     ] + select({

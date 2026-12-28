@@ -4777,6 +4777,7 @@ dependencies = [
  "flotilla-build-features-types",
  "flotilla-protocol",
  "flotilla-schema",
+ "flotilla-tracing",
  "hegeltest 0.49.2",
  "http",
  "libc",
@@ -4790,6 +4791,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
