@@ -184,6 +184,7 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
                 required_agent_adapters: BTreeSet::new(),
                 pull_policy: Default::default(),
                 mounts: Vec::new(),
+                devices: Vec::new(),
                 env: BTreeMap::new(),
             }),
             ..Default::default()
