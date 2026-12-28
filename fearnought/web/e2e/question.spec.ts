@@ -103,3 +103,49 @@ test("a question answered as the stream starts over takes no second answer", asy
   await expect(letters).toBeEnabled();
   expect(await answers()).toHaveLength(1);
 });
+
+test("a host that takes no answers shows what is asked, with no way to answer it", async ({ page }) => {
+  await open(page, "question");
+  await page.evaluate(async () => {
+    const { ConversationWidget, conversations, jsonl, widget } = window.demo;
+    widget()!.destroy();
+    const all = conversations.question();
+    const [question, approval] = all.flatMap((event, i) => (event.type === "RunFinished" ? [i + 1] : []));
+    const answers: string[] = [];
+    const bare = await ConversationWidget.create(document.querySelector("main")!);
+    bare.append(jsonl(all.slice(0, question)));
+    Object.assign(window, {
+      answers,
+      answer: () => bare.append(jsonl(all.slice(question, approval))),
+      take: (taken: boolean) => bare.update({ onAnswer: taken ? (input) => answers.push(input) : undefined }),
+    });
+  });
+  type Host = { answers: string[]; answer(): void; take(taken: boolean): void };
+  const take = (taken: boolean) => page.evaluate((taken) => (window as unknown as Host).take(taken), taken);
+  const letters = page.getByRole("radio", { name: /Two letters/ });
+  const submit = page.getByRole("button", { name: "Submit" });
+  await expect(page.getByText("How far may a suggestion be from what was typed?")).toBeVisible();
+  await expect(letters).toBeDisabled();
+  await expect(submit).toHaveCount(0);
+
+  await take(true);
+  await letters.check();
+  await expect(submit).toBeVisible();
+  await take(false);
+  await expect(submit).toHaveCount(0);
+  await expect(letters).toBeDisabled();
+  await expect(letters).toBeChecked();
+
+  // An approval's choices are its buttons.
+  await page.evaluate(() => (window as unknown as Host).answer());
+  const approve = page.getByRole("button", { name: "Approve" });
+  await expect(page.getByText("Run cargo test error?")).toBeVisible();
+  await expect(page.getByText("Approve", { exact: true })).toBeVisible();
+  await expect(approve).toHaveCount(0);
+  await expect(page.getByRole("status").filter({ hasText: "Waiting for your answer" })).toBeVisible();
+
+  await take(true);
+  await approve.click();
+  await expect(page.getByRole("status").filter({ hasText: "Answer sent" })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as Host).answers)).toHaveLength(1);
+});
