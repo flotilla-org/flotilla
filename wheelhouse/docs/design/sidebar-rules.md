@@ -180,8 +180,8 @@ illustrative. They show the shape, not the final grammar.
       `lifecycle.rs`). The time is kept in the workspace's record. It doesn't
       close while it is shown, while it or its crew is pinned, or while a
       terminal the person opened in it still runs.
-    - Close all closes the group's workspaces but those a terminal still runs
-      in, and says which it left open.
+    - Close all closes the group's workspaces, the one shown included. It
+      leaves open those pinned or with such a terminal, and says which.
 
 ### Later, not yet
 

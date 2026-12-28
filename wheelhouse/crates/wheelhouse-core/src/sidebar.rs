@@ -182,7 +182,7 @@ pub enum Intent {
         sort: Option<String>,
     },
     /// Close every workspace of the group of finished crews `key`, for good,
-    /// but those something a person started still runs in: a
+    /// but those pinned or something a person started still runs in: a
     /// [`HostEffect::Say`] names these (decision 15).
     CloseFinished {
         key: PlacementKey,

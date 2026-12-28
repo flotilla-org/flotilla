@@ -112,6 +112,18 @@ impl Host {
         self.open.iter().any(|(open, _)| open == name)
     }
 
+    /// Pin the crew's row, and return the pin.
+    fn pin(&mut self, name: &str) -> EntityRef {
+        let refs = |entity: EntityRef| MetadataValue::EntityRefs([entity].into());
+        let (section, pin) = (EntityRef::new(LOCAL_PROVIDER, ".section", "s"), EntityRef::new(LOCAL_PROVIDER, ".ref", "p"));
+        let label = [("display.label".to_owned(), MetadataValue::Text("S".into()))].into();
+        self.fleet.sidebar.set_local(section.clone(), label).unwrap();
+        let target = self.crew(name);
+        let edges = [(".section".to_owned(), refs(section)), (".target".to_owned(), refs(target))].into();
+        self.fleet.sidebar.set_local(pin.clone(), edges).unwrap();
+        pin
+    }
+
     fn close_all(&mut self) -> Vec<HostEffect> {
         let effects = self.fleet.sidebar.dispatch(Action::CloseFinished { key: group() }).unwrap();
         self.apply(&effects);
@@ -287,14 +299,7 @@ fn a_running_crews_workspace_never_closes() {
 #[test]
 fn a_pinned_crews_workspace_stays_open() {
     let mut host = Host::new(&["alpha", "beta"]);
-    let refs = |entity: EntityRef| MetadataValue::EntityRefs([entity].into());
-    let (section, pin) = (EntityRef::new(LOCAL_PROVIDER, ".section", "s"), EntityRef::new(LOCAL_PROVIDER, ".ref", "p"));
-    host.fleet.sidebar.set_local(section.clone(), [("display.label".to_owned(), MetadataValue::Text("S".into()))].into()).unwrap();
-    let target = host.crew("beta");
-    host.fleet
-        .sidebar
-        .set_local(pin.clone(), [(".section".to_owned(), refs(section)), (".target".to_owned(), refs(target))].into())
-        .unwrap();
+    let pin = host.pin("beta");
     host.state("beta", "Landed");
     assert!(host.open_after(2 * CLOSE_FINISHED_AFTER_MS, "beta"));
     host.fleet.sidebar.remove_local(&pin);
@@ -350,22 +355,28 @@ fn a_crew_due_while_wheelhouse_was_closed_closes_after_the_restart() {
     assert!(!host.open_after(0, "beta"));
 }
 
+/// What it told the person.
+fn said(effects: &[HostEffect]) -> Vec<&str> {
+    effects.iter().filter_map(|effect| if let HostEffect::Say { text } = effect { Some(text.as_str()) } else { None }).collect()
+}
+
 #[test]
-fn close_all_closes_the_group_but_what_is_still_running() {
+fn close_all_leaves_what_is_still_running_or_pinned_and_names_it() {
     let mut host = Host::new(&["alpha", "beta", "gamma", "delta"]);
     for name in ["beta", "gamma", "delta"] {
         host.state(name, "Landed");
     }
     let gamma = host.workspace("gamma");
     host.fleet.sidebar.observe_running([gamma]);
-    let effects = host.close_all();
-    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "gamma", Some(Outcome::Landed))]));
-    let said: Vec<_> =
-        effects.iter().filter_map(|effect| if let HostEffect::Say { text } = effect { Some(text.as_str()) } else { None }).collect();
-    assert_eq!(said, ["Left open, as something you started there is still running: gamma"]);
+    let pin = host.pin("delta");
+    assert_eq!(said(&host.close_all()), ["Left open: gamma (terminal running), delta (pinned)"]);
+    let landed = Some(Outcome::Landed);
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "delta", landed), (1, "gamma", landed)]));
     host.fleet.sidebar.observe_running([]);
-    let effects = host.close_all();
-    assert!(!effects.iter().any(|effect| matches!(effect, HostEffect::Say { .. })), "{effects:?}");
+    assert_eq!(said(&host.close_all()), ["Left open: delta (pinned)"]);
+    assert_eq!(host.rows(), rows(&[(0, "alpha", None), (0, GROUP, None), (1, "delta", landed)]));
+    host.fleet.sidebar.remove_local(&pin);
+    assert!(said(&host.close_all()).is_empty());
     assert_eq!(host.rows(), rows(&[(0, "alpha", None)]));
 }
 

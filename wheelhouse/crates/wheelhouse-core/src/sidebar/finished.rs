@@ -61,10 +61,7 @@ impl Sidebar {
             });
             entry.record.finished.follow(&mut self.clock, |finished| finished.idle_since_ms = idle_since);
             let (Some(crew), Some(since)) = (crew, idle_since) else { continue };
-            let held = shown == Some(id)
-                || self.finished.running.contains(&id)
-                || pinned.contains(&crew)
-                || subject.is_some_and(|subject| pinned.contains(subject));
+            let held = shown == Some(id) || self.kept_open(id, subject, &crew, &pinned).is_some();
             let at = since.saturating_add(lifecycle::CLOSE_FINISHED_AFTER_MS);
             if !held && at <= unix_ms {
                 due.push(id);
@@ -111,7 +108,7 @@ impl Sidebar {
     }
 
     /// Close All of the finished group `key`: every workspace of its crews
-    /// but those something still runs in, which it names.
+    /// but those kept open, which it names.
     pub(super) fn close_finished_group(&mut self, key: &PlacementKey) -> Result<Vec<HostEffect>, String> {
         let crews: Vec<(EntityRef, String)> = (self.snapshot_shared().surface.node(key))
             .filter(|node| node.entity.kind == FINISHED_KIND)
@@ -121,22 +118,45 @@ impl Sidebar {
             .map(|node| (node.entity.clone(), node.label.clone()))
             .collect();
         let subjects = self.state.workspace_subjects();
+        let pinned: BTreeSet<EntityRef> = self.ref_targets().collect();
         let (mut closing, mut left) = (vec![], vec![]);
         for id in self.observed_order().0.into_iter().filter(|id| self.workspaces.contains_key(id)) {
-            let crew = subjects.get(&id).and_then(|subject| self.state.crew(subject));
-            let Some((_, label)) = crews.iter().find(|(entity, _)| Some(entity) == crew.as_ref()) else { continue };
-            if !self.finished.running.contains(&id) {
+            let subject = subjects.get(&id);
+            let crew = subject.and_then(|subject| self.state.crew(subject));
+            let Some((crew, label)) = crews.iter().find(|(entity, _)| Some(entity) == crew.as_ref()) else { continue };
+            let Some(reason) = self.kept_open(id, subject, crew, &pinned) else {
                 closing.push(id);
-            } else if !left.contains(label) {
-                left.push(label.clone());
+                continue;
+            };
+            let named = format!("{label} ({reason})");
+            if !left.contains(&named) {
+                left.push(named);
             }
         }
         let mut effects = self.close_finished(&closing);
         if !left.is_empty() {
-            let text = format!("Left open, as something you started there is still running: {}", left.join(", "));
+            let text = format!("Left open: {}", left.join(", "));
             effects.push(HostEffect::Say { text });
         }
         Ok(effects)
+    }
+
+    /// Why the workspace `id` of the finished `crew` stays open until the
+    /// person changes something, if it does.
+    fn kept_open(
+        &self,
+        id: WorkspaceId,
+        subject: Option<&EntityRef>,
+        crew: &EntityRef,
+        pinned: &BTreeSet<EntityRef>,
+    ) -> Option<&'static str> {
+        if self.finished.running.contains(&id) {
+            Some("terminal running")
+        } else if pinned.contains(crew) || subject.is_some_and(|subject| pinned.contains(subject)) {
+            Some("pinned")
+        } else {
+            None
+        }
     }
 
     /// The crew a workspace of `subject` is of, if it has finished.
