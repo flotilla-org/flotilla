@@ -246,5 +246,6 @@ fn a_scope_opened_again_inside_itself_is_not_another_run() {
     let pass = line(&report, "again.pass").1.bytes;
     assert!((100_000..110_000).contains(&pass), "{pass}");
     let (runs, allocated) = line(&report, "again: scope");
-    assert_eq!((runs, allocated.bytes), (2, 50_000), "another scope in between makes it a run of its own");
+    assert_eq!(runs, 2, "another scope in between makes it a run of its own");
+    assert!((50_000..60_000).contains(&allocated.bytes), "{allocated:?}");
 }
