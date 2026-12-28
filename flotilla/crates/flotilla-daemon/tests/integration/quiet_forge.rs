@@ -52,15 +52,7 @@ impl CommandRunner for GitHub {
         if args.contains(&"If-None-Match: held") {
             return answer("HTTP/2.0 304 Not Modified\r\nETag: held\r\n\r\n".into());
         }
-        let body = if line.contains("graphql") {
-            json!({"data": {"rateLimit": {"cost": 1}, "repository": {"issue1": {
-                "number": 1, "title": "An issue", "state": "OPEN", "url": "https://github.com/acme/app/issues/1",
-                "updatedAt": "2026-12-01T00:00:00Z", "closedAt": null, "parent": null, "issueType": null,
-                "labels": {"nodes": [{"name": "ready"}], "pageInfo": {"hasNextPage": false}},
-                "blockedBy": {"totalCount": 0, "nodes": []},
-                "closedByPullRequestsReferences": {"nodes": [], "pageInfo": {"hasNextPage": false}},
-            }}}})
-        } else if line.contains("/issues?") {
+        let body = if line.contains("/issues?") {
             json!([{"number": 1, "title": "An issue", "state": "open", "updated_at": "2026-12-01T00:00:00Z", "labels": [{"name": "ready"}]}])
         } else {
             json!([])
