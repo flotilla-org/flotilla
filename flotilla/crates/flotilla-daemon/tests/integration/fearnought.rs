@@ -1642,6 +1642,7 @@ async fn a_conversation_is_found_by_the_name_its_convoy_was_started_with() {
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
     let ready = |row: &Row| text(row, "state") == "Realised" && !text(row, "thread").is_empty();
     daemon.wait_row("the coder's thread", "process", "", ready).await;
+    servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
     let record = daemon.convoy_of("brief-5462").launch.name;
     let named = format!("brief-5462@{FLEET_PROJECT}");
 
