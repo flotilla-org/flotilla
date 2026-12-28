@@ -36,8 +36,10 @@ const ON_NEW: &str = "on-new";
 
 /// How the fleet's object store serves one host.
 #[derive(Clone, Copy, Debug)]
-enum Serves {
+pub(crate) enum Serves {
     Promptly,
+    /// Each upload fails after this long.
+    Refusing(Duration),
     /// Each upload takes this long.
     Slowly(Duration),
     /// No upload ends.
@@ -48,17 +50,17 @@ enum Serves {
 
 /// One host's connection to the fleet's object store, the service `[[blob_stores]]` names.
 #[derive(Clone, Debug)]
-struct Uplink {
+pub(crate) struct Uplink {
     store: Arc<InMemory>,
     serves: Arc<Mutex<Serves>>,
 }
 
 impl Uplink {
-    fn to(store: &Arc<InMemory>) -> Self {
+    pub(crate) fn to(store: &Arc<InMemory>) -> Self {
         Self { store: Arc::clone(store), serves: Arc::new(Mutex::new(Serves::Promptly)) }
     }
 
-    fn now_serves(&self, serves: Serves) {
+    pub(crate) fn now_serves(&self, serves: Serves) {
         *self.serves.lock().expect("lock") = serves;
     }
 
@@ -79,6 +81,10 @@ impl ObjectStore for Uplink {
         match self.serves() {
             Serves::Slowly(takes) => tokio::time::sleep(takes).await,
             Serves::NoUpload => std::future::pending().await,
+            Serves::Refusing(after) => {
+                tokio::time::sleep(after).await;
+                return Err(object_store::Error::Generic { store: "fleet", source: "out of reach".into() });
+            }
             Serves::Promptly | Serves::NoMemory => {}
         }
         self.store.put_opts(at, payload, options).await
@@ -850,6 +856,10 @@ async fn ended_in_a_silent_vessel(kind: &str) -> (Move, String, String) {
     let mut role = if kind == DUMMY_CLOUD_FULFILMENT_KIND { Move::in_a_sandbox(&agent).await } else { Move::ready(TERMINAL, &agent).await };
     let (first, thread) = role.launched(&role.old.fleet).await;
     let environment = role.environment(&role.old.fleet, &first).await;
+    // A daemon that starts without a record of the crew at its brief holds its messages until the crew
+    // shows it again. The hook that names the thread comes before the one that shows this.
+    let at_its_brief = |row: &Row| text(row, "resource.name") == first && text(row, "activity") == "Working";
+    role.old.fleet.wait_row("the crew at its brief", "agent_session", "", at_its_brief).await;
     let (dir, stopped) = (role.old.fleet.config_dir(), role.old.fleet.stop().await);
     ran_claude_code(&dir, &first);
     role.old.fleet = stopped.start().await;

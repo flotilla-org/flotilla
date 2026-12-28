@@ -11,7 +11,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 
-use crate::memory::MemoryTree;
+use crate::{conversation::Conversation, memory::MemoryTree};
 
 /// A harness's own id for a conversation thread. It becomes a segment of a store key and a
 /// command-line argument, so it is ASCII letters, digits and `-`, and does not start with `-`.
@@ -316,6 +316,10 @@ pub trait SessionLog: Send + Sync {
     /// or its finished lines from any line start), in order. A line this version's format does not
     /// read as a turn is passed over.
     fn turns(&self, transcript: &[u8]) -> Vec<Turn>;
+    /// What reads the transcript as conversation events, for a harness whose connector does.
+    fn conversation(&self) -> Option<&'static dyn Conversation> {
+        None
+    }
     /// What one finished `line` of the transcript says became of a prompt, for a harness that
     /// [records them](SessionLogs::records_prompts).
     fn prompt(&self, _line: &[u8]) -> Option<PromptRecord> {

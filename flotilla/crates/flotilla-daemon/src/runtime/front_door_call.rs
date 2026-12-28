@@ -4,6 +4,7 @@
 //! by the name its Trusted Group gives this host's instance, acting for the caller the call names.
 
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
 };
@@ -11,16 +12,19 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_core::owner_calls::{Called, OwnerCalls};
+use flotilla_core::owner_calls::{Called, HomeAnswer, NoAnswer, OwnerCalls};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
 use flotilla_schema::Token;
+use futures::StreamExt;
 use http_body_util::BodyExt;
+use hyper::{body::Incoming, http::request::Builder, Response};
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
+use tokio_util::task::AbortOnDropHandle;
 
 use super::tender_link::TenderControl;
 
@@ -68,22 +72,34 @@ impl OwnerCalls for FrontDoorCalls {
         }
     }
 
+    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, NoAnswer> {
+        let daemon = self.daemon.upgrade().ok_or_else(|| NoAnswer::Unreachable("the daemon is shutting down".into()))?;
+        let named = daemon.home_named(home).await;
+        if let Some(theirs) = daemon.home_hosts_versions(home).await {
+            Interface::Hosts.agree(theirs, "this host", &named).map_err(|refusal| NoAnswer::Incompatible(refusal.to_string()))?;
+        }
+        let door = self.doors.door(home).await.map_err(NoAnswer::Unreachable)?;
+        let answer = get(&door, target, accept, daemon.fleet_name()).await;
+        answer.map_err(|reason| NoAnswer::Unreachable(format!("{}: {reason}", door_of(&named, home))))
+    }
+
     async fn name_of(&self, home: &str) -> Option<String> {
         self.doors.name_of(home).await
     }
 }
 
-/// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
-/// following its progress until its outcome. `Err` is a call that was never answered: the door
-/// could not be reached.
-async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
-    let body = Encoding::Cbor.encode(call)?;
+/// Sends `request` with `body` to the front door whose local endpoint is `door`, stating this
+/// host's `fleet`: the response, and the connection it comes over, which ends when dropped.
+async fn send(
+    door: &Path,
+    mut request: Builder,
+    body: Vec<u8>,
+    fleet: Option<&str>,
+) -> Result<(Response<Incoming>, AbortOnDropHandle<hyper::Result<()>>), String> {
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-    // The connection ends with this call: dropping the call closes it, which cancels the command.
-    let _connection = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(connection));
-    let mut request = hyper::Request::post("/v1/commands");
+    let connection = AbortOnDropHandle::new(tokio::spawn(connection));
     // The caller's trace continues at the home.
     for (name, value) in flotilla_tracing::inject() {
         request = request.header(name, value);
@@ -93,16 +109,43 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
     }
     let request = request
         .header(hyper::header::HOST, "flotilla.local")
-        .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
-        .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type())
         .header(HEADER, Interface::Hosts.range().to_string())
         .body(http_body_util::Full::new(Bytes::from(body)))
         .map_err(|error| error.to_string())?;
-    let response = {
-        // The home answers through another process (Tender): its answer is the runtime's own work.
-        let _busy = rigging_process::busy::busy();
-        sender.send_request(request).await.map_err(|error| error.to_string())?
-    };
+    // The home answers through another process (Tender): its answer is the runtime's own work.
+    let _busy = rigging_process::busy::busy();
+    let response = sender.send_request(request).await.map_err(|error| error.to_string())?;
+    Ok((response, connection))
+}
+
+/// GETs `target` at the front door whose local endpoint is `door`, stating this host's `fleet`.
+async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, String> {
+    let request = hyper::Request::get(target).header(hyper::header::ACCEPT, accept);
+    let (response, connection) = send(door, request, Vec::new(), fleet).await?;
+    let content_type = response.headers().get(hyper::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
+    Ok(HomeAnswer {
+        status: response.status().as_u16(),
+        content_type: content_type.unwrap_or_default().to_owned(),
+        body: response
+            .into_body()
+            .into_data_stream()
+            .map(move |bytes| {
+                let _connection = &connection;
+                bytes.map_err(io::Error::other)
+            })
+            .boxed(),
+    })
+}
+
+/// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
+/// following its progress until its outcome. `Err` is a call that was never answered: the door
+/// could not be reached.
+async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
+    let request = hyper::Request::post("/v1/commands")
+        .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
+        .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type());
+    // Dropping the call closes the connection, which cancels the command.
+    let (response, _connection) = send(door, request, Encoding::Cbor.encode(call)?, fleet).await?;
     let status = response.status();
     let mut body = response.into_body();
     if !status.is_success() {

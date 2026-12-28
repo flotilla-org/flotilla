@@ -114,6 +114,74 @@ pub fn frame_turn(spec: &TurnHeader) -> String {
     format!("{OPEN}{sender} ({}){suffix}]\n\n{}", spec.relation.header_word(), spec.body)
 }
 
+/// Who a turn's header says sent it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FramedSender {
+    /// A person, named where the header names them.
+    Operator(Option<String>),
+    /// Flotilla's own turn rules: the rule that spoke.
+    Flotilla { rule: String },
+    /// Another session, by its address as the header shortens it.
+    Session(String),
+}
+
+/// One Message read back from the text [`frame_turn`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Framed<'a> {
+    pub sender: FramedSender,
+    pub relation: MessageRelation,
+    pub subject: Option<String>,
+    pub expects: Expects,
+    pub body: &'a str,
+}
+
+/// What a crew turn's text carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnText<'a> {
+    One(Framed<'a>),
+    /// It holds further headers. Whether each opens a Message or is quoted in the one before is not
+    /// known: nothing marks where a body ends.
+    Several,
+}
+
+/// Reads a turn's text back; none where it does not open with a header.
+pub fn read_turn(text: &str) -> Option<TurnText<'_>> {
+    let framed = read_message(text)?;
+    let further = framed.body.match_indices("\n\n").any(|(at, gap)| read_message(&framed.body[at + gap.len()..]).is_some());
+    Some(if further || read_message(framed.body).is_some() { TurnText::Several } else { TurnText::One(framed) })
+}
+
+fn read_message(text: &str) -> Option<Framed<'_>> {
+    use flotilla_resources::turn_header::{
+        FACT_SEPARATOR, NAMED_OPERATOR_PREFIX, OPEN, OPERATOR_SENDER, OUTCOME_EXPECTED, REPLY_EXPECTED, SUBJECT_PREFIX, SYSTEM_SENDER,
+    };
+    let (header, body) = text.strip_prefix(OPEN)?.split_once("]\n\n")?;
+    if header.contains(['[', ']', '\n']) {
+        return None;
+    }
+    let mut facts = header.split(FACT_SEPARATOR);
+    let (sender, word) = facts.next()?.strip_suffix(')')?.rsplit_once(" (")?;
+    let relation = MessageRelation::ALL.into_iter().find(|relation| relation.header_word() == word)?;
+    let mut facts = facts.peekable();
+    let sender = if sender == SYSTEM_SENDER {
+        FramedSender::Flotilla { rule: facts.next()?.to_owned() }
+    } else if sender == OPERATOR_SENDER {
+        FramedSender::Operator(None)
+    } else if let Some(name) = sender.strip_prefix(NAMED_OPERATOR_PREFIX) {
+        FramedSender::Operator(Some(name.to_owned()))
+    } else {
+        FramedSender::Session(sender.to_owned())
+    };
+    let subject = facts.next_if(|fact| fact.starts_with(SUBJECT_PREFIX)).map(|fact| fact[SUBJECT_PREFIX.len()..].to_owned());
+    let expects = match facts.next() {
+        None => Expects::Nothing,
+        Some(REPLY_EXPECTED) => Expects::Reply,
+        Some(OUTCOME_EXPECTED) => Expects::Outcome,
+        Some(_) => return None,
+    };
+    facts.next().is_none().then_some(Framed { sender, relation, subject, expects, body })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +256,56 @@ mod tests {
         for text in rendered {
             let header = text.lines().next().expect("header");
             assert!(!header.contains("message-") && !header.contains("none") && !header.contains('{'));
+        }
+    }
+
+    // What is framed is read back: every relation, from each kind of sender, with each fact there or not.
+    #[test]
+    fn a_framed_message_reads_back() {
+        let senders = [
+            ("principal:implicit", FramedSender::Operator(None)),
+            ("principal:alice (home)", FramedSender::Operator(Some("alice (home)".into()))),
+            ("system:turn-rules", FramedSender::Flotilla { rule: "turn rules".into() }),
+            ("project/convoy/work/reviewer", FramedSender::Session("work/reviewer".into())),
+            ("other/convoy/work/reviewer", FramedSender::Session("other/convoy/work/reviewer".into())),
+        ];
+        for relation in MessageRelation::ALL {
+            for (sender, read) in &senders {
+                for subject in [None, Some("PR #2920".to_owned())] {
+                    for expects in [Expects::Nothing, Expects::Reply, Expects::Outcome] {
+                        for body in ["", "One.\n\nTwo [from here].\n"] {
+                            let text = frame_turn(&TurnHeader {
+                                sender: (*sender).into(),
+                                receiver: "project/convoy/work/coder".into(),
+                                relation,
+                                subject: subject.clone(),
+                                expects,
+                                body: body.into(),
+                            });
+                            let framed = Framed { sender: read.clone(), relation, subject: subject.clone(), expects, body };
+                            assert_eq!(read_turn(&text), Some(TurnText::One(framed)), "{text}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn several_messages_are_told_from_one_and_other_text_from_both() {
+        let framed: Vec<_> = messages().iter().map(frame_message).collect();
+        assert_eq!(read_turn(&framed.join("\n\n")), Some(TurnText::Several));
+        assert_eq!(read_turn(&format!("[from work/a (peer)]\n\n{}", framed[0])), Some(TurnText::Several), "one that quotes another");
+        for text in [
+            "Continue.",
+            "[from work/a (friend)]\n\nHi.",
+            "[from work/a]\n\nHi.",
+            "[from work/a (peer)] Hi.",
+            "[from work/a (peer) · soon]\n\nHi.",
+            "[from flotilla (system)]\n\nHi.",
+            " [from work/a (peer)]\n\nHi.",
+        ] {
+            assert_eq!(read_turn(text), None, "{text}");
         }
     }
 }

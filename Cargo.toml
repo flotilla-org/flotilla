@@ -628,3 +628,150 @@ opt-level = 1
 
 [profile.dev.package.flotilla-store]
 opt-level = 1
+
+# The crates of flotillad that coordinate rather than compute, built for size (#4539). It takes
+# two fifths off its code, and it builds faster. The store, the schema, the engine's state,
+# the wire types and what ships session logs stay at Cargo's 3: every read and write goes through them.
+[profile.release.package.flotilla-admission]
+opt-level = "s"
+
+[profile.release.package.flotilla-agent]
+opt-level = "s"
+
+[profile.release.package.flotilla-agent-connector]
+opt-level = "s"
+
+[profile.release.package.flotilla-ai-utility]
+opt-level = "s"
+
+[profile.release.package.flotilla-capability-contract]
+opt-level = "s"
+
+[profile.release.package.flotilla-change-request]
+opt-level = "s"
+
+[profile.release.package.flotilla-charter]
+opt-level = "s"
+
+[profile.release.package.flotilla-client]
+opt-level = "s"
+
+[profile.release.package.flotilla-cloud-agent]
+opt-level = "s"
+
+[profile.release.package.flotilla-config]
+opt-level = "s"
+
+[profile.release.package.flotilla-connector-claude-code]
+opt-level = "s"
+
+[profile.release.package.flotilla-connector-codex]
+opt-level = "s"
+
+[profile.release.package.flotilla-connector-dummy]
+opt-level = "s"
+
+[profile.release.package.flotilla-core]
+opt-level = "s"
+
+[profile.release.package.flotilla-credentials]
+opt-level = "s"
+
+[profile.release.package.flotilla-crew]
+opt-level = "s"
+
+[profile.release.package.flotilla-daemon]
+opt-level = "s"
+
+[profile.release.package.flotilla-daemon-api]
+opt-level = "s"
+
+[profile.release.package.flotilla-discovery]
+opt-level = "s"
+
+[profile.release.package.flotilla-discovery-api]
+opt-level = "s"
+
+[profile.release.package.flotilla-drydock]
+opt-level = "s"
+
+[profile.release.package.flotilla-dummy-fleet]
+opt-level = "s"
+
+[profile.release.package.flotilla-engine-convoys]
+opt-level = "s"
+
+[profile.release.package.flotilla-engine-messages]
+opt-level = "s"
+
+[profile.release.package.flotilla-environment]
+opt-level = "s"
+
+[profile.release.package.flotilla-executor]
+opt-level = "s"
+
+[profile.release.package.flotilla-forge-forgejo]
+opt-level = "s"
+
+[profile.release.package.flotilla-forge-github]
+opt-level = "s"
+
+[profile.release.package.flotilla-forgejo-providers]
+opt-level = "s"
+
+[profile.release.package.flotilla-github-providers]
+opt-level = "s"
+
+[profile.release.package.flotilla-issue-tracker]
+opt-level = "s"
+
+[profile.release.package.flotilla-manifest]
+opt-level = "s"
+
+[profile.release.package.flotilla-messaging]
+opt-level = "s"
+
+[profile.release.package.flotilla-observation]
+opt-level = "s"
+
+[profile.release.package.flotilla-paths]
+opt-level = "s"
+
+[profile.release.package.flotilla-presentation]
+opt-level = "s"
+
+[profile.release.package.flotilla-projections]
+opt-level = "s"
+
+[profile.release.package.flotilla-provider-runtime]
+opt-level = "s"
+
+[profile.release.package.flotilla-provisioning]
+opt-level = "s"
+
+[profile.release.package.flotilla-read-surface]
+opt-level = "s"
+
+[profile.release.package.flotilla-relay-store]
+opt-level = "s"
+
+[profile.release.package.flotilla-review-bundle-object-store]
+opt-level = "s"
+
+[profile.release.package.flotilla-terminal]
+opt-level = "s"
+
+[profile.release.package.flotilla-tracing]
+opt-level = "s"
+
+[profile.release.package.flotilla-vcs]
+opt-level = "s"
+
+[profile.release.package.flotilla-verbs]
+opt-level = "s"
+
+[profile.release.package.flotilla-vessel-delivery]
+opt-level = "s"
+
+[profile.release.package.flotillad]
+opt-level = "s"
