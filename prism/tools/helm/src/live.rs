@@ -54,7 +54,12 @@ impl View {
         #[cfg(not(all(feature = "display", target_os = "macos")))]
         let surface = instance.create_surface(window.clone()).unwrap();
         #[cfg(all(feature = "display", target_os = "macos"))]
-        let (display, surface) = display::Display::open(instance, &window);
+        let (display, surface) = display::Display::open(
+            instance,
+            &window,
+            std::env::var_os("HELM_TRACE").is_some(),
+            std::env::var_os("HELM_DIRECT_CLOSE").is_some(),
+        );
         let (adapter, device, _) = gpu.get_or_insert_with(|| {
             let adapter = block_on(instance.request_adapter(&RequestAdapterOptions {
                 compatible_surface: Some(&surface),
@@ -137,6 +142,7 @@ struct Stage {
     source: Option<Sample>,
     relationship: Option<Relationship>,
     binding: Option<admission::Inbox>,
+    edits: Option<admission::edits::Edits>,
     publication: Option<publication::Snapshot>,
     prepared: Option<(u64, Option<Sample>, bool)>,
     proof: Option<PathBuf>,
@@ -147,13 +153,7 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(windows: Vec<Arc<Window>>, rehearse: bool) -> (Self, Vec<View>) {
-        let proof = std::env::var_os("HELM_FRAMES")
-            .filter(|_| std::env::args().nth(1).as_deref() == Some("--cadence"))
-            .map(PathBuf::from);
-        if let Some(path) = &proof {
-            fs::create_dir(path).unwrap();
-        }
+    fn new(windows: Vec<Arc<Window>>, rehearse: bool, proof: Option<PathBuf>) -> (Self, Vec<View>) {
         let publication = publication::Snapshot::startup();
         let instance = Instance::default();
         let mut gpu = None;
@@ -195,6 +195,7 @@ impl Stage {
             source: None,
             relationship: None,
             binding: None,
+            edits: None,
             publication: publication.map(|p| p.join().unwrap()),
             prepared: None,
             proof,
@@ -207,6 +208,9 @@ impl Stage {
             clock: (!rehearse).then(|| (Instant::now(), 114)),
         };
         if std::env::args().nth(1).as_deref() != Some("--cadence") {
+            if rehearse {
+                stage.edits = admission::edits::Edits::open(&stage);
+            }
             stage.binding = admission::Inbox::open(&stage, 8192);
         }
         (stage, views)
@@ -340,16 +344,22 @@ impl Stage {
         self.base = Some((m, self.sea.world.output.mesh.geometry_mark()));
         m
     }
-    fn adopt(&mut self) {
-        let Some(offer) = self
+    fn adopt(&mut self, command: &str) {
+        if self.edits.is_some() && matches!(command, "receipt" | "other receipt") {
+            return;
+        }
+        let offer = self
             .binding
             .as_mut()
-            .and_then(|b| b.due(admission::Boundary::Draw(self.tick)))
-        else {
-            return;
+            .and_then(|b| b.due(admission::Boundary::Draw(self.tick)));
+        let change = match self.edits.as_mut() {
+            Some(edits) => edits.step(command, self.tick, offer),
+            None => offer
+                .and_then(|o| o.change.ok())
+                .map(|c| c.map(|c| c.relationship)),
         };
-        if let Ok(candidate) = offer.change {
-            self.relationship = candidate.map(|c| c.relationship);
+        if let Some(relationship) = change {
+            self.relationship = relationship;
             self.panel.invalidate();
             self.prepared = None;
         }
@@ -358,9 +368,17 @@ impl Stage {
         if let Some((start, tick)) = self.clock {
             self.tick = tick + (start.elapsed().as_secs_f64() * 60.) as u64;
         }
-        self.adopt();
+        self.adopt("");
     }
     fn draw(&mut self, v: &mut View, capture: Option<PathBuf>) -> bool {
+        self.draw_with(v, capture, Surface::get_current_texture)
+    }
+    fn draw_with(
+        &mut self,
+        v: &mut View,
+        capture: Option<PathBuf>,
+        acquire: impl FnOnce(&Surface<'static>) -> CurrentSurfaceTexture,
+    ) -> bool {
         let size = v.window.inner_size();
         if size.width == 0 || size.height == 0 {
             return false;
@@ -371,13 +389,21 @@ impl Stage {
             v.surface.configure(&self.device, &v.config);
             v.reset(&mut self.panel);
         }
-        let drawable = match v.surface.get_current_texture() {
+        let drawable = match acquire(&v.surface) {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Outdated => {
+                if std::env::var_os("HELM_TRACE").is_some() {
+                    eprintln!("acquire failed tick={} size={size:?} outdated", self.tick);
+                }
                 v.surface.configure(&self.device, &v.config);
                 return false;
             }
-            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return false,
+            reason @ (CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded) => {
+                if std::env::var_os("HELM_TRACE").is_some() {
+                    eprintln!("acquire failed tick={} size={size:?} {reason:?}", self.tick);
+                }
+                return false;
+            }
             other => panic!("surface unavailable: {other:?}"),
         };
         let observation = self.source.unwrap_or_else(|| self.panel.observe(self.tick));
@@ -553,6 +579,7 @@ impl Stage {
 
 #[derive(Default)]
 struct App {
+    proof: Option<PathBuf>,
     stage: Option<Stage>,
     views: Vec<View>,
     out: Option<PathBuf>,
@@ -583,24 +610,28 @@ impl ApplicationHandler<String> for App {
         if self.stage.is_some() {
             return;
         }
-        let window = || {
+        let window = |active| {
             el
             .create_window(
                 Window::default_attributes()
+                    .with_active(active)
                     .with_title("Prism · Helm   |   C camera    M panel    O optics    R reset    Space pause")
                     .with_inner_size(PhysicalSize::new(SIZE[0], SIZE[1])),
             )
             .unwrap()
         };
-        let mut windows = vec![Arc::new(window())];
+        let mut windows = vec![Arc::new(window(true))];
         if std::env::var("HELM_PAIR").as_deref() == Ok("1") {
-            let second = window();
+            let second = window(std::env::var_os("HELM_PASSIVE_PEER").is_none());
             if self.out.is_some() && std::env::var_os("HELM_RETIRE").is_some() {
                 let _ = second.request_inner_size(PhysicalSize::new(320, 180));
             }
             #[cfg(all(feature = "display", target_os = "macos"))]
             if demand::enabled() {
                 let _ = second.request_inner_size(PhysicalSize::new(320, 180));
+            }
+            if std::env::var_os("HELM_FLOAT_PEER").is_some() {
+                second.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
             }
             second.set_title("Prism · Helm | Second camera");
             if let Ok(mut pos) = windows[0].outer_position() {
@@ -610,7 +641,7 @@ impl ApplicationHandler<String> for App {
             }
             windows.push(Arc::new(second));
         }
-        let (stage, views) = Stage::new(windows, self.out.is_some());
+        let (stage, views) = Stage::new(windows, self.out.is_some(), self.proof.clone());
         let paired = self.trial.is_some() && views.len() == 2;
         self.observer_first = paired && std::env::var_os("HELM_OBSERVER_FIRST").is_some();
         self.swap_trial = paired && std::env::var_os("HELM_SWAP").is_some();
@@ -644,7 +675,7 @@ impl ApplicationHandler<String> for App {
             return;
         }
         let stage = self.stage.as_mut().unwrap();
-        stage.adopt();
+        stage.adopt(&cmd);
         let (i, cmd) = cmd
             .strip_prefix("other ")
             .map_or((0, cmd.as_str()), |c| (1, c));
@@ -877,7 +908,7 @@ impl ApplicationHandler<String> for App {
                                 }
                                 #[cfg(all(feature = "display", target_os = "macos"))]
                                 for (i, (time, tick, serial, preps)) in stamps.iter().enumerate() {
-                                    v.display.trace(i, 0, *serial);
+                                    display::trace(&v.display, i, 0, *serial);
                                     println!(
                                         "stamp,{i},{tick},{serial},{preps},{},{}",
                                         time.duration_since(stamps[0].0).as_nanos(),
@@ -885,7 +916,7 @@ impl ApplicationHandler<String> for App {
                                     );
                                     if let Some(other) = others.first() {
                                         let (tick, n, preps) = self.observer_stamps[i];
-                                        other.display.trace(i, 1, n);
+                                        display::trace(&other.display, i, 1, n);
                                         println!(
                                             "observer,{i},{tick},{n},{preps},{},{}",
                                             time.duration_since(stamps[0].0).as_nanos(),
@@ -966,6 +997,12 @@ impl ApplicationHandler<String> for App {
     }
 }
 pub fn run(out: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
+    let proof = std::env::var_os("HELM_FRAMES")
+        .filter(|_| std::env::args().nth(1).as_deref() == Some("--cadence"))
+        .map(PathBuf::from);
+    if let Some(path) = &proof {
+        fs::create_dir(path)?;
+    }
     let events = EventLoop::<String>::with_user_event().build()?;
     if let Some(path) = &out {
         fs::create_dir(path)?;
@@ -979,7 +1016,8 @@ pub fn run(out: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
             let _ = proxy.send_event("quit".into());
         });
     }
-    events.run_app(&mut App {
+    let mut app = App {
+        proof,
         out,
         #[cfg(all(feature = "display", target_os = "macos"))]
         input: (std::env::var("HELM_INPUT").as_deref() == Ok("1")
@@ -989,6 +1027,10 @@ pub fn run(out: Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>> {
         trial: (std::env::args().nth(1).as_deref() == Some("--cadence"))
             .then(|| Vec::with_capacity(368)),
         ..Default::default()
-    })?;
+    };
+    events.run_app(&mut app)?;
+    if let Some(edits) = app.stage.and_then(|stage| stage.edits) {
+        edits.finish()?;
+    }
     Ok(())
 }
