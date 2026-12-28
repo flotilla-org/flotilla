@@ -165,6 +165,10 @@ impl<'a> EngineRead for SqliteReading<'a> {
         Ok(self.each(ids))
     }
 
+    fn holds_any_of(&self, kind: KindCode, home: &str) -> Result<bool, ReadError> {
+        self.read.borrow_mut().holds_any(kind, home).map_err(ReadError::storage)
+    }
+
     fn document(&self, hash: Hash) -> Result<Option<Vec<u8>>, ReadError> {
         self.read.borrow_mut().object(hash).map_err(ReadError::storage)
     }

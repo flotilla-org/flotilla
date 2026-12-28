@@ -201,19 +201,25 @@ fn measure<T>(what: &str, each: usize, ask: impl Fn() -> T) {
 #[tokio::test]
 #[ignore = "measures; run it in release"]
 async fn costs() {
-    let [busy, other, idle] = generated::homes().await;
+    let [busy, other, done, idle] = generated::homes().await;
     let asked: Vec<(String, &str)> = generated::every_unretired().map(|n| (generated::launch(n), generated::home_of(n))).collect();
     let n = asked.len();
     println!("| read, in memory through the daemon's ports | us | allocations |\n|---|---|---|");
     let (reads, records) = (busy.lifecycle().as_ref(), busy.lifecycle().convoys().expect("convoys"));
     measure("a busy home holds a vessel", 1, || convoy_reads::holds_vessel(reads));
+    measure("a home that is done holds a vessel", 1, || convoy_reads::holds_vessel(done.lifecycle().as_ref()));
     measure("an idle home holds a vessel", 1, || convoy_reads::holds_vessel(idle.lifecycle().as_ref()));
     measure("list the convoys", 1, || records.unretired());
     measure("is a convoy over", n, || asked.iter().filter(|(name, _)| convoy_reads::is_over(reads, name) == Ok(Some(true))).count());
     measure("what holds a convoy", n, || asked.iter().filter(|(name, home)| records.holds(name, Some(home)).is_ok()).count());
 
     if let Ok(path) = std::env::var("ANSWERS") {
-        let mut answers = format!("{:?} {:?}\n", convoy_reads::holds_vessel(reads), convoy_reads::holds_vessel(idle.lifecycle().as_ref()));
+        let mut answers = format!(
+            "{:?} {:?} {:?}\n",
+            convoy_reads::holds_vessel(reads),
+            convoy_reads::holds_vessel(done.lifecycle().as_ref()),
+            convoy_reads::holds_vessel(idle.lifecycle().as_ref())
+        );
         for convoy in records.unretired().expect("listed") {
             let read = convoy.read.expect("it reads");
             answers += &format!("{} {} {} {} {:?}\n", convoy.home, convoy.name, read.open, read.project, read.title);
@@ -228,7 +234,7 @@ async fn costs() {
 
     let registry = flotilla_provisioning::stored::decided_registry().expect("registry");
     let mut states = BothStates::empty(&registry);
-    for home in [&busy, &other] {
+    for home in [&busy, &other, &done] {
         let taken = home.service().with_reader(|store| {
             states.take(store, home.service().home());
             Ok(())
@@ -239,6 +245,7 @@ async fn costs() {
         println!("| read, on the {backend} state | us | allocations |\n|---|---|---|");
         // An open convoy whose works decide counts as open: the works are read elsewhere.
         measure("a busy home holds a vessel", 1, || holds_vessel(read, "busy", |_, _| Ok(false)));
+        measure("a home that is done holds a vessel", 1, || holds_vessel(read, "done", |_, _| Ok(false)));
         measure("an idle home holds a vessel", 1, || holds_vessel(read, "idle", |_, _| Ok(false)));
         measure("list the convoys", 1, || unretired(read));
         measure("is a convoy over", n, || asked.iter().filter(|(name, home)| over(read, name, home).is_ok()).count());

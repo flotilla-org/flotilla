@@ -85,6 +85,8 @@ pub(crate) struct KindSql {
     pub undeclared: Option<String>,
     /// The records of one name (`?1`, its string's id), by home.
     pub named: String,
+    /// One held record of the kind at a home: `(home)`.
+    pub(crate) any_at: String,
 }
 
 /// One declared index, as it is read by its leading columns.
@@ -192,6 +194,11 @@ impl KindSql {
                 "SELECT \"i\".\"id\" FROM \"resource_identity\" AS \"i\" JOIN {root} ON {root}.\"id\" = \"i\".\"id\" \
                  JOIN \"strings\" AS \"h\" ON \"h\".\"id\" = \"i\".\"home\" \
                  WHERE \"i\".\"kind\" = {} AND \"i\".\"name\" = ?1 ORDER BY \"h\".\"s\"",
+                code_literal(set.code.0)
+            ),
+            any_at: format!(
+                "SELECT \"i\".\"id\" FROM \"resource_identity\" AS \"i\" CROSS JOIN {root} ON {root}.\"id\" = \"i\".\"id\" \
+                 WHERE \"i\".\"home\" = ?1 AND \"i\".\"kind\" = {} LIMIT 1",
                 code_literal(set.code.0)
             ),
         }

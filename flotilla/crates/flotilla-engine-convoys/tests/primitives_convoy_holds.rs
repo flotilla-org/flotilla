@@ -220,7 +220,8 @@ impl Fixture {
             world.projects.put(&Ref::new(project().as_str()), ());
             world.authority.put(&Ref::new("granted"), true);
         });
-        let launch = admit(&convoys, request(document), Timestamp(1_000_000));
+        let role = document.ensure_admission.as_ref().map_or_else(String::new, |ensure| ensure.role.clone());
+        let launch = admit(&convoys, ConvoyRequest { role, ..request(document) }, Timestamp(1_000_000));
         Fixture { service, convoys, launch }
     }
 

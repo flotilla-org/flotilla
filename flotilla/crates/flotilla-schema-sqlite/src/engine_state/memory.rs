@@ -280,6 +280,10 @@ impl MemoryState {
         self.kind(home, kind)?.deleted.get(name).map(|gone| gone.position)
     }
 
+    pub(crate) fn holds_any(&self, home: &str, kind: KindCode) -> bool {
+        self.kind(home, kind).is_some_and(|kind| !kind.records.is_empty())
+    }
+
     /// Every record `home` holds, deleted ones included.
     pub(crate) fn names<'a>(&'a self, home: &str) -> impl Iterator<Item = (KindCode, String)> + 'a {
         let kinds = self.logs.get(home).into_iter().flat_map(|log| &log.kinds);

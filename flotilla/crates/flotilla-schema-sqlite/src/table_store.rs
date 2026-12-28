@@ -199,6 +199,14 @@ impl Read<'_> {
         string.map_or(Ok(Vec::new()), |name| ctx.ids(sql, vec![SqlValue::Integer(name)]))
     }
 
+    /// Whether `home` holds any record of `kind`.
+    pub(crate) fn holds_any(&mut self, kind: KindCode, home: &str) -> Result<bool, StoreError> {
+        let mut ctx = self.ctx();
+        let Some(home) = ctx.string_id(HOME_DOMAIN, home)? else { return Ok(false) };
+        let sql = &ctx.sql(kind)?.any_at;
+        Ok(!ctx.ids(sql, vec![SqlValue::Integer(home)])?.is_empty())
+    }
+
     /// See [`Ctx::table_rows`].
     pub(crate) fn table_rows(&mut self, kind: KindCode, id: ResourceId, table: usize) -> Result<Vec<Row>, StoreError> {
         self.ctx().table_rows(kind, id, table)

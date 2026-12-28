@@ -47,11 +47,24 @@ fn open(n: usize) -> bool {
 }
 
 fn home(n: usize) -> &'static str {
-    HOMES[n / 3 % 2]
+    if n < CONVOYS {
+        HOMES[n / 3 % 2]
+    } else {
+        "done"
+    }
 }
 
 fn works(n: usize) -> usize {
     1 + n / 3 % 6
+}
+
+/// The role it stands for: none for one started for its own work.
+fn role(n: usize) -> String {
+    if standing(n) {
+        format!("role-{n}")
+    } else {
+        String::new()
+    }
 }
 
 fn standing(n: usize) -> bool {
@@ -90,7 +103,7 @@ fn admission(n: usize) -> Vec<u8> {
         vessel.crew.push(reviewer);
         snapshot.vessels.push(vessel);
     }
-    let asked = Asked::builder().workflow_ref("workflow".into()).project_ref(project_name(n)).role("coder".into()).build();
+    let asked = Asked::builder().workflow_ref("workflow".into()).project_ref(project_name(n)).role(role(n)).build();
     let mut document = AdmissionDocument::of(&launch(n), &asked, snapshot);
     // As long as a workflow's prompts make one.
     document.instruction = Some(format!("Convoy {n}. {}", "Read the brief, then do the work it asks for. ".repeat(400)));
@@ -102,7 +115,7 @@ fn admission(n: usize) -> Vec<u8> {
 }
 
 fn ensure(n: usize) -> ConvoyEnsureSpec {
-    ConvoyEnsureSpec::builder().project_ref(project_name(n)).role(format!("role-{n}")).repositories(Default::default()).build()
+    ConvoyEnsureSpec::builder().project_ref(project_name(n)).role(role(n)).repositories(Default::default()).build()
 }
 
 fn a_convoy(n: usize) -> Resource<Convoy> {
@@ -152,6 +165,7 @@ fn a_convoy(n: usize) -> Resource<Convoy> {
         launch_of: format!("convoy-{n:032x}").into(),
         launch: n as u64 + 1,
         admission: Some(Frozen::new(AdmissionBytes::new(admission(n))).expect("freeze")),
+        role: Some(role(n).into()),
         project: Address::project(&project_name(n)).expect("project"),
         title: Some(format!("Convoy number {n}").into()),
         seats,
@@ -172,7 +186,8 @@ fn vessel_state(n: usize, at: usize) -> LifecycleState {
 }
 
 fn seed(engine: &EngineHome, home_name: &str) {
-    let ns: Vec<usize> = (0..CONVOYS).filter(|n| home(*n) == home_name).collect();
+    // The last home's convoys have all retired.
+    let ns: Vec<usize> = (0..CONVOYS + 900).filter(|n| home(*n) == home_name && (*n < CONVOYS || !unretired(*n))).collect();
     for chunk in ns.chunks(100) {
         let written = engine.service().with_store(|store| {
             let mut write = store.write()?;
@@ -287,20 +302,23 @@ fn seed(engine: &EngineHome, home_name: &str) {
     }
 }
 
-/// Every home's engine, the last the idle one's: the first and it hold both others' records.
-pub async fn homes() -> [EngineHome; 3] {
+/// Every home's engine: `busy`, `other`, one whose convoys have all retired and one that ran none.
+/// All but `other` hold the first two's records.
+pub async fn homes() -> [EngineHome; 4] {
     let [busy, other] = HOMES.map(EngineHome::open);
     seed(&busy, HOMES[0]);
     seed(&other, HOMES[1]);
-    let idle = EngineHome::open("idle");
+    let [done, idle] = ["done", "idle"].map(EngineHome::open);
+    seed(&done, "done");
     other.replicate_to(&busy);
     for home in [&busy, &other] {
+        home.replicate_to(&done);
         home.replicate_to(&idle);
     }
-    for home in [&busy, &idle] {
+    for home in [&busy, &done, &idle] {
         home.views_caught_up().await;
     }
-    [busy, other, idle]
+    [busy, other, done, idle]
 }
 
 /// The home convoy `n` is admitted at.

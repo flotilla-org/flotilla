@@ -285,6 +285,8 @@ fn a_state_a_later_build_wrote_is_kept_and_unreadable() {
     }
     write.commit().expect("commit");
     on_both_states!(&mut BothStates::of(&mut source, &now::kinds()), |backend, read| {
+        assert!(read.holds_any::<now::Lamp>(LOCAL).expect("asked"), "{backend}");
+        assert!(!read.holds_any::<now::Lamp>("elsewhere").expect("asked"), "{backend}");
         let room = "den".to_owned();
         let lit: Vec<_> = read.walk(now::Lamp::lit(&room)).expect("walk").map(|lamp| lamp.expect("held").name().to_owned()).collect();
         assert_eq!(lit, ["a"], "{backend}");

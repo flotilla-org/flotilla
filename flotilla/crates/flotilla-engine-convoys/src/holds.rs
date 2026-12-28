@@ -175,6 +175,10 @@ fn live(label: LifecycleLabel) -> bool {
 /// its crew has started.
 fn standing_run(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<StandingRun>, HoldsError> {
     let refused = |reason: String| HoldsError::Convoy { convoy: convoy.name().to_owned(), reason };
+    // Every run is stored with its role, but one admitted before roles were stored has none.
+    if convoy.get(ConvoySpec::ROLE)? == Some("") {
+        return Ok(None);
+    }
     let Some(admission) = convoy.get(ConvoySpec::ADMISSION)? else { return Ok(None) };
     let stored = read.document(admission)?;
     let stored = stored.ok_or_else(|| refused("its admission document is not held".into()))?;

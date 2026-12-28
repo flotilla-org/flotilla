@@ -135,6 +135,11 @@ impl EngineRead for MemoryReading<'_> {
         }))
     }
 
+    fn holds_any_of(&self, kind: KindCode, home: &str) -> Result<bool, ReadError> {
+        reads::read(self.known(kind)?, ReadShape::Keyed);
+        Ok(self.state.holds_any(home, kind))
+    }
+
     fn document(&self, hash: Hash) -> Result<Option<Vec<u8>>, ReadError> {
         Ok(self.documents.documents(&[hash]).map_err(ReadError::storage)?.remove(&hash))
     }

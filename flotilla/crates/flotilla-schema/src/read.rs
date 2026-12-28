@@ -165,6 +165,9 @@ pub trait EngineRead {
     /// The records of `kind` whose state is a code this build does not declare.
     fn undeclared_of(&self, kind: KindCode) -> Result<impl Iterator<Item = Result<Self::Held<'_>, ReadError>>, ReadError>;
 
+    /// Whether `home` holds any record of `kind`.
+    fn holds_any_of(&self, kind: KindCode, home: &str) -> Result<bool, ReadError>;
+
     /// The bytes of the document `hash`, when it is held.
     fn document(&self, hash: Hash) -> Result<Option<Vec<u8>>, ReadError>;
 
@@ -193,6 +196,11 @@ pub trait EngineRead {
     /// no index conditioned on the state holds them.
     fn undeclared<'s, K: Recorded + 's>(&'s self) -> Result<impl Iterator<Item = Result<Record<K, Self::Held<'s>>, ReadError>>, ReadError> {
         Ok(self.undeclared_of(K::RECORDED)?.map(|held| held.map(Record::new)))
+    }
+
+    /// Whether `home` holds any record of kind `K`.
+    fn holds_any<K: Recorded>(&self, home: &str) -> Result<bool, ReadError> {
+        self.holds_any_of(K::RECORDED, home)
     }
 }
 

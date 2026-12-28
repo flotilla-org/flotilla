@@ -118,6 +118,9 @@ pub fn holds_vessel(
     home: &str,
     works_over: impl Fn(&str, &str) -> Result<bool, ReadError>,
 ) -> Result<bool, ReadError> {
+    if !read.holds_any::<VesselSpec>(home)? {
+        return Ok(false);
+    }
     for vessel in read.undeclared::<VesselSpec>()? {
         if vessel?.home() == home {
             return Ok(true);
