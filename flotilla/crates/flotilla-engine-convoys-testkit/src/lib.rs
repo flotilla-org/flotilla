@@ -153,7 +153,7 @@ pub async fn launch(path: &EngineConvoyPath, mut convoy: ConvoyRecord) -> String
 /// Keeps the promises of every work of launch `convoy` at `path`'s home, as an operator's verdict
 /// on each: it reads Landing.
 pub async fn keep_all(path: &EngineConvoyPath, convoy: &ConvoyRecord) {
-    for vessel in &convoy.admission.workflow_snapshot.vessels {
+    for vessel in &convoy.workflow().vessels {
         let scope = VerdictScope { vessel: vessel.name.clone(), role: None };
         path.keep_by_verdict(convoy, &scope, "operator", "kept").await.expect("keep the work");
     }

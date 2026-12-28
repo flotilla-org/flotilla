@@ -263,7 +263,7 @@ impl VesselPlanning {
         );
         render_options.apply_cascade(convoy.workflow().cascade.as_deref(), role);
         render_options.has_credential_scope = !requirement.credential_scopes.is_empty();
-        let brief = if convoy.launch.admission.brief_artifacts {
+        let brief = if convoy.launch.admission.as_ref().is_some_and(|admission| admission.brief_artifacts) {
             let name = artifact_slot_record_name(&context.convoy, role, "brief", &context.convoy).map_err(ResourceError::invalid)?;
             let artifact = match self.reads.artifacts.get_read(&self.namespace, &name).await {
                 Ok(artifact) => artifact.object,

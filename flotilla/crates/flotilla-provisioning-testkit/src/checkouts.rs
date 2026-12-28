@@ -176,19 +176,22 @@ impl CheckoutFixture {
             replacements: 0,
         };
         let request = ConvoyRequest {
+            wanted: None,
             started_by: None,
             title: None,
             branches: Vec::new(),
             role: String::new(),
             launch_of: name.into(),
-            workflow_ref: "w".into(),
-            admission: Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(empty_admission())).expect("freeze"),
+            workflow_ref: Some("w".into()),
+            admission: Some(
+                Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(empty_admission())).expect("freeze"),
+            ),
             project: Address::project(PROJECT).expect("project"),
             promises: Default::default(),
             duties: [(DUTY, Duty { owner: lead(), scope: DutyScope::Lifetime, terms: Terms::default() })].into_iter().collect(),
             seats: vec![seat],
             priority: Priority(1),
-            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            kinds: Some(Frozen::new(PromiseKinds::default()).expect("freeze")),
             features: Default::default(),
         };
         self.convoys.create(name, request, &convoy_world(), Self::now()).expect("convoy admitted").resource.name().to_owned()

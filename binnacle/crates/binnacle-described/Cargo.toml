@@ -13,6 +13,7 @@ binnacle-group.workspace = true
 binnacle-layout.workspace = true
 binnacle-memory.workspace = true
 ciborium.workspace = true
+rigging-address.workspace = true
 rigging-condition.workspace = true
 rigging-verbs.workspace = true
 serde = {workspace = true, features = ["derive"]}

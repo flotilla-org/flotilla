@@ -142,7 +142,7 @@ async fn a_start_is_refused_for_an_input_its_workflow_does_not_take() {
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
     let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
     assert_eq!(
-        convoy.launch.admission.inputs.get("target").map(|value| format!("{value:?}")),
+        convoy.launch.admission.as_ref().expect("started").inputs.get("target").map(|value| format!("{value:?}")),
         Some(format!("{:?}", flotilla_resources::InputValue::String("linux".into())))
     );
 }
@@ -174,7 +174,10 @@ async fn a_preview_and_the_start_after_it_agree() {
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
     let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
     assert_eq!(field(&preview, "workflow").value, json!(convoy.launch.workflow_ref));
-    assert_eq!(field(&preview, "placement").value, json!(convoy.launch.admission.placement_policy.clone().expect("placement")));
+    assert_eq!(
+        field(&preview, "placement").value,
+        json!(convoy.launch.admission.as_ref().expect("started").placement_policy.clone().expect("placement"))
+    );
     let cascade = convoy.workflow().cascade.as_ref().expect("cascade");
     for (name, setting) in [("model", "roles.worker.model"), ("harness", "roles.worker.agent")] {
         let drawn = &cascade.settings.get(setting).expect(setting).value;
@@ -335,7 +338,7 @@ async fn a_start_naming_no_workflow_takes_the_projects_default() {
     let outcome = fleet.on_project("convoy.start", params).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
     let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
-    assert_eq!(convoy.launch.workflow_ref, default);
+    assert_eq!(convoy.launch.workflow_ref.as_deref(), Some(default));
 }
 
 // Behaviour: a harness chosen with a model it does not run refuses the start, and the preview

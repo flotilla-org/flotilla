@@ -149,10 +149,11 @@ async fn assert_independent_placement_snapshots(replica_before_admission: bool) 
         .expect("collect first origin snapshots");
     let second_convoy = generations(&second).remove(0);
     assert_ne!(
-        first_convoy.launch.admission.placement_snapshot, second_convoy.launch.admission.placement_snapshot,
+        first_convoy.launch.admission.as_ref().expect("started").placement_snapshot,
+        second_convoy.launch.admission.as_ref().expect("started").placement_snapshot,
         "origins must own distinct snapshot identities even when replicas are visible"
     );
-    let snapshot = second_convoy.launch.admission.placement_snapshot.as_deref().expect("a frozen placement");
+    let snapshot = second_convoy.launch.admission.as_ref().expect("started").placement_snapshot.as_deref().expect("a frozen placement");
     second_reads.keyed::<FulfilmentKind>().get("flotilla", snapshot).await.expect("second origin retains its placement");
 }
 
@@ -545,7 +546,7 @@ async fn admitted_standing_workflow(daemon: &InProcessDaemon) -> WorkflowTemplat
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing convoy");
     let reads = daemon.resource_reads();
     let convoy = generations(daemon).into_iter().next().expect("admitted convoy");
-    let snapshot = convoy.launch.admission.workflow_template.as_deref().expect("a frozen workflow template");
+    let snapshot = convoy.launch.admission.as_ref().expect("started").workflow_template.as_deref().expect("a frozen workflow template");
     reads.keyed::<WorkflowTemplate>().get("flotilla", snapshot).await.expect("workflow snapshot").spec
 }
 

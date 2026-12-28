@@ -113,7 +113,7 @@ impl MessagePrimitives {
         {
             if let Some((held, convoy)) = self.convoy_read(&convoy.name).await? {
                 let launch = &held.convoy.launch;
-                let principal = format!("principal:{}", launch.admission.dispatching_principal_ref.name);
+                let principal = format!("principal:{}", launch.dispatching_principal(namespace).name);
                 let person = self.person_inbox(namespace, roles, &principal, Some(&launch.project)).await?;
                 let address = convoy.address.child(Kind::Role, role).map_err(|error| format!("role `{role}`: {error}"))?;
                 return Ok((Read { address, revision: convoy.revision }, person));

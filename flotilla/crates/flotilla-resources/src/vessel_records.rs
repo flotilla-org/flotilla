@@ -12,7 +12,7 @@
 //! vessel is joined with for its readers is in [`crate::vessel_reads`].
 
 use crate::lifecycle_reads::RecordChange;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
@@ -327,6 +327,14 @@ pub trait VesselRecords: Send + Sync {
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String>;
     /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<VesselRecord>, String>;
+    /// Those of [`VesselRecords::every`] held at `home`.
+    fn readable_at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.every()?.into_iter().filter(|record| record.home == home).collect())
+    }
+    /// Those of [`VesselRecords::every`] of the works of the convoys named in `convoys`.
+    fn every_of(&self, convoys: &HashSet<String>) -> Result<Vec<VesselRecord>, String> {
+        Ok(self.every()?.into_iter().filter(|record| convoys.contains(&record.convoy)).collect())
+    }
     /// Launch `name` at this home, else at whichever home holds it.
     fn find(&self, name: &str) -> Result<Option<VesselRecord>, String> {
         match self.get(name, None)? {
@@ -520,15 +528,14 @@ pub fn environment_vessels(
                 }
             }
         }
-        let Some(requirement) = convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == record.work())
-        else {
+        let Some(requirement) = convoy.workflow().vessels.iter().find(|requirement| requirement.name == record.work()) else {
             continue;
         };
         found.vessels.push(EnvironmentVessel {
             live: live.contains(&(record.name.clone(), environment.clone())),
             requirement: requirement.clone(),
             project: (!convoy.project.is_empty()).then(|| convoy.project.clone()),
-            issue_sources: worked_issue_sources(&convoy.admission.subjects),
+            issue_sources: worked_issue_sources(convoy.declared_subjects()),
             convoy: record.convoy.clone(),
             name: record.name,
             environment,

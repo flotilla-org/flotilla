@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{ColumnDef, ColumnType, Guard, Row, Rows, Table, TableSet, Value, When};
+use flotilla_schema::{ColumnDef, ColumnType, Guard, Row, Rows, Rule, Table, TableSet, Value, When};
 
 use crate::StoreError;
 
@@ -21,6 +21,9 @@ pub(crate) fn check_rows(set: &TableSet, rows: &Rows) -> Result<(), StoreError> 
             }
             if let Some(guard) = table.guards.iter().find(|guard| !holds(table, guard, row)) {
                 return Err(refuse(format!("the columns that go with {} do not match it", guard.column)));
+            }
+            if let Some(rule) = table.rules.iter().find(|rule| !keeps(table, rule, row)) {
+                return Err(refuse(format!("columns {} do not agree", rule.columns().join(", "))));
             }
         }
         for index in set.indexes.iter().filter(|index| index.unique && index.table == table.name) {
@@ -67,5 +70,14 @@ fn holds(table: &Table, guard: &Guard, row: &Row) -> bool {
     match active {
         true => !guard.required.iter().any(null) && guard.absent.iter().all(null),
         false => guard.otherwise.iter().all(null),
+    }
+}
+
+fn keeps(table: &Table, rule: &Rule, row: &Row) -> bool {
+    let null = |name: &str| cell(table, row, name).is_none_or(|value| *value == Value::Null);
+    match rule {
+        Rule::Together(columns) => columns.iter().all(|name| null(name)) || !columns.iter().any(|name| null(name)),
+        Rule::AnyOf(columns) => columns.iter().any(|name| !null(name)),
+        Rule::Counted { count, needs } => matches!(cell(table, row, count), Some(Value::Int(0))) || !null(needs),
     }
 }

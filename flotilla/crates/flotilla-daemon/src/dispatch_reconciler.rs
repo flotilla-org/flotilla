@@ -383,8 +383,7 @@ impl DispatchReconciler {
         unreadable::no_launch(mission.unread.values().flatten().filter(may_be_its))?;
         let previous_queue = project.status.as_ref().map(|status| status.dispatch_queue.as_slice()).unwrap_or_default();
         let live = existing.iter().filter(|convoy| !convoy.is_over()).collect::<Vec<_>>();
-        let dispatched =
-            live.iter().flat_map(|convoy| convoy.launch.admission.issues().map(|issue| issue.reference.clone())).collect::<HashSet<_>>();
+        let dispatched = live.iter().flat_map(|convoy| convoy.launch.issues().map(|issue| issue.reference.clone())).collect::<HashSet<_>>();
         let previous_by_issue = previous_queue.iter().map(|entry| (entry.issue.clone(), entry)).collect::<BTreeMap<_, _>>();
 
         let input = boards[&project.metadata.name].as_ref().map_err(Clone::clone)?;
@@ -576,9 +575,9 @@ impl DispatchReconciler {
         let mut queued = previous_queue.iter().map(|entry| (&entry.issue, entry)).collect::<BTreeMap<_, _>>();
         let mut observed = 0;
         for convoy in live {
-            for issue in convoy.launch.admission.issues() {
+            for issue in convoy.launch.issues() {
                 let Some(queue_entry) = queued.remove(&issue.reference) else { continue };
-                let workflow = pinned_workflow_ref(convoy);
+                let workflow = pinned_workflow_ref(convoy).unwrap_or_default();
                 let time_from_ready =
                     convoy.launch.admitted_at.signed_duration_since(queue_entry.ready_observed_at).to_std().unwrap_or_default();
                 self.metrics.record(&project.metadata.name, workflow, time_from_ready);
@@ -1440,7 +1439,7 @@ mod tests {
         let spec = ConvoySpec::builder().workflow_ref("review-and-fix".into()).project_ref("widgets".into()).role("work".into()).build();
         let admitted = flotilla_engine_convoys_testkit::convoy("broken", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         let mut request = convoy_map::request(&admitted).expect("request");
-        request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
+        request.admission = Some(Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze"));
         let (convoys, now) = (backend.convoys.convoys(), Timestamp::from_datetime(&clock.now()));
         let launch = convoys.reserve("broken", now).expect("reserve");
         let rule = Uniqueness::of(&request);

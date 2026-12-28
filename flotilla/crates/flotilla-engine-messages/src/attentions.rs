@@ -299,7 +299,7 @@ impl MessagePrimitives {
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let principal = match fact {
             Fact::Stalled { person: Some(person), .. } => person.clone(),
-            _ => format!("principal:{}", convoy.convoy.launch.admission.dispatching_principal_ref.name),
+            _ => format!("principal:{}", convoy.convoy.launch.dispatching_principal(namespace).name),
         };
         let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.convoy.launch.project)).await?;
         let cause = match fact {

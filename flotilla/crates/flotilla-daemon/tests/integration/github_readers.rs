@@ -373,7 +373,7 @@ impl Projects {
     /// What convoy `name`'s one vessel is admitted with: its credentials, and what each may do.
     fn admitted(&self, name: &str) -> (BTreeSet<String>, Value) {
         let convoy = self.daemon.convoy(name).expect("the convoy");
-        let vessel = &convoy.launch.admission.workflow_snapshot.vessels[0];
+        let vessel = &convoy.launch.workflow().vessels[0];
         (vessel.credential_refs.clone(), json!(vessel.credential_permissions))
     }
 

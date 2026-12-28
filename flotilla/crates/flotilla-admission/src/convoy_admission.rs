@@ -1064,18 +1064,23 @@ impl ConvoyAdmission {
         };
         let mut convoy =
             ConvoyRecord::admitting(name, &self.home.to_string(), ConvoySpec { generation, ..spec.clone() }, document, self.clock.now())?;
-        Arc::make_mut(&mut convoy.admission).brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
+        let brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
         let result = async {
             let workflow_name = self.snapshot_name("workflow", name, workflow)?;
             ensure_prepared_workflow_snapshot(&*self.kinds.workflow_templates, namespace, &workflow_name, name, workflow).await?;
-            Arc::make_mut(&mut convoy.admission).workflow_template = Some(workflow_name);
-            if let Some(placement) = placement {
-                Arc::make_mut(&mut convoy.admission).placement_snapshot =
-                    Some(self.write_placement_snapshot(namespace, name, placement).await?);
-            }
-            if let Some(vessel_placements) = vessel_placements {
-                Arc::make_mut(&mut convoy.admission).vessel_placements =
-                    self.write_vessel_placements(namespace, name, vessel_placements).await?;
+            let placement_snapshot = match placement {
+                Some(placement) => Some(self.write_placement_snapshot(namespace, name, placement).await?),
+                None => None,
+            };
+            let vessel_placements = match vessel_placements {
+                Some(vessel_placements) => self.write_vessel_placements(namespace, name, vessel_placements).await?,
+                None => BTreeMap::new(),
+            };
+            if let Some(admission) = convoy.admission_mut() {
+                admission.brief_artifacts = brief_artifacts;
+                admission.workflow_template = Some(workflow_name);
+                admission.placement_snapshot = placement_snapshot;
+                admission.vessel_placements = vessel_placements;
             }
             let created = crate::image_build::demand_planned_builds(Arc::clone(&self.lifecycle_reads), image_builds).await?;
             let result = match commit {
@@ -1189,7 +1194,7 @@ impl ConvoyAdmission {
         definitions: Option<&AdmissionKinds>,
     ) -> Result<bool, String> {
         let (name, project) = (convoy.name.as_str(), convoy.project.as_str());
-        let admission = &convoy.admission;
+        let Some(admission) = convoy.admission.as_deref() else { return Ok(false) };
         let Some(writer) = self.brief_artifact_writer.read().await.clone() else { return Ok(false) };
         // Admission brief addresses use (convoy, role, "brief", convoy). Role
         // reuse across vessels would replace a different vessel's body.
@@ -2126,8 +2131,8 @@ impl AdmissionReadContext<'_> {
         if open_convoys {
             if let Some(convoy) = convoys.iter().find(|convoy| {
                 !convoy.is_over()
-                    && convoy.launch.admission.r#ref.as_deref() == Some(branch)
-                    && convoy.launch.admission.repositories.iter().any(|repository| keys.contains(&repository.repo_ref))
+                    && convoy.launch.branch() == Some(branch)
+                    && convoy.launch.repositories().iter().any(|repository| keys.contains(&repository.repo_ref))
             }) {
                 return Ok(Some(format!("live convoy {}", convoy_address(convoy.role(), &convoy.launch.project))));
             }
@@ -6050,8 +6055,7 @@ mod tests {
             let listings = fixture.engine.convoys.convoy_listings();
             let ((), counts) = flotilla_store::load_metrics::measure(async {
                 if reuse {
-                    let snapshot =
-                        fixture.owner.load_brief_definitions("flotilla", &convoy.admission.repositories, &workflow).await.unwrap();
+                    let snapshot = fixture.owner.load_brief_definitions("flotilla", convoy.repositories(), &workflow).await.unwrap();
                     // Incomplete prepared evidence must refuse, never fall back to native reads.
                     let missing =
                         AdmissionKinds::of_snapshot(&flotilla_store::ViewSnapshot::default(), Arc::clone(fixture.engine.convoys.reads()));

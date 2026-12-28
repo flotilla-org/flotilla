@@ -267,7 +267,7 @@ fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, Rea
         .map_err(|error| ReadError::new(format!("convoy {}'s admission: {error}", convoy.name)))?;
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let mut sessions = Vec::new();
-    for work in &admission.workflow_snapshot.vessels {
+    for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
         for vessel in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, &launch_of.into()), VESSEL)? {
             let held = TerminalSessionRequest::by_holder(&Holder::vessel(&vessel.name));

@@ -3084,20 +3084,19 @@ impl InProcessDaemon {
         for convoy in listed.convoys.into_iter().filter(|convoy| convoy.here) {
             let matches_repository = convoy
                 .launch
-                .admission
-                .repositories
+                .repositories()
                 .iter()
                 .any(|repository| flotilla_resources::address::remote_names_repository(&repository.url, &forges, &hint_repository));
             if !matches_repository {
                 continue;
             }
-            if let Some(branch) = convoy.launch.admission.r#ref.as_deref() {
+            if let Some(branch) = convoy.launch.branch() {
                 if let Err(error) = self.discover_convoy_branch_subjects(&namespace, convoy.name(), branch).await {
                     tracing::warn!(convoy = %convoy.name(), %error, "relay hint branch discovery failed");
                 }
             }
             let refreshed = convoy_reads::held(self.lifecycle_reads().as_ref(), convoy.name())?;
-            let relationships = (refreshed.launch.admission.subjects.iter().map(|entry| (&entry.subject, entry.relationship)))
+            let relationships = (refreshed.launch.declared_subjects().iter().map(|entry| (&entry.subject, entry.relationship)))
                 .chain(refreshed.launch.subjects.iter().map(|entry| (&entry.subject, entry.relationship)))
                 .filter(|(linked, _)| **linked == subject)
                 .map(|(_, relationship)| relationship)
@@ -3674,8 +3673,7 @@ impl InProcessDaemon {
         let mut errors = Vec::new();
         let adopted = convoy
             .launch
-            .admission
-            .subjects
+            .declared_subjects()
             .iter()
             .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Adopts)
             .map(|entry| entry.subject.clone())
@@ -3711,7 +3709,7 @@ impl InProcessDaemon {
                 subjects.push((subject.clone(), flotilla_protocol::Relationship::Produces));
             }
         }
-        for repository in &convoy.launch.admission.repositories {
+        for repository in convoy.launch.repositories() {
             // A checkout's inspection names a change request only once the convoy is associated
             // with one, and that one is then the evidence. Until then the forge observers' record
             // of the convoy's branch is all that finds a PR its crew opened and has not submitted
@@ -6074,7 +6072,7 @@ impl InProcessDaemon {
                 .query(
                     &namespace,
                     &flotilla_store::StoreQuery::names(
-                        convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.to_string()),
+                        convoy.launch.repositories().iter().map(|repository| repository.repo_ref.to_string()),
                         true,
                     ),
                 )
@@ -6085,14 +6083,14 @@ impl InProcessDaemon {
                 repositories.iter().map(|repository| &repository.object.spec),
                 &forges,
             )?;
-            services.extend(convoy.launch.admission.issues().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
+            services.extend(convoy.launch.issues().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
             failures.retain(|failure| services.contains(&failure.service));
             // Of a service's failures, the convoy's are those of the credentials its reads use.
             let mut used = BTreeSet::new();
             for service in failures.iter().map(|failure| failure.service.clone()).collect::<BTreeSet<_>>() {
                 let specs = repositories.iter().map(|repository| &repository.object.spec);
                 let mut subjects = flotilla_discovery::observation_credentials::ObservationCredentials::repositories_of(specs, &service);
-                let issues = convoy.launch.admission.issues().map(|issue| &issue.reference.source);
+                let issues = convoy.launch.issues().map(|issue| &issue.reference.source);
                 subjects.extend(issues.filter(|source| source.service.trim_end_matches('/') == service).map(|source| source.scope.clone()));
                 for repository in subjects {
                     let reader = self.github_reader(&service, &repository).await?;
@@ -6169,7 +6167,6 @@ impl InProcessDaemon {
         let occupancy = MissionOccupancy::collect(&board, policy, &convoys)?;
         convoy
             .launch
-            .admission
             .issues()
             .map(|served| {
                 let mut score = board.score(&issue_from_convoy(served), policy)?;

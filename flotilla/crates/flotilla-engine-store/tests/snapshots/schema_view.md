@@ -6,7 +6,7 @@ Kind tables only; the shared tables are in `message.sql`.
 |---|---|--:|---|---|---|
 | `awaiting_reply` | root | 15 | – | – | `open_by_sender` (sender), `open_by_subject` (subject), `by_message` (message), `deadline` (deadline) |
 | `agent_session` | root | 21 | – | – | `by_convoy` (convoy), `by_vessel` (vessel) |
-| `convoy` | root | 20 | – | `convoy_subjects` (records), `convoy_branches` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_features` (child), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
+| `convoy` | root | 23 | – | `convoy_subjects` (records), `convoy_branches` (records), `convoy_duties` (child), `convoy_seats` (records), `convoy_promises` (records), `convoy_features` (child), `convoy_retired_duties` (state data) | `unretired` (state_since), `open_by_project` (project), `open_by_role` (project, role), `by_launch` (project, launch_of, launch) |
 | `convoy_subjects` | records | 6 | – | – | `by_subject` (subject) |
 | `convoy_branches` | records | 5 | – | – | `by_branch` (repository, branch) |
 | `convoy_duties` | child | 6 | 1: `scope` 1 | `convoy_duties_scope_promises` (child) | – |

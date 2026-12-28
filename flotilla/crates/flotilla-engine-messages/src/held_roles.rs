@@ -118,9 +118,9 @@ pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Tou
             let facts = reads.convoys()?.get(name, Some(home))?.map(|record| {
                 Box::new(RoutingFacts::Convoy {
                     project: record.project.clone(),
-                    standing: record.admission.ensure_admission.as_ref().map(|ensure| (ensure.project_ref.clone(), ensure.role.clone())),
+                    standing: record.standing_role().map(|(project, role)| (project.to_owned(), role.to_owned())),
                     ended: record.ended.is_some(),
-                    seats: Box::new(record.admission.workflow_snapshot.clone()),
+                    seats: Box::new(record.workflow().clone()),
                 })
             });
             Touched::Record { convoy: name.clone(), record: ("Convoy", name.clone(), home.clone()), facts }

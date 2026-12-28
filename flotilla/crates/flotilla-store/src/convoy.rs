@@ -308,14 +308,14 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     use flotilla_schema::Described;
     const PROJECTS: &str = flotilla_resources::Project::API_PATHS.plural;
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Project,
+        kind: flotilla_address::Kind::Project.token(),
         table: PROJECTS,
         address: |document| flotilla_address::Address::project(document["metadata"]["name"].as_str()?).ok(),
         described: &[Described::Role { column: "spec.display_name", role: "caption" }],
         parent: None,
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Convoy,
+        kind: flotilla_address::Kind::Convoy.token(),
         table: CONVOYS,
         address: |row| row["address"].as_str()?.parse().ok(),
         // The table's own description marks its columns.
@@ -323,7 +323,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
         parent: None,
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Vessel,
+        kind: flotilla_address::Kind::Vessel.token(),
         table: VESSELS,
         address: |row| row["address"].as_str()?.parse().ok(),
         // The table's own description marks its columns.
@@ -333,7 +333,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     // The fleet's dispatch weights (#4783): its `fleet` record is the fleet's, edited by the
     // `fleet.*` verbs. Another record of the kind is no fleet's and has no address.
     registry.register_subject(flotilla_verbs::SubjectTable {
-        kind: flotilla_address::Kind::Fleet,
+        kind: flotilla_address::Kind::Fleet.token(),
         table: flotilla_resources::DispatchWeights::API_PATHS.plural,
         address: |document| {
             if document["metadata"]["name"].as_str()? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {

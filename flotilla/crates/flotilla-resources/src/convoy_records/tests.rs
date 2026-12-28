@@ -63,8 +63,9 @@ fn record(coder: PromiseState) -> ConvoyRecord {
         launch_of: "fix-it".into(),
         launch: 7,
         project: "flotilla".into(),
-        workflow_ref: "single".into(),
-        admission: Arc::new(AdmissionDocument {
+        workflow_ref: Some("single".into()),
+        stored_role: None,
+        admission: Some(Arc::new(AdmissionDocument {
             workflow_snapshot: snapshot(),
             placement_decision: None,
             placement_policy: None,
@@ -85,7 +86,7 @@ fn record(coder: PromiseState) -> ConvoyRecord {
             brief_artifacts: false,
             adopted_checkout: None,
             provenance: BTreeMap::new(),
-        }),
+        })),
         admitted_at: at(100),
         ended: None,
         retired: false,

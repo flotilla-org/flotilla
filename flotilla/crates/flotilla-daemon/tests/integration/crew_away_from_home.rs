@@ -199,7 +199,11 @@ async fn a_crew_away_from_its_convoys_home_starts_a_child_answers_it_and_is_told
         away.there.every_convoy().await.into_iter().find(|convoy| convoy.launch.name != parent && convoy.launch.started_by.is_some());
     let child = child.expect("the child the starter started");
     assert_eq!(child.launch.project, catalog::FLEET_PROJECT);
-    assert_eq!(child.launch.admission.placement_policy.as_deref(), Some(ON_HERE), "placed as its starter's own convoy is");
+    assert_eq!(
+        child.launch.admission.as_ref().expect("started").placement_policy.as_deref(),
+        Some(ON_HERE),
+        "placed as its starter's own convoy is"
+    );
     assert_eq!(away.there.counts().sessions_launched, 0, "both crews ran on here");
 }
 

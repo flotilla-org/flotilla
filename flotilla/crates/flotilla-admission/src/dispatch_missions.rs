@@ -28,7 +28,7 @@ impl MissionOccupancy {
             }
             result.project_active += count;
             let mut served_missions = BTreeSet::new();
-            for served in convoy.launch.admission.issues() {
+            for served in convoy.launch.issues() {
                 let score = board.score(&issue_from_convoy(served), policy)?;
                 served_missions.insert((score.mission, score.attributes.priority));
             }

@@ -86,13 +86,14 @@ fn document() -> AdmissionDocument {
 fn request() -> ConvoyRequest {
     let bytes = document().encode().expect("encode");
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
-        workflow_ref: "single".into(),
-        admission: Frozen::new(AdmissionBytes::new(bytes)).expect("freeze"),
+        workflow_ref: Some("single".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(bytes)).expect("freeze")),
         project: project(),
         promises: [(
             PromiseId(0),
@@ -116,7 +117,7 @@ fn request() -> ConvoyRequest {
             supervised_by: project().child(flotilla_address::Kind::Role, "operator").expect("operator"),
         }],
         priority: Priority(1),
-        kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger"]).expect("freeze"),
+        kinds: Some(Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger"]).expect("freeze")),
         features: Default::default(),
     }
 }
@@ -149,8 +150,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
 
     settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
-    assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_str()), ("fix-it", "fleet", "single"));
-    assert_eq!(record.admission, Arc::new(document()));
+    assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_deref()), ("fix-it", "fleet", Some("single")));
+    assert_eq!(record.admission.as_deref(), Some(&document()));
     assert_eq!(record.admitted_at, time(1));
     assert_eq!(record.ended, None);
     assert_eq!(record.seats["work"]["coder"], SeatRecord::default());
@@ -261,7 +262,7 @@ async fn an_undecodable_launch_is_listed_as_unreadable_beside_the_others() {
         branches: Vec::new(),
         role: String::new(),
         launch_of: "broken".into(),
-        admission: Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze"),
+        admission: Some(Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze")),
         ..request()
     };
     let reserved = convoys.reserve("broken", Timestamp(2_000_000)).expect("reserved");
@@ -352,8 +353,8 @@ async fn no_read_keeps_a_retired_launchs_admission() {
         .expect("records");
     let launch = admitted(&convoys);
     settled(&service).await;
-    let read = || records.get(&launch, None).expect("read").expect("held").admission;
-    let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission;
+    let read = || records.get(&launch, None).expect("read").expect("held").admission.expect("started");
+    let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission.expect("started");
     let open = {
         let document = read();
         assert!(Arc::ptr_eq(&document, &newest()));

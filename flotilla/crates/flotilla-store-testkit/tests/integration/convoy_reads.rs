@@ -489,7 +489,7 @@ fn every_homes_launch_of_a_name_reads_beside_the_others() {
         launch: 1,
         project: "flotilla".into(),
         role: None,
-        workflow_ref: "review".into(),
+        workflow_ref: Some("review".into()),
         created_at: at(100),
         retired: false,
         reason: "its end is not held here".into(),

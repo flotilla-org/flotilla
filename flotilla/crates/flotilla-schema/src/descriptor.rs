@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, ops::Range};
 
-use crate::{code::Code, value::KindCode};
+use crate::{code::Code, value::KindCode, OpenKind};
 
 /// Reserved suffix of the backend's readable views.
 pub const VIEW_SUFFIX: &str = "_view";
@@ -95,6 +95,9 @@ pub struct Table {
     pub generated: Vec<ColumnDef>,
     /// Tag and presence guards, in the order they were declared; each renders as one table CHECK.
     pub guards: Vec<Guard>,
+    /// Rules between columns no one optional value or tag holds together; each renders as one
+    /// table CHECK, after the guards.
+    pub rules: Vec<Rule>,
     /// The data enums expanded into this table's columns, outermost and nested.
     pub enums: Vec<Expansion>,
     /// The column-shaped fields of the struct whose rows this table holds, in declaration order:
@@ -133,7 +136,7 @@ pub enum Described {
     /// the name of the `segment` segment of the address in that column, where it lies within the
     /// address in `column`. A surface doesn't ask for a parameter named here, nor offer a verb
     /// that requires one the row can't give.
-    About { column: &'static str, kind: flotilla_address::Kind, fills: &'static [(&'static str, &'static str, flotilla_address::Kind)] },
+    About { column: &'static str, kind: OpenKind<'static>, fills: &'static [(&'static str, &'static str, OpenKind<'static>)] },
     /// The reference column names the row this row is a way to open.
     FacetOf(&'static str),
     /// A way to open the row: `recipe`, read by a surface from the table alone.
@@ -251,7 +254,7 @@ pub enum Part {
 /// last segment's (binnacle#422).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
-    pub kind: Option<flotilla_address::Kind>,
+    pub kind: Option<OpenKind<'static>>,
     pub field: String,
 }
 
@@ -310,6 +313,28 @@ pub struct Guard {
     pub absent: Vec<String>,
     /// Columns that must be null while the guard does not hold: a presence guard's other columns.
     pub otherwise: Vec<String>,
+}
+
+/// A rule between the columns of one row that no value's shape gives (a [`Guard`] is what a tag or
+/// an optional value gives).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// The columns are null together or not at all.
+    Together(&'static [&'static str]),
+    /// At least one of the columns is not null.
+    AnyOf(&'static [&'static str]),
+    /// While `count` is not 0, `needs` is not null.
+    Counted { count: &'static str, needs: &'static str },
+}
+
+impl Rule {
+    /// The columns it reads.
+    pub fn columns(&self) -> Vec<&'static str> {
+        match self {
+            Rule::Together(columns) | Rule::AnyOf(columns) => columns.to_vec(),
+            Rule::Counted { count, needs } => vec![count, needs],
+        }
+    }
 }
 
 /// The columns a data enum expands into in one table: its tag and every column its variants'

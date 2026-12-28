@@ -30,10 +30,9 @@ struct Searched {
 
 impl Searched {
     fn of(convoy: &ConvoyRead) -> Self {
-        let admission = &convoy.launch.admission;
         Self {
-            branch: admission.r#ref.clone(),
-            repositories: admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect(),
+            branch: convoy.launch.branch().map(str::to_owned),
+            repositories: convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect(),
             phase: convoy.phase,
         }
     }
@@ -144,14 +143,14 @@ impl Searches {
         self.searched.retain(|name, _| !left(name));
         self.producing_none.retain(|name, _| !left(name));
         for (name, convoy) in open {
-            let branch = convoy.launch.admission.r#ref.as_ref().filter(|_| !convoy.launch.admission.repositories.is_empty());
+            let branch = convoy.launch.branch().filter(|_| !convoy.launch.repositories().is_empty());
             let produces = convoy
                 .launch
                 .subjects
                 .iter()
                 .any(|entry| entry.subject.kind == SubjectKind::ChangeRequest && entry.relationship == Relationship::Produces);
             match branch.filter(|_| convoy.phase == ConvoyPhase::Active && !produces) {
-                Some(branch) => self.producing_none.insert(name.to_owned(), branch.clone()),
+                Some(branch) => self.producing_none.insert(name.to_owned(), branch.to_owned()),
                 None => self.producing_none.remove(name),
             };
             let now = Searched::of(convoy);

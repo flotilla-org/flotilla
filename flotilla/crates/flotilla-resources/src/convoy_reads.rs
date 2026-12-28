@@ -103,7 +103,7 @@ impl ConvoyRead {
 
     /// The workflow admission froze for it.
     pub fn workflow(&self) -> &WorkflowSnapshot {
-        &self.launch.admission.workflow_snapshot
+        self.launch.workflow()
     }
 
     pub fn is_over(&self) -> bool {
@@ -133,9 +133,13 @@ impl ConvoyRead {
         }
     }
 
-    /// Why it ended undelivered, or that how it ended is not held here.
+    /// Why it ended undelivered, or that how it ended is not held here; that it has not started,
+    /// while its crew has not.
     pub fn message(&self) -> Option<&str> {
-        match self.launch.ended.as_ref()? {
+        let Some(ended) = &self.launch.ended else {
+            return (!self.launch.started()).then_some(ConvoyRecord::NOT_STARTED);
+        };
+        match ended {
             Ending::Held(ConvoyEnd::Delivered { .. }, _) => None,
             Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason }, _) => Some(reason),
             Ending::NotHeld => Some(ConvoyRecord::END_NOT_HELD),
