@@ -4,7 +4,7 @@ use std::{fmt, str::FromStr};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 pub struct Leaf {
     pub address: LeafAddress,
     pub field_path: String,
@@ -44,7 +44,7 @@ impl fmt::Display for Leaf {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 pub enum LeafAddress {
     Convoy { name: String },
     Vessel { name: String },
@@ -140,7 +140,7 @@ impl fmt::Display for LeafKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 pub enum LeafOperator {
     #[serde(rename = "==")]
     Equal,

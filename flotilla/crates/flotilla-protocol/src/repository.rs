@@ -29,7 +29,7 @@ pub struct RepositoryUpstream {
 ///
 /// The key is opaque on the wire. Its derivation and referent verification
 /// remain owned by `flotilla-resources`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, flotilla_schema::Shaped)]
 #[serde(transparent)]
 #[derive(flotilla_schema::Describe, HeapBytes)]
 pub struct RepositoryKey(pub String);
