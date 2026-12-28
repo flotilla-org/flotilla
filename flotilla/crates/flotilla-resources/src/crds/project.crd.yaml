@@ -80,59 +80,6 @@ spec:
                       type: string
                     scope:
                       type: string
-                dispatch_policy:
-                  type: object
-                  properties:
-                    enabled:
-                      type: boolean
-                      default: true
-                    project_share:
-                      type: integer
-                      minimum: 1
-                      default: 1
-                    routine_lane:
-                      type: string
-                      minLength: 1
-                      default: routine
-                    lanes:
-                      type: array
-                      items:
-                        type: object
-                        required: [mission, labels]
-                        properties:
-                          mission:
-                            type: string
-                          labels:
-                            type: array
-                            items: {type: string}
-                    missions:
-                      type: array
-                      items:
-                        type: object
-                        required: [name]
-                        properties:
-                          name:
-                            type: string
-                            minLength: 1
-                          issue:
-                            type: object
-                            nullable: true
-                            x-kubernetes-preserve-unknown-fields: true
-                          attributes:
-                            type: object
-                            properties:
-                              priority:
-                                type: string
-                                enum: [urgent, high, medium, low]
-                                default: medium
-                              weight:
-                                type: number
-                                minimum: 0
-                                default: 1
-                    stale_after_seconds:
-                      type: integer
-                      minimum: 1
-                      default: 3600
                 repositories:
                   type: array
                   minItems: 1
@@ -188,50 +135,6 @@ spec:
                     message:
                       type: string
                     since:
-                      type: string
-                      format: date-time
-                    observed_at:
-                      type: string
-                      format: date-time
-                dispatch_queue:
-                  type: array
-                  items:
-                    type: object
-                    required: [issue, title, issue_as_of, ready_observed_at, observed_at, provenance]
-                    properties:
-                      score:
-                        type: object
-                        nullable: true
-                        x-kubernetes-preserve-unknown-fields: true
-                      issue:
-                        type: object
-                        x-kubernetes-preserve-unknown-fields: true
-                      title:
-                        type: string
-                      issue_as_of:
-                        type: string
-                        format: date-time
-                      ready_observed_at:
-                        type: string
-                        format: date-time
-                      observed_at:
-                        type: string
-                        format: date-time
-                      provenance:
-                        type: string
-                dispatch_queue_error:
-                  type: string
-                dispatch_queue_attention:
-                  type: object
-                  required: [count, oldest_ready_observed_at, stale_since, observed_at]
-                  properties:
-                    count:
-                      type: integer
-                      minimum: 1
-                    oldest_ready_observed_at:
-                      type: string
-                      format: date-time
-                    stale_since:
                       type: string
                       format: date-time
                     observed_at:

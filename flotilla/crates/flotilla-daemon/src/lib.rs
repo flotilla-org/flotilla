@@ -9,7 +9,6 @@ pub mod blobs;
 mod cbor_json;
 mod charter_delegation;
 pub mod cli;
-mod dispatch_reconciler;
 pub mod dummy_fleet;
 mod environment_tools;
 mod event_relay;

@@ -265,8 +265,6 @@ pub(crate) fn format_fleet_health_human(response: &FleetHealthResponse) -> Strin
             ));
         }
     }
-    output.push_str("\nDispatch queue:\n");
-    output.push_str(&format_dispatch_queue_human(&response.dispatch_queue));
     output
 }
 
@@ -333,43 +331,6 @@ fn vessel_slots(free: Option<u32>, cap: Option<u32>) -> String {
         (Some(free), None) => free.to_string(),
         (None, None) => "unbounded".to_string(),
     }
-}
-
-fn format_dispatch_score(score: &flotilla_protocol::DispatchScore) -> String {
-    let weight = f64::from(score.attributes.weight);
-    let share = if weight == 0.0 { "fallback".into() } else { format!("{}/{weight}", score.mission_active_crews as u128 + 1) };
-    format!(
-        "{:?} ({}) weight={weight} live={} next/share={share} project-live={} project-share={} unblocks={} conflict={}",
-        score.attributes.priority,
-        score.attribute_sources.get("priority").map_or("charter", String::as_str),
-        score.mission_active_crews,
-        score.project_active_crews,
-        score.project_share,
-        score.unblock_count,
-        score.conflict_penalty
-    )
-}
-
-fn format_dispatch_queue_human(response: &flotilla_protocol::DispatchQueueResponse) -> String {
-    let gaps = response.unavailable.iter().map(|gap| format!("⚠ {gap}\n")).collect::<String>();
-    if response.entries.is_empty() {
-        return if gaps.is_empty() { "No dispatchable issues.\n".to_string() } else { gaps };
-    }
-    let mut table = Table::new();
-    table.load_preset(UTF8_FULL_CONDENSED);
-    table.set_header(vec!["Project", "Issue", "Mission", "Priority", "Ready For", "Attention", "Title"]);
-    for entry in &response.entries {
-        table.add_row(vec![
-            Cell::new(format!("{}/{}", entry.namespace, entry.project)),
-            Cell::new(format!("{}#{}", entry.issue.source.scope, entry.issue.id)),
-            Cell::new(entry.score.as_ref().map_or("unranked", |score| score.mission.as_str())),
-            Cell::new(entry.score.as_ref().map_or_else(String::new, format_dispatch_score)),
-            Cell::new(format!("{}s", entry.age_seconds)),
-            Cell::new(if entry.attention { "! stale" } else { "" }),
-            Cell::new(&entry.title),
-        ]);
-    }
-    format!("{table}\n{gaps}")
 }
 
 fn format_project_list_human(response: &ProjectListResponse) -> String {
@@ -808,12 +769,6 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     }
     for warning in &explanation.warnings {
         let _ = writeln!(output, "Warning: {warning}");
-    }
-    for (issue, score) in &explanation.dispatch_scores {
-        let _ = writeln!(output, "Dispatch {issue}: {}", format_dispatch_score(score));
-    }
-    if let Some(error) = &explanation.dispatch_score_error {
-        let _ = writeln!(output, "Dispatch score unavailable: {error}");
     }
     if let Some(naming) = &explanation.naming {
         match naming {
@@ -1504,8 +1459,6 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::HostList(hosts) => format_host_list_human(hosts),
         CommandValue::ProjectList(projects) => format_project_list_human(projects),
         CommandValue::CliList(items) => format_cli_list_human(items),
-        CommandValue::DispatchBoard(board) => serde_json::to_string_pretty(board).expect("board serializes"),
-        CommandValue::DispatchQueue(queue) => format_dispatch_queue_human(queue),
         CommandValue::HostStatus(status) => format_host_status_human(status),
         CommandValue::HostProviders(providers) => format_host_providers_human(providers),
         CommandValue::FleetHealth(fleet) => format_fleet_health_human(fleet),

@@ -60,7 +60,7 @@ impl Factory for GitHubChangeRequestFactory {
         runner: Arc<dyn CommandRunner>,
     ) -> Result<Arc<dyn ChangeRequestTracker>, Vec<UnmetRequirement>> {
         let repo_slug = github_repo_slug(env)?;
-        let cache = self.caches.of(env.github_reader(), config.state_dir().as_path(), "observations");
+        let cache = self.caches.of(env.github_reader(), config.state_dir().as_path());
         let identity = env.github_reader().map_or_else(|| HOST_IDENTITY.into(), credential_identity);
         let api = Arc::new(GhApiClient::new(runner.clone()).with_identity(Arc::clone(&identity)).with_persistence(cache.rest.clone()));
         let mut provider =

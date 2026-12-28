@@ -200,18 +200,6 @@ impl ConvoyRead {
         self
     }
 
-    /// How many of its seats are not settled, which is the capacity it takes: a settled seat
-    /// releases its share before the convoy lands. One with no agent seat takes one.
-    pub fn active_crew(&self) -> usize {
-        if self.is_over() {
-            return 0;
-        }
-        if self.crew.values().all(BTreeMap::is_empty) {
-            return 1;
-        }
-        self.crew.values().flat_map(BTreeMap::values).filter(|state| !state.phase.is_terminal()).count()
-    }
-
     /// What the crew reported when it declared `stall`: none for an inferred stall, where no crew
     /// declared anything.
     pub fn stall_report(&self, stall: &StalledCondition) -> Option<&str> {
@@ -397,34 +385,5 @@ pub(crate) fn sample_workflow(roles: &[&str]) -> WorkflowSnapshot {
         stall_nudges: Default::default(),
         supervision: None,
         vessels: vec![crate::VesselRequirement::builder().name("work".to_owned()).crew(roles.iter().map(agent).collect()).build()],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::CrewWorkPhase::*;
-
-    // #2783: a convoy takes capacity for each seat not yet settled, one when it has no agent seat,
-    // and none once it is over.
-    #[test]
-    fn a_settled_seat_releases_its_share_before_the_convoy_lands() {
-        let mut convoy = sample("job#1", sample_workflow(&["coder", "reviewer"]));
-        for (phase, unsettled) in [
-            (Pending, true),
-            (Working, true),
-            (Interrupted, true),
-            (Stalled, true),
-            (Done, false),
-            (HandedBack, false),
-            (Failed, false),
-            (Ended, false),
-        ] {
-            convoy.crew.get_mut("work").and_then(|roles| roles.get_mut("coder")).expect("coder").phase = phase;
-            assert_eq!(convoy.active_crew(), 1 + usize::from(unsettled), "{phase:?}");
-        }
-        assert_eq!(sample("job#1", sample_workflow(&[])).active_crew(), 1);
-        convoy.phase = ConvoyPhase::Landed;
-        assert_eq!(convoy.active_crew(), 0);
     }
 }
