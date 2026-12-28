@@ -205,7 +205,10 @@ fn convoys(read: &impl EngineRead, held: &[(String, Resource<Convoy>)]) -> Resul
         }
         assert!(promises.next().is_none());
         // The document is stored as a CBOR byte string.
-        assert!(read.document(record.get(ConvoySpec::ADMISSION)?)?.expect("its document").ends_with(spec.admission.value().bytes()));
+        let (named, admission) = (record.get(ConvoySpec::ADMISSION)?, spec.admission.as_ref());
+        let document = named.map(|named| read.document(named)).transpose()?.map(|document| document.expect("its document"));
+        assert_eq!(document.is_some(), admission.is_some());
+        assert!(document.zip(admission).is_none_or(|(document, admission)| document.ends_with(admission.value().bytes())));
     }
     Ok(())
 }

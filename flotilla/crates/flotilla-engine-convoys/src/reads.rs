@@ -1,31 +1,78 @@
 //! What is asked of the engine's records in place ([`EngineRead`]): whether this home holds a
-//! vessel, and whether a convoy is over. Each is written once, over any state, and reads the few
-//! fields it needs of the records its indexes select.
+//! vessel, whether a convoy is over, and which convoys have not retired. Each is written once, over
+//! any state, and reads the few fields it needs of the records its indexes select.
 //!
 //! A record's field this build cannot read is never taken for an absent record: it is refused, or
 //! counted as the reader says.
 
-use flotilla_resources::launch_name::LaunchName;
+use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_engine_store::{store::MemoryReading, stream::Service};
+use flotilla_resources::{
+    convoy_records::{ListedConvoy, ListedRecord, Over},
+    launch_name::LaunchName,
+};
 use flotilla_schema::{
     read::{EngineRead, HeldRecord, Record, RefIn},
     ReadError,
 };
 use flotilla_state_machines::machines::{
+    agent_session::StartedBy,
     convoy::{ConvoyLabel, ConvoySpec, Seat},
     lifecycle::{Ending, LifecycleLabel, LifecycleState},
     vessel::VesselSpec,
 };
 
-/// Whether a convoy is over.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Over {
-    /// It ended.
-    Ended,
-    /// It is open, and nothing of it failed.
-    Open,
-    /// It is open, and a seat or a work's vessel of it failed or may have: it is over as its works'
-    /// phases say, which read its crew's sessions too.
-    AsItsWorksRead,
+/// `ask` over the records as they are now, this home's writes in them.
+pub(crate) fn in_place<T>(service: &Service, ask: impl FnOnce(&MemoryReading<'_>) -> T) -> Result<T, String> {
+    service.with_reader(|store| Ok(ask(&store.read()?.in_place()))).map_err(|error| format!("the engine's records: {error}"))
+}
+
+/// Whether the convoy `name` is over, and the home whose copy says so: `here`'s, else the lexically
+/// first that holds one; `None` when none does.
+pub fn over_named(read: &impl EngineRead, name: &str, here: &str) -> Result<Option<(String, Over)>, ReadError> {
+    let mut nearest = None;
+    for copy in read.named::<ConvoySpec>(name)? {
+        let copy = copy?;
+        let nearer = |held: &Record<ConvoySpec, _>| (copy.home() != here, copy.home()) < (held.home() != here, held.home());
+        if nearest.as_ref().is_none_or(nearer) {
+            nearest = Some(copy);
+        }
+    }
+    let Some(convoy) = nearest else { return Ok(None) };
+    Ok(Some((convoy.home().to_owned(), over_of(read, &convoy)?)))
+}
+
+/// Every convoy not yet retired, at every home, by home then name.
+pub fn unretired(read: &impl EngineRead) -> Result<Vec<ListedConvoy>, ReadError> {
+    let mut listed = Vec::new();
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        let convoy = convoy?;
+        listed.push(ListedConvoy { name: convoy.name().to_owned(), home: convoy.home().to_owned(), read: listed_record(&convoy)? });
+    }
+    for convoy in read.undeclared::<ConvoySpec>()? {
+        let convoy = convoy?;
+        listed.push(ListedConvoy { name: convoy.name().to_owned(), home: convoy.home().to_owned(), read: None });
+    }
+    listed.sort_unstable_by(|a, b| (&a.home, &a.name).cmp(&(&b.home, &b.name)));
+    Ok(listed)
+}
+
+/// What a listing tells of `convoy`; `None` when some of it does not read.
+fn listed_record(convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<Option<ListedRecord>, ReadError> {
+    let read = || {
+        let project: Option<Address> = convoy.get(ConvoySpec::PROJECT)?.as_str().parse().ok();
+        Ok(ListedRecord {
+            open: convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open,
+            project: project.as_ref().and_then(|project| project.get(AddressKind::Project)).unwrap_or_default().to_owned(),
+            title: convoy.get(ConvoySpec::TITLE)?.map(str::to_owned),
+            started_by: convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?.map(|session| session.as_str().to_owned()),
+        })
+    };
+    match read() {
+        Ok(record) => Ok(Some(record)),
+        Err(ReadError::Unreadable { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Whether the convoy `name` at `home` is over; `None` when it is not held.
@@ -66,11 +113,11 @@ fn may_have_failed(vessel: &Record<VesselSpec, impl HeldRecord>) -> Result<bool,
 /// ended otherwise, of a convoy that is over. One whose state does not read counts: it is there, and
 /// its crew may be at work. So does one of a convoy not known to be over. `works_over` says whether
 /// the open convoy of that name and home, whose works decide it, is over ([`Over::AsItsWorksRead`]).
-pub fn holds_vessel<E: From<ReadError>>(
+pub fn holds_vessel(
     read: &impl EngineRead,
     home: &str,
-    works_over: impl Fn(&str, &str) -> Result<bool, E>,
-) -> Result<bool, E> {
+    works_over: impl Fn(&str, &str) -> Result<bool, ReadError>,
+) -> Result<bool, ReadError> {
     for vessel in read.undeclared::<VesselSpec>()? {
         if vessel?.home() == home {
             return Ok(true);
@@ -109,12 +156,12 @@ fn newest_there(read: &impl EngineRead, vessel: &Record<VesselSpec, impl HeldRec
 }
 
 /// Whether `home` holds a vessel of `convoy` that ended and was not released, `convoy` not being over.
-fn holds_ended<E: From<ReadError>>(
+fn holds_ended(
     read: &impl EngineRead,
     home: &str,
     convoy: &Record<ConvoySpec, impl HeldRecord>,
-    works_over: impl Fn(&str, &str) -> Result<bool, E>,
-) -> Result<bool, E> {
+    works_over: impl Fn(&str, &str) -> Result<bool, ReadError>,
+) -> Result<bool, ReadError> {
     let mut ended = false;
     for vessel in read.walk(VesselSpec::of_convoy(RefIn::new(convoy.name(), convoy.home())))? {
         let vessel = vessel?;
@@ -132,7 +179,7 @@ fn holds_ended<E: From<ReadError>>(
         Ok(Over::AsItsWorksRead) => Ok(!works_over(convoy.name(), convoy.home())?),
         // One that does not read is not known to be over.
         Err(ReadError::Unreadable { .. }) => Ok(true),
-        Err(error) => Err(error.into()),
+        Err(error) => Err(error),
     }
 }
 

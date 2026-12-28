@@ -23,7 +23,7 @@ use flotilla_resources::{
     convoy::engine::{split_launch, Delivery, SettlementEvidence},
     convoy_records::ConvoyMemory,
 };
-use flotilla_schema::{Kind, Timestamp};
+use flotilla_schema::{read::EngineRead, Kind, Timestamp};
 use flotilla_state_machines::{
     launch_name,
     machines::convoy::{Convoy, ConvoyEdge, ConvoyLabel, ConvoyRefusal, ConvoyRequest, ConvoySpec, Deliver, MemoryConvoyWorld, Retire},
@@ -33,7 +33,8 @@ use flotilla_state_machines::{
 use super::{
     admitting::{Admitting, AdmittingLog, OpeningLog, Rules, Uniqueness},
     delivery::ConvoyLog,
-    holds::holds,
+    holds::{holds, HoldsError},
+    reads::in_place,
 };
 
 /// This home's Convoy records and the world their gates read.
@@ -336,7 +337,7 @@ impl Convoys {
     }
 
     /// Retires launch `name` homed here once it has ended and nothing holds it: its holds are
-    /// read from the views ([`holds`]), then Retire applies with what was read, so the log
+    /// read in place ([`holds`]), then Retire applies with what was read, so the log
     /// records why it retired. A hold that appears after the read finds the
     /// convoy retired, and its dependent takes it as gone.
     pub fn retire(&self, name: &str, now: Timestamp) -> Result<Retirement, String> {
@@ -346,7 +347,11 @@ impl Convoys {
             ConvoyLabel::Retired => return Ok(Retirement::Retired),
             ConvoyLabel::Delivered | ConvoyLabel::Abandoned => {}
         }
-        let held = holds(&self.views()?, &current, &self.home_name).map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
+        let held = in_place(&self.service, |read| match read.get(name, &self.home_name)? {
+            Some(convoy) => holds(read, &convoy),
+            None => Err(HoldsError::Convoy { convoy: name.to_owned(), reason: "it is no longer held".into() }),
+        })?;
+        let held = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))?;
         if !held.is_empty() {
             return Ok(Retirement::Held(held));
         }

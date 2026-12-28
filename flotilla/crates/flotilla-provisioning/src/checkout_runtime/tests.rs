@@ -430,6 +430,12 @@ impl flotilla_resources::convoy_records::ConvoyRecords for Launches {
     fn newest_holding(&self, _: &str, _: Option<&str>) -> Result<Option<flotilla_resources::convoy_records::ConvoyRecord>, String> {
         unreachable!("the sweep lists every launch")
     }
+    fn over(&self, _: &str) -> Result<Option<(String, flotilla_resources::convoy_records::Over)>, String> {
+        unreachable!("the sweep lists every launch")
+    }
+    fn holds_vessel(&self, _: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
+        unreachable!("the sweep lists every launch")
+    }
     fn at(&self, _: &str) -> Result<flotilla_resources::convoy_records::ConvoyListing, String> {
         unreachable!("the sweep lists every launch")
     }

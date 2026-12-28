@@ -1,26 +1,39 @@
 //! The readers of the engine's records in place, each run on both states.
 
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 
-use flotilla_engine_convoys::reads::{holds_vessel, over, Over};
-use flotilla_schema::{ReadError, State, Timestamp};
+use flotilla_engine_convoys::{
+    holds::holds,
+    reads::{holds_vessel, over, over_named, unretired},
+};
+use flotilla_provisioning::stored::decided_registry;
+use flotilla_resources::{
+    convoy::{admission::AdmissionDocument, WorkflowSnapshot},
+    convoy_records::{ListedConvoy, ListedRecord, Over},
+};
+use flotilla_schema::{read::EngineRead, Frozen, KindRegistry, ReadError, State, Timestamp};
 use flotilla_schema_sqlite::{Store, MAX_PAGE};
 use flotilla_schema_sqlite_testkit::{
     carry, convoy,
     engine::resource,
     later_build::{Cell, LaterBuild},
-    on_both_states, origin, registry,
+    on_both_states, origin,
     states::BothStates,
 };
 use flotilla_state_machines::{
     machines::{
-        convoy::{AbandonCause, Convoy, ConvoyId, ConvoyState, Priority, VesselClass},
+        convoy::{AbandonCause, AdmissionBytes, Convoy, ConvoyId, ConvoySpec, ConvoyState, Priority, VesselClass},
         lifecycle::{Ending, LifecycleState},
         vessel::{Vessel, VesselSpec},
     },
     placement::{Host, Lease, Request},
     Cause, CauseCategory, Failure, Resource,
 };
+
+/// The kinds a daemon's store holds.
+fn registry() -> KindRegistry {
+    decided_registry().expect("the kinds")
+}
 
 const HERE: &str = "here";
 const THERE: &str = "there";
@@ -88,7 +101,18 @@ fn delivered() -> ConvoyState {
 }
 
 fn a_convoy(state: ConvoyState) -> Resource<Convoy> {
-    resource(convoy::sample().spec().clone(), State::new(state, Timestamp(1)))
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        stall_nudges: Default::default(),
+        supervision: None,
+        vessels: Vec::new(),
+    };
+    let asked = flotilla_resources::ConvoySpec::builder().workflow_ref("w".into()).project_ref("p".into()).build();
+    let document = AdmissionDocument::of("c#1", &asked, workflow).encode().expect("a document");
+    let admission = Frozen::new(AdmissionBytes::new(document)).expect("freeze");
+    resource(ConvoySpec { admission: Some(admission), ..convoy::sample().spec().clone() }, State::new(state, Timestamp(1)))
 }
 
 fn with_failed_seat() -> Resource<Convoy> {
@@ -135,7 +159,7 @@ fn gave_up() -> LifecycleState {
 fn held_here(held: &Held, works_over: bool) -> bool {
     let mut answers = Vec::new();
     on_both_states!(&mut held.states(), |_backend, read| {
-        answers.push(holds_vessel(read, HERE, |_, _| Ok::<_, ReadError>(works_over)).expect("an answer"));
+        answers.push(holds_vessel(read, HERE, |_, _| Ok(works_over)).expect("an answer"));
     });
     assert_eq!(answers[0], answers[1], "both states answer alike");
     answers[0]
@@ -196,7 +220,7 @@ fn a_failed_vessel_holds_until_its_works_make_the_convoy_over() {
     assert!(!held_here(&held, true));
 }
 
-// Behaviour (#5339): a vessel whose state a later build wrote is there, and its crew may be at work:
+// Behaviour: a vessel whose state a later build wrote is there, and its crew may be at work:
 // it holds its home, and no other. So does a vessel that ended, of a convoy whose state does not read.
 #[test]
 fn what_does_not_read_holds() {
@@ -247,4 +271,61 @@ fn a_convoy_is_over_as_its_state_says_until_something_of_it_failed() {
     assert_eq!(is_over(&Held::of(&[("c#1", HERE, with_failed_seat())], &[]), "c#1", HERE), Ok(Some(Over::AsItsWorksRead)));
     let later = Held::of(&[("c#1", HERE, a_convoy(open()))], &[]).later("convoy", "c#1", "state", Cell::Text("zz"));
     assert!(matches!(is_over(&later, "c#1", HERE), Err(ReadError::Unreadable { field: "state", .. })));
+}
+
+// Behaviour: a convoy is asked for by name: this home's copy answers, else the lexically first home's.
+#[test]
+fn a_convoy_is_over_as_the_nearest_copy_says() {
+    let copies = [("c#1", HERE, a_convoy(open())), ("c#1", THERE, a_convoy(delivered()))];
+    let mut answers = Vec::new();
+    on_both_states!(&mut Held::of(&copies, &[]).states(), |_backend, read| {
+        for asker in [HERE, THERE, "elsewhere"] {
+            answers.push(over_named(read, "c#1", asker).expect("an answer"));
+        }
+        assert_eq!(over_named(read, "d#1", HERE), Ok(None));
+    });
+    let (here, there) = (Some((HERE.to_owned(), Over::Open)), Some((THERE.to_owned(), Over::Ended)));
+    let expected = [here.clone(), there, here];
+    assert_eq!(answers, [expected.clone(), expected].concat());
+}
+
+// Behaviour: a listing tells every convoy not yet retired, by home then name; one whose state
+// does not read is listed as unreadable, never left out.
+#[test]
+fn a_listing_tells_every_convoy_not_retired() {
+    let all = [
+        ("open#1", THERE, a_convoy(open())),
+        ("b#1", HERE, a_convoy(delivered())),
+        ("a#1", HERE, a_convoy(open())),
+        ("gone#1", HERE, a_convoy(ConvoyState::Retired)),
+        ("unread#1", HERE, a_convoy(open())),
+    ];
+    let held = Held::of(&all, &[]).later("convoy", "unread#1", "state", Cell::Text("zz"));
+    let read = |open| Some(ListedRecord { open, project: "p".into(), title: None, started_by: None });
+    let expected: Vec<ListedConvoy> =
+        [("a#1", HERE, read(true)), ("b#1", HERE, read(false)), ("unread#1", HERE, None), ("open#1", THERE, read(true))]
+            .into_iter()
+            .map(|(name, home, read)| ListedConvoy { name: name.into(), home: home.into(), read })
+            .collect();
+    on_both_states!(&mut held.states(), |backend, state| assert_eq!(unretired(state), Ok(expected.clone()), "{backend}"));
+}
+
+// Behaviour: what holds a convoy is refused while a dependent's state does not read, so the convoy is
+// not taken as free of it; a field no hold asks for refuses nothing.
+#[test]
+fn an_unreadable_dependent_is_no_release() {
+    let of = || {
+        Held::of(&[("c#1", HERE, a_convoy(delivered()))], &[("c-work#1", HERE, a_vessel(("c#1", HERE), "work", 1, gone(Ending::Released)))])
+    };
+    let cases = [
+        (of(), Some(BTreeSet::new())),
+        (of().later("vessel", "c-work#1", "priority", Cell::Int(-1)), Some(BTreeSet::new())),
+        (of().later("vessel", "c-work#1", "state", Cell::Text("zz")), None),
+    ];
+    for (held, expected) in cases {
+        on_both_states!(&mut held.states(), |backend, read| {
+            let convoy = read.get::<ConvoySpec>("c#1", HERE).expect("it reads").expect("held");
+            assert_eq!(holds(read, &convoy).ok(), expected, "{backend}");
+        });
+    }
 }

@@ -32,8 +32,8 @@ use flotilla_resources::{
         engine::{seat_address, split_launch, CrewRelaunch, RelaunchCause as OldCause},
     },
     convoy_records::{
-        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, SeatRecord,
-        UnreadableLaunch,
+        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, ListedConvoy, Over,
+        SeatRecord, UnreadableLaunch,
     },
     lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince},
@@ -41,7 +41,7 @@ use flotilla_resources::{
     relaunches::launch_name,
     DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
-use flotilla_schema::{Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
+use flotilla_schema::{read::EngineRead, Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, ReadError, Timestamp};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
@@ -53,7 +53,12 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::{convoy_map as map, convoys::newest_launch, holds::holds};
+use super::{
+    convoy_map as map,
+    convoys::newest_launch,
+    holds::{holds, HoldsError},
+    reads::{self, in_place},
+};
 use flotilla_engine_messages::awaiting::{OpenAwaiting, STALL};
 
 /// How many changes a slow follower may fall behind by; one that lags rereads everything.
@@ -270,15 +275,31 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String> {
         let home = home.unwrap_or(&self.home);
-        let read = self.read()?;
-        let launch = read.get::<Resource<Convoy>>(name, home).map_err(|error| format!("engine convoys: {error}"))?;
-        let Some(launch) = launch else { return Ok(None) };
-        let label = launch.label();
-        if label == ConvoyLabel::Retired {
-            return Ok(Some(LaunchHolds::Retired));
-        }
-        let held = holds(&read, &launch, home).map_err(|error| format!("engine convoys {name}'s holds at {home}: {error}"))?;
-        Ok(Some(if label == ConvoyLabel::Open { LaunchHolds::Open(held) } else { LaunchHolds::Ended(held) }))
+        let held = in_place(&self.service, |read| {
+            let Some(launch) = read.get::<ConvoySpec>(name, home)? else { return Ok(None) };
+            Ok(Some(match launch.get(ConvoySpec::STATE)? {
+                ConvoyLabel::Open => LaunchHolds::Open(holds(read, &launch)?),
+                ConvoyLabel::Delivered | ConvoyLabel::Abandoned => LaunchHolds::Ended(holds(read, &launch)?),
+                ConvoyLabel::Retired => LaunchHolds::Retired,
+            }))
+        })?;
+        held.map_err(|error: HoldsError| format!("engine convoys {name}'s holds at {home}: {error}"))
+    }
+
+    fn over(&self, name: &str) -> Result<Option<(String, Over)>, String> {
+        in_place(&self.service, |read| reads::over_named(read, name, &self.home))?
+            .map_err(|error| format!("engine convoys {name}: {error}"))
+    }
+
+    fn holds_vessel(&self, works_over: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
+        in_place(&self.service, |read| {
+            reads::holds_vessel(read, &self.home, |name, home| works_over(name, home).map_err(ReadError::Storage))
+        })?
+        .map_err(|error| format!("engine vessels: {error}"))
+    }
+
+    fn unretired(&self) -> Result<Vec<ListedConvoy>, String> {
+        in_place(&self.service, |read| reads::unretired(read))?.map_err(|error| format!("engine convoys: {error}"))
     }
 
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {

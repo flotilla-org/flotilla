@@ -11,7 +11,7 @@ use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     crew_changes::{self, CrewChange},
     lifecycle_reads::LifecycleReads,
-    vessel_reads, Host, HostStatusPatch, ResourceError,
+    Host, HostStatusPatch, ResourceError,
 };
 use flotilla_store::{apply_status_patch, kind_ports::KindKeyed};
 use futures::StreamExt;
@@ -94,7 +94,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     // The changes are followed before the first read, so none between the two is missed.
     let mut changes = crew_changes::changes(Arc::clone(&lifecycles)).ready_chunks(64);
     let mut active_convoys = ActiveConvoys::listed(lifecycles.as_ref(), &canonical_host_id).map_err(ResourceError::other)?;
-    let mut vessels_held = holds_vessels(lifecycles.as_ref()).map_err(ResourceError::other)?;
+    let mut vessels_held = convoy_reads::holds_vessel(lifecycles.as_ref()).map_err(ResourceError::other)?;
     maintain_and_publish(
         &mut inhibitor,
         effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
@@ -113,7 +113,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                     // A lost vessel is held until its convoy is over, so either's change reads both.
                     Some(changed) => active_convoys
                         .apply(&changed, lifecycles.as_ref(), &canonical_host_id)
-                        .and_then(|()| holds_vessels(lifecycles.as_ref())),
+                        .and_then(|()| convoy_reads::holds_vessel(lifecycles.as_ref())),
                     None => Err("the changes the sleep inhibitor follows ended".to_owned()),
                 };
                 match held {
@@ -144,14 +144,6 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
             }
         }
     }
-}
-
-/// Whether this home holds a vessel: only its own hold its host awake. One that does not read
-/// counts (#5339): it is there, and its crew may be at work.
-fn holds_vessels(lifecycles: &dyn LifecycleReads) -> Result<bool, String> {
-    let home = lifecycles.home()?;
-    let unread = lifecycles.unreadable(&lifecycles.vessels()?.codes())?;
-    Ok(unread.iter().any(|vessel| vessel.home == home) || !vessel_reads::listed_launches_here(lifecycles)?.is_empty())
 }
 
 /// The Host record the inhibitor reports its health on.

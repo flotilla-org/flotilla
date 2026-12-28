@@ -74,18 +74,26 @@ pub struct BothStates {
 
 impl BothStates {
     pub fn of(source: &mut Store, kinds: &KindRegistry) -> BothStates {
-        let connection = Connection::open_in_memory().expect("memory database");
-        let mut sqlite = SqliteState::open(connection, kinds.clone()).expect("sqlite state");
-        let mut memory = MemoryState::new(kinds);
-        let mut documents = Documents::default();
+        let mut states = BothStates::empty(kinds);
         for home in source.held_homes() {
-            let entries = entries_of(source, &home);
-            let changes = changes_of(&entries);
-            documents.0.extend(Documents::of(&entries).0);
-            apply_all(&mut memory, &entries, &changes);
-            apply_all(&mut sqlite, &entries, &changes);
+            states.take(source, &home);
         }
-        BothStates { memory, sqlite, documents }
+        states
+    }
+
+    pub fn empty(kinds: &KindRegistry) -> BothStates {
+        let connection = Connection::open_in_memory().expect("memory database");
+        let sqlite = SqliteState::open(connection, kinds.clone()).expect("sqlite state");
+        BothStates { memory: MemoryState::new(kinds), sqlite, documents: Documents::default() }
+    }
+
+    /// Applies `home`'s log, which `source` holds from its first entry.
+    pub fn take(&mut self, source: &mut Store, home: &str) {
+        let entries = entries_of(source, home);
+        let changes = changes_of(&entries);
+        self.documents.0.extend(Documents::of(&entries).0);
+        apply_all(&mut self.memory, &entries, &changes);
+        apply_all(&mut self.sqlite, &entries, &changes);
     }
 
     pub fn memory(&self) -> MemoryReading<'_> {

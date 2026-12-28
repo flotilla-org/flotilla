@@ -19,6 +19,7 @@ async-trait = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
+thiserror = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
 
