@@ -56,6 +56,8 @@ struct Stage {
     renderer: Renderer,
     draw: Draw,
     camera: Option<Camera>,
+    #[cfg(all(feature = "display", target_os = "macos"))]
+    peak_bytes: Option<[u64; 2]>,
 }
 
 impl Stage {
@@ -74,6 +76,9 @@ impl Stage {
             draw,
             host,
             camera: None,
+            #[cfg(all(feature = "display", target_os = "macos"))]
+            peak_bytes: (std::env::var("PRISM_RESIDENCY_TRACE").as_deref() == Ok("1"))
+                .then_some([0; 2]),
         }
     }
 
@@ -225,6 +230,12 @@ impl Show {
         if stage.draw(self.seconds, self.free.as_ref()) {
             self.frames.0 += 1;
             self.submitted += 1;
+            #[cfg(all(feature = "display", target_os = "macos"))]
+            if let (Some(peak), Some(probe)) = (&mut stage.peak_bytes, stage.host.probe()) {
+                for (high, sample) in peak.iter_mut().zip(probe.residency()) {
+                    *high = (*high).max(sample);
+                }
+            }
         }
         let span = self.frames.1.elapsed().as_secs_f32();
         if span > 0.5 {
@@ -319,6 +330,9 @@ impl Film {
             .expect("viewer");
         #[cfg(all(feature = "display", target_os = "macos"))]
         if let Some(probe) = show.stage.as_ref().and_then(|stage| stage.host.probe()) {
+            if let Some([physical, metal]) = show.stage.as_ref().and_then(|s| s.peak_bytes) {
+                eprintln!("sampled_peak_bytes physical={physical} metal={metal}");
+            }
             for n in 1..=probe.issued() {
                 let [start, acquired, callback, w, h] = probe.acquisition(n);
                 let shown = probe.stamp(n);

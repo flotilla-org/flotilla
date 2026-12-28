@@ -57,3 +57,12 @@ positive physical width and height) in the argument list supplied to
 constrain or resize the window. Verify the actual drawable dimensions
 on every receipt before comparing different hosts. The offline export
 option `size=` remains independent.
+
+For a separate memory run with the Metal display probe, set both
+`PRISM_PRESENT_TRACE=1` and `PRISM_RESIDENCY_TRACE=1`. The viewer writes
+`sampled_peak_bytes physical=… metal=…` to stderr on exit. It takes the
+maximum of each counter separately after successful submissions. Physical
+is the viewer task's footprint. Metal is the device's current allocated
+size in that process. Do not add them. These samples can miss allocations
+between submissions, exclude remote publishers and do not include a
+separate peak during setup. Leave residency tracing off for cadence runs.

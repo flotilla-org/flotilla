@@ -1,0 +1,32 @@
+[workspace]
+
+[package]
+name = "helm-delivery"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+prism-core = { path = "../../../crates/core" }
+prism-panels = { path = "../../../crates/panels", features = ["study"] }
+prism-world = { path = "../../../crates/world", features = ["boats","rehearsal"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal","std","wgsl"] }
+glam = "0.33"
+bytemuck = "1"
+
+prism-capture = { path = "../../../crates/capture" }
+prism-shot-viewer = { path = "../../shot-viewer", features = ["offline","display"] }
+jackstay = { path = "../../../../jackstay/crates/jackstay", features = ["backend-macos"] }
+jackstay-wgpu = { path = "../../../../jackstay/crates/jackstay-wgpu" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+prism-native-surface = { path = "../../native-surface", features = ["display"] }
+
+[features]
+window = []
+
+[[bin]]
+name = "helm-delivery"
+path = "../src/delivery.rs"

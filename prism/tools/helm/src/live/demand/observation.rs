@@ -23,6 +23,8 @@ struct Packet {
 pub(super) struct Input {
     updates: Rehearsal<Packet>,
     latest: Option<Packet>,
+    origin_ns: Option<u64>,
+    trace: bool,
 }
 
 fn decode(text: &str) -> Result<Packet, String> {
@@ -45,13 +47,36 @@ impl Input {
         Self {
             updates: Rehearsal::watch(path, decode).expect("observation input unavailable"),
             latest: None,
+            trace: std::env::var_os("HELM_SOURCE_TRACE").is_some(),
+            origin_ns: std::env::var("HELM_SOURCE_ORIGIN_NS").ok().map(|v| {
+                v.parse()
+                    .expect("expected same-host monotonic origin in ns")
+            }),
         }
     }
-    pub fn read(&mut self, frame: usize) -> Option<(Stamp, Sample)> {
+    // Keep exposure, score and presentation on their own clocks. Only
+    // observation validity uses the shared publisher time domain.
+    pub fn read(&mut self, local: usize) -> (usize, Option<(Stamp, Sample)>) {
+        let frame = self.origin_ns.map_or(local, source_frame);
+        if self.trace {
+            eprintln!("observed {local} {frame}");
+        }
         let mut next = None;
         self.updates.adopt(&mut next);
-        select(&mut self.latest, next, frame)
+        (frame, select(&mut self.latest, next, frame))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn source_frame(origin: u64) -> usize {
+    let now = prism_native_surface::receipts::now_ns();
+    let elapsed = now.checked_sub(origin).expect("source origin in future");
+    (u128::from(elapsed) * 60 / 1_000_000_000) as usize
+}
+
+#[cfg(not(target_os = "macos"))]
+fn source_frame(_: u64) -> usize {
+    panic!("no shared host clock configured")
 }
 
 fn select(
