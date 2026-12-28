@@ -8,7 +8,7 @@
 //! observed is its writer's to say: it ends the session Lost when the process goes.
 
 use chrono::{DateTime, Utc};
-use flotilla_protocol::{AgentActivity, AgentSessionReading, CrewAttention};
+use flotilla_protocol::{agent_choice::kept, AgentActivity, AgentSessionReading, CrewAttention};
 
 /// The cause an activity read from the agent's screen records. A hook records its native event
 /// name instead.
@@ -73,7 +73,7 @@ impl TypedText {
     }
 }
 
-/// `text`'s lines, but for what a composer rewrites: whitespace, control characters, and the 8-bit
+/// `text`'s lines, but for what a composer rewrites: what [`kept`] leaves out, and the 8-bit
 /// control sequences and link marks Codex takes out of a paste, with all that follows one with no end.
 /// Those spelled with an escape stay: cleat types that as a space.
 pub fn lines(text: &str) -> Vec<String> {
@@ -89,7 +89,6 @@ pub fn lines(text: &str) -> Vec<String> {
         };
     }
     plain.push_str(rest);
-    let kept = |line: &str| line.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>();
     plain.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
 }
 

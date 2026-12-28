@@ -1160,7 +1160,7 @@ pub(super) async fn page(local: &Path, thread: &str, before: u64) -> Result<Page
 }
 
 /// [`page`], of at least `limit` items or all there are.
-pub(super) async fn page_of(local: &Path, thread: &str, before: u64, limit: u32) -> Result<Page, String> {
+pub(super) async fn page_of<T: serde::de::DeserializeOwned>(local: &Path, thread: &str, before: u64, limit: u32) -> Result<T, String> {
     let path = format!("/threads/{thread}/events?before={before}&limit={limit}");
     read_json(&path, &request(local, Method::GET, &path, None).await?)
 }

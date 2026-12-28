@@ -19,7 +19,8 @@ crew's own `Hello` says. A `seq` grows and is
 the same however the event is read, but is not consecutive; `earlierItems` is 0 at the start and
 an estimate elsewhere; and a page can hold the result of a call that is further back. A Fearnought
 crew's events are numbered otherwise once it has finished: `after` one that was live starts over with a
-snapshot, and `before` one is refused. The stream closes when the session has ended. Any other end is an error in the body: ask again with `after`.
+snapshot, and `before` one is refused. The stream closes when the session has ended. Any other end is an error in the body,
+as when a reader has fallen too far behind: ask again with `after`.
 
 | Status | `code` | |
 |---|---|---|
@@ -47,9 +48,10 @@ convoy's, the convoy: `reviewer of Fix the parser`. `address` is a crew's addres
 
 A header says how its message ends, `until end`, and that line, `[end]`, follows the message; a message that has
 such a line itself ends with `[end 2]`, and so on. So a prompt that holds several messages is shown as
-several, each from its own sender, whatever one of them quotes. A prompt framed before endings were
-written, or of more than 20 messages to a Fearnought crew, keeps its text whole, as `orchestrator`
-`flotilla`, if it holds several headers.
+several, each from its own sender, whatever one of them quotes. One where other words share a header's or an
+ending's line keeps its text whole, as `orchestrator` `flotilla`: whose each word is cannot be told. A prompt
+framed before endings were written, or of more than 20 messages to a Fearnought crew, does too, if it holds
+several headers.
 
 A subagent's own conversation is not served. A terminal crew has no checklist or background-task
 documents, as a Fearnought crew does: those add up a whole transcript, and this reads one from its end.

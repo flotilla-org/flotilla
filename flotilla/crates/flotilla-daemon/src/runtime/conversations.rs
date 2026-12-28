@@ -267,9 +267,18 @@ impl Reader {
 
     async fn passed_on(&self, address: &Address, fed: Fed, watch: EngineWatch, after: Option<u64>) -> Result<Watched, Unserved> {
         let socket = self.server(&fed).await?;
-        let (hello, events) = passed_on::watch(&socket, &fed.thread, after).await.map_err(unread)?;
-        let feed =
-            Feed { reader: self.clone(), address: address.clone(), fed, socket, watch, events: Some(events.boxed()), read: 0, last: None };
+        let (hello, read, events) = passed_on::watch(&socket, &fed.thread, after).await.map_err(unread)?;
+        let feed = Feed {
+            reader: self.clone(),
+            address: address.clone(),
+            fed,
+            socket,
+            watch,
+            events: Some(events.boxed()),
+            read,
+            settled: None,
+            last: None,
+        };
         Ok(Watched { hello, more_at: None, events: feed.events().boxed() })
     }
 
@@ -494,8 +503,10 @@ struct Feed {
     watch: EngineWatch,
     /// None once its server closed it: the session's record then says that it has ended.
     events: Option<BoxStream<'static, Passed>>,
-    /// The newest of the server's events read.
+    /// The newest of the server's events read, or the one the reader had.
     read: u64,
+    /// Whether the agent was idle after what was passed on; none where nothing was.
+    settled: Option<bool>,
     /// The newest there is, once the session has ended.
     last: Option<u64>,
 }
@@ -523,10 +534,16 @@ impl Steps for Feed {
                         Change::Changed(changed) => changed.name == self.fed.name,
                         Change::Rescan(home) => home == self.fed.home,
                     });
-                    if changed && self.ended().await? {
-                        if self.events.is_none() {
-                            return Ok((Vec::new(), false));
+                    if !changed {
+                        continue;
+                    }
+                    let ended = self.ended().await?;
+                    if self.events.is_none() {
+                        match ended {
+                            true => return self.closed(),
+                            false => self.fell_behind().await?,
                         }
+                    } else if ended {
                         // What its server has still to say, if that is there: it says no more once closed.
                         self.last = Some(passed_on::newest(&self.socket, &self.fed.thread).await.unwrap_or(u64::MAX));
                     }
@@ -534,6 +551,13 @@ impl Steps for Feed {
                 event = event => match event {
                     Some(Ok((seq, events))) => {
                         self.read = self.read.max(seq);
+                        for event in &events {
+                            self.settled = Some(match event {
+                                Event::StateSnapshot(state) if state.key.as_deref() == Some(STATUS) => state.snapshot == STATUS_IDLE,
+                                Event::RunStarted(_) => false,
+                                _ => self.settled.unwrap_or(false),
+                            });
+                        }
                         if !events.is_empty() {
                             return Ok((events, true));
                         }
@@ -541,8 +565,11 @@ impl Steps for Feed {
                     // One that broke off has more, in what the crew's harness kept.
                     Some(Err(why)) => return Err(why),
                     None => match self.last {
-                        None => self.events = None,
-                        Some(u64::MAX) => return Ok((Vec::new(), false)),
+                        None => {
+                            self.fell_behind().await?;
+                            self.events = None;
+                        }
+                        Some(u64::MAX) => return self.closed(),
                         Some(_) => return Err("its server closed the stream before its end".into()),
                     },
                 },
@@ -552,6 +579,24 @@ impl Steps for Feed {
 }
 
 impl Feed {
+    /// An error where the server closed the stream on a reader too far behind, as it does by itself: an
+    /// event is then there that was not sent. One that does not answer is closing.
+    async fn fell_behind(&mut self) -> Result<(), String> {
+        match passed_on::newest(&self.socket, &self.fed.thread).await {
+            Ok(newest) if newest > self.read => Err("its server closed the stream on a reader that fell behind".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The end of a stream whose session has ended and whose server is no longer there to say what
+    /// its last event was. An agent left at work had more to say.
+    fn closed(&self) -> Result<(Vec<Event>, bool), String> {
+        match self.settled.unwrap_or(true) {
+            true => Ok((Vec::new(), false)),
+            false => Err("its server went before the conversation settled".into()),
+        }
+    }
+
     /// Whether the session has ended; an error where it has another conversation now.
     async fn ended(&mut self) -> Result<bool, String> {
         match self.reader.told(&self.address).await {

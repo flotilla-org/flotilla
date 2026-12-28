@@ -17,6 +17,7 @@ use std::{
 };
 
 use conversation_events::{Event, Page, Role, StateSnapshot, STATUS, STATUS_IDLE};
+use flotilla_agent_connector::kept;
 use flotilla_messaging::without_endings;
 use serde::Deserialize;
 
@@ -89,10 +90,6 @@ fn neighbours(prompts: &[Prompt], names: &[String]) -> Option<(String, Vec<usize
         let id = run_id(&names[run.clone()]);
         ids.contains(id.as_str()).then(|| (id, run.collect()))
     })
-}
-
-fn kept(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect()
 }
 
 /// Which of `due` the turn `prompt` carried: the text says which it may be, equal messages among

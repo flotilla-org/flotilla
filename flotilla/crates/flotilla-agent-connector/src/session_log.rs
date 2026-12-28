@@ -277,8 +277,8 @@ pub struct PromptRecord {
 }
 
 impl PromptRecord {
-    /// Whether this is the prompt `typed`: the same text but for whitespace and control
-    /// characters, which a composer rewrites.
+    /// Whether this is the prompt `typed`: the same text but for what a composer rewrites
+    /// ([`kept`]).
     pub fn is(&self, typed: &str) -> bool {
         self.joins(&[typed]).is_some()
     }
@@ -304,8 +304,21 @@ impl PromptRecord {
     }
 }
 
-fn kept(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect()
+/// What of `text` a composer leaves as it was: all but whitespace and control characters, which each
+/// harness rewrites, and the characters that show nothing, which Claude Code takes out of a prompt
+/// (from 2.1.277).
+pub fn kept(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace() && !c.is_control() && !unseen(*c)).collect()
+}
+
+/// Whether `c` shows nothing: a format character, or one Unicode has a reader ignore.
+fn unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}'
+        | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// One harness version's session log.

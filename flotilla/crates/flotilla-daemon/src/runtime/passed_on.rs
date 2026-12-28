@@ -96,12 +96,12 @@ impl Passing {
 }
 
 /// Thread `thread` followed: after the event at place `after` where its server can go on from it, else
-/// from a snapshot. Each event comes with the server's number of the newest read by then.
+/// from a snapshot. With the number the server's events go on from, and each event's own.
 pub(super) async fn watch(
     socket: &Path,
     thread: &str,
     after: Option<u64>,
-) -> Result<(Hello, impl Stream<Item = Result<(u64, Vec<Event>), String>> + Send + use<>), String> {
+) -> Result<(Hello, u64, impl Stream<Item = Result<(u64, Vec<Event>), String>> + Send + use<>), String> {
     // A reader partway through a prompt is given it from its start, less what it has.
     let asked = after.map(event_at).map(|(event, within)| if within == 0 { event } else { event.saturating_sub(2) });
     let (body, encoding) = fearnought::watch(socket, thread, asked).await?;
@@ -131,20 +131,22 @@ pub(super) async fn watch(
     let had = after.filter(|_| hello.snapshot.is_none()).unwrap_or(0);
     let mut passing = Passing::default();
     let events = events.map(move |event| {
-        let event = match serde_json::from_value::<Event>(event?) {
+        let event = event?;
+        let seq = number(&event);
+        let event = match serde_json::from_value::<Event>(event) {
             Ok(event) => event,
             // As Fearnought's own readers pass over one they cannot read.
             Err(error) => {
                 info!(%error, "an event of a Fearnought conversation could not be read");
-                return Ok((0, Vec::new()));
+                return Ok((seq, Vec::new()));
             }
         };
-        let seq = event.seq();
         let mut told = passing.take(event);
         told.retain(|event| event.seq() == 0 || event.seq() > had);
         Ok((seq, told))
     });
-    Ok((hello, events))
+    let from = asked.filter(|_| hello.snapshot.is_none()).unwrap_or(0);
+    Ok((hello, from, events))
 }
 
 /// Up to `limit` items before the event at place `before`.
@@ -152,7 +154,7 @@ pub(super) async fn page(socket: &Path, thread: &str, before: u64, limit: u32) -
     let (event, within) = event_at(before);
     // One within a prompt is given what of the prompt comes before it.
     let asked = if within == 0 { event } else { event.saturating_add(3) };
-    let page = fearnought::page_of(socket, thread, asked, limit).await?;
+    let page: Page = fearnought::page_of(socket, thread, asked, limit).await?;
     let mut passing = Passing::default();
     let mut events: Vec<Event> = page.events.into_iter().flat_map(|event| passing.take(event)).collect();
     events.extend(passing.release(None));
@@ -160,10 +162,15 @@ pub(super) async fn page(socket: &Path, thread: &str, before: u64, limit: u32) -
     Ok(Page { events, oldest_seq: place(page.oldest_seq).min(before), ..page })
 }
 
+/// The number the server gave `event`, whether or not this build reads the rest of it.
+fn number(event: &Value) -> u64 {
+    event["seq"].as_u64().unwrap_or(0)
+}
+
 /// The server's number of the thread's newest event.
 pub(super) async fn newest(socket: &Path, thread: &str) -> Result<u64, String> {
-    let page = fearnought::page_of(socket, thread, u64::MAX, 1).await?;
-    Ok(page.events.last().map_or(0, Event::seq))
+    let page: Value = fearnought::page_of(socket, thread, u64::MAX, 1).await?;
+    Ok(page["events"].as_array().and_then(|events| events.last()).map_or(0, number))
 }
 
 #[cfg(test)]

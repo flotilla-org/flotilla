@@ -19,7 +19,7 @@ use crate::{
     crew_away_from_home::away,
     crew_conversations::{address, page, refused, turn, Crew, Door, Viewer},
     dummy_accounts::declare,
-    fearnought::{probe, steer, Fed},
+    fearnought::{ask, probe, steer, Fed},
     given_once::prompts,
     host_direct_kind,
     moved_crews::message_to,
@@ -132,6 +132,39 @@ async fn a_fearnought_crews_conversation_is_followed_resumed_paged_and_ended() {
     let (status, why) = refused(&door, crew.as_str(), "").await;
     assert_eq!((status, why.contains("\"not_saved\"")), (StatusCode::INTERNAL_SERVER_ERROR, true), "its harness kept nothing: {why}");
     assert!(why.contains("The coder of \\\"watched\\\" has ended"), "{why}");
+}
+
+// A server closes the stream of a reader that falls too far behind, while its crew works on. That is
+// told as a break, and the reader that comes back has the rest, each event once.
+#[tokio::test(start_paused = true)]
+async fn a_reader_that_falls_behind_is_told_and_goes_on() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "behind", &kind).await;
+    let (door, crew) = (relayed(&daemon), of(&daemon, &fed));
+    let viewer = Viewer::open(&door, &crew, "").await;
+    steer(&fed.socket, &fed.thread, "flood").await;
+    let newest = format!("/threads/{}/events?before={}&limit=1", fed.thread, u64::MAX);
+    let written =
+        |page: &Value| page["events"].as_array().and_then(|events| events.last()).is_some_and(|event| event["snapshot"] == "idle");
+    while !written(&ask(&fed.socket, reqwest::Method::GET, &newest, None).await) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    let (mut read, broke) = viewer.rest().await;
+    let had = read.len();
+    assert!(broke.is_some(), "it is not closed as one that ended, after {had} events");
+    let mut back = Viewer::open(&door, &crew, &format!("?after={}", read.last().expect("it had some").seq())).await;
+    assert_eq!(back.snapshot, None, "it goes on");
+    while !matches!(read.last(), Some(Event::StateSnapshot(state)) if state.snapshot == "idle") || read.len() == had {
+        read.push(back.next().await.expect("the stream goes on").expect("and does not break off"));
+    }
+    let flood = read.iter().filter_map(|event| match event {
+        Event::TextMessageContent(text) if text.delta.starts_with("flood ") => Some(text.delta.clone()),
+        _ => None,
+    });
+    assert!(flood.eq((0..20_000).map(|n| format!("flood {n} "))), "each of the flood once, of which {had} events came first");
+    assert!(read.is_sorted_by(|a, b| a.seq() < b.seq()));
 }
 
 // Several Messages that wait are given in one prompt. Each is shown as its own sender's, though one
