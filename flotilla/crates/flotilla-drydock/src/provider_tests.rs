@@ -794,16 +794,14 @@ fn a_failed_provision_keeps_what_it_left() {
     assert!(matches!(failure.error, flotilla_api::ApiError::Protocol { kind: ProtocolErrorKind::Refused, .. }), "{failure:?}");
 }
 
-/// An environment drydock created that flotilla cannot read is still left at
-/// the vendor: here, one stopped for no stated cause.
-#[test]
-fn an_unreadable_created_environment_is_left_made() {
-    let environment = wire::Environment {
+/// Drydock's `reference` environment `vendor-7`, in `state`.
+fn made(state: wire::Observation) -> wire::Environment {
+    wire::Environment {
         caller: None,
         id: "vendor-7".into(),
         label: Some("crew".into()),
         provider: "reference".into(),
-        state: wire::Observation::Stopped { cause: None, kept: None },
+        state,
         granted_size: None,
         egress: wire::Enforcement::Advisory,
         platform: None,
@@ -814,7 +812,26 @@ fn an_unreadable_created_environment_is_left_made() {
         mounts: None,
         resources: None,
         image_user: None,
-    };
-    let failure = created(&environment).expect_err("flotilla reads a stopped environment only with its cause");
+    }
+}
+
+/// Drydock may state no cause for an environment that stopped or went; flotilla reads it so.
+#[test]
+fn an_ending_with_no_stated_cause_is_read_without_one() {
+    use flotilla_api::Observation;
+    for (state, read) in [
+        (wire::Observation::Stopped { cause: None, kept: None }, Observation::Stopped { cause: None }),
+        (wire::Observation::Gone { cause: None }, Observation::Gone { cause: None }),
+    ] {
+        assert_eq!(created(&made(state)).expect("read").state, read);
+    }
+}
+
+/// An environment drydock created that flotilla cannot read is still left at
+/// the vendor: here, one stopped for a cause flotilla does not know.
+#[test]
+fn an_unreadable_created_environment_is_left_made() {
+    let failure = created(&made(wire::Observation::Stopped { cause: Some(wire::StopCause::PausedByRequest), kept: None }))
+        .expect_err("flotilla does not know the cause");
     assert_eq!(failure.left, flotilla_api::Left::Made { provider: "reference".into(), id: "vendor-7".into() });
 }

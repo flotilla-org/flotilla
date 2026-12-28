@@ -378,10 +378,19 @@ pub struct Mounted {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Observation {
     Running,
-    Stopped { cause: StopCause },
-    Gone { cause: GoneCause },
+    // Drydock states a cause only where its vendor does.
+    Stopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<StopCause>,
+    },
+    Gone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<GoneCause>,
+    },
     Transitioning {},
-    Unknown { reason: UnknownReason },
+    Unknown {
+        reason: UnknownReason,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -444,11 +453,21 @@ pub struct Event {
 pub enum EventKind {
     Created,
     Running {},
-    Stopped { cause: StopCause },
-    Paused { cause: StopCause },
+    Stopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<StopCause>,
+    },
+    Paused {
+        cause: StopCause,
+    },
     Resumed,
-    Gone { cause: GoneCause },
-    Exposure { name: String },
+    Gone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<GoneCause>,
+    },
+    Exposure {
+        name: String,
+    },
 }
 
 /// The kind of a vessel's reach. Its endpoint and secret stay with drydock.

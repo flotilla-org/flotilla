@@ -70,7 +70,7 @@ mod tests {
             use flotilla_environment::environment::{ObservationState, ProviderObservation, StoppedCause, UnknownReason};
             ProviderObservation::new(match &self.status {
                 flotilla_protocol::EnvironmentStatus::Running => ObservationState::Running,
-                flotilla_protocol::EnvironmentStatus::Stopped => ObservationState::Stopped { cause: StoppedCause::GuestHalted },
+                flotilla_protocol::EnvironmentStatus::Stopped => ObservationState::Stopped { cause: Some(StoppedCause::GuestHalted) },
                 status => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: format!("{status:?}") } },
             })
         }

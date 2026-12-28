@@ -145,7 +145,7 @@ impl ProvisionedEnvironment for HostHandle {
     }
     async fn observe(&self) -> super::ProviderObservation {
         super::ProviderObservation::new(if self.detached.load(Ordering::Acquire) {
-            super::ObservationState::Gone { cause: super::GoneCause::DestroyedByRequest }
+            super::ObservationState::Gone { cause: Some(super::GoneCause::DestroyedByRequest) }
         } else {
             super::ObservationState::Running
         })
