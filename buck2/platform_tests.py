@@ -111,6 +111,8 @@ PLATFORMS = {
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
+            # Tender names no callers there, so refuses a service that needs them.
+            ("//rigging:tender-test-library", ["a_service_that_needs_its_callers_named"]),
             "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
             # wheelhouse: UI Automation, quoting for cmd, named pipes, file

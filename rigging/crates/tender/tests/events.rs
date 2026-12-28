@@ -82,7 +82,14 @@ impl Node {
     async fn publish(&self, id: &PublicationId) -> JoinHandle<()> {
         let endpoint = local::endpoint(self.root.path(), &id.name);
         let echo = local::echo(&endpoint);
-        let request = PublishEndpoint { id: id.clone(), label: Label("echo".into()), display: String::new(), endpoint, audience: None };
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: Label("echo".into()),
+            display: String::new(),
+            endpoint,
+            audience: None,
+            needs_caller: false,
+        };
         self.control.post::<_, serde_json::Value>(api::PUBLISH, &request).await.expect("publish");
         echo
     }

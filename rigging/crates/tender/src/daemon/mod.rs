@@ -44,7 +44,7 @@ use tokio::{
 pub use self::config::{Config, ConfiguredGrant, ConfiguredPublication, TrustedFile};
 use self::{
     bindings::{BINDING_GRACE, Bindings, Endpoints},
-    callers::{Callers, Entry},
+    callers::{Callers, Entry, can_name},
     events::Snapshot,
 };
 #[cfg(target_os = "linux")]
@@ -53,7 +53,7 @@ use crate::runtime::BootClock;
 use crate::runtime::ProcessClock;
 use crate::{
     Availability, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId, PublishRequest, Scope,
-    Session, Tender,
+    Session, Tender, Unnamed,
     api::{
         BindingEntry, Caller, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, SetAudience,
         TrustedInstance, TrustedMember,
@@ -138,6 +138,21 @@ fn private_directory(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// What a runtime directory's path is too long for among the names this
+/// instance makes in it.
+fn no_room(runtime: &Path) -> Vec<&'static str> {
+    let mut lacking = Vec::new();
+    if can_name(runtime) == Err(Unnamed::NoRoom) {
+        lacking.push("no caller can be named, so services that need their callers named are refused");
+    }
+    // The name every Binding too long to be readable has.
+    let hashed = PublicationId::new("vessel/x", "x".repeat(paths::MAX_ENDPOINT));
+    if paths::binding_path(runtime, &hashed).as_os_str().len() > paths::MAX_ENDPOINT {
+        lacking.push("Bindings with long names cannot be placed");
+    }
+    lacking
+}
+
 pub struct Daemon {
     inner: Arc<Inner>,
     /// Dropped as the daemon stops, which ends every event feed.
@@ -196,6 +211,11 @@ impl Daemon {
         // Pipes have no directory to make.
         #[cfg(unix)]
         private_directory(&paths.runtime)?;
+        // Said at the start, not at the first connection that needs the room,
+        // and before the daemon's own sockets, which a longer one still can't hold.
+        for lacking in no_room(&paths.runtime) {
+            tracing::warn!(runtime = %paths.runtime.display(), "the path of the runtime directory is too long: {lacking}. Set a shorter XDG_RUNTIME_DIR, or move TENDER_ROOT where that is set");
+        }
         let config = Config::load(&paths.config_file())?;
         let trusted = TrustedFile::load(&paths.trusted_file())?;
         for member in &trusted.instances {
@@ -397,12 +417,14 @@ impl Inner {
             display: configured.display,
             endpoint: configured.endpoint,
             audience: configured.audience,
+            needs_caller: false,
         }
     }
 
     /// The endpoint is probed first, outside the state lock, so a slow
     /// endpoint never holds up other control requests. One that does not
-    /// answer is reserved, unavailable, until maintenance sees it answer.
+    /// answer is reserved, unavailable, until maintenance sees it answer. So
+    /// is one that needs its callers named while they can't be, saying why.
     pub(crate) async fn publish(&self, request: PublishEndpoint) -> Result<Publication, Error> {
         let live = reachable(&request.endpoint).await;
         let id = request.id.clone();
@@ -417,13 +439,19 @@ impl Inner {
             display: request.display.clone(),
             audience: request.audience.clone(),
         };
-        let (lease, pump) = if live {
+        let unnamed = self.unnamed(&request);
+        if let Some(cause) = unnamed {
+            tracing::warn!(id = %request.id, "refusing every connection to a service that needs its callers named: {cause}");
+        }
+        let open = live && unnamed.is_none();
+        let (lease, pump) = if open {
             let published = self.policy().publish(&self.session, claim).await?;
             let lease = published.lease;
             let endpoint = request.endpoint.clone();
             let carrier = Carrier {
                 endpoint,
                 callers: self.callers.clone(),
+                needs_caller: request.needs_caller,
                 policy: self.policy().clone(),
                 session: self.session.clone(),
                 lease: lease.clone(),
@@ -432,7 +460,7 @@ impl Inner {
             let pump = pump(published.incoming, carrier);
             (lease, Some(spawn(pump)))
         } else {
-            (self.policy().reserve(&self.session, claim)?, None)
+            (self.policy().reserve(&self.session, claim, unnamed)?, None)
         };
         // Only an accepted publication's socket reaches the Binder, so a
         // refused one never redirects the incumbent's Binding.
@@ -441,10 +469,15 @@ impl Inner {
         // Replacing an earlier Local drops it, which stops its pump; its
         // streams already open keep running on their own tasks.
         state.local.insert(request.id.clone(), Local { lease: lease.clone(), request, pump });
-        if !live {
+        if !open {
             self.reserved.send_replace(());
         }
         Ok(lease)
+    }
+
+    /// Why the callers of a service that needs them named can't be.
+    fn unnamed(&self, request: &PublishEndpoint) -> Option<Unnamed> {
+        request.needs_caller.then(|| self.callers.named().err()).flatten()
     }
 
     /// At start: the publications this instance made earlier and no longer
@@ -515,6 +548,7 @@ impl Inner {
                 PublicationEntry {
                     endpoint: local.map(|local| local.request.endpoint.clone()),
                     requested_audience: local.and_then(|local| local.request.audience.clone()),
+                    needs_caller: local.is_some_and(|local| local.request.needs_caller),
                     publication,
                 }
             })
@@ -583,7 +617,8 @@ impl Inner {
     /// forget one that another publisher has taken over or that has gone.
     /// The authority is read under the state lock, so a publish cannot land
     /// between the two; endpoints are probed outside it. True while an own
-    /// publication is still waiting for its endpoint.
+    /// publication is still waiting for its endpoint. One refused as its
+    /// callers can't be named waits for nothing.
     async fn maintain(&self) -> bool {
         let mut waiting = false;
         let mut recovering = Vec::new();
@@ -599,6 +634,8 @@ impl Inner {
                 });
                 if let Some(record) = ours
                     && record.availability == Availability::Unavailable
+                    // Nothing ends that refusal while this runs.
+                    && record.unnamed.is_none()
                 {
                     recovering.push((local.lease.clone(), local.request.endpoint.clone()));
                 }
@@ -668,6 +705,7 @@ async fn reachable(endpoint: &Path) -> bool {
 struct Carrier {
     endpoint: PathBuf,
     callers: Callers,
+    needs_caller: bool,
     policy: MemoryTender,
     session: Session,
     lease: Lease,
@@ -697,7 +735,7 @@ impl Carrier {
     async fn carry(self, Incoming { caller, via, carried, mut stream }: Incoming) {
         let protection = Some(Protection::arriving(&self.policy.host(), &caller, via.as_ref(), carried));
         let caller = Caller { instance: caller, via, publication: self.lease.id.clone(), protection };
-        match open(&self.callers, &self.endpoint, caller).await {
+        match open(&self.callers, &self.endpoint, caller, self.needs_caller).await {
             Some((mut service, entry)) => {
                 let _ = copy_bidirectional(&mut stream, &mut service).await;
                 // Forgotten before the daemon closes its end of the connection.
@@ -710,12 +748,12 @@ impl Carrier {
     }
 }
 
-async fn open(callers: &Callers, endpoint: &Path, caller: Caller) -> Option<(ByteStream, Option<Entry>)> {
+async fn open(callers: &Callers, endpoint: &Path, caller: Caller, needs_caller: bool) -> Option<(ByteStream, Option<Entry>)> {
     for attempt in 0..OPEN_ATTEMPTS {
         if attempt > 0 {
             sleep(OPEN_RETRY * attempt).await;
         }
-        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, callers.connect(endpoint, caller.clone())).await {
+        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, callers.connect(endpoint, caller.clone(), needs_caller)).await {
             return Some(service);
         }
     }
@@ -790,7 +828,14 @@ mod tests {
         let daemon = Daemon::start(paths).await.expect("start");
         let _listener = LocalListener::bind(&endpoint).expect("service");
         let id = PublicationId::new("vessel/scope", "service");
-        let request = PublishEndpoint { id: id.clone(), label: Label("echo".into()), display: String::new(), endpoint, audience: None };
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: Label("echo".into()),
+            display: String::new(),
+            endpoint,
+            audience: None,
+            needs_caller: false,
+        };
         let inner = daemon.inner.clone();
         let mut state = inner.state.lock().await;
         let maintaining = spawn({
@@ -821,6 +866,7 @@ mod tests {
             display: String::new(),
             endpoint: endpoint.clone(),
             audience: None,
+            needs_caller: false,
         };
         let reserved = daemon.inner.publish(request).await.expect("reserve");
         assert_eq!(reserved.availability, Availability::Unavailable);
@@ -838,5 +884,17 @@ mod tests {
             .expect("published again once the endpoint answers");
         assert!(answered.elapsed() <= RECOVERY_LONGEST, "probed within the longest backoff, after {:?}", answered.elapsed());
         daemon.shutdown().await;
+    }
+
+    // Each name the daemon makes is checked for at the longest runtime
+    // directory that holds it, and one byte past that.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_says_what_the_runtime_directory_has_no_room_for() {
+        let lacking = |length: usize| {
+            let said = no_room(Path::new(&format!("/{}", "r".repeat(length - 1))));
+            (said.iter().any(|said| said.contains("no caller can be named")), said.iter().any(|said| said.contains("Bindings")))
+        };
+        assert_eq!([67, 68, 84, 85].map(lacking), [(false, false), (false, true), (false, true), (true, true)]);
     }
 }

@@ -39,9 +39,18 @@ pub struct Tender {
 }
 impl Tender {
     pub async fn start() -> Self {
+        Self::start_in(|_| "r".to_owned()).await
+    }
+    /// One whose runtime directory is a byte too long for it to name a caller.
+    #[allow(dead_code)]
+    pub async fn start_too_deep() -> Self {
+        Self::start_in(|root| "r".repeat(85 - root - 1)).await
+    }
+    /// Its runtime directory's name comes from the length of its parent's path.
+    async fn start_in(runtime: impl Fn(usize) -> String) -> Self {
         let dir = private_dir();
         let at = |name: &str| dir.path().join(name);
-        let paths = Paths { config: at("c"), state: at("s"), runtime: at("r") };
+        let paths = Paths { config: at("c"), state: at("s"), runtime: at(&runtime(dir.path().as_os_str().len())) };
         let daemon = Some(tender::daemon::Daemon::start(paths.clone()).await.unwrap());
         Self { paths, daemon, _dir: dir }
     }

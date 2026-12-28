@@ -246,6 +246,10 @@ fills in: a provision that states a `caller` is refused.
   publication. Tender connects from a client socket it names, one per connection,
   and drydockd asks the account's Tender whose that is, once per connection. When
   Tender does not answer, or knows no caller there, the connection gets 403.
+  drydockd publishes itself as needing its callers named, so a Tender that can't
+  name them refuses the connection itself, and `GET /v1/hello` gives the
+  publication as `failed`, with why. A Tender older than that connects unnamed,
+  which drydockd takes for the local caller.
 
 Each environment's caller is recorded where its module keeps its label, as
 `drydock.caller` in the vendor's tags or in the vessel's record, so it outlives
