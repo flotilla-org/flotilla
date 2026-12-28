@@ -1042,6 +1042,11 @@ struct RD_State
   Arena *arena;
   B32 quit;
   B32 quit_after_success;
+  // The command waiting for the system's file dialog, and what it was asked
+  // with, in its own arena. One waits at a time.
+  U64 file_request;
+  Arena *file_request_arena;
+  UIShell_Regs *file_request_regs;
   // One-shot native diagnostics that need a live frame.
   B32 (*frame_diagnostic)(RD_WindowState *ws);
   U32 frame_diagnostic_defer; // set by a diagnostic to run again that many frames on

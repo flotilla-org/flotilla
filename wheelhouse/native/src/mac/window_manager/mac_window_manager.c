@@ -211,6 +211,8 @@
 - (void)menuItemSelected:(id)sender
 {
   if(![sender isEnabled]) { return; }
+  // The menus are the app's, which a sheet's window can't use.
+  if([[NSApp keyWindow] isSheet]) { NSBeep(); return; }
   NSString *command = [sender representedObject];
   if(command != 0)
   {
@@ -935,6 +937,9 @@ mac_wm_window_release(MAC_WM_Window *window)
     mac_wm_state->focused_window = 0;
   }
   [window->delegate macLiveResizeStopDisplayLink];
+  // Answers what it was asking, as cancelled.
+  if([window->ns_window attachedSheet] != 0)
+  { [window->ns_window endSheet:[window->ns_window attachedSheet] returnCode:NSModalResponseCancel]; }
   [window->ns_window setDelegate:0];
   [window->ns_window close];
   window->ns_window = 0;
@@ -1674,6 +1679,17 @@ mac_wm_scroll_fields(WM_Event *out, NSEvent *event)
   out->scroll_is_precise = [event hasPreciseScrollingDeltas];
 }
 
+internal B32
+mac_wm_event_is_for_sheet(NSEvent *event)
+{
+  NSWindow *target = [event window];
+  if(target == 0) { target = [NSApp keyWindow]; }
+  if([target attachedSheet] != 0) { return 1; }
+  // What a panel opens over itself (a menu, a sheet of its own) counts too.
+  for(NSWindow *w = target; w != 0; w = [w parentWindow]) { if([w isSheet]) { return 1; } }
+  return 0;
+}
+
 internal WM_EventList
 wm_get_events(Arena *arena, B32 wait)
 {
@@ -1700,8 +1716,15 @@ wm_get_events(Arena *arena, B32 wait)
     {
       break;
     }
-    MAC_WM_Window *window = mac_wm_window_from_ns_window([event window]);
+    // A sheet's input is its own, and its window's goes nowhere.
     NSEventType type = [event type];
+    if(type != NSEventTypeApplicationDefined && mac_wm_event_is_for_sheet(event))
+    {
+      [NSApp sendEvent:event];
+      limit = [NSDate distantPast];
+      continue;
+    }
+    MAC_WM_Window *window = mac_wm_window_from_ns_window([event window]);
     B32 send_to_nsapp = 1;
     if(mac_wm_event_type_should_activate_window(type))
     {
@@ -2257,10 +2280,39 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   scratch_end(scratch);
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+// A sheet, so its window takes no input until it is answered. A window holds
+// one at a time; without a window there is nothing to hang it from.
+internal NSWindow *
+mac_wm_sheet_parent(WM_Window handle)
 {
-  Temp scratch = scratch_begin(&arena, 1);
+  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
+  NSWindow *result = window != 0 ? window->ns_window : 0;
+  return [result attachedSheet] == 0 ? result : 0;
+}
+
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
+{
+  NSWindow *parent = mac_wm_sheet_parent(window);
+  if(parent == 0) { return 0; }
+  U64 id = wm_request_begin();
+  Temp scratch = scratch_begin(0, 0);
+  NSAlert *alert = [[NSAlert new] autorelease];
+  [alert setMessageText:mac_wm_ns_string_from_string8(scratch.arena, title)];
+  [alert setInformativeText:mac_wm_ns_string_from_string8(scratch.arena, message)];
+  [alert beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response)
+  { wm_request_end(id, 1, str8_zero()); }];
+  scratch_end(scratch);
+  return id;
+}
+
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  NSWindow *parent = mac_wm_sheet_parent(window);
+  if(parent == 0) { return 0; }
+  U64 id = wm_request_begin();
+  Temp scratch = scratch_begin(0, 0);
   NSOpenPanel *panel = [NSOpenPanel openPanel];
   [panel setCanChooseFiles:YES];
   [panel setCanChooseDirectories:NO];
@@ -2270,21 +2322,13 @@ wm_graphical_pick_file(Arena *arena, String8 initial_path)
     NSString *ns_path = mac_wm_ns_string_from_string8(scratch.arena, initial_path);
     [panel setDirectoryURL:[NSURL fileURLWithPath:ns_path]];
   }
-  String8 result = str8_zero();
-  NSModalResponse response = [panel runModal];
-  mac_wm_read_facts();
-  if(response == NSModalResponseOK)
+  [panel beginSheetModalForWindow:parent completionHandler:^(NSModalResponse response)
   {
-    NSURL *url = [panel URL];
-    NSString *path = [url path];
-    char const *utf8 = [path UTF8String];
-    if(utf8 != 0)
-    {
-      result = push_str8_copy(arena, str8_cstring((char *)utf8));
-    }
-  }
+    char const *utf8 = response == NSModalResponseOK ? [[[panel URL] path] UTF8String] : 0;
+    wm_request_end(id, utf8 != 0, utf8 != 0 ? str8_cstring((char *)utf8) : str8_zero());
+  }];
   scratch_end(scratch);
-  return result;
+  return id;
 }
 
 ////////////////////////////////

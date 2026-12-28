@@ -52,7 +52,8 @@ internal B32 wm_set_preferred_window_decorations(B32 enabled) { return wm_backen
 internal B32 wm_set_preferred_native_menu_bar(B32 enabled) { return wm_backend->set_preferred_native_menu_bar(enabled); }
 internal void wm_set_cursor(WM_Cursor cursor) { return wm_backend->set_cursor(cursor); }
 internal void wm_graphical_message(B32 error, String8 title, String8 message) { return wm_backend->graphical_message(error, title, message); }
-internal String8 wm_graphical_pick_file(Arena *arena, String8 initial_path) { return wm_backend->graphical_pick_file(arena, initial_path); }
+internal U64 wm_request_message(WM_Window window, B32 error, String8 title, String8 message) { return wm_backend->request_message(window, error, title, message); }
+internal U64 wm_request_file(WM_Window window, String8 initial_path) { return wm_backend->request_file(window, initial_path); }
 internal B32 wm_show_in_filesystem_ui(String8 path) { return wm_backend->show_in_filesystem_ui(path); }
 internal B32 wm_open_in_browser(String8 url) { return wm_backend->open_in_browser(url); }
 internal B32 wm_quit_finished(void) { return wm_backend->quit_finished( ); }

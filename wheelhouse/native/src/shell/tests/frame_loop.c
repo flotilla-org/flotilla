@@ -235,7 +235,7 @@ entry_point(CmdLine *cmdline)
     b = loop_run();
     LoopCheck(b.built && b.at_us == 1100000 && loop_polls == 0);
   }
-  // Nor does a wake that comes as the poll's time does get lost.
+  // A wake that comes at the poll's own time isn't lost to it.
   loop_reset();
   rd_request_idle_poll_at(1250000);
   loop_script[0] = (LoopScript){1250000, Loop_Wake};

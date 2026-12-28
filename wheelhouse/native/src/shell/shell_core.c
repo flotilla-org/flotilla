@@ -12633,6 +12633,35 @@ rd_window_state_release(RD_WindowState *ws)
   SLLStackPush_N(rd_state->free_window_state, ws, order_next);
 }
 
+// Runs the command that asked for a file, now that there is one.
+internal void
+rd_take_request_results(void)
+{
+  Temp scratch = scratch_begin(0, 0);
+  for(WM_RequestResult result = {0}; wm_take_request_result(scratch.arena, &result);)
+  {
+    if(result.id != rd_state->file_request) { continue; }
+    UIShell_Regs *regs = rd_state->file_request_regs;
+    String8 path = path_normalized_from_string(scratch.arena, result.path);
+    // Its window may have closed meanwhile.
+    if(result.accepted && path.size != 0 && cfg_node_from_id(regs->window) != &cfg_nil_node)
+    {
+      UIShell_Regs *asked = uishell_push_regs_(regs);
+      String8 cmd_name = asked->cmd_name;
+      asked->cmd_name = str8_zero();
+      asked->file_path = push_str8_copy(rd_frame_arena(), path);
+      uishell_push_cmd_current(cmd_name);
+      asked->file_path = str8_chop_last_slash(asked->file_path);
+      uishell_push_cmd_current(str8_lit("set_current_path"));
+      uishell_pop_regs();
+    }
+    rd_state->file_request = 0;
+    rd_state->file_request_regs = 0;
+    arena_clear(rd_state->file_request_arena);
+  }
+  scratch_end(scratch);
+}
+
 internal void
 rd_frame_begin(RD_Turn *turn)
 {
@@ -13218,6 +13247,9 @@ rd_frame_build(RD_Turn *turn)
   }
   
   //////////////////////////////
+  //- commands whose file has been picked
+  if(!turn->live) { rd_take_request_results(); }
+
   //- rjf: loop - consume events in core, tick engine, and repeat
   //
   UIShell_Cmd *cmd = 0;

@@ -1621,10 +1621,18 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   fprintf(stderr, "%.*s\n\n", str8_varg(message));
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+// Neither X11 nor Wayland has a dialog of its own.
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
 {
-  return str8_zero();
+  wm_graphical_message(error, title, message);
+  return 0;
+}
+
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  return 0;
 }
 
 ////////////////////////////////

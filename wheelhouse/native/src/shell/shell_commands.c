@@ -670,19 +670,14 @@ uishell_dispatch_command_palette_command(String8 name)
       {
         current_path_string = path_normalized_from_string(scratch.arena, get_current_path(scratch.arena));
       }
-      String8 file_path = wm_graphical_pick_file(scratch.arena, current_path_string);
-      file_path = path_normalized_from_string(scratch.arena, file_path);
-      if(file_path.size != 0)
+      RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window));
+      if(rd_state->file_request == 0 && ws != &rd_nil_window_state)
+      { rd_state->file_request = wm_request_file(ws->os, current_path_string); }
+      if(rd_state->file_request != 0 && rd_state->file_request_regs == 0)
       {
-        String8 cmd_name = uishell_regs()->cmd_name;
-        UIShell_RegsScope(.cmd_name = str8_zero(), .file_path = file_path)
-        {
-          uishell_push_cmd_current(cmd_name);
-        }
-        UIShell_RegsScope(.file_path = str8_chop_last_slash(file_path))
-        {
-          uishell_push_cmd_current(str8_lit("set_current_path"));
-        }
+        if(rd_state->file_request_arena == 0) { rd_state->file_request_arena = arena_alloc(); }
+        rd_state->file_request_regs = push_array(rd_state->file_request_arena, UIShell_Regs, 1);
+        uishell_regs_copy_contents(rd_state->file_request_arena, rd_state->file_request_regs, uishell_regs());
       }
     }
     else
