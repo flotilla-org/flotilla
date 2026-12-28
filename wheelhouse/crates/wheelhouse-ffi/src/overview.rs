@@ -11,6 +11,8 @@
 //! In rows every tile is 1 high; in a grid the largest are. A point
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
+#[cfg(feature = "prism")]
+pub mod chart;
 mod navigation;
 mod presentation;
 mod projection;

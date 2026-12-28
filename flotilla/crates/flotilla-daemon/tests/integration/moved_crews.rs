@@ -617,7 +617,7 @@ const OVER_A_WEEK: Duration = Duration::from_secs(8 * 24 * 3600);
 
 /// `daemon`, down for longer than an ended record is kept, and back long enough to have removed
 /// what it archived.
-async fn down_for_a_week(daemon: TestDaemon) -> TestDaemon {
+pub(crate) async fn down_for_a_week(daemon: TestDaemon) -> TestDaemon {
     let stopped = daemon.stop().await;
     tokio::time::advance(OVER_A_WEEK).await;
     let daemon = stopped.start().await;

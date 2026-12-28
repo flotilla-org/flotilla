@@ -49,12 +49,14 @@ impl Machine {
         self.tender.as_ref().expect("this machine runs Tender")
     }
 
-    /// Runs `flotilla` with `args` and none of the test's own environment. The daemon answers
-    /// while the blocking pool runs it.
+    /// Runs `flotilla` with `args` and none of the test's own environment, but for where a coverage
+    /// build writes its profile: unset, that is the working directory, this home. The daemon
+    /// answers while the blocking pool runs it.
     async fn run(&self, args: &[&str]) -> Output {
         let home = self.home.path();
         let mut command = Command::new(env!("CARGO_BIN_EXE_flotilla"));
         command.env_clear().env("HOME", home).env("TENDER_ROOT", home.join("t")).env("TMPDIR", home.join("t"));
+        command.envs(std::env::var_os("LLVM_PROFILE_FILE").map(|profile| ("LLVM_PROFILE_FILE", profile)));
         command.env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()));
         command.current_dir(home).args(args).envs(self.daemon.iter().map(|daemon| ("FLOTILLA_DAEMON", daemon)));
         tokio::task::spawn_blocking(move || command.output().expect("flotilla runs")).await.expect("the CLI")

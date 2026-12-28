@@ -1,0 +1,48 @@
+# What Flotilla knows of a capability beyond its name, shipped as release data
+# as the image layers are. A name absent here is met by an image layer that
+# provides it or by a fulfilment kind that grants it.
+#
+#   met_by   what must give it: `image`, `host`, or both
+#   takes    the unit a vessel needing it holds, where hosts have few: a name
+#            declared here. A host allows one unless its `units` setting says.
+#   devices  for a unit: the host's devices, by CDI name, given to a vessel that
+#            holds it, and to the probe that looks for it. No other vessel has
+#            them. The same names serve a drydock's Docker as serve Docker here.
+#   look     a cheap command run on the host before the probe. Where it fails,
+#            its last line says why and nothing more is done.
+#   probe    the command that finds it in a kind's crew environment. It exits 0
+#            and prints what it found, or fails and says why. A unit with no
+#            probe of its own is found by the probe of what takes it.
+#
+# On a kind that composes its image, the probe runs in an image composed with
+# the layer that gives the capability. A host whose look succeeds builds that
+# image before any work asks, once for each version of its layers.
+#
+# A capability the host must give is met only where it was found: no manifest
+# can grant it.
+
+# A graphics card. Work that needs `gpu` or `gpu:vulkan` holds it, so one crew
+# has it at a time unless the host's `units` setting says more.
+hardware:gpu:
+  met_by: [host]
+  takes: hardware:gpu
+  devices: [nvidia.com/gpu=0]
+
+# A card that can draw: a Vulkan device that isn't software, seen from inside a
+# crew container (the `gpu-vulkan` layer has the loader and `vulkaninfo`). A
+# card that can only compute lists no such device.
+gpu:vulkan:
+  met_by: [image, host]
+  takes: hardware:gpu
+  look:
+    - sh
+    - -c
+    - test -e /dev/nvidiactl || { echo "this host has no NVIDIA card" >&2; exit 1; }
+  probe:
+    - sh
+    - -c
+    - |
+      vulkaninfo --summary 2>/dev/null | awk -F ' *= *' '
+        /deviceType/ { software = ($2 ~ /_TYPE_CPU/) }
+        /deviceName/ && !software { print $2; found = 1; exit }
+        END { if (!found) { print "vulkaninfo lists no card that can draw" > "/dev/stderr"; exit 1 } }'

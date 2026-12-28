@@ -46,7 +46,7 @@ pub struct WheelhouseAct {
     pub fields_len: usize,
 }
 
-/// An act run with the text box's text.
+/// An act run with the text box's text, or one that asks first.
 #[repr(C)]
 pub struct WheelhouseActButton {
     pub label: Text,
@@ -54,6 +54,10 @@ pub struct WheelhouseActButton {
     pub takes_text: u32,
     /// It can't run without text.
     pub needs_text: u32,
+    /// What it runs asks first: open the form of `act`, an index into `acts`,
+    /// in place of pressing it.
+    pub asks: u32,
+    pub act: usize,
 }
 
 /// What can be done with the selected row, borrowed from the table until the
@@ -131,6 +135,8 @@ impl ActViews {
             label: Text::borrowed(&button.label),
             takes_text: button.text.is_some() as u32,
             needs_text: button.needs_text as u32,
+            asks: button.asks as u32,
+            act: button.act,
         }));
     }
 

@@ -23,9 +23,14 @@ const LADDERED: &str = "laddered";
 /// A fleet whose turns take a minute, so a crew that carries on works long enough to be seen at it,
 /// and the task workflow with a ladder from an absent governor to `principal:operator`.
 pub(crate) async fn fleet() -> TestDaemon {
+    fleet_whose_vcs("").await
+}
+
+/// [`fleet`], its dummy VCS set as `vcs` says.
+async fn fleet_whose_vcs(vcs: &str) -> TestDaemon {
     // No resync falls in a test: what ends a message is the event, not a pass over everything.
     let resync = Duration::from_secs(7 * 24 * 60 * 60);
-    let fleet = TestDaemon::builder().agent("turn_delay_ms = 60000").resync(resync).start().await;
+    let fleet = TestDaemon::builder().agent("turn_delay_ms = 60000").vcs(vcs).resync(resync).start().await;
     let task = flotilla_resources::TASK_WORKFLOW;
     let mut workflow = fleet.get::<WorkflowTemplate>(task).await.expect("the task workflow").spec;
     workflow.supervision = Some(vec![
@@ -270,34 +275,18 @@ async fn an_unreached_receiver_is_one_message_saying_what_was_not_delivered() {
     inbox_holds(&fleet, 0).await;
 }
 
-// Behaviour: what a convoy's end could not remove outlives it: of two messages about the convoy,
-// its end withdraws the stopped crew's and leaves the one that its vessel could not be released.
+// Behaviour: what a convoy's end could not remove outlives it: its end withdraws the stopped crew's
+// message, and the one that its checkout could not be removed waits on while that keeps failing.
 #[tokio::test(start_paused = true)]
 async fn what_an_ended_convoy_could_not_release_still_waits() {
-    let fleet = fleet().await;
+    let fleet = fleet_whose_vcs("failed_removals = 1000000").await;
     let convoy = start(&fleet, "unreleased", "reporter ask=Which-way?").await;
     told(&fleet, "Which way?").await;
-    let about = flotilla_resources::convoy::engine::convoy_reference_address(&convoy, catalog::FLEET_PROJECT).expect("the convoy");
-    let document = json!({
-        "apiVersion": "flotilla.work/v1",
-        "kind": "Message",
-        "metadata": { "name": "unreleased", "namespace": NAMESPACE },
-        "spec": {
-            "sender": "fleet:lab/role:teardown",
-            "inbox": "fleet:lab/role:operator",
-            "relation": "system",
-            "body": "Its environment could not be removed.",
-            "references": [{ "address": format!("{about}/vessel:work"), "revision": "1", "subject": true }],
-        },
-    });
-    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-    assert!(!matches!(applied, CommandValue::Error { .. }), "{applied:?}");
-    inbox_holds(&fleet, 2).await;
     end(&fleet, &convoy, End::Abandoned).await;
-    inbox_holds(&fleet, 1).await;
+    let unremoved = told(&fleet, "could not be removed").await;
     tokio::time::sleep(Duration::from_secs(600)).await;
     let left = inbox_holds(&fleet, 1).await;
-    assert_eq!(left[0].message, "unreleased", "{left:#?}");
+    assert_eq!(left[0].message, unremoved.message, "{left:#?}");
 }
 
 /// Admits `count` messages to the person, each about its own seat of `convoy`, a few at a time.

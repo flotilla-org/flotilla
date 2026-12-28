@@ -138,6 +138,19 @@ pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address
         .ok_or_else(|| "it is about no seat, so no crew hears its answer; acknowledge it instead".to_owned())
 }
 
+/// The standing convoy the message `spec` says runs with settings its role's declaration no longer
+/// gives; none when it says something else.
+pub fn drifted_convoy<'a>(roles: &FleetRoles, spec: &'a MessageSpec) -> Option<&'a Address> {
+    if roles.role_of(&spec.sender) != Some(STANDING.name) {
+        return None;
+    }
+    // A held role's message names its convoy too, as what it is about.
+    spec.references
+        .iter()
+        .find(|reference| !reference.subject && reference.address.kind() == Kind::Convoy)
+        .map(|reference| &reference.address)
+}
+
 #[cfg(test)]
 mod tests {
     use flotilla_state_machines::machines::message::Expectation;
@@ -194,6 +207,8 @@ mod tests {
             let others: Vec<_> = spec.references.iter().filter(|reference| !reference.subject).map(|r| r.address.as_str()).collect();
             let expected: &[&str] = if matches!(cause, Cause::Drift { .. }) { &["project:flotilla/convoy:standing-gui"] } else { &[] };
             assert_eq!(others, expected, "{cause:?}");
+            let drifted = matches!(cause, Cause::Drift { .. }).then_some("project:flotilla/convoy:standing-gui");
+            assert_eq!(drifted_convoy(&roles, &spec).map(|convoy| convoy.as_str()), drifted, "{cause:?}");
         }
     }
 

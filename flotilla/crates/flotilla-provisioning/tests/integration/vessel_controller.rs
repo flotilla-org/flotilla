@@ -234,6 +234,7 @@ fn request() -> VesselLaunchRequest {
         host: HOME.into(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     }
 }
 

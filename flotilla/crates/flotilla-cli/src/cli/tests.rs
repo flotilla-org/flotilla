@@ -188,6 +188,7 @@ fn fulfilment_list_distinguishes_image_and_host_model_support() {
 #[test]
 fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     let explanation = ConvoyExplanation {
+        waiting_vessels: Default::default(),
         warnings: Vec::new(),
         dispatch_scores: Default::default(),
         dispatch_score_error: None,
@@ -457,6 +458,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
 #[test]
 fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
+        waiting_vessels: Default::default(),
         warnings: vec!["issue flotilla#3397: skipped label `needs:multi-host`: invalid namespaced capability `multi-host`".into()],
         dispatch_scores: Default::default(),
         dispatch_score_error: None,

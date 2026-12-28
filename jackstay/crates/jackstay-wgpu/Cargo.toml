@@ -1,0 +1,25 @@
+[package]
+name = "jackstay-wgpu"
+version = "0.1.0"
+description = "Draws a Jackstay source's frames with wgpu: into a transport's slots, or a linked source's images"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/jackstay"
+
+# Metal only so far. Elsewhere the crate is empty.
+[target.'cfg(target_os = "macos")'.dependencies]
+jackstay = {workspace = true, features = ["backend-macos"]}
+jackstay-frame = {workspace = true}
+objc2 = {version = "0.6"}
+objc2-io-surface = {version = "0.3.2"}
+objc2-metal = {version = "0.3.2", default-features = false, features = ["MTLAllocation", "MTLBlitCommandEncoder", "MTLBuffer", "MTLCommandBuffer", "MTLCommandEncoder", "MTLCommandQueue", "MTLDevice", "MTLEvent", "MTLPixelFormat", "MTLResource", "MTLTexture", "MTLTypes", "objc2-io-surface", "std"]}
+pollster = {version = "0.4"}
+wgpu = {version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"]}
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1

@@ -1209,6 +1209,7 @@ impl VesselPlanning {
                                         // The crew's skills and credential grants are composed at
                                         // launch ([`launch_env`]), never stored.
                                         env,
+                                        devices: Vec::new(),
                                     }),
                                 }
                             }
@@ -2056,6 +2057,7 @@ mod tests {
                 host: "driver-host".into(),
                 realisation: None,
                 cap: None,
+                units: Default::default(),
             });
             let record = engine_reads.vessels().expect("vessels").get(&launch, None).expect("read").expect("held");
             let vessel = vessel_reads::of_launches(engine_reads.as_ref(), vec![record]).expect("read").remove(0);

@@ -105,6 +105,10 @@ enum DummyEnvironmentClass {
     CloudSandbox,
 }
 
+/// The command that finds the devices an observed dummy environment was given, and is absent
+/// where there are none.
+pub const DUMMY_DEVICE_PROBE: &str = "dummy-devices";
+
 /// What the vendor holds, by environment, since the provider was created.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DummyEnvironmentCounts {
@@ -116,6 +120,8 @@ pub struct DummyEnvironmentCounts {
     pub vanished: u64,
     /// Backings the vendor holds now, running or stopped.
     pub live: u64,
+    /// Devices of the host given to backings.
+    pub devices_given: u64,
 }
 
 // A backing's vendor-side state, beside its requested destruction.
@@ -216,6 +222,7 @@ pub struct DummyEnvironmentProvider {
     refusing: AtomicBool,
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
     provisioned: AtomicU64,
+    devices_given: AtomicU64,
     destroyed_counter: Arc<AtomicU64>,
     vanished: AtomicU64,
 }
@@ -232,6 +239,7 @@ impl DummyEnvironmentProvider {
             refusing: AtomicBool::new(false),
             holding_directories: Arc::default(),
             provisioned: AtomicU64::new(0),
+            devices_given: AtomicU64::new(0),
             destroyed_counter: Arc::default(),
             vanished: AtomicU64::new(0),
         }
@@ -493,6 +501,7 @@ impl DummyEnvironmentProvider {
             destroyed: self.destroyed_counter.load(Ordering::Relaxed),
             vanished: self.vanished.load(Ordering::Relaxed),
             live: self.handles().values().filter(|handle| handle.held()).count() as u64,
+            devices_given: self.devices_given.load(Ordering::Relaxed),
         }
     }
 
@@ -608,6 +617,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         let mut handles = self.handles();
         let held = handles.entry(id).or_insert_with(|| {
             self.provisioned.fetch_add(1, Ordering::Relaxed);
+            self.devices_given.fetch_add(opts.devices.len() as u64, Ordering::Relaxed);
             self.record(DummyVendorChange::Provisioned {
                 id: handle.id.to_string(),
                 image: handle.image.as_str().to_owned(),
@@ -1459,6 +1469,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
     async fn detect(
         &self,
         _image: Option<&str>,
+        devices: &[String],
         _context: &flotilla_provider_runtime::execution_context::ObservationContext,
         binary: &str,
         _args: &[&str],
@@ -1467,6 +1478,7 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
         Ok(match binary {
             // The version the dummy connector declares its session log at.
             DUMMY_CREW_BINARY => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
+            DUMMY_DEVICE_PROBE if !devices.is_empty() => succeeded(devices.join(" ")),
             _ => absent(binary),
         })
     }
@@ -1524,6 +1536,7 @@ mod tests {
                 pull_policy: Default::default(),
                 mounts: Vec::new(),
                 env: Default::default(),
+                devices: Vec::new(),
             }),
         }
     }
@@ -1591,7 +1604,7 @@ mod tests {
         provision(&provider, "accepted").await.expect("accepted");
         paused.destroy().await.expect("destroy");
         assert!(!provider.vanish("paused"), "a destroyed backing cannot vanish");
-        assert_eq!(provider.counts(), DummyEnvironmentCounts { provisioned: 3, destroyed: 1, vanished: 1, live: 1 });
+        assert_eq!(provider.counts(), DummyEnvironmentCounts { provisioned: 3, destroyed: 1, vanished: 1, live: 1, devices_given: 0 });
     }
 
     // A cloud-class vendor takes cloud sandbox inputs and offers no local image

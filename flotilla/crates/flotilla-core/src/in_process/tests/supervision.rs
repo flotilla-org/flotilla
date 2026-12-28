@@ -181,6 +181,7 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
         host: "placement".to_string(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     let governor_session = placement_engine.terminals.request(&TerminalLaunchRequest {
         session: "governor-terminal".to_string(),

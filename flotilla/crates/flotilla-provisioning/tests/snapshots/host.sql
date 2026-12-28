@@ -95,6 +95,13 @@ CREATE TABLE "host" (
       AND "image_builds_reservation_disk_bytes" IS NULL
       END)
 ) STRICT;
+CREATE TABLE "host_units" (
+  "host" INTEGER NOT NULL,
+  "key" TEXT NOT NULL,
+  "value" INTEGER NOT NULL,
+  PRIMARY KEY ("host", "key"),
+  FOREIGN KEY ("host") REFERENCES "host" ("id") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ho', 'connection', 'dm', 'Daemon'),
   ('ho', 'connection', 'ss', 'SshHost'),
@@ -114,6 +121,11 @@ CREATE VIEW "host_view" AS SELECT
   "host"."max_vessels",
   "host"."single_tenant"
 FROM "host";
+CREATE VIEW "host_units_view" AS SELECT
+  "host_units"."host",
+  "host_units"."key",
+  "host_units"."value"
+FROM "host_units";
 CREATE TABLE "host_observation" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
   "version" INTEGER NOT NULL,
@@ -230,6 +242,16 @@ CREATE TABLE "host_observation_facts_toolchains" (
   PRIMARY KEY ("host_observation", "facts_key", "key"),
   FOREIGN KEY ("host_observation", "facts_key") REFERENCES "host_observation_facts" ("host_observation", "key") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+CREATE TABLE "host_observation_facts_capabilities" (
+  "host_observation" INTEGER NOT NULL,
+  "facts_key" TEXT NOT NULL,
+  "key" TEXT NOT NULL,
+  "value" TEXT NOT NULL,
+  "reason" TEXT NOT NULL,
+  "message" TEXT NOT NULL,
+  PRIMARY KEY ("host_observation", "facts_key", "key"),
+  FOREIGN KEY ("host_observation", "facts_key") REFERENCES "host_observation_facts" ("host_observation", "key") ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ob', 'conditions.value', 'f', 'False'),
   ('ob', 'conditions.value', 't', 'True'),
@@ -242,7 +264,10 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('ob', 'providers.readiness', 'mc', 'MissingCredential'),
   ('ob', 'providers.readiness', 'mt', 'MissingTool'),
   ('ob', 'providers.readiness', 'rd', 'Ready'),
-  ('ob', 'providers.readiness', 'un', 'Unknown');
+  ('ob', 'providers.readiness', 'un', 'Unknown'),
+  ('ob', 'facts_capabilities.value', 'f', 'False'),
+  ('ob', 'facts_capabilities.value', 't', 'True'),
+  ('ob', 'facts_capabilities.value', 'u', 'Unknown');
 CREATE VIEW "host_observation_view" AS SELECT
   "host_observation"."id",
   "host_observation"."version",
@@ -321,6 +346,14 @@ CREATE VIEW "host_observation_facts_toolchains_view" AS SELECT
   "host_observation_facts_toolchains"."key",
   "host_observation_facts_toolchains"."value"
 FROM "host_observation_facts_toolchains";
+CREATE VIEW "host_observation_facts_capabilities_view" AS SELECT
+  "host_observation_facts_capabilities"."host_observation",
+  "host_observation_facts_capabilities"."facts_key",
+  "host_observation_facts_capabilities"."key",
+  (SELECT "name" FROM "codes" WHERE "kind" = 'ob' AND "field" = 'facts_capabilities.value' AND "code" = "host_observation_facts_capabilities"."value") AS "value",
+  "host_observation_facts_capabilities"."reason",
+  "host_observation_facts_capabilities"."message"
+FROM "host_observation_facts_capabilities";
 CREATE VIEW "log_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "l"."home") AS "home",
   "l"."home_seq",

@@ -85,6 +85,7 @@ impl VesselsFixture {
             host: host.to_owned(),
             realisation: None,
             cap: None,
+            units: Default::default(),
         })
     }
 

@@ -3,7 +3,7 @@
 
 // What can be done with the item a View follows, at its foot
 // (docs/core/sidebar-design/inbox.md): a text box and the verbs that fit
-// under it, or one verb's form. The verbs and what they ask come from the
+// under it, or one verb's form, which a verb that asks first opens. The verbs and what they ask come from the
 // table (wheelhouse_table_acts); none is named here. Under it, in another's
 // inbox, is the box that sends them a message (wheelhouse_table_message).
 
@@ -425,7 +425,13 @@ uishell_acts_box(UIShell_Acts *a, UI_Box *card)
       if(i + 1 == count ? uishell_button_primary(l, place->rect, place->label, id, muted) : uishell_button_plain(l, place->rect, place->label, id, 0, muted)) { pressed = i; }
     }
   }
-  if(pressed < count)
+  if(pressed < count && a->acts.buttons[pressed].asks)
+  {
+    uishell_acts_open(s, a->core, a->item, &a->acts.acts[a->acts.buttons[pressed].act]);
+    s->enter_form = 1;
+    rd_request_frame();
+  }
+  else if(pressed < count)
   {
     char *error = 0;
     String8 text = a->acts.has_text ? uishell_text_box_text(&s->boxes[0]) : str8_zero();

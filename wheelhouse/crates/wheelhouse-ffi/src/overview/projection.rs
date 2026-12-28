@@ -14,7 +14,24 @@ pub extern "C" fn wheelhouse_spatial_open(pooled: u32, models: u32, motion: u32,
     use prism_overview::metal::{Layer, Metal};
     use prism_overview::{LayerOptions, MotionProvider};
     let options = LayerOptions { pooled: pooled != 0, models: models != 0 };
-    let Some(mut layer) = Layer::open(Metal, options, Some(wake)) else { return std::ptr::null_mut() };
+    let layer = if std::env::var_os("WH_WORLD_SCENE").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        use prism_overview::ObserverGroup;
+        use std::sync::{Arc, Mutex, Weak};
+        // Only open windows own the cache. A new session starts empty.
+        static OBSERVERS: Mutex<Weak<ObserverGroup>> = Mutex::new(Weak::new());
+        let group = {
+            let mut last = OBSERVERS.lock().unwrap_or_else(|poison| poison.into_inner());
+            last.upgrade().unwrap_or_else(|| {
+                let group = Arc::new(ObserverGroup::default());
+                *last = Arc::downgrade(&group);
+                group
+            })
+        };
+        Layer::observe(Metal, options, Some(wake), group)
+    } else {
+        Layer::open(Metal, options, Some(wake))
+    };
+    let Some(mut layer) = layer else { return std::ptr::null_mut() };
     let motion = match motion {
         WHEELHOUSE_MOTION_CPU => MotionProvider::Cpu,
         WHEELHOUSE_MOTION_RESIDENT => MotionProvider::Resident,
@@ -261,7 +278,11 @@ pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, c
 }
 
 #[cfg(feature = "prism")]
-fn panel_index(projection: &WheelhouseProjection, clusters: &[WheelhouseOverviewCluster], tile: &WheelhouseOverviewTile) -> usize {
+pub(super) fn panel_index(
+    projection: &WheelhouseProjection,
+    clusters: &[WheelhouseOverviewCluster],
+    tile: &WheelhouseOverviewTile,
+) -> usize {
     if projection.uses_clusters == 0 {
         return tile.group;
     }

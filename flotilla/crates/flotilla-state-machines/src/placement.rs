@@ -39,9 +39,15 @@ impl Host {
     }
 }
 
-/// One capacity dimension, such as cores or memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Stored)]
-pub struct Dimension(pub u32);
+/// One capacity dimension, by the name of the capability a unit of it gives.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Stored)]
+pub struct Dimension(pub Text);
+
+impl Dimension {
+    pub fn new(capability: impl Into<Text>) -> Self {
+        Dimension(capability.into())
+    }
+}
 
 /// Units by capacity dimension: a request's shape, or a host's capacity.
 pub type Units = BTreeMap<Dimension, u32>;
@@ -161,6 +167,19 @@ impl Ledger {
         Ok(())
     }
 
+    /// Raises the host's capacity where `shape` would not fit beside the leases on it: for a home
+    /// whose log decides capacity as it takes the lease's create, and not this ledger.
+    pub fn make_room(&mut self, host: &Host, shape: &Units) -> Result<(), LedgerError> {
+        let available = self.available(host.clone())?;
+        let capacity = self.hosts.get_mut(host).ok_or_else(|| LedgerError::UnknownHost(host.clone()))?;
+        for (dimension, units) in shape {
+            let free = available.get(dimension).copied().unwrap_or(0);
+            let offered = capacity.entry(dimension.clone()).or_default();
+            *offered = offered.saturating_add(units.saturating_sub(free));
+        }
+        Ok(())
+    }
+
     /// Queues a vessel's request.
     pub fn request(&mut self, id: VesselId, request: Request) -> Result<(), LedgerError> {
         if self.vessels.contains_key(&id) {
@@ -168,6 +187,13 @@ impl Ledger {
         }
         self.vessels.insert(id, Vessel::Waiting(request));
         Ok(())
+    }
+
+    /// Forgets vessel `id`'s waiting request, if it has one; a lease stays.
+    pub fn withdraw(&mut self, id: &VesselId) {
+        if matches!(self.vessels.get(id), Some(Vessel::Waiting(_))) {
+            self.vessels.remove(id);
+        }
     }
 
     pub fn vessel(&self, id: &VesselId) -> Option<&Vessel> {
@@ -181,9 +207,10 @@ impl Ledger {
             for (dimension, units) in &lease.request.shape {
                 let free = available
                     .get_mut(dimension)
-                    .ok_or_else(|| LedgerError::UnknownDimension { host: host.clone(), dimension: *dimension })?;
-                *free =
-                    free.checked_sub(*units).ok_or_else(|| LedgerError::CapacityUnderflow { host: host.clone(), dimension: *dimension })?;
+                    .ok_or_else(|| LedgerError::UnknownDimension { host: host.clone(), dimension: dimension.clone() })?;
+                *free = free
+                    .checked_sub(*units)
+                    .ok_or_else(|| LedgerError::CapacityUnderflow { host: host.clone(), dimension: dimension.clone() })?;
             }
         }
         Ok(available)
@@ -360,6 +387,16 @@ impl<L: Log<VesselMachine>> Placements<L> {
         self.ledger.add_host(host, capacity).map_err(PlacementError::Ledger)
     }
 
+    /// [`Ledger::make_room`] for `shape` on `host`.
+    pub fn make_room(&mut self, host: &Host, shape: &Units) -> Result<(), PlacementError> {
+        self.ledger.make_room(host, shape).map_err(PlacementError::Ledger)
+    }
+
+    /// [`Ledger::withdraw`] for `id`.
+    pub fn withdraw(&mut self, id: &VesselId) {
+        self.ledger.withdraw(id);
+    }
+
     /// Queues a vessel's request: Waiting, at the ledger only.
     pub fn request(&mut self, id: VesselId, request: Request) -> Result<(), PlacementError> {
         self.ledger.request(id, request).map_err(PlacementError::Ledger)
@@ -435,13 +472,13 @@ mod placements_tests {
         Request {
             convoy: ConvoyId::new(convoy, "home"),
             class: VesselClass::new("crew"),
-            shape: [(Dimension(0), cores)].into(),
+            shape: [(Dimension::new("0"), cores)].into(),
             priority: Priority(1),
         }
     }
 
     fn placements(home: Home<VesselMachine, MemoryLog<VesselMachine>>) -> Placements<MemoryLog<VesselMachine>> {
-        let (placements, unplaced) = Placements::new(home, [(host(), [(Dimension(0), 4)].into())]).expect("host");
+        let (placements, unplaced) = Placements::new(home, [(host(), [(Dimension::new("0"), 4)].into())]).expect("host");
         assert!(unplaced.is_empty());
         placements
     }
@@ -507,7 +544,7 @@ mod placements_tests {
         let home = Home::<VesselMachine>::new("home").expect("declaration");
         home.log().restore(Resource::clone(&placements.get(&a).expect("the log reads").expect("held"))).expect("restored");
         // The host now offers two cores: the three-core lease no longer fits.
-        let (mut restarted, unplaced) = Placements::new(home, [(host(), [(Dimension(0), 2)].into())]).expect("host");
+        let (mut restarted, unplaced) = Placements::new(home, [(host(), [(Dimension::new("0"), 2)].into())]).expect("host");
         assert_eq!(unplaced.len(), 1);
         let mut world = MemoryLifecycleWorld::default();
         world.teardowns.put(&Ref::new("a"), true);
@@ -532,7 +569,7 @@ mod placements_tests {
         let refused = placements.place(&a, host(), Timestamp(3)).expect_err("the launch's name is taken");
         assert!(matches!(refused, PlacementError::Write(WriteError::Log(_))), "{refused:?}");
         assert!(matches!(placements.ledger().vessel(&a), Some(Vessel::Waiting(_))), "waiting again");
-        assert_eq!(placements.ledger().available(host()), Ok([(Dimension(0), 1)].into()), "the lease was returned");
+        assert_eq!(placements.ledger().available(host()), Ok([(Dimension::new("0"), 1)].into()), "the lease was returned");
     }
 
     // Behaviour: a restart rebuilds the ledger's leases from the live vessels its home holds.
@@ -548,7 +585,7 @@ mod placements_tests {
         let home = Home::<VesselMachine>::new("home").expect("declaration");
         home.log().restore(Resource::clone(&placements.get(&a).expect("the log reads").expect("held"))).expect("restored");
         let restarted = self::placements(home);
-        assert_eq!(restarted.ledger().available(host()), Ok([(Dimension(0), 1)].into()), "the lease holds its shape again");
+        assert_eq!(restarted.ledger().available(host()), Ok([(Dimension::new("0"), 1)].into()), "the lease holds its shape again");
         assert!(matches!(restarted.ledger().vessel(&a), Some(Vessel::Leased(_))), "under the launch's name");
     }
 }

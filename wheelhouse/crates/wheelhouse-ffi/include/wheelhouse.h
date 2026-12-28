@@ -1706,13 +1706,17 @@ typedef struct {
   size_t fields_len;
 } WheelhouseAct;
 
-// An act run with the text box's text.
+// An act run with the text box's text, or one that asks first.
 typedef struct {
   WheelhouseText label;
   // It sends the text.
   uint32_t takes_text;
   // It can't run without text.
   uint32_t needs_text;
+  // What it runs asks first: open the form of `act`, an index into `acts`,
+  // in place of pressing it.
+  uint32_t asks;
+  size_t act;
 } WheelhouseActButton;
 
 // What can be done with the selected row, borrowed from the table until the
@@ -2774,6 +2778,30 @@ typedef struct {
   uint32_t fits_all;
 } WheelhouseOverviewFrame;
 
+typedef struct {
+  size_t count;
+  size_t first_cluster;
+  uint32_t uses_clusters;
+  float sphere[16];
+} WheelhouseProjection;
+
+// One rectangle in source coordinates and its transform for drawing and picking.
+typedef struct {
+  float bounds[4];
+  float clip[16];
+  uint32_t visible;
+} WheelhousePanel;
+
+#if defined(WH_PRISM)
+typedef struct {
+  uint64_t revision;
+  const float *vertices;
+  size_t vertex_count;
+  const uint32_t *indices;
+  size_t index_count;
+} WheelhouseChartMesh;
+#endif
+
 // Native label budget and identity. Scene records remain in Rust.
 typedef struct {
   size_t tile_count;
@@ -2870,20 +2898,6 @@ typedef struct {
   uint64_t shown;
   uint64_t branch;
 } WheelhouseSpatialProgress;
-
-// One rectangle in source coordinates and its transform for drawing and picking.
-typedef struct {
-  float bounds[4];
-  float clip[16];
-  uint32_t visible;
-} WheelhousePanel;
-
-typedef struct {
-  size_t count;
-  size_t first_cluster;
-  uint32_t uses_clusters;
-  float sphere[16];
-} WheelhouseProjection;
 
 // A workflow a start can run.
 typedef struct {
@@ -5213,6 +5227,49 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
                                                    char **error_out);
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
+
+#if defined(WH_PRISM)
+void wheelhouse_chart_free(void *chart);
+#endif
+
+#if defined(WH_PRISM)
+uint32_t wheelhouse_chart_prepare(void **slot,
+                                  const WheelhouseOverviewFrame *frame,
+                                  const WheelhouseProjection *projection,
+                                  WheelhousePanel *panels,
+                                  WheelhouseChartMesh *mesh);
+#endif
+
+#if defined(WH_PRISM)
+size_t wheelhouse_chart_pick(const void *chart, float x, float y, float *out);
+#endif
+
+#if defined(WH_PRISM)
+uint32_t wheelhouse_chart_project(const void *chart, size_t index, float x, float y, float *out);
+#endif
+
+#if defined(WH_PRISM)
+// Writes a column-major local-to-clip transform to sixteen floats on success.
+uint32_t wheelhouse_chart_mount(const void *chart, size_t index, float x, float y, float *out);
+#endif
+
+#if defined(WH_PRISM)
+// Project an atlas region into normalized window content coordinates.
+// Returns zero if no point in the region could be picked on this page.
+uint32_t wheelhouse_chart_target(const void *chart,
+                                 size_t index,
+                                 WheelhouseOverviewRect rect,
+                                 WheelhouseOverviewRect *target);
+#endif
+
+#if defined(WH_PRISM)
+uint32_t wheelhouse_chart_regions(const void *chart,
+                                  const WheelhouseOverviewFrame *frame,
+                                  const WheelhouseProjection *projection,
+                                  uint8_t *flags,
+                                  WheelhouseOverviewRect *targets,
+                                  size_t capacity);
+#endif
 
 // Prepare the portable navigation view with a flat Z axis.
 uint32_t wheelhouse_navigation_prepare(WheelhouseCore *h, WheelhouseSpatialInputs *out);

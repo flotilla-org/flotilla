@@ -207,7 +207,7 @@ fn resources_survive_the_codec() {
 fn lease_of(convoy: &str, units: u32) -> Lease {
     let convoy = flotilla_schema::Ref::new(convoy, "admitting-host");
     Lease {
-        request: Request { convoy, class: VesselClass::new("1"), shape: [(Dimension(0), units)].into(), priority: Priority(2) },
+        request: Request { convoy, class: VesselClass::new("1"), shape: [(Dimension::new("0"), units)].into(), priority: Priority(2) },
         host: Host::new("3"),
     }
 }
@@ -218,7 +218,7 @@ fn lease_of(convoy: &str, units: u32) -> Lease {
 #[test]
 fn the_host_ledger_is_rebuilt_from_live_vessels() {
     let mut before = Ledger::new();
-    before.add_host(Host::new("3"), [(Dimension(0), 10)].into()).expect("host");
+    before.add_host(Host::new("3"), [(Dimension::new("0"), 10)].into()).expect("host");
     let vessels = Home::<Vessel>::new("capacity-host").expect("valid");
     let mut launches = Vec::new();
     for (name, units) in [("a", 4), ("b", 3), ("gone", 2)] {
@@ -256,19 +256,19 @@ fn the_host_ledger_is_rebuilt_from_live_vessels() {
         })
         .collect();
     let mut after = Ledger::new();
-    after.add_host(Host::new("3"), [(Dimension(0), 10)].into()).expect("host");
+    after.add_host(Host::new("3"), [(Dimension::new("0"), 10)].into()).expect("host");
     for (id, lease) in live_leases(&stored) {
         after.restore(id, lease).expect("restored");
     }
     assert_eq!(after.leases().collect::<Vec<_>>(), before.leases().collect::<Vec<_>>());
-    assert_eq!(after.available(Host::new("3")), Ok([(Dimension(0), 3)].into()));
+    assert_eq!(after.available(Host::new("3")), Ok([(Dimension::new("0"), 3)].into()));
     assert_eq!(
         after.restore(VesselId::new(launches[0].as_str()), lease_of("c", 1)),
         Err(LedgerError::DuplicateRequest(VesselId::new(launches[0].as_str())))
     );
     assert_eq!(
         after.restore(VesselId::new("big"), lease_of("c", 4)),
-        Err(LedgerError::CapacityUnderflow { host: Host::new("3"), dimension: Dimension(0) })
+        Err(LedgerError::CapacityUnderflow { host: Host::new("3"), dimension: Dimension::new("0") })
     );
     assert_eq!(after.leases().count(), 2, "a refused restore leaves the ledger as it was");
 }
@@ -281,7 +281,7 @@ fn the_log_is_the_only_history() {
     assert_eq!(tables(Resource::<Message>::table_set()), ["message", "message_references"]);
     assert_eq!(tables(Resource::<AgentSession>::table_set()), ["agent_session"]);
     assert_eq!(tables(Resource::<Person>::table_set()), ["person"]);
-    assert_eq!(tables(Resource::<Vessel>::table_set()), ["vessel", "vessel_shape"]);
+    assert_eq!(tables(Resource::<Vessel>::table_set()), ["vessel", "vessel_units"]);
     assert_eq!(Resource::<Message>::table_set().edges, <MessageEdgeKind as CodeEnum>::CODES);
     assert_eq!(Resource::<Convoy>::table_set().edges, <ConvoyEdgeKind as CodeEnum>::CODES);
 }
