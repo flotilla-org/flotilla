@@ -93,8 +93,9 @@ enums and addresses; `in` needs a non-empty list; the whole condition is
 one field rather than walking maps.
 
 Address literals and bound address values must be canonical text of the shared
-format (`rigging-address`); `Schema::validate_addresses` sets a stricter check. `under` is defined on canonical text alone, so a
-consumer with address fields should set it to its canonical-address check.
+format (`rigging-address`), since `under` is defined on canonical text alone.
+`Schema::validate_addresses` sets a stricter check, for a consumer whose own
+grammar has one.
 
 Declared variables (`row.convoy`, `param.limit`, `revision`) appear only on
 the right. `bind` substitutes them as literals, checking the value's type;
