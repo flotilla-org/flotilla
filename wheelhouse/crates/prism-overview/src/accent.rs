@@ -1,8 +1,11 @@
 //! Per-occurrence colour bindings for the spatial overview. See SPATIAL-COMPOSITION.md.
 use glam::{vec3, Vec3};
-use prism_core::{mapping::Mapping, signal::Unit};
+use prism_core::mapping::Mapping;
+#[cfg(any(test, feature = "rehearsal"))]
+use prism_core::signal::Unit;
 use wheelhouse_core::overview::spatial::Tile;
 
+#[cfg_attr(not(any(test, feature = "rehearsal")), allow(dead_code))]
 enum Input {
     Activity,
     Attention,
@@ -12,6 +15,7 @@ enum Input {
 pub(super) struct Accent(Mapping<Input>);
 
 impl Accent {
+    #[cfg(any(test, feature = "rehearsal"))]
     pub fn compile(text: &str) -> Result<Self, String> {
         Mapping::compile(
             text,

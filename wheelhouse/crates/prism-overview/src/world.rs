@@ -1,12 +1,13 @@
 //! Placement, camera and displayed hit map for SPATIAL-COMPOSITION.md.
+#[cfg(any(test, all(feature = "rehearsal", not(target_arch = "wasm32"))))]
+use crate::accent::Accent;
 use crate::{
-    accent::Accent,
     cast,
     scene::{MotionProvider, Scene},
     slab, terrain, view,
 };
 use glam::{vec3 as v, Vec3};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
 use prism_world::rehearsal::Rehearsal;
 use prism_world::{Camera, Mesh, SceneUpdate};
 #[cfg(feature = "control-study")]
@@ -64,7 +65,7 @@ pub(super) struct Stage {
     order: Vec<usize>,
     beacons: Vec<cast::Beacon>,
     platforms: Vec<cast::Platform>,
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
     rehearsal: Option<Rehearsal<Accent>>,
     recolor: bool,
     fixed_layout: bool,
@@ -89,7 +90,7 @@ pub(super) struct Stage {
 }
 impl Stage {
     pub fn start_rehearsal(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
         if let Some(path) = std::env::var_os("WH_PRISM_RECIPE") {
             self.rehearsal =
                 Rehearsal::watch(path.into(), Accent::compile).map_err(|e| eprintln!("Overview recipe worker unavailable: {e}")).ok();
@@ -375,7 +376,7 @@ impl SharedPose {
         let p = s.pose;
         // Revision and generation belong to a window. Verify actual
         // content and all simulation inputs before reusing a pose.
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
         if let Some(source) = &stage.rehearsal {
             stage.recolor |= source.adopt(&mut stage.scratch.accent);
         }

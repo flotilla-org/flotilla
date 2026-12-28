@@ -1,20 +1,27 @@
 //! A Swell launch with an optional local interactive panel.
 mod dawn;
 mod depth;
+mod instrument;
 #[cfg(feature = "window")]
 mod live;
 mod publication;
+#[cfg_attr(
+    not(feature = "window"),
+    allow(dead_code, reason = "Offline host has no pointer events")
+)]
+mod relationship;
 #[cfg(feature = "window")]
 mod stack;
 #[cfg(feature = "suspension")]
 mod suspension;
 mod take;
+mod transport;
 
 use glam::{vec3, Mat3, Vec3};
 use pollster::block_on;
 use prism_panels::{
     study::{self, Port},
-    CapHit, Frame, Reading,
+    CapHit, Frame,
 };
 use prism_world::{
     swell, Camera, Composition, Ground, Input, Layer, Mesh, Renderer, Sun, ViewRole, World,
@@ -23,7 +30,7 @@ use std::{fs, path::PathBuf};
 use wgpu::*;
 
 const SIZE: [u32; 2] = [1280, 720];
-const MM: f32 = 0.0016;
+use instrument::{signal, Mount, Sample, MM};
 
 // Protective rail across the aft edge. These same local bounds participate in picking.
 const LO: Vec3 = Vec3::new(-165., 0., -108.);
@@ -75,16 +82,7 @@ fn rail(mesh: &mut Mesh, lit: f32) {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Mount {
-    at: Vec3,
-    axes: Mat3,
-}
-
 impl Mount {
-    fn point(&self, mm: [f32; 3]) -> Vec3 {
-        self.at + self.axes * Vec3::from(mm) * MM
-    }
     fn attach(&self, mesh: &mut Mesh, frame: &Frame) {
         let start = mesh.vertices.len();
         frame.append(mesh, Vec3::ZERO, 360. * MM);
@@ -137,36 +135,6 @@ impl Mount {
                 fov_y: 0.68,
             },
         ]
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Sample {
-    faders: [f32; 6],
-    pads: [f32; 15],
-}
-
-impl Sample {
-    fn playback(&self) -> Frame {
-        study::instrument().observe(|port| {
-            Reading::linked(Some(match *port {
-                Port::Fader(i) => self.faders[i],
-                Port::Pad(i) => self.pads[i],
-            }))
-        })
-    }
-}
-fn signal(tick: u64) -> Sample {
-    let t = tick as f32 / 60.;
-    Sample {
-        faders: std::array::from_fn(|i| 0.5 + 0.43 * (t * 3. + i as f32 * 1.22).sin()),
-        pads: std::array::from_fn(|i| {
-            if (i + tick as usize / 8).is_multiple_of(4) {
-                1.
-            } else {
-                0.04
-            }
-        }),
     }
 }
 
@@ -233,6 +201,9 @@ fn lighting(sea: &Sea) -> Sun {
 type Scene<'a> = (&'a Mesh, Sun);
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if transport::dispatch()? {
+        return Ok(());
+    }
     #[cfg(feature = "window")]
     match std::env::args().nth(1).as_deref() {
         Some("--live" | "--cadence") => return live::run(None),

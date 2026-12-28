@@ -181,7 +181,7 @@ sets the response curve and strength. Each host supplies the meaning and
 scope of activity. The [compiler](../crates/core/src/mapping.rs) resolves
 named inputs, units, destinations and weighted pages without a GPU. The
 [native rehearsal worker](../crates/world/src/rehearsal.rs) reads a trusted
-local file of up to 64 KiB every 250 ms. Publish by atomic rename. The host
+local file of up to 64 KiB at startup and on directory events. Enable the native `rehearsal` feature and publish by atomic rename. The host
 tries to take a complete mapping at its next evaluation. Invalid edits and
 missing files leave the last accepted one running. Publish
 `{"bindings":{}}` to withdraw the tint. An idle view can wait until its next
@@ -200,10 +200,102 @@ branches, changes one appearance and checks the hit map. The default
 wheelhouse-ffi tree without features excludes Prism and wgpu. Prism Core
 also checked for wasm32-unknown-unknown.
 
-This establishes scalar reuse and safe replacement of small local mappings.
-The recipe cannot yet address a particular anchor or change a producer.
-Next, use Helm to replace one of two placements with a pick in flight.
-Keep the old display and its input identity together until the replacement
-is actually shown. Test late arrivals and withdrawal under load before
-introducing cross-process delivery. Neither sampled pixels nor a successful
-swap establish frame pacing, hardware response or safe execution of foreign code.
+The scalar recipe covers values. Helm supplies placement identity, named
+anchors and source replacement separately. Keeping these responsibilities
+apart let the application trials reuse the scalar graph without inheriting
+a boat, a mixer, a shader or a transport.
+
+## Evidence against the three stages
+
+| Stage | What ran | Boundary |
+| --- | --- | --- |
+| 1 · Author | [Helm Pool](../tools/helm/AUTHORING.md) exercised two separately authored pairs, repeated sources, replacement under pending picks and rewind. All 24 local and child captures matched. The fixed half stayed unchanged. | The host supplies the glider and validates its anchor vocabulary. Wheelhouse beacons above exercise unrelated objects. |
+| 1 · Interpret | Orbit companion commit 8e72c5c0 in orbit/tools/prism/MAPPINGS.md records four signed synthetic runs. Slipstream wings use fast attack. Camera bias waits for sustained contribution. Nightbloom held focus through silence. A seek produced zero attack. | Mixer contribution is an estimate. Grid support is diagnostic. Real hardware calibration and the cropped wing tips in Mix remain open. |
+| 2 · Replace | [Native Helm show](../tools/helm/SHOW.md) rehearsed on the GPU while the original continued. The host held A past B’s missed cue, rejected invalid and over-budget input, changed lens manually, looped, lost and restarted the source, retired a viewer and withdrew. Recorded decisions replayed without proposals. | Twenty launches measured the cost. Four failed strict display timestamp ordering. Native view teardown exceeds a frame. The trusted local worker has no isolation against malicious code. |
+| 3 · Deliver | [Pose transport and Loom comparison](../tools/helm/TRANSPORT.md) exercised a separate producer and a 24 fps film host. [Depth experiment](../tools/helm/SHOW.md) tested analytic geometry under two cameras and four depth configurations. | Shared model knowledge enables local relighting. Loom supplies a finished surface. The analytic object still lacks shadow and reflection passes. |
+
+Keep timing and interaction as release gates. First investigate view
+teardown and display ordering, then reduce preview residency and repeat
+under prolonged load. Keep broader lighting, character and device work
+independent. These experiments require neither a plugin runtime decision
+nor changes to the public Jackstay protocol.
+
+## Integrated wave review
+
+This local stack starts at Flotilla 711a591b. Orbit b9267ef3 pins the
+four crate trees at b4d75ee6. Run Orbit's
+`python3 orbit/tools/prism/flotilla.py --check --checkout /path/to/flotilla`
+to verify those trees and the packaged snapshot. The remaining Helm work
+changes neither engine trees nor the Orbit pin. Wheelhouse without the
+optional renderer has no Prism or wgpu in its wheelhouse-ffi dependency
+tree. The mapping code also checks on wasm32-unknown-unknown.
+
+### A · Host integration
+
+* Signed macOS Wheelhouse ran the 111-row 3D Scatter fixture in stock,
+  recipe, recipe, stock order. Of 630 warm host iterations per run, none
+  exceeded 16.67 ms. The four p95 times were 11.31, 11.37, 11.21 and
+  11.23 ms. Subtracting each event wait before computing p95 gave 3.35,
+  3.40, 3.29 and 3.34 ms. These are host loop measurements. Cold phase
+  peaks reached 180 ms. The first comparison with the previous release
+  missed one of eight frames while the older scene was starting. The
+  repeat matched all eight full frames. Invalid replacement retained the
+  active recipe and withdrawal restored stock.
+* Signed Orbit ran silent synthetic two-deck trials at 1135×464 on a
+  100 Hz display. Four held views matched. Moving comparisons were at
+  different source times. Stock/music/music/stock p99 positive display
+  intervals were 80/80/70/50 ms and 70/100/60/80 ms on repeat. Peak was
+  170 ms. The VM remained busy even with project builds paused. Keep
+  the toggle experimental and repeat on a quiet host. Orbit 933eb73f,
+  orbit/tools/prism/MAPPINGS.md, records counts including zero stamps.
+  The Mix crop and physical mixer calibration remain unresolved.
+
+### B–D · What a third author can actually supply
+
+[Helm's timed run](../tools/helm/SHOW.md#live-file-offers-in-the-scheduled-host)
+uses the interactive rehearsal checks. A file created after launch
+supplied new geometry. Recorded commits replayed without the author,
+matching all 24 sampled views. A zero time allowance kept the original.
+All 23 earlier reference captures matched the new binary. A separate
+concurrent run failed to acquire a drawable. The serial rerun passed.
+A disappearing surface still needs a recovery test.
+
+The [cost comparison](../tools/helm/SHOW.md#repeated-native-measurements-on-m4)
+supports reusing compiled work for rehearsal. It leaves startup ordering
+and window destruction open. Keep both experiments opt-in.
+
+[Independent objects](../tools/helm/SPATIAL.md) use the host's moving
+mount, shared mesh lighting, depth and picking. They passed two-lens
+interaction and cover checks. Shot Viewer reproduced ten sampled views
+across two cameras with local and child poses. The host still knows the
+model and material vocabulary. No arbitrary shader or plugin crosses
+a process boundary. Shadow and reflection quality need dedicated image
+tests. Wheelhouse and Orbit exercise their own mappings. Neither imports
+Helm's scene or its scheduled director.
+
+## Intake and remaining work
+
+Record an experiment's consumer, replacement boundary and acceptance
+check before considering it integrated. These are separate decisions.
+
+| Consumer | Usable today on this branch | Next acceptance check |
+| --- | --- | --- |
+| Wheelhouse overview | Optional activity tint via a private file. The host supplies placement identity. | Hold a validated alternative until a named overview revision. Prove two different observers adopt together and stale taps stay invalid. |
+| Orbit Stage | The companion player has deck estimates, camera focus and a canvas mapping. Its next pin must explicitly enable the World rehearsal feature for native Stage. | In the redesigned signed player compare held and moving inputs. Check silence, seek and a real crossfade. Preserve the UI branch's placement of controls. |
+| Helm and Shot Viewer | Local rendering with replaceable geometry, private pose pipe and recorded decisions in the scheduled host. | Record unscripted interactive edits, replay without the author, and hold the same visible object across a source restart. |
+| Linked Nightbloom, Loom and Tide | Finished frames have their own delivery paths. Helm sends predictable pose blocks. | Feed unpredictable observations with source epoch and validity. Compare complete frames with local pose rendering under the same demand. |
+| Shared renderer | Companion pipeline reuse and native window teardown are measured separately. | Trace the native close, failed acquisitions and duplicate startup stamps. Repeat on a quiet host with a slow second observer and repeated replacements. |
+| Creative integration | Racing and the moth have separate authors. | Place a new moving object on either car by named anchor. Verify occlusion and reflected light from two lenses, then hand off one camera on sustained dominance. Exercise withdrawal mid-transition and loss of either input. |
+| Renderer programme | Prior scenes and isolated extensions remain available. | Try Fathom and Resonance through one pass contract. Document depth, sky, history and lighting ownership. Recheck the empty path and evaluate intentional changes in motion. |
+
+The shared worker now watches a directory and rechecks the candidate
+after preparation. A newer observed revision invalidates pending work,
+including when its replacement fails. Active state belongs to the host.
+An edit is a replacement request, not proof that a cue fired. Only the
+host can record that. Keep replayable decisions separate from file events.
+
+For a future spatial trial, first share just one epoch, a local transform,
+a stable occurrence and its validity. The producer owns motion and the host
+owns placement, input and optional camera direction. Request a richer
+representation only when the shot needs one. Do not make every background
+depend on a physics solver or every host on Prism.

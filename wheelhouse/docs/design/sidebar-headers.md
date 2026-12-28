@@ -16,9 +16,8 @@ preset "Groups redesign"; the operator's knob values are at the end.
 - **The header** has no icon. Its title is semibold and lines up with the
   rows' icons. Collapse indicators follow the
   title at every level, before inline actions. A group's indicator shows on
-  hover. A collapsed group shows its count, dimmed, after the indicator, in
-  room its title always leaves it, so collapsing moves neither the indicator
-  nor the header's buttons. A project keeps its chips.
+  hover. A collapsed group shows its count, dimmed, after the status slot;
+  changing the count does not move the indicator. A project keeps its chips.
 - **Three levels:** section (small uppercase), group (semibold), row
   (regular, with an icon). A UI font chosen in Settings has no semibold
   of its own, so its group titles are slightly larger instead.

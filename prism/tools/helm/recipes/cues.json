@@ -1,0 +1,14 @@
+{
+  "max_geometry_bytes": 8192,
+  "prepare": [36, 129],
+  "requests": {
+    "108": "A",
+    "126": "B",
+    "246": "B",
+    "336": "Original"
+  },
+  "operator_camera": [156, 234],
+  "loop_at": 200,
+  "return_tick": 144,
+  "lost_observation": [278, 288]
+}

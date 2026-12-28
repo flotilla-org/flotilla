@@ -873,21 +873,6 @@ struct RD_TabListSignal
   F32 content_end;       // the last item's end along the strip, on screen
 };
 
-// A label in the top style, on the baseline of text `size` big in `font` that is
-// centred at the same height: a box places its text by its own font and size,
-// whatever its fragments'.
-internal UI_Box *
-rd_label_on_baseline(String8 text, FNT_Tag font, F32 size)
-{
-  DR_FStrParams params = {ui_top_font(), ui_top_text_raster_flags(), ui_top_text_color(), ui_top_font_size()};
-  DR_FStrList fstrs = {0};
-  dr_fstrs_push_new(ui_build_arena(), &fstrs, &params, text);
-  UI_Box *box;
-  UI_Font(font) UI_FontSize(size) { box = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero()); }
-  ui_box_equip_display_fstrs(box, &fstrs);
-  return box;
-}
-
 // The live signal's slot, `parts->signal_len` along `run`.
 internal void
 rd_tab_signal_ui(RD_TabParts *parts, RD_TabItem *item, Axis2 run)
@@ -905,7 +890,7 @@ rd_tab_signal_ui(RD_TabParts *parts, RD_TabItem *item, Axis2 run)
     if(parts->signal_text.size != 0)
     {
       UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_pct(1, 0)) UI_FontSize(em*0.85f) UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Center)
-      { rd_label_on_baseline(parts->signal_text, ui_top_font(), em); }
+      { ui_label(parts->signal_text); }
     }
     else
     {

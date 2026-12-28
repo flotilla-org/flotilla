@@ -1086,9 +1086,7 @@ uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
 }
 
 // The tables sections list (uishell_section_table.c).
-internal WheelhouseTable *uishell_section_table(String8 link);
-global U64 uishell_section_table_canned;
-internal WheelhouseTableLine *uishell_section_table_lines(Arena *arena, String8 link, U64 first, U64 room, U64 *count);
+internal WheelhouseTable *uishell_section_table(String8 link, U64 room);
 internal U64 uishell_section_table_total(String8 link);
 internal void uishell_section_table_open(CFG_Node *window, U32 opens, String8 address);
 
@@ -2295,17 +2293,11 @@ uishell_sidebar_tab_grip(void *user, String8 key, String8 description)
 // (#269), so every header control shares one glyph set and minimum hit width.
 enum { UIShell_ControlMinimumPT = 22 };
 internal Vec4F32 uishell_sidebar_selection_fill(B32 exact_action);
-internal F32
-uishell_sidebar_header_button_width(void)
-{
-  return Max((F32)UIShell_ControlMinimumPT, floor_f32(ui_top_font_size()*1.7f));
-}
-
 internal UI_Signal
 uishell_sidebar_header_button(String8 glyph, String8 key, B32 on, B32 shown, String8 title, String8 detail)
 {
   UI_Box *box;
-  UI_PrefWidth(ui_px(uishell_sidebar_header_button_width(), 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
+  UI_PrefWidth(ui_px(Max((F32)UIShell_ControlMinimumPT, floor_f32(ui_top_font_size()*1.7f)), 1)) UI_TextPadding(0) UI_TextAlignment(UI_TextAlign_Center)
   UI_CornerRadius(3.f) UI_BackgroundColor(uishell_sidebar_selection_fill(0))
   {
     // DrawText stays set even when hidden: the box keeps its last string
@@ -2347,13 +2339,6 @@ internal F32
 uishell_sidebar_group_title_lead(F32 indent)
 {
   return Max(0.f, ui_top_font_size()*indent-ui_top_text_padding());
-}
-
-// The room a collapsed group header's count takes after its title.
-internal F32
-uishell_sidebar_group_count_width(String8 count)
-{
-  return ceil_f32(fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, count).x + 4.f);
 }
 
 // A group header's title stands out from its rows by weight, or by size when
@@ -2829,7 +2814,7 @@ typedef struct UIShell_RowDragSibling UIShell_RowDragSibling;
 struct UIShell_RowDragSibling
 {
   U64 index;
-  Rng2F32 extent;
+  Rng2F32 row, extent;
 };
 
 // Rows drag from their body past the shared threshold, as the same sidebar
@@ -3509,9 +3494,8 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     // A group's header (docs/design/sidebar-headers.md): no icon; the title
     // starts where its rows' icons do (r->indent is theirs), and is semibold
     // (or larger, for a Settings font). The collapse indicator follows the
-    // title, shown while hovered, and then a collapsed group's count: before
-    // the filler, so neither it nor what follows moves as the group collapses
-    // (wheelhouse#998). The row takes clicks.
+    // title, shown while hovered. Counts trail status so collapsing a group
+    // cannot move its indicator. The row takes clicks.
     ui_spacer(ui_px(uishell_sidebar_group_title_lead(r->indent), 1));
     UI_Font(uishell_sidebar_group_title_font()) UI_FontSize(uishell_sidebar_group_title_size())
     {
@@ -3529,12 +3513,6 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     B32 hovered = contains_2f32(r->row->rect, ui_mouse());
     if(r->disclosure) UI_Transparency(hovered || r->renaming ? 0.f : 1.f) UI_PrefWidth(ui_em(1.2f, 1))
     { r->toggle = uishell_sidebar_disclosure(r->expanded, push_str8f(arena, "###toggle_%S", r->key)); }
-    if(!r->expanded && r->count)
-    {
-      String8 count = push_str8f(arena, "%I64u", r->count);
-      UI_PrefWidth(ui_px(uishell_sidebar_group_count_width(count), 1)) UI_TextPadding(0) UI_TextColor(uishell_sidebar_ended_color())
-      { rd_label_on_baseline(count, uishell_sidebar_group_title_font(), uishell_sidebar_group_title_size()); }
-    }
     ui_spacer(ui_pct(1, 0));
     return;
   }
@@ -3688,6 +3666,8 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
     else if(outcome.size) UI_TextColor(uishell_sidebar_ended_color()) UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
     else { ui_label(uishell_sidebar_status_mark(r->node, status)); }
   }
+  if(!finished && !r->expanded && r->count) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_sidebar_ended_color())
+  { ui_label(push_str8f(ui_build_arena(), "%I64u", r->count)); }
   ui_pop_pref_height();
   ui_pop_parent(); // row
   state->building_row = 0;
@@ -3737,17 +3717,15 @@ uishell_sidebar_home_claim(UIShell_SidebarState *state, Rng2F32 rect, String8 pr
 
 // An insertion line at `line` (screen space, from last frame's layout) drawn
 // inside a section's body, so it paints above the section rather than under
-// the panels, as a line on the window root would. It slides from one gap to the
-// next (one that refuses is under the pointer and follows it). A brighter
-// segment sweeps along it so it reads against the lifted row.
+// the panels, as a line on the window root would. A brighter segment sweeps
+// along it so it reads against the lifted row.
 internal void
 uishell_sidebar_drop_line(UI_Box *body, Rng2F32 line, UI_Key key, B32 refused)
 {
   Vec2F32 at = add_2f32(sub_2f32(line.p0, body->rect.p0), body->view_off);
-  if(!refused) { at.y = ui_anim(ui_key_from_stringf(key, "y"), at.y, .initial = at.y, .rate = rd_tab_list_motion_rate()); }
   F32 width = dim_2f32(line).x, height = dim_2f32(line).y;
   F32 sweep = Min(width*0.3f, 48.f);
-  F32 phase = (F32)mod_f64(rd_state->time_in_seconds, 1.4)/1.4f;
+  F32 phase = (F32)((now_time_us()/1000) % 1400)/1400.f;
   F32 sweep_x = at.x + (width+sweep)*phase - sweep;
   F32 x0 = Max(at.x, sweep_x), x1 = Min(at.x+width, sweep_x+sweep);
   // The drop-site fill is nearly transparent, made for whole areas; a line
@@ -3778,27 +3756,8 @@ uishell_sidebar_refuse(UI_Box *body, Rng2F32 area, String8 reason)
     ui_key_from_stringf(ui_key_zero(), "sidebar_refused_line"), 1);
 }
 
-// The gap between `items` (one after another down the sidebar) nearest the
-// pointer: how many are above it, and `*y`, where its line goes. The extents'
-// midpoints divide them, so an item with rows under it changes the gap once the
-// pointer is past half of them all, not on its first row with the line below
-// its last. None (`count`+1) for an item built only this frame, with no place yet.
-internal U64
-uishell_sidebar_gap(UIShell_RowDragSibling *items, U64 count, F32 *y)
-{
-  F32 mouse = ui_mouse().y;
-  U64 gap = 0;
-  for(U64 k = 0; k < count; k++)
-  {
-    if(dim_2f32(items[k].extent).y <= 0) { return count+1; }
-    if(mouse >= center_2f32(items[k].extent).y) { gap = k+1; }
-  }
-  *y = gap == 0 ? items[0].extent.y0-1.f : gap == count ? items[count-1].extent.y1+1.f : (items[gap-1].extent.y1+items[gap].extent.y0)*0.5f;
-  return gap;
-}
-
-// A sidebar drag over a local group claims the gap between its items nearest
-// the pointer and shows a line there; the drag's own
+// A sidebar drag over a local group claims the gap between its items under
+// the pointer, by their midpoints, and shows a line there; the drag's own
 // sibling run reorders instead (uishell_sidebar_row_drop).
 internal void
 uishell_sidebar_group_claim(UIShell_SidebarState *state, UI_Box *body, UIShell_SidebarNode *nodes, U64 group,
@@ -3807,11 +3766,15 @@ uishell_sidebar_group_claim(UIShell_SidebarState *state, UI_Box *body, UIShell_S
   Vec2F32 mouse = ui_mouse();
   if(dim_2f32(area).y <= 0 || !contains_2f32(area, mouse) ||
      !uishell_sidebar_drop_claimable()) { return; }
-  // The items were built section by section, so a group's are together.
-  U64 first = 0, end = 0;
-  while(first < item_count && nodes[items[first].index].parent != group) { first++; }
-  for(end = first; end < item_count && nodes[items[end].index].parent == group; end++) {}
-  String8 loop = first < end ? uishell_sidebar_loop_key(state, items[first].index) : str8_zero();
+  U64 index = 0, first = item_count, last = item_count;
+  String8 loop = str8_zero();
+  for(U64 k = 0; k < item_count; k++)
+  {
+    if(nodes[items[k].index].parent != group) { continue; }
+    if(first == item_count) { first = k; loop = uishell_sidebar_loop_key(state, items[k].index); }
+    last = k;
+    if(mouse.y > center_2f32(items[k].row).y) { index++; }
+  }
   // A row's own run reorders instead; so does a group header over its own
   // section's groups.
   if(state->row_drag_key.size && loop.size && str8_match(loop, state->row_drag_loop, 0)) { return; }
@@ -3823,8 +3786,16 @@ uishell_sidebar_group_claim(UIShell_SidebarState *state, UI_Box *body, UIShell_S
   UIShell_LocalGroup *section_group = uishell_sidebar_section_drag_group(cfg_node_from_id(uishell_regs()->window));
   if(section_group && str8_match(section_group->id, uishell_sidebar_string(nodes[group].entity.id), 0)) { return; }
   F32 y = area.y0+row_height*0.5f;
-  U64 index = first < end ? uishell_sidebar_gap(items+first, end-first, &y) : 0;
-  if(index > end-first) { return; }
+  if(first < item_count)
+  {
+    U64 at = 0;
+    y = items[first].row.y0;
+    for(U64 k = first; k <= last; k++)
+    {
+      if(nodes[items[k].index].parent != group) { continue; }
+      if(at++ < index) { y = items[k].row.y1; }
+    }
+  }
   if(!state->group_claim_arena) { state->group_claim_arena = arena_alloc(); }
   arena_clear(state->group_claim_arena);
   state->group_claim_id = push_str8_copy(state->group_claim_arena, uishell_sidebar_string(nodes[group].entity.id));
@@ -3868,7 +3839,7 @@ uishell_sidebar_drag_carries_groups(UIShell_SidebarState *state, CFG_Node *windo
 }
 
 // A drag carrying groups, over another local section, claims the gap between
-// its groups nearest the pointer and shows a line there
+// its groups under the pointer, by their midpoints, and shows a line there
 // (#282). A section showing one group (no group headers) has a gap above and
 // below it: dropped there, it becomes a list of groups. Groups [first, end)
 // of `nodes` whose parent is `section` are that section's.
@@ -3883,7 +3854,7 @@ uishell_sidebar_groups_claim(UIShell_SidebarState *state, UI_Box *body, CFG_Node
      !uishell_sidebar_drag_carries_groups(state, window, &dragged_section, &dragged_group)) { return; }
   Temp scratch = scratch_begin(0, 0);
   UIShell_LocalGroup **groups = push_array(scratch.arena, UIShell_LocalGroup *, end-first);
-  UIShell_RowDragSibling *cards = push_array(scratch.arena, UIShell_RowDragSibling, end-first);
+  Rng2F32 *rects = push_array(scratch.arena, Rng2F32, end-first);
   U64 count = 0;
   for(U64 g = first; g < end; g++)
   {
@@ -3891,20 +3862,19 @@ uishell_sidebar_groups_claim(UIShell_SidebarState *state, UI_Box *body, CFG_Node
     UIShell_LocalGroup *local = uishell_sidebar_local_group(window, uishell_sidebar_string(nodes[g].entity.id));
     if(!local) { continue; }
     groups[count] = local;
-    Rng2F32 *rect = &cards[count].extent;
-    *rect = group_rects[g];
+    rects[count] = group_rects[g];
     // A section's only group has no card: it is the section's rows, and
     // splits above or below at their middle, not the viewport's.
     if(passed[g])
     {
-      *rect = r2f32p(viewport.x0, viewport.y0, viewport.x1, viewport.y0);
+      rects[count] = r2f32p(viewport.x0, viewport.y0, viewport.x1, viewport.y0);
       for(U64 k = 0; k < item_count; k++)
       {
         if(nodes[items[k].index].parent != g) { continue; }
-        rect->y0 = rect->y1 > rect->y0 ? Min(rect->y0, items[k].extent.y0) : items[k].extent.y0;
-        rect->y1 = Max(rect->y1, items[k].extent.y1);
+        rects[count].y0 = rects[count].y1 > rects[count].y0 ? Min(rects[count].y0, items[k].row.y0) : items[k].row.y0;
+        rects[count].y1 = Max(rects[count].y1, items[k].row.y1);
       }
-      if(rect->y1 <= rect->y0) { *rect = viewport; }
+      if(rects[count].y1 <= rects[count].y0) { rects[count] = viewport; }
     }
     count++;
   }
@@ -3916,9 +3886,10 @@ uishell_sidebar_groups_claim(UIShell_SidebarState *state, UI_Box *body, CFG_Node
   if((dragged_section && str8_match(target->id, dragged_section->id, 0)) ||
      (dragged_group && str8_match(target->id, dragged_group->section->id, 0)))
   { scratch_end(scratch); return; }
-  F32 y = 0;
-  U64 index = uishell_sidebar_gap(cards, count, &y);
-  if(index > count) { scratch_end(scratch); return; }
+  U64 index = 0;
+  // Over a group's middle counts as after it, as a drop onto it reads.
+  for(U64 k = 0; k < count; k++) { if(mouse.y >= center_2f32(rects[k]).y) { index = k+1; } }
+  F32 y = index == 0 ? rects[0].y0 : index == count ? rects[count-1].y1 : (rects[index-1].y1+rects[index].y0)*0.5f;
   y = Clamp(viewport.y0+2.f, y, viewport.y1-2.f);
   if(!state->groups_claim_arena) { state->groups_claim_arena = arena_alloc(); }
   arena_clear(state->groups_claim_arena);
@@ -3931,35 +3902,38 @@ uishell_sidebar_groups_claim(UIShell_SidebarState *state, UI_Box *body, CFG_Node
   scratch_end(scratch);
 }
 
-// Within the dragged row's run, the gap nearest the pointer shows an insertion
-// line if it moves the row, and claims the reorder for
-// uishell_sidebar_drag_finish. Returns whether the pointer is in the run: its
-// extent and half a row beyond, in the `viewport` of its section's body.
-internal B32
+// The pointer picks the gap between siblings by their rows' midpoints. Within
+// the run's extent, a gap that moves the row shows an insertion line and
+// claims the reorder for uishell_sidebar_drag_finish.
+internal void
 uishell_sidebar_row_drop(UIShell_SidebarState *state, UI_Box *body, UIShell_SidebarNode *nodes,
-                         UIShell_RowDragSibling *siblings, U64 count, F32 row_height, Rng2F32 viewport)
+                         UIShell_RowDragSibling *siblings, U64 count, F32 row_height)
 {
   Vec2F32 mouse = ui_mouse();
-  F32 y = 0;
-  U64 source = count, target = uishell_sidebar_gap(siblings, count, &y);
+  U64 source = count, target = 0;
   for(U64 k = 0; k < count; k++)
-  { if(str8_match(uishell_sidebar_string(nodes[siblings[k].index].key), state->row_drag_key, 0)) { source = k; } }
+  {
+    if(str8_match(uishell_sidebar_string(nodes[siblings[k].index].key), state->row_drag_key, 0)) { source = k; }
+    if(mouse.y > center_2f32(siblings[k].row).y) { target = k+1; }
+  }
   Rng2F32 span = r2f32p(siblings[0].extent.x0, siblings[0].extent.y0-row_height*0.5f,
                         siblings[0].extent.x1, siblings[count-1].extent.y1+row_height*0.5f);
+  B32 moves = source < count &&
+    uishell_sidebar_drop_claimable() &&
+    contains_2f32(span, mouse) && target != source && target != source+1;
   state->reorder_build = 0;
-  // A group beside the run that takes the row has it instead.
-  if(!contains_2f32(span, mouse) || !contains_2f32(viewport, mouse) || uishell_sidebar_group_claimed(state) ||
-     state->home_build == ui_state->build_index) { return 0; }
-  if(source == count || target > count || target == source || target == source+1 || !uishell_sidebar_drop_claimable()) { return 1; }
+  if(!moves) { return; }
   UIShell_SidebarNode anchor = nodes[siblings[target < count ? target : count-1].index];
   if(!state->reorder_arena) { state->reorder_arena = arena_alloc(); }
   arena_clear(state->reorder_arena);
   state->reorder_anchor = uishell_sidebar_card_entity_copy(state->reorder_arena, anchor.entity);
   state->reorder_after = target == count;
   state->reorder_build = ui_state->build_index;
+  F32 y = target == 0 ? siblings[0].extent.y0-1.f :
+    target == count ? siblings[count-1].extent.y1+1.f :
+    (siblings[target-1].extent.y1+siblings[target].extent.y0)*0.5f;
   uishell_sidebar_drop_line(body, r2f32p(span.x0+4.f, y-1.5f, span.x1-4.f, y+1.5f),
     ui_key_from_stringf(ui_key_zero(), "sidebar_row_drop_line"), 0);
-  return 1;
 }
 
 internal F32 uishell_sidebar_row_height(void);
@@ -4064,24 +4038,6 @@ uishell_sidebar_perform(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
   if(uishell_sidebar_result(state, ok, error)) { uishell_sidebar_effects(state, split); }
   uishell_sidebar_refresh(state);
   rd_request_frame();
-}
-
-// Whether `slot`, a row of `body` at `y`, holds keyboard focus (`nav_hot`). One
-// that has just taken it (it hadn't, `was`) outside the `view` high part shown
-// scrolls in, as far as `most`.
-internal B32
-uishell_sidebar_nav_reveal(UI_Box *body, UI_Box *nav_hot, UI_Box *slot, B32 was, F32 y, F32 height, F32 view, F32 most)
-{
-  UI_Box *b = nav_hot;
-  while(!ui_box_is_nil(b) && b != slot) { b = b->parent; }
-  if(ui_box_is_nil(b)) { return 0; }
-  F32 top = body->view_off_target.y;
-  if(!was && (y < top || y+height > top+view))
-  {
-    body->view_off_target.y = Clamp(0.f, y < top ? y : y+height-view, most);
-    rd_request_frame();
-  }
-  return 1;
 }
 
 internal void
@@ -4191,10 +4147,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   U64 group_item_count = 0;
   U64 drag_sibling_count = 0, drag_depth = 0;
   UI_Box *drag_body = 0; // the section body holding the dragged row's run
-  // The project under the pointer that refuses the dragged row, and its body.
-  UI_Box *refusing_body = 0;
-  Rng2F32 refusing = {0};
-  B32 drag_subtree = 0, group_subtree = 0;
+  B32 drag_subtree = 0;
   for(U64 i = 0; i < count; i++) { inline_first[i] = inline_last[i] = inline_next[i] = WHEELHOUSE_NONE; }
   U64 section_count = 0;
   for(U64 i = 0; i < count; i++)
@@ -4416,7 +4369,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         UIShell_HeaderTabs tabs = {0};
         {
           F32 header_em = ui_top_font_size();
-          F32 control_w = uishell_sidebar_header_button_width();
+          F32 control_w = Max((F32)UIShell_ControlMinimumPT, floor_f32(header_em*1.7f));
           U64 controls = 0;
           for(U64 c = 0; c < section_node->control_count; c++)
           {
@@ -4698,6 +4651,16 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           }
         }
       }
+      WheelhouseTableLine *lines = 0;
+      U64 line_count = 0, lines_more = 0;
+      if(section_node->table.len)
+      {
+        U64 room = (U64)(heights[n]/row_height), total = 0;
+        lines = push_array(scratch.arena, WheelhouseTableLine, room+1);
+        line_count = wheelhouse_table_lines(uishell_section_table(uishell_sidebar_string(section_node->table), room), lines, room, &total);
+        lines_more = room ? total-line_count : 0;
+        content_heights[n] = (line_count+(lines_more != 0))*row_height;
+      }
       // The section body's screen rect, from last frame's root.
       Rng2F32 section_body_rect = r2f32p(root->rect.x0, root->rect.y0+y, root->rect.x1, root->rect.y0+y+heights[n]);
       UI_ScrollRegionParams params = ui_scroll_region_params(r2f32p(0, y, dim.x, y+heights[n]),
@@ -4746,34 +4709,29 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         // clip, where it starts, and its rows' full height.
         B32 fold_run = 0;
         F32 fold_y = 0, fold_extent = 0;
-        U64 nav_row = 0;
-        // A table's rows (uishell_section_table.c), those near the view alone;
-        // spacers stand for the rest.
-        if(section_node->table.len)
+        for(U64 i = 0; i < line_count+(lines_more != 0); i++)
         {
-          F32 near_lo = Max(0.f, Min(body->view_off.y, body->view_off_target.y)-row_height);
-          F32 near_hi = Max(body->view_off.y, body->view_off_target.y)+heights[n]+row_height;
-          U64 first = Min((U64)(near_lo/row_height), rows[n]), room = (U64)((near_hi-near_lo)/row_height)+1, line_count = 0;
-          WheelhouseTableLine *lines = uishell_section_table_lines(scratch.arena, uishell_sidebar_string(section_node->table), first, room, &line_count);
-          ui_spacer(ui_px(first*row_height, 1));
-          for(U64 i = 0; i < line_count; i++)
+          B32 more = i == line_count;
+          UIShell_SidebarRow r = {.node = {.model = section_node->model, .role = WHEELHOUSE_ROLE_ROW}, .present = 1, .height = row_height,
+            .indent = 0.3f, .entry = 1, .clickable = 1, .background = ui_color_from_name(str8_lit("background"))};
+          if(more)
           {
-            UIShell_SidebarRow r = {.node = {.model = section_node->model, .role = WHEELHOUSE_ROLE_ROW}, .present = 1, .height = row_height,
-              .indent = 0.3f, .entry = 1, .clickable = 1, .background = ui_color_from_name(str8_lit("background")),
-              .key = push_str8_copy(ui_build_arena(), uishell_sidebar_string(lines[i].address)),
-              .text = push_str8_copy(ui_build_arena(), uishell_sidebar_string(lines[i].text))};
-            r.node.entity = (WheelhouseEntity){.kind = uishell_sidebar_text(str8_lit("message")), .id = uishell_sidebar_text(r.key)};
-            r.node.key = uishell_sidebar_text(r.key);
-            uishell_sidebar_row_begin(state, &r);
-            uishell_sidebar_row_end(state, &r);
-            ui_spacer(ui_px(4.f+side_margin, 1));
-            ui_pop_parent();
-            U64 row_hash = u64_hash_from_str8(r.key);
-            if(uishell_sidebar_nav_reveal(body, nav_hot, r.slot, row_hash == states[n]->nav_row, (first+i)*row_height, row_height, heights[n], (F32)axes[Axis2_Y].range.max))
-            { nav_row = row_hash; }
-            if(ui_clicked(r.entry_sig) || ui_clicked(r.row_sig)) { opened = section_node->opens; opened_row = r.key; }
+            r.key = str8_lit("more");
+            r.text = push_str8f(ui_build_arena(), "%I64u more", lines_more);
+            r.node.icon = uishell_sidebar_text(str8_lit("…"));
           }
-          ui_spacer(ui_px((rows[n]-Min(rows[n], first+line_count))*row_height, 1));
+          else
+          {
+            r.key = push_str8_copy(ui_build_arena(), uishell_sidebar_string(lines[i].address));
+            r.text = push_str8_copy(ui_build_arena(), uishell_sidebar_string(lines[i].text));
+            r.node.entity = (WheelhouseEntity){.kind = uishell_sidebar_text(str8_lit("message")), .id = uishell_sidebar_text(r.key)};
+          }
+          r.node.key = uishell_sidebar_text(r.key);
+          uishell_sidebar_row_begin(state, &r);
+          uishell_sidebar_row_end(state, &r);
+          ui_spacer(ui_px(4.f+side_margin, 1));
+          ui_pop_parent();
+          if(ui_clicked(r.entry_sig) || ui_clicked(r.row_sig)) { opened = section_node->opens, opened_row = more ? str8_zero() : r.key; }
         }
         F32 body_top = section_node->table.len ? 0 : body_top_padding;
         ui_spacer(ui_px(body_top, 1));
@@ -4817,6 +4775,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         B32 cull = uishell_sidebar_cull_rows && !sidebar_dragging && !rd_drag_is_active() &&
           reveal_section != sections[n] && !state->pin_reveal && ui_key_match(state->hold_key, ui_key_zero()) &&
           !ui_any_ctx_menu_is_open();
+        U64 nav_row = 0;
         // One step past the section's last row closes its last card.
         for(U64 i = sections[n]; i <= end; i++)
         {
@@ -4972,18 +4931,18 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           // Keep the status and disclosure inside the row, with room to scroll
           // inline actions even when the label has to give way to its icon.
           if(!project) { indent = Min(indent, Max(0.f, row_width-status_width-em*2.7f-8.f)/em); }
-          // Reserve the icon/title lead, disclosure and status before
-          // measuring the label and its chips; in a group's header also the
-          // count and the + it shows only while collapsed or hovered, so
-          // neither moves the rest.
+          // Reserve the icon/title lead, disclosure, status, and any trailing
+          // collapsed count before measuring the label and its chips.
           F32 lead = em*(indent+1.5f+1.2f);
           if(project)
           {
-            lead = uishell_sidebar_group_title_lead(0.3f+0.4f*(depth[i]+1)) + em*1.5f;
-            U64 shown = 0;
-            for(U64 c = i+1; c < end && depth[c] > depth[i]; c++) { shown += nodes[c].parent == i; }
-            if(shown) { lead += uishell_sidebar_group_count_width(push_str8f(scratch.arena, "%I64u", shown)); }
-            lead += uishell_sidebar_header_button_width();
+            lead = uishell_sidebar_group_title_lead(0.3f+0.4f*(depth[i]+1)) + em*1.2f;
+            if(node.collapsed)
+            {
+              U64 shown = 0;
+              for(U64 c = i+1; c < end && depth[c] > depth[i]; c++) { shown += nodes[c].parent == i; }
+              if(shown) { lead += fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, push_str8f(scratch.arena, "%I64u", shown)).x + 4.f + 2*ui_top_text_padding(); }
+            }
           }
           F32 available_width = Max(0.f, row_width-lead-status_width);
           F32 overflow_width = chip_count ? Max(em*2.5f,
@@ -5014,7 +4973,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             {
               B32 own = 0;
               for(U64 j = drag_row_index; j != WHEELHOUSE_NONE && !own; j = nodes[j].parent) { own = j == i; }
-              if(!own && contains_2f32(project_box->rect, ui_mouse())) { refusing_body = drop_layer; refusing = project_box->rect; }
+              if(!own) { uishell_sidebar_refuse(drop_layer, project_box->rect, str8_lit("rows stay in their project")); }
             }
             project_depth = depth[i];
             project_index = i;
@@ -5053,8 +5012,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               F32 extent = uishell_sidebar_ghost_extent(card, ghost, em);
               if(project_box && owner == project_index) { card_last_row = card->rect; }
               else { body_last_row = card->rect; }
-              if(drag_sibling) { drag_body = drop_layer; drag_siblings[drag_sibling_count++] = (UIShell_RowDragSibling){i, card->rect}; }
-              if(sidebar_dragging) { group_items[group_item_count++] = (UIShell_RowDragSibling){i, card->rect}; }
+              if(drag_sibling) { drag_body = drop_layer; drag_siblings[drag_sibling_count++] = (UIShell_RowDragSibling){i, card->rect, card->rect}; }
+              if(sidebar_dragging) { group_items[group_item_count++] = (UIShell_RowDragSibling){i, card->rect, card->rect}; }
               // The moving card keeps its place until it lands.
               if(card->moving) { ui_spacer(ui_px(extent, 1)); }
               else UI_PrefHeight(ui_children_sum(1))
@@ -5087,7 +5046,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             UIShell_SidebarRow r = {.node = node, .present = 1, .key = node_key, .text = display, .status = status,
               .height = row_height, .indent = project ? 0.3f+0.4f*(depth[i]+1) : indent, .project = project, .selected = node.selected,
               .clickable = 1, .count = header_count,
-              .title_max = Max(project ? em : 1.f, available_width-(chip_count ? chip_layout.chip_width+chip_clearance : 0.f)),
+              .title_max = Max(project ? em*2.f : 1.f, available_width-(chip_count ? chip_layout.chip_width+chip_clearance : 0.f)),
               // A compact ghost's disclosure expands it into its card.
               .contains_current = contains_current, .disclosure = (children && !node.is_section) || ghost,
               .expanded = !ghost && !node.collapsed, .entry = 1,
@@ -5112,24 +5071,28 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               logged->key = u64_hash_from_str8(node_key); logged->slot = slot; logged->plain = plain;
               SLLStackPush(uishell_sidebar_row_log, logged);
             }
-            U64 row_hash = u64_hash_from_str8(node_key);
-            if(uishell_sidebar_nav_reveal(body, nav_hot, slot, row_hash == states[n]->nav_row, slot_y, row_height, heights[n], (F32)axes[Axis2_Y].range.max))
-            { nav_row = row_hash; }
+            // A row that has just taken keyboard focus out of view scrolls in.
+            for(UI_Box *b = nav_hot; !ui_box_is_nil(b); b = b->parent)
+            {
+              if(b != slot) { continue; }
+              nav_row = u64_hash_from_str8(node_key);
+              F32 top = body->view_off_target.y;
+              if(nav_row != states[n]->nav_row && (slot_y < top || slot_y+row_height > top+heights[n]))
+              {
+                body->view_off_target.y = Clamp(0.f, slot_y < top ? slot_y : slot_y+row_height-heights[n], (F32)axes[Axis2_Y].range.max);
+                rd_request_frame();
+              }
+              break;
+            }
             if(project_box && owner == project_index) { card_last_row = slot->rect; }
             else { body_last_row = slot->rect; }
             if(sidebar_dragging && node.parent != WHEELHOUSE_NONE &&
                str8_match(uishell_sidebar_string(nodes[node.parent].entity.kind), str8_lit(".group"), 0))
-            { group_items[group_item_count++] = (UIShell_RowDragSibling){i, slot->rect}; group_subtree = 1; }
-            else if(group_subtree && depth[i] > depth[group_items[group_item_count-1].index])
-            {
-              Rng2F32 *extent = &group_items[group_item_count-1].extent;
-              extent->y1 = Max(extent->y1, slot->rect.y1);
-            }
-            else { group_subtree = 0; }
+            { group_items[group_item_count++] = (UIShell_RowDragSibling){i, slot->rect, slot->rect}; }
             if(drag_sibling)
             {
               drag_body = drop_layer;
-              drag_siblings[drag_sibling_count++] = (UIShell_RowDragSibling){i, project ? project_box->rect : slot->rect};
+              drag_siblings[drag_sibling_count++] = (UIShell_RowDragSibling){i, slot->rect, project ? project_box->rect : slot->rect};
               drag_depth = depth[i]; drag_subtree = 1;
             }
             else if(drag_subtree && drag_sibling_count && depth[i] > drag_depth)
@@ -5325,11 +5288,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       ui_signal_from_box(body);
       y += heights[n];
     }
-    // Within its run a row reorders, a project among the other projects; past
-    // it, a project refuses another's row.
-    B32 in_run = drag_sibling_count && drag_body &&
-      uishell_sidebar_row_drop(state, drag_body, nodes, drag_siblings, drag_sibling_count, row_height, drag_body->parent->parent->rect);
-    if(refusing_body && !in_run) { uishell_sidebar_refuse(refusing_body, refusing, str8_lit("rows stay in their project")); }
+    if(drag_sibling_count && drag_body)
+    { uishell_sidebar_row_drop(state, drag_body, nodes, drag_siblings, drag_sibling_count, row_height); }
     if(!section_panel)
     { uishell_sidebar_footer_ui(r2f32p(0, dim.y-footer_height, dim.x, dim.y), split); }
   }
@@ -5664,12 +5624,12 @@ uishell_sidebar_section_folded(CFG_Node *view)
   return uishell_sidebar_section_collapsed(view) || uishell_sidebar_section_table_rows(view) == 0;
 }
 
-// The height a table's section takes to show `rows` without scrolling: a pixel
-// over, as a panel's share of its sidebar rounds.
+// The height a table's section has for its rows in `room`: whole rows, as it
+// fits its lines to its height and doesn't scroll.
 internal F32
-uishell_sidebar_table_height(U64 rows, F32 row_height, F32 inset)
+uishell_sidebar_table_height(F32 room, F32 row_height, F32 inset)
 {
-  return rows*row_height + inset + 1.f;
+  return floor_f32(room/row_height)*row_height + inset + 1.f;
 }
 
 internal B32
@@ -5789,7 +5749,7 @@ uishell_sidebar_fit_space(UIShell_SidebarState *state, RD_PanelNode *root, F32 e
     UIShell_SidebarSection *section = uishell_sidebar_panel_content_sized(state, p);
     if(!section || (only && section != only) || uishell_sidebar_panel_collapsed(p, row_height, &unused)) { continue; }
     U64 rows = uishell_sidebar_section_table_rows(rd_cfg_from_view(p->tabs.first->v));
-    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows, row_height, inset) : section->content_height;
+    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows*row_height, row_height, inset) : section->content_height;
     F32 freed = p->pct_of_parent - total*(row_height + content)/extent;
     if(content <= 0 || freed <= 0) { continue; }
     RD_PanelNode *to = &rd_nil_panel_node;
@@ -5930,7 +5890,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
     listed[n] = table_rows != max_U64;
     collapsed[n] = uishell_sidebar_section_folded(view);
     UIShell_SidebarSection *section = uishell_sidebar_section_from_key(state, key);
-    contents[n] = listed[n] ? uishell_sidebar_table_height(Min(table_rows, 7), row_height, inset) : section ? section->content_height : 7*row_height;
+    contents[n] = listed[n] ? table_rows*row_height : section ? section->content_height : 7*row_height;
     // A placed section still needs its title, movement and close controls
     // when it has no content. Closing its View is the explicit way to hide it.
     headers[n] = row_height;
@@ -5944,7 +5904,8 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
   for(U64 i = 0; i < count; i++)
   {
     if(i == flexible || collapsed[i]) { continue; }
-    heights[i] = Min(listed[i] ? contents[i] : Min(contents[i], 7*row_height), remaining*0.4f);
+    heights[i] = Min(Min(contents[i], 7*row_height), remaining*0.4f);
+    if(listed[i]) { heights[i] = uishell_sidebar_table_height(heights[i], row_height, inset); }
     remaining -= heights[i];
   }
   if(flexible < count) { heights[flexible] = remaining; }
@@ -6093,9 +6054,9 @@ uishell_sidebar_disclosure_diagnostics(RD_WindowState *ws)
     if(text_width <= 0 || text_width > available) { fprintf(stderr, "FAIL disclosure %llu: text=%g available=%g\n", i, text_width, available); }
     ok = ok && text_width > 0 && text_width <= available;
   }
-  // Exercise the same row builder for groups and ordinary rows. Counts must
-  // move neither the title's disclosure nor the inline actions after them.
-  F32 group_disclosure_x = 0, group_chip_x = 0;
+  // Exercise the same row builder for groups and ordinary rows. Counts and
+  // inline workspace actions must not move the title's disclosure.
+  F32 group_disclosure_x = 0;
   for(U32 scenario = 0; scenario < 4; scenario++)
   {
     UIShell_SidebarState state = {0};
@@ -6113,18 +6074,15 @@ uishell_sidebar_disclosure_diagnostics(RD_WindowState *ws)
       ui_pop_parent();
     }
     ui_end_build();
-    if(scenario == 0) { group_disclosure_x = row.toggle.box->rect.x0; group_chip_x = chip->rect.x0; }
-    if(scenario < 3 && abs_f32(chip->rect.x0-group_chip_x) > 0.1f)
-    { fprintf(stderr, "FAIL group count moves its header's actions: scenario %u x=%g expected=%g\n", scenario, chip->rect.x0, group_chip_x); ok = 0; }
+    if(scenario == 0) { group_disclosure_x = row.toggle.box->rect.x0; }
     if(scenario < 3 && abs_f32(row.toggle.box->rect.x0-group_disclosure_x) > 0.1f)
     { fprintf(stderr, "FAIL group count moves disclosure: scenario %u x=%g expected=%g\n", scenario, row.toggle.box->rect.x0, group_disclosure_x); ok = 0; }
     if(row.toggle.box->rect.x1 > chip->rect.x0+0.1f)
     { fprintf(stderr, "FAIL row disclosure follows its inline workspace: scenario %u\n", scenario); ok = 0; }
     for(UI_Box *b = row.row->first; !ui_box_is_nil(b); b = b->next)
     {
-      if(row.count && str8_match(ui_box_display_string(b), scenario == 1 ? str8_lit("1") : str8_lit("10000"), 0) &&
-         (b->rect.x0 < row.toggle.box->rect.x1 || b->rect.x1 > chip->rect.x0))
-      { fprintf(stderr, "FAIL collapsed group count isn't between its title and its actions\n"); ok = 0; }
+      if(row.count && str8_match(ui_box_display_string(b), scenario == 1 ? str8_lit("1") : str8_lit("10000"), 0) && b->rect.x0 < chip->rect.x1)
+      { fprintf(stderr, "FAIL collapsed group count precedes inline actions\n"); ok = 0; }
     }
   }
   ui_select_state(saved);
@@ -6327,7 +6285,6 @@ uishell_sidebar_scroll_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
 
 #include "uishell/uishell_sidebar_selection_diagnostics.c"
 #include "uishell/uishell_sidebar_reorder_diagnostics.c"
-#include "uishell/uishell_sidebar_layout_diagnostics.c"
 #include "uishell/uishell_sidebar_model_diagnostics.c"
 
 // A subscription the core no longer knows (here unsubscribed behind the
@@ -6397,7 +6354,6 @@ uishell_sidebar_diagnostics(CFG_Node *window)
   UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
   B32 selection_ok = uishell_sidebar_selection_diagnostics(ws, &split);
   B32 reorder_ok = uishell_sidebar_reorder_diagnostics(ws, &split);
-  B32 layout_ok = uishell_sidebar_layout_diagnostics(ws, &split);
   B32 coverage_ok = uishell_sidebar_coverage_diagnostics(state, &split);
   U64 before = split.inventory.count;
   UIShell_SidebarIntent activate = {0};
@@ -6733,7 +6689,7 @@ uishell_sidebar_diagnostics(CFG_Node *window)
     ok = summary_ok && ok;
   }
   ok = markers_ok && ok;
-  ok = ok && selection_ok && reorder_ok && layout_ok && coverage_ok && disclosure_ok;
+  ok = ok && selection_ok && reorder_ok && coverage_ok && disclosure_ok;
   fprintf(stderr, "Sidebar host diagnostics: %s (split layout, overflow selection, project motion, reveal, focus, close, failure, retry, restore, ended retention, status glyphs)\n", ok ? "passed" : "FAILED");
   scratch_end(scratch);
   return ok;

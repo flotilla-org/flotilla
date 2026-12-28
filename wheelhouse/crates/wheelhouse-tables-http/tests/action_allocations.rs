@@ -125,7 +125,7 @@ fn list_frame(host: &mut Host) {
     host.table.settling();
     host.table.poll_selection(&mut host.grid);
     host.table.tab(&host.grid);
-    let _ = (host.table.acts().buttons.len(), host.table.lines(1..4).len(), host.table.total());
+    let _ = (host.table.acts().buttons.len(), host.table.lines(3).len(), host.table.total());
 }
 
 #[test]

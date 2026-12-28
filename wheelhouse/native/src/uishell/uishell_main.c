@@ -478,7 +478,6 @@ entry_point(CmdLine *cmd_line)
       if(cmd_line_has_flag(cmd_line, str8_lit("tooltip_diagnostics")))
       { rd_state->frame_diagnostic = uishell_tooltip_and_card_diagnostics; }
       B32 run_sidebar_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics"));
-      uishell_sidebar_layout_screenshots_dir = cmd_line_string(cmd_line, str8_lit("sidebar_screenshots"));
       B32 run_terminal_glyph_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("terminal_glyph_diagnostics"));
       String8 terminal_glyph_fixture_ppm_path = cmd_line_string(cmd_line, str8_lit("terminal_glyph_fixture_ppm"));
       if(cmd_line_has_flag(cmd_line, str8_lit("sidebar_benchmark")))
@@ -657,8 +656,8 @@ entry_point(CmdLine *cmd_line)
                                     "--no_preview_refresh_budget\nRebuild terminal previews on every content change, not at render admission's rate.\n\n"
                                     "--tooltip_diagnostics\nCheck tooltip sizing and window-edge placement and exit.\n\n"
                                     "--sidebar_fixture\nOpen the daily-driver sidebar with the fixture's subjects instead of the local workspace sidebar.\n\n"
-                                    "--sidebar_diagnostics [--sidebar_screenshots:DIR]\n"
-                                    "Check the fixture sidebar workspace bridge, write its headers, a long inbox and a row's drag as PPMs into DIR, light and dark, narrow and wide, and exit (use temporary user/project files).\n\n"
+                                    "--sidebar_diagnostics\n"
+                                    "Check the fixture sidebar workspace bridge and exit (use temporary user/project files).\n\n"
                                     "--terminal_fixture\n"
                                     "Open the deterministic terminal glyph fixture on startup.\n\n"
                                     "--terminal_clipboard_diagnostics\nCheck live clipboard effect policy, ownership, bounds and consumption with fake sinks and exit.\n\n"

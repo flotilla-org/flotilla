@@ -1,5 +1,7 @@
 # Helm
 
+[Run the two-camera contribution study](SHOW.md) · [Author a placement](AUTHORING.md) · [Move poses to a child process](TRANSPORT.md)
+
 A passive 21-control study on the pink Swell launch. The current boat pose
 carries the panel, its protective meter rail and the selected fader contact.
 The independent Dawn and Film layers supply sky and display-linear output.
