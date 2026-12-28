@@ -206,7 +206,7 @@ impl Described {
     pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
         let kind = self.source.row_subject_kind(row)?;
         let fields = self.source.row_fields(row)?;
-        let verbs = (self.feed.verbs.catalogue(|catalogue| {
+        let verbs = (self.feed.served.verbs.catalogue(|catalogue| {
             (catalogue.verbs_for(kind))
                 .filter(|verb| for_person(verb, &fields))
                 .map(|verb| SourceVerb {

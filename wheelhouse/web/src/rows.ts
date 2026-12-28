@@ -88,5 +88,11 @@ export function createRows(root: HTMLElement, page: Page, links: Links, asked: (
     widget.actionsChanged();
   }
 
-  return { open, exchange };
+  /// Shows no table, and reads none.
+  function leave() {
+    close();
+    page.openRows(undefined, performance.now());
+  }
+
+  return { open, exchange, leave };
 }

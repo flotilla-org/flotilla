@@ -4,13 +4,12 @@
 import { loadBinnacle } from "@flotilla-org/binnacle";
 import { Core } from "./core/wheelhouse_wasm";
 import config from "../../data/sidebar/daily-driver.kdl?raw";
-import { fixture } from "./fixture";
+import { fixture, withControl } from "./fixture";
 import { live } from "./live";
 import "./style.css";
 
 // The one module: vite.config.ts gives binnacle the page's core for its own.
 await loadBinnacle();
-const core = new Core(config);
 const root = document.getElementById("root")!;
-if (new URLSearchParams(location.search).has("fixture")) await fixture(core, root);
-else live(core, root);
+if (new URLSearchParams(location.search).has("fixture")) await fixture(new Core(withControl(config)), root);
+else live(new Core(config), root);

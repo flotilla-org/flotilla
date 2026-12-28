@@ -673,6 +673,11 @@ impl Sidebar {
 
     /// Advance time without facts, expiring what has lapsed.
     pub fn tick(&mut self, now_ms: u64) {
+        // With this revision's upkeep done, only a lapse gives it more to do.
+        if self.retained_paths_revision == Some(self.revision) && !self.state.lapses_by(now_ms) {
+            self.state.advance_time(now_ms);
+            return;
+        }
         self.apply_patches(now_ms, None, []);
     }
 

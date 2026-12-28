@@ -1,6 +1,8 @@
-//! A flotillad's tables for a page: the sidebar's facts, the inbox and the
-//! rows of one table, all on one connection. The page carries the bytes and
-//! gives the time; everything else about reading is here.
+//! A flotillad's tables for a page: the sidebar's facts, the inbox, the rows
+//! of one table and the crew of one conversation, all on one connection. The
+//! page carries the bytes and gives the time; everything else about reading
+//! is here.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use binnacle_core::Grid;
@@ -9,14 +11,21 @@ use binnacle_format::Timestamp;
 use binnacle_layout::{JsonId, Layout};
 use serde::Serialize;
 use tsify::Tsify;
-use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{first_layout, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Standing as Admission, Subject, Ticket};
+use wheelhouse_core::sidebar::Workspace;
+use wheelhouse_core::state::KEY_DISPLAY_LABEL;
+use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, Sidebar, WorkspaceId};
+use wheelhouse_tables::{
+    first_layout, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket,
+};
 
+use crate::conversation::{Conversation, ConversationView, Follow};
 use crate::hub::{Hub, Reader};
 use crate::inbox::{Inbox, InboxView};
 
 /// The Content Provider the sidebar's facts come from.
 pub const PROVIDER: &str = "flotilla";
+/// The page shows one thing at a time, so it is one workspace.
+const WORKSPACE: WorkspaceId = WorkspaceId::from_bytes([1; 16]);
 /// The namespace every table is read in.
 pub const NAMESPACE: &str = "flotilla";
 
@@ -25,6 +34,7 @@ const INBOX: Reader = 1;
 const ROWS: Reader = 2;
 /// What asks why the surface won't open, in slot 0.
 const WHY: Reader = 3;
+const REPLIES: Reader = 4;
 /// The statuses by which flotillad says it doesn't know who asks.
 const UNKNOWN: [u16; 2] = [401, 403];
 
@@ -78,6 +88,20 @@ pub struct Fleet {
     /// Once flotillad has said who is reading.
     inbox: Option<Inbox>,
     rows: Option<Rows>,
+    /// The subject the page shows, and the one the sidebar has as open.
+    shown: Option<EntityRef>,
+    marked: Option<EntityRef>,
+    conversation: Option<Conversation>,
+    /// The view of it last given.
+    conversed: Option<ConversationView>,
+    /// What `conversation` reads may have changed.
+    stale: bool,
+    /// The provider was, at the last pump.
+    settled: bool,
+    /// The conversation streams asked for in all.
+    streams: u64,
+    replies: Replies,
+    seed: u64,
     utc_offset: i32,
     random: Random,
     /// Everything has come, once.
@@ -101,6 +125,15 @@ impl Fleet {
             provider: Provider::new(random),
             inbox: None,
             rows: None,
+            shown: None,
+            marked: None,
+            conversation: None,
+            conversed: None,
+            stale: false,
+            settled: false,
+            streams: 0,
+            replies: Replies::new(NAMESPACE, random),
+            seed,
             utc_offset,
             random,
             read: false,
@@ -121,6 +154,8 @@ impl Fleet {
         let patches = self.provider.poll();
         self.hub.send(SIDEBAR, &mut self.provider, now);
         let ms = now.as_millis() as u64;
+        let settled = self.provider.settled();
+        self.stale |= !patches.is_empty() || std::mem::replace(&mut self.settled, settled) != settled;
         if !patches.is_empty() {
             sidebar.apply(ms, PROVIDER, patches)?;
         }
@@ -131,6 +166,39 @@ impl Fleet {
         for answer in self.provider.answers() {
             sidebar.complete(answer.ticket.request, answer.outcome.map(|_| None));
         }
+        self.mark(sidebar, ms)
+    }
+
+    /// The page shows the subject at `address`, or none.
+    pub fn show(&mut self, address: Option<&str>) {
+        self.shown = address.and_then(|address| Some(EntityRef::new(PROVIDER, address_kind(address)?, address)));
+    }
+
+    /// Has the sidebar show what the page shows as open, by its own rules for
+    /// an open workspace. One no table has listed yet waits, or it would have
+    /// a row of its own at the top until its parents came.
+    fn mark(&mut self, sidebar: &mut Sidebar, ms: u64) -> Result<(), String> {
+        if self.marked == self.shown {
+            return Ok(());
+        }
+        let named = self.shown.as_ref().and_then(|shown| Some((shown, sidebar.subject_text(shown, KEY_DISPLAY_LABEL)?)));
+        let Some((shown, name)) = named else {
+            if self.marked.take().is_some() {
+                sidebar.observe(Vec::new(), Vec::new());
+            }
+            return Ok(());
+        };
+        let set = [("entity.kind", &shown.kind), ("entity.id", &shown.id)];
+        let text =
+            |value: &str| MetadataValueUpdate { value: MetadataValue::Text(value.into()), ttl_ms: None, precedence: None, ordinal: None };
+        let set: BTreeMap<_, _> = set.into_iter().map(|(key, value)| (key.to_owned(), text(value))).collect();
+        let subject = MetadataPatch { target: MetadataTarget::Tab(WORKSPACE), source_id: "page".to_owned(), set, unset: Vec::new() };
+        // The last subject's workspace closes first, and takes its row.
+        sidebar.observe(Vec::new(), Vec::new());
+        sidebar.observe(vec![Workspace { id: WORKSPACE, position: 0, name, selected: true }], Vec::new());
+        // From the tables' provider, whose entity it names.
+        sidebar.apply(ms, PROVIDER, [subject])?;
+        self.marked.clone_from(&self.shown);
         Ok(())
     }
 
@@ -142,6 +210,9 @@ impl Fleet {
         let open = self.hub.surface.is_open();
         if open && !std::mem::replace(&mut self.open, open) {
             self.hub.calls.hasten(now);
+            if let Some(conversation) = &mut self.conversation {
+                conversation.retry(now);
+            }
         }
         self.open = open;
         if open {
@@ -176,6 +247,62 @@ impl Fleet {
     /// The inbox, for the user to act on; each act goes with the next frame.
     pub fn inbox_mut(&mut self) -> Option<&mut Inbox> {
         self.inbox.as_mut()
+    }
+
+    /// The page shows the conversation of the convoy or session at `address`,
+    /// or none.
+    pub fn converse(&mut self, address: Option<&str>) {
+        self.conversed = None;
+        self.stale = true;
+        self.conversation = address.map(|address| Conversation::open(address, self.streams, self.seed));
+    }
+
+    /// The conversation shown, where it reads otherwise than it did.
+    pub fn conversation(&mut self, now: Duration) -> Option<ConversationView> {
+        if self.hub.give(REPLIES, &mut self.replies, now) {
+            self.stale |= self.replies.pump();
+        }
+        let mut view = None;
+        if let Some(conversation) = &mut self.conversation {
+            if std::mem::take(&mut self.stale) {
+                let crew = self.provider.crew(conversation.address());
+                conversation.staffed(crew, self.settled, now);
+                let inbox = conversation.inbox();
+                inbox.into_iter().for_each(|inbox| self.replies.open(inbox));
+                let reply = inbox.and_then(|inbox| self.replies.reply(inbox));
+                view = Some(conversation.view(reply)).filter(|view| self.conversed.as_ref() != Some(view));
+            }
+        }
+        self.hub.send(REPLIES, &mut self.replies, now);
+        if view.is_some() {
+            self.conversed.clone_from(&view);
+        }
+        view
+    }
+
+    /// The conversation shown, to say how its stream goes.
+    pub fn conversation_mut(&mut self) -> Option<&mut Conversation> {
+        self.stale = true;
+        self.conversation.as_mut()
+    }
+
+    pub fn poll_stream(&mut self, now: Duration) -> Option<Follow> {
+        let follow = self.conversation.as_mut()?.poll(now)?;
+        self.streams = follow.stream;
+        Some(follow)
+    }
+
+    /// Sends the one whose conversation is shown `text`.
+    pub fn reply(&mut self, text: &str) -> Result<(), String> {
+        self.stale = true;
+        let inbox = self.conversation.as_ref().and_then(Conversation::inbox).ok_or("nobody is here to send it to")?;
+        self.replies.send(inbox, text)
+    }
+
+    /// When to pump again, if nothing comes.
+    pub fn due(&self) -> Option<Duration> {
+        let conversation = self.conversation.as_ref().and_then(Conversation::due);
+        self.hub.due().into_iter().chain(conversation).min()
     }
 
     /// The page shows another table: nothing more of the last one's comes.

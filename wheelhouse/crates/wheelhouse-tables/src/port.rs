@@ -109,6 +109,10 @@ impl Port {
         self.came.push_back((slot, came));
     }
 
+    pub(crate) fn has_come(&self) -> bool {
+        !self.came.is_empty()
+    }
+
     pub(crate) fn take(&mut self) -> Option<(Slot, Came)> {
         self.came.pop_front()
     }
