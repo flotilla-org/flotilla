@@ -430,6 +430,8 @@ struct UI_Box
   UI_Box *next;
   UI_Box *prev;
   UI_Box *parent;
+  UI_Key ancestor_key; // the nearest ancestor's that has one
+  U64 build_order, last_build_order; // among its build's boxes; and in the build before
   U64 child_count;
   
   //- rjf: per-build equipment
@@ -845,6 +847,13 @@ struct UI_State
   
   //- rjf: user interaction state
   UI_Key hot_box_key;
+  // What had the pointer as the last build ended: the box pressed on, else the
+  // hot one (ui_pointed_at).
+  UI_Key pointer_holder;
+  U64 pointer_holder_order;
+  B32 pointer_is_pressed;
+  // The host's: something is carried under the pointer, over everything.
+  B32 pointer_carries;
   UI_Key active_box_key[UI_MouseButtonKind_COUNT];
   UI_Key drop_hot_box_key;
   UI_Key clipboard_copy_key;
@@ -1116,6 +1125,9 @@ internal U64               ui_box_char_pos_from_xy(UI_Box *box, Vec2F32 xy);
 ////////////////////////////////
 //~ rjf: User Interaction
 
+internal void ui_pointer_holder_update(void);
+internal B32 ui_box_has_holder(UI_Box *box);
+internal B32 ui_pointed_at(UI_Box *box);
 internal UI_Signal ui_signal_from_box(UI_Box *box);
 
 ////////////////////////////////

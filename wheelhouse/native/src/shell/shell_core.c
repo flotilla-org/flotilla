@@ -6849,7 +6849,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           // is over its header, or the panel has focus.
           B32 bare = chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0;
           B32 actions_shown = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive) ||
-            ui_ctx_menu_is_open(menu_key) || panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse());
+            ui_ctx_menu_is_open(menu_key) || panel_tree.focused == panel;
+          UI_Key header_parts[] = {chrome_plan->tab_list.key, ui_key_from_stringf(chrome_plan->tab_list.key, "more"), ui_key_from_stringf(menu_key, "button")};
+          for EachElement(i, header_parts) { actions_shown = actions_shown || ui_pointed_at(ui_box_from_key(header_parts[i])); }
           F32 actions_shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!actions_shown, .rate = rd_state->menu_animation_rate);
           Rng2F32 placed_rect = arranging ? uishell_arrange_fit(content_rect, chrome_plan->shown_rect) : content_rect;
           B32 scaled = arranging && !MemoryMatchStruct(&placed_rect, &content_rect);
@@ -7452,13 +7454,22 @@ rd_view_dock_share(RD_ViewAddress host)
   return share > 0 && share < 1 ? share : 0.3f;
 }
 
+// The widths an open dock can have in a View `width` wide. Its host keeps 20
+// ems, unless that leaves the dock less than its 14.
+internal Rng1F32
+rd_view_dock_width_range(F32 width)
+{
+  F32 em = rd_font_size();
+  return r1f32(em*14, Max(em*14, width - em*20));
+}
+
 // The width an open dock takes of a View `width` wide, or 0 where there is no
 // room for one.
 internal F32
 rd_view_dock_open_width(F32 width, F32 share)
 {
-  F32 em = rd_font_size();
-  return width < em*24 ? 0 : floor_f32(Clamp(em*14, share*width, width - em*20));
+  Rng1F32 range = rd_view_dock_width_range(width);
+  return width < rd_font_size()*24 ? 0 : floor_f32(Clamp(range.min, share*width, range.max));
 }
 
 internal B32
@@ -7617,7 +7628,8 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
       else if(ui_pressed(sig)) { ui_store_drag_struct(&width); }
       else if(ui_dragging(sig))
       {
-        F32 next = Clamp(em*14, *ui_get_drag_struct(F32) - ui_drag_delta().x, dim.x - em*20);
+        Rng1F32 range = rd_view_dock_width_range(dim.x);
+        F32 next = Clamp(range.min, *ui_get_drag_struct(F32) - ui_drag_delta().x, range.max);
         if(arranging)
         {
           if(ui_drag_delta().x != 0)
@@ -7893,7 +7905,7 @@ rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
     rd_workspace_path_renaming = workspace->id;
     rd_request_frame();
   }
-  if(!renaming && ui_mouse_over(sig) && workspace) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(!renaming && ui_pointed_at(sig.box) && workspace) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
     if(shortened) { ui_label(path); }
@@ -8250,6 +8262,7 @@ rd_window_frame(void)
       if(rd_state->frame_replay.suppress_input) { MemoryZeroStruct(&ws->ui_events); }
       if(rd_state->frame_replay.inject_input) { ws->ui_events = rd_state->frame_replay.events; }
       ui_begin_build(ws->os, &ws->ui_events, &icon_info, ws->theme, &animation_info, rd_state->frame_dt, rd_state->frame_dt);
+      ui_state->pointer_carries = rd_drag_is_active();
       uishell_placement_annotate_window(ui_state->root, ws);
       ui_state->scroll_bars_reserved = wm_get_system_info()->scroll_bars_always_shown;
       // With popup windows, menus, tooltips and cards may

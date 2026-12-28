@@ -96,7 +96,7 @@ uishell_tool_strip_item(Rng2F32 rect, String8 text, B32 icon_font, B32 marked, B
 internal void
 uishell_tool_strip_tooltip(UI_Signal sig, String8 text)
 {
-  if(ui_hovering(sig) && !rd_drag_is_active() && !ui_any_ctx_menu_is_open()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(ui_pointed_at(sig.box) && !ui_any_ctx_menu_is_open()) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
     ui_label(text);
