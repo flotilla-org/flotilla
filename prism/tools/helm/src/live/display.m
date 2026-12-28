@@ -52,6 +52,7 @@ uint64_t helm_now(void);
 
 void *helm_layer(void *raw) {
     NSView *view = (__bridge NSView *)raw;
+    if (getenv("HELM_DIRECT_CLOSE")) view.window.animationBehavior = NSWindowAnimationBehaviorNone;
     HelmLayer *layer = [HelmLayer layer];
     layer->timeline = [HelmTimeline new];
     layer->timeline->trace = getenv("HELM_TRACE") != NULL;

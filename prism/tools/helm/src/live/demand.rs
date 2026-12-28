@@ -174,7 +174,7 @@ impl Trial {
                     (self.movie && view == 0)
                         || matches!(frame, 54 | 90 | 114 | 174 | 300 | 354)
                         || (self.performance.is_some()
-                            && matches!(frame, 132 | 180 | 252 | 270 | 282 | 294 | 318))
+                            && matches!(frame, 132 | 180 | 210 | 252 | 270 | 282 | 294 | 318))
                 })
                 .map(|dir| dir.join(format!("{frame}-{view}.rgba")));
             let start = Instant::now();

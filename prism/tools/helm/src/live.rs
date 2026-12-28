@@ -17,6 +17,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+mod admission;
 mod controls;
 #[cfg(all(feature = "display", target_os = "macos"))]
 mod demand;
@@ -135,7 +136,7 @@ struct Stage {
     panel: Panel,
     source: Option<Sample>,
     relationship: Option<Relationship>,
-    binding: Option<Rehearsal<Option<Relationship>>>,
+    binding: Option<admission::Inbox>,
     publication: Option<publication::Snapshot>,
     prepared: Option<(u64, Option<Sample>, bool)>,
     proof: Option<PathBuf>,
@@ -178,51 +179,37 @@ impl Stage {
         let (sky, film) = dawn::layers(&device);
         let depth_reader = (std::env::var("HELM_PICK_DEPTH").as_deref() == Ok("1"))
             .then(|| depth_map::Reader::new(&device));
-        (
-            Self {
-                device,
-                queue,
-                renderer,
-                sky,
-                film,
-                optics: None,
-                depth_reader,
-                cover: None,
-                bench: false,
-                sea: Sea::default(),
-                base: None,
-                panel: Panel::default(),
-                source: None,
-                relationship: None,
-                binding: std::env::var_os("HELM_BINDING")
-                    .filter(|_| std::env::args().nth(1).as_deref() != Some("--cadence"))
-                    .and_then(|path| {
-                        Rehearsal::watch(path.into(), |text| {
-                            if text.trim() == "null" {
-                                return Ok(None);
-                            }
-                            let next = Relationship::compile(text)?;
-                            if next.occurrence() != "orbiting" {
-                                return Err("expected orbiting placement".into());
-                            }
-                            Ok(Some(next))
-                        })
-                        .map_err(|e| eprintln!("Binding unavailable: {e}"))
-                        .ok()
-                    }),
-                publication: publication.map(|p| p.join().unwrap()),
-                prepared: None,
-                proof,
-                batch: !rehearse
-                    && views.len() > 1
-                    && std::env::var("HELM_BATCH").as_deref() == Ok("1"),
-                reuse: views.len() > 1 || std::env::var("HELM_REUSE").as_deref() == Ok("1"),
+        let mut stage = Self {
+            device,
+            queue,
+            renderer,
+            sky,
+            film,
+            optics: None,
+            depth_reader,
+            cover: None,
+            bench: false,
+            sea: Sea::default(),
+            base: None,
+            panel: Panel::default(),
+            source: None,
+            relationship: None,
+            binding: None,
+            publication: publication.map(|p| p.join().unwrap()),
+            prepared: None,
+            proof,
+            batch: !rehearse
+                && views.len() > 1
+                && std::env::var("HELM_BATCH").as_deref() == Ok("1"),
+            reuse: views.len() > 1 || std::env::var("HELM_REUSE").as_deref() == Ok("1"),
 
-                tick: 114,
-                clock: (!rehearse).then(|| (Instant::now(), 114)),
-            },
-            views,
-        )
+            tick: 114,
+            clock: (!rehearse).then(|| (Instant::now(), 114)),
+        };
+        if std::env::args().nth(1).as_deref() != Some("--cadence") {
+            stage.binding = admission::Inbox::open(&stage, 8192);
+        }
+        (stage, views)
     }
     fn command(&mut self, v: &mut View, cmd: &str) {
         let mut args = cmd.split_whitespace();
@@ -354,19 +341,20 @@ impl Stage {
         m
     }
     fn adopt(&mut self) {
-        let Some(binding) = &self.binding else { return };
-        let mut slot = self.relationship.take().map(Some);
-        if binding.adopt(&mut slot) {
+        let Some(offer) = self.binding.as_mut().and_then(|b| b.due(self.tick)) else {
+            return;
+        };
+        if let Ok(candidate) = offer.change {
+            self.relationship = candidate.map(|c| c.relationship);
             self.panel.invalidate();
             self.prepared = None;
         }
-        self.relationship = slot.flatten();
     }
     fn advance(&mut self) {
-        self.adopt();
         if let Some((start, tick)) = self.clock {
             self.tick = tick + (start.elapsed().as_secs_f64() * 60.) as u64;
         }
+        self.adopt();
     }
     fn draw(&mut self, v: &mut View, capture: Option<PathBuf>) -> bool {
         let size = v.window.inner_size();
@@ -431,6 +419,12 @@ impl Stage {
             camera: mount.cameras()[v.lens],
             size: size.into(),
             sample,
+            observed_pads: observation.pads,
+            spatial: self
+                .relationship
+                .as_mut()
+                .filter(|_| self.panel.mounted)
+                .and_then(|r| r.spatial("orbiting", observation, mount)),
             depth: None,
         };
         if prepare {
@@ -450,6 +444,7 @@ impl Stage {
             reader: self.depth_reader.as_mut(),
             film: &mut self.film,
             mount,
+            spatial: pose.spatial.as_ref(),
             image: v.recycled.take(),
         };
         {
@@ -664,6 +659,18 @@ impl ApplicationHandler<String> for App {
                 targets.first.extent[0],
                 targets.second.map_or(0, |t| t.extent[0])
             );
+            io::stdout().flush().unwrap();
+            return;
+        }
+        if cmd == "anchor" {
+            let pose = v.poses[v.serial as usize % v.poses.len()]
+                .as_ref()
+                .and_then(|(_, pose)| pose.anchor());
+            if let Some((name, xy)) = pose {
+                println!("anchor {name} {} {}", xy.x, xy.y)
+            } else {
+                println!("none")
+            }
             io::stdout().flush().unwrap();
             return;
         }

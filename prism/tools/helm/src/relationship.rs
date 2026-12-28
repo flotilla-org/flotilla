@@ -1,4 +1,5 @@
 //! A placement-local projection of an observation. See ../AUTHORING.md.
+mod spatial;
 use super::{study, Mat3, Mesh, Mount, Port, Sample, Vec3, MM};
 use glam::vec3;
 use prism_core::{
@@ -7,6 +8,7 @@ use prism_core::{
 };
 use prism_panels::Anchor;
 use serde::Deserialize;
+pub(crate) use spatial::SpatialPose;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,12 +16,14 @@ struct Document {
     occurrence: String,
     follow: String,
     signals: Spec,
+    spatial: Option<spatial::Spec>,
 }
 
 pub(crate) struct Relationship {
     occurrence: String,
     anchor: Anchor,
     graph: Mapping<Port>,
+    shape: Option<spatial::Shape>,
     ports: Vec<Port>,
     last: Option<(Sample, Projection)>,
 }
@@ -27,7 +31,7 @@ pub(crate) struct Relationship {
 #[derive(Clone, Copy)]
 struct Projection {
     sample: Sample,
-    wing: [Option<f32>; 4],
+    drives: [Option<f32>; 4],
 }
 
 pub(crate) fn recipes() -> [String; 2] {
@@ -70,6 +74,7 @@ impl Relationship {
             occurrence,
             follow,
             signals,
+            spatial,
         } = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if !matches!(occurrence.as_str(), "orbiting" | "published") {
             return Err(format!("unknown placement {occurrence}"));
@@ -80,13 +85,19 @@ impl Relationship {
             .ok_or_else(|| format!("unknown anchor {follow}"))?;
         let mut names: Vec<_> = frame.layout().ids().collect();
         let ports = names.iter().map(|id| Port::named(id).unwrap()).collect();
-        names.extend(["wing.lift", "wing.fold", "wing.turn", "wing.ink"]);
+        let shape = spatial.map(spatial::Spec::compile).transpose()?;
+        names.extend(if shape.is_some() {
+            spatial::DRIVES
+        } else {
+            ["wing.lift", "wing.fold", "wing.turn", "wing.ink"]
+        });
         let graph =
             Mapping::from_spec(signals, |id| Some((Port::named(id)?, Unit::Scalar)), &names)?;
         Ok(Self {
             occurrence,
             anchor,
             graph,
+            shape,
             ports,
             last: None,
         })
@@ -119,7 +130,7 @@ impl Relationship {
         }
         let projection = Projection {
             sample,
-            wing: out[self.ports.len()..].try_into().unwrap(),
+            drives: out[self.ports.len()..].try_into().unwrap(),
         };
         self.last = Some((input, projection));
         projection
@@ -133,6 +144,20 @@ impl Relationship {
         }
     }
 
+    pub(crate) fn spatial(
+        &mut self,
+        occurrence: &str,
+        input: Sample,
+        mount: Mount,
+    ) -> Option<SpatialPose> {
+        if occurrence != self.occurrence || self.shape.is_none() {
+            return None;
+        }
+        let Projection { sample, drives } = self.project(input);
+        let cap = self.anchor.cap_mm(&sample.playback())?;
+        Some(self.shape.as_ref()?.pose(mount, cap, drives))
+    }
+
     pub(crate) fn append(
         &mut self,
         occurrence: &str,
@@ -143,7 +168,16 @@ impl Relationship {
         if occurrence != self.occurrence {
             return;
         }
-        let Projection { sample, wing } = self.project(input);
+        if self.shape.is_some() {
+            if let Some(pose) = self.spatial(occurrence, input, mount) {
+                pose.append(mesh);
+            }
+            return;
+        }
+        let Projection {
+            sample,
+            drives: wing,
+        } = self.project(input);
         if wing.iter().all(Option::is_none) {
             return;
         }

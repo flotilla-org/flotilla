@@ -5,6 +5,10 @@ mod instrument;
 #[cfg(feature = "window")]
 mod live;
 mod publication;
+#[cfg_attr(
+    not(feature = "window"),
+    allow(dead_code, reason = "Offline host has no pointer events")
+)]
 mod relationship;
 #[cfg(feature = "window")]
 mod stack;

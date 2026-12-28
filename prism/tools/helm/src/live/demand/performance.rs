@@ -1,5 +1,5 @@
 //! Deterministic input and cue trial. Only the host commits a prepared route.
-mod preview;
+use super::super::admission::{self, rehearse, Candidate};
 use super::*;
 use crate::{relationship::Relationship, transport::Poses};
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ enum Route {
     Original,
     A,
     B,
+    Revision(usize),
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -55,61 +56,11 @@ struct Decision {
 #[derive(Serialize, Deserialize)]
 struct Recording {
     recipes: [String; 2],
+    #[serde(default)]
+    revisions: Vec<String>,
+    #[serde(default)]
+    outcomes: Vec<(usize, Option<u64>, String)>,
     frames: Vec<Decision>,
-}
-
-struct Candidate {
-    relationship: Relationship,
-    rehearsal_us: u128,
-    vertices: usize,
-    pipelines: usize,
-    bytes: usize,
-}
-
-fn rehearse(text: &str) -> Result<Candidate, String> {
-    let start = Instant::now();
-    let mut relationship = Relationship::compile(text)?;
-    if relationship.occurrence() != "orbiting" {
-        return Err("placement unavailable".into());
-    }
-    let mut mesh = Mesh::default();
-    let mark = mesh.geometry_mark();
-    let mount = Mount {
-        at: Vec3::ZERO,
-        axes: Mat3::IDENTITY,
-    };
-    let mut vertices = 0;
-    let mut bytes = 0;
-    for tick in 114..474 {
-        mesh.rewind_geometry(mark);
-        let sample = signal(tick);
-        let output = relationship.apply("orbiting", sample);
-        relationship.append("orbiting", sample, mount, &mut mesh);
-        bytes = bytes.max(
-            std::mem::size_of_val(mesh.vertices.as_slice())
-                + std::mem::size_of_val(mesh.indices.as_slice()),
-        );
-        vertices = vertices.max(mesh.vertices.len());
-        if !output
-            .faders
-            .iter()
-            .chain(&output.pads)
-            .all(|x| (0.0..=1.).contains(x))
-            || mesh
-                .vertices
-                .iter()
-                .any(|v| v.position.iter().any(|x| !x.is_finite()))
-        {
-            return Err("invalid rehearsal pose".into());
-        }
-    }
-    Ok(Candidate {
-        relationship,
-        rehearsal_us: start.elapsed().as_micros(),
-        vertices,
-        pipelines: 0,
-        bytes,
-    })
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -128,28 +79,19 @@ struct Work {
 
 impl Work {
     fn new(stage: &Stage, documents: [String; 2], retain: bool, max_bytes: usize) -> Self {
-        let (device, queue) = (stage.device.clone(), stage.queue.clone());
+        let mut check = admission::checker(stage, max_bytes);
         let (start, commands) = sync_channel::<usize>(3);
         let (results, ready) = sync_channel(3);
         std::thread::spawn(move || {
             let mut retained = Vec::with_capacity(2);
-            let mut preview = None;
+
             while let Ok(index) = commands.recv() {
                 let text = documents.get(index).map(String::as_str).unwrap_or("{}");
-                let start = Instant::now();
-                let result = rehearse(text).and_then(|mut c| {
-                    if c.bytes > max_bytes {
-                        return Err("geometry budget exceeded".into());
-                    }
-                    let renderer = preview.get_or_insert_with(|| {
-                        preview::Preview::new(device.clone(), queue.clone())
-                    });
-                    let targets = renderer.render(&mut c)?;
+                let result = check(text, index == 1).map(|(candidate, targets)| {
                     if retain {
                         retained.push(targets);
                     }
-                    c.rehearsal_us = start.elapsed().as_micros();
-                    Ok(c)
+                    candidate
                 });
                 if results.send((index, result)).is_err() {
                     break;
@@ -165,7 +107,10 @@ pub(super) struct Performance {
     score: Option<Score>,
     prefetch: bool,
     gestures: Option<Vec<Option<f32>>>,
+    scripted_drag: bool,
     work: Option<Work>,
+    inbox: Option<admission::Inbox>,
+    additions: Vec<Option<Relationship>>,
     producer: Option<Poses>,
     recording: Recording,
     routes: [Option<Relationship>; 2],
@@ -207,12 +152,32 @@ impl Performance {
             poses.prefetch(1, 114);
             producer = Some(poses);
             Recording {
-                recipes: relationship::recipes(),
+                recipes: if mode == Mode::Live && std::env::var_os("HELM_BINDING").is_some() {
+                    Default::default()
+                } else {
+                    relationship::recipes()
+                },
+                revisions: Vec::with_capacity(32),
+                outcomes: Vec::with_capacity(32),
                 frames: Vec::with_capacity(368),
             }
         };
         let score = (mode != Mode::Replay).then(Score::load);
-        let work = matches!(mode, Mode::Live | Mode::Rehearse | Mode::Resident).then(|| {
+        let inbox = if mode == Mode::Live && std::env::var_os("HELM_BINDING").is_some() {
+            Some(
+                admission::Inbox::open(stage, score.as_ref().unwrap().max_geometry_bytes)
+                    .expect("open live binding"),
+            )
+        } else {
+            None
+        };
+        let mut additions = Vec::with_capacity(32);
+        for text in &recording.revisions {
+            additions.push(Some(rehearse(text).unwrap().relationship));
+        }
+        let work = (inbox.is_none()
+            && matches!(mode, Mode::Live | Mode::Rehearse | Mode::Resident))
+        .then(|| {
             Work::new(
                 stage,
                 recording.recipes.clone(),
@@ -223,9 +188,15 @@ impl Performance {
         Some(Self {
             mode,
             work,
+            inbox,
+            additions,
             producer,
             score,
             prefetch: std::env::var_os("HELM_UNPLANNED").is_none(),
+            scripted_drag: mode != Mode::Replay
+                && ["HELM_BINDING", "HELM_RECIPES", "HELM_CUES"]
+                    .iter()
+                    .all(|k| std::env::var_os(k).is_none()),
             gestures: std::env::var_os("HELM_GESTURES").map(|path| {
                 let data = fs::read(path).unwrap();
                 let trace: Recording = serde_json::from_slice(&data).unwrap();
@@ -251,7 +222,8 @@ impl Performance {
     ) {
         if let Some(gestures) = &self.gestures {
             stage.panel.overrides[1] = gestures[frame];
-        } else if !self.replaying() {
+        } else if self.scripted_drag {
+            // The fixed drag assumes unobstructed controls and known cue boundaries.
             input.take(stage, view, frame);
         }
     }
@@ -330,15 +302,43 @@ impl Performance {
                 signal(tick)
             }
         });
-        let requested = score
-            .requests
-            .get(&frame)
-            .copied()
-            .filter(|_| self.mode == Mode::Live);
+        let requested = if let Some(inbox) = &mut self.inbox {
+            inbox.due(frame as u64).and_then(|offer| {
+                let route = match offer.change {
+                    Err(reason) => {
+                        self.recording.outcomes.push((frame, offer.at, reason));
+                        return None;
+                    }
+                    Ok(None) => Route::Original,
+                    Ok(Some(c)) => {
+                        let index = self.additions.len();
+                        self.details.push((
+                            frame,
+                            index,
+                            c.rehearsal_us,
+                            c.vertices,
+                            c.pipelines,
+                            c.bytes,
+                        ));
+                        self.recording.revisions.push(offer.text);
+                        self.additions.push(Some(c.relationship));
+                        Route::Revision(index)
+                    }
+                };
+                Some(route)
+            })
+        } else {
+            score
+                .requests
+                .get(&frame)
+                .copied()
+                .filter(|_| self.mode == Mode::Live)
+        };
         let route = match requested {
             Some(Route::A) if self.routes[0].is_some() => Route::A,
             Some(Route::B) if self.routes[1].is_some() => Route::B,
             Some(Route::Original) => Route::Original,
+            Some(r @ Route::Revision(i)) if self.additions.get(i).is_some_and(Option::is_some) => r,
             _ => self.active,
         };
         let manual = score.operator_camera.contains(&frame);
@@ -387,14 +387,19 @@ impl Performance {
         }
         if self.active != d.route {
             let index = |r| match r {
-                Route::Original => None,
+                Route::Original | Route::Revision(_) => None,
                 Route::A => Some(0usize),
                 Route::B => Some(1),
             };
             if let Some(i) = index(self.active) {
                 self.routes[i] = stage.relationship.take();
             }
-            stage.relationship = index(d.route).map(|i| self.routes[i].take().unwrap());
+            stage.relationship = match d.route {
+                Route::Revision(i) => {
+                    Some(self.additions[i].take().expect("recorded contribution"))
+                }
+                _ => index(d.route).map(|i| self.routes[i].take().unwrap()),
+            };
             self.active = d.route;
         }
         // Drop the sender after the last withdrawal. The worker owns its
@@ -430,11 +435,15 @@ impl Performance {
                 u8::from(d.fallback)
             );
         }
+        for (frame, at, reason) in &self.recording.outcomes {
+            eprintln!("Held previous route at {frame} for cue {at:?}: {reason}");
+        }
         println!("stale,{}", self.stale_checked);
         for (frame, revision, us, vertices, pipelines, bytes) in &self.details {
             println!("proposal,{frame},{revision},{us},{vertices},{pipelines},{bytes}");
         }
-        if matches!(self.mode, Mode::Rehearse | Mode::Resident | Mode::Live) {
+        if self.inbox.is_none() && matches!(self.mode, Mode::Rehearse | Mode::Resident | Mode::Live)
+        {
             assert!(self.rejected, "invalid proposal was not rejected");
         }
         if !self.replaying() {
