@@ -3526,7 +3526,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
         UI_PrefWidth(ui_px(width, 1)) { ui_label(r->text); }
       }
     }
-    B32 hovered = ui_pointed_at(r->row);
+    B32 hovered = ui_engaged(r->row);
     if(r->disclosure) UI_Transparency(hovered || r->renaming ? 0.f : 1.f) UI_PrefWidth(ui_em(1.2f, 1))
     { r->toggle = uishell_sidebar_disclosure(r->expanded, push_str8f(arena, "###toggle_%S", r->key)); }
     if(!r->expanded && r->count)
@@ -3650,7 +3650,7 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   // A row with a menu shows ⋯ in its status slot while hovered, or while
   // its menu is open; its status otherwise (as the Claude app's sessions do).
   B32 more = r->menu && r->present &&
-    (r->menu_open || ui_pointed_at(r->row));
+    (r->menu_open || ui_engaged(r->row));
   // A change request's status is a badge, not a mark.
   String8 status = r->status, badge = str8_lit("~ pending");
   Vec4F32 color = ui_color_from_name(str8_lit("text"));
@@ -4379,7 +4379,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       // Header chrome (#210): the grip and inactive actions appear while the
       // header is hovered; the section's collapse sits with its × at the
       // right; the count shows only when collapsed.
-      B32 engaged = ui_pointed_at(header);
+      B32 engaged = ui_engaged(header);
       // A section you made has a menu (uishell_local_groups.c). Showing one
       // group, its items' loop gives the menu Reset order.
       UI_Key section_menu = uishell_sidebar_section_menu_key(key);
@@ -5202,7 +5202,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // Claude app's groups do), and opens the picker in the group.
             B32 local_header = project && str8_match(kind, str8_lit(".group"), 0);
             B32 project_header = project && str8_match(kind, str8_lit("project"), 0);
-            if((local_header || project_header) && ui_pointed_at(r.row) && !r.renaming)
+            if((local_header || project_header) && ui_engaged(r.row) && !r.renaming)
             {
               UI_Signal add = uishell_sidebar_header_button(str8_lit("+"), push_str8f(scratch.arena, "header_add_%S", node_key), 0, 1,
                 str8_lit("New…"), project_header ? str8_lit("In this project") : str8_lit("In this group"));

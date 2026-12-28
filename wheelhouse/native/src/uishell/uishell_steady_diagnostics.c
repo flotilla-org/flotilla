@@ -35,6 +35,7 @@ struct UIShell_SteadyDiagnostic
   U64 event_time_us, frame;
   UIShell_SteadyBox *slots[4096];
   UI_Key divider;
+  U32 late_named;
   U32 failures;
 };
 
@@ -79,7 +80,8 @@ uishell_steady_visible(UI_Box *box)
 }
 
 // Notes what this frame shows; `held`: the pointer has stopped (1), or has
-// long been still (2). Returns how many boxes moved since it stopped.
+// long been still (2), or didn't move this frame alone (3). Returns how many
+// boxes moved since it stopped.
 internal U32
 uishell_steady_note(UIShell_SteadyDiagnostic *d, B32 count, U32 held)
 {
@@ -101,7 +103,17 @@ uishell_steady_note(UIShell_SteadyDiagnostic *d, B32 count, U32 held)
     {
       if(count && !n->visible) { n->changes += 1; }
       if(held == 1) { n->rect = b->rect; n->rect_frame = d->frame; }
-      if(held == 2 && n->rect_frame != 0 && !MemoryMatchStruct(&n->rect, &b->rect)) { moved += 1; }
+      B32 known = held == 2 ? n->rect_frame != 0 : held == 3 && n->rect_frame == d->frame-1;
+      if(known && !MemoryMatchStruct(&n->rect, &b->rect))
+      {
+        moved += 1;
+        if(held == 3 && d->late_named < 8)
+        {
+          d->late_named += 1;
+          fprintf(stderr, "  late: \"%.*s\" (%016llx) by %g %g %g %g\n", str8_varg(n->text), (unsigned long long)n->key.u64[0],
+                  b->rect.x0-n->rect.x0, b->rect.y0-n->rect.y0, b->rect.x1-n->rect.x1, b->rect.y1-n->rect.y1);
+        }
+      }
       if(n->text.size == 0) { n->text = push_str8_copy(d->arena, ui_box_display_string(b)); }
       n->frame = d->frame;
       n->visible = 1;
@@ -154,13 +166,18 @@ uishell_steady_drag(UIShell_SteadyDiagnostic *d, char *name, UI_Key key, Axis2 a
   F32 start = d->mouse.v[axis];
   MemoryZeroArray(d->slots);
   uishell_steady_frames(d, 20);
+  uishell_steady_note(d, 0, 0);
+  // The press itself hides and shows nothing.
   uishell_steady_frame(d, UI_EventKind_Press);
   uishell_steady_frames(d, 20);
   B32 held = ui_key_match(d->ws->ui->active_box_key[UI_MouseButtonKind_Left], key);
-  uishell_steady_note(d, 0, 0);
+  uishell_steady_note(d, 1, 0);
+  U32 pressed = 0;
+  for EachElement(i, d->slots) for(UIShell_SteadyBox *n = d->slots[i]; n; n = n->next) { pressed += n->changes; n->changes = 0; }
   F32 to[] = {start+reach, start-reach, start};
   char *ways[] = {"on", "back", "home"};
-  U32 unsteady = 0, moved = 0, shot = 0;
+  U32 unsteady = 0, moved = 0, late = 0, shot = 0;
+  d->late_named = 0;
   String8List pointers = {0};
   for EachElement(way, to)
   {
@@ -170,7 +187,8 @@ uishell_steady_drag(UIShell_SteadyDiagnostic *d, char *name, UI_Key key, Axis2 a
       // A hand's pace: some frames bring no motion.
       if(i%4 != 3) { d->mouse.v[axis] += step; }
       uishell_steady_frame(d, UI_EventKind_Null);
-      uishell_steady_note(d, 1, 0);
+      // What a motion moves, it moves at once: the frame after brings nothing.
+      late += uishell_steady_note(d, 1, i%4 == 2 ? 1 : i%4 == 3 ? 3 : 0);
       if(shoot && way == ArrayCount(to)-1 && i < 90)
       {
         String8 path = push_str8f(scratch.arena, "%S/section-%03u.ppm", uishell_steady_screenshots_dir, shot);
@@ -194,8 +212,8 @@ uishell_steady_drag(UIShell_SteadyDiagnostic *d, char *name, UI_Key key, Axis2 a
   d->mouse = v2f32(-10000, -10000);
   uishell_steady_frames(d, 20);
   if(shot) { write_data_list_to_file_path(push_str8f(scratch.arena, "%S/pointers.txt", uishell_steady_screenshots_dir), pointers); }
-  SteadyCheck(held && unsteady == 0 && moved == 0, "dragging %s from %.0f%% of its thickness: %s, %u boxes come and go, %u move under a still pointer",
-              name, at*100, held ? "held" : "NOT HELD", unsteady, moved);
+  SteadyCheck(held && pressed == 0 && unsteady == 0 && moved == 0 && late == 0, "dragging %s from %.0f%% of its thickness: %s, %u boxes change as it is pressed, %u come and go, %u move under a still pointer, %u a frame late",
+              name, at*100, held ? "held" : "NOT HELD", pressed, unsteady, moved, late);
   scratch_end(scratch);
 }
 
@@ -260,6 +278,39 @@ uishell_steady_control(UIShell_SteadyDiagnostic *d, char *name, String8 text, B3
   }
   SteadyCheck(hidden && shown && kept && worked, "%s: %s, %s when pointed at, %s through a press, %s on release", name,
               hidden ? "hidden" : "SHOWN ALREADY", shown ? "shown" : "NOT SHOWN", kept ? "kept" : "LOST", worked ? "works" : "DOES NOTHING");
+}
+
+// A section carried by its grip keeps the header it was taken by as it was.
+internal void
+uishell_steady_carry(UIShell_SteadyDiagnostic *d)
+{
+  Rng2F32 sidebar = d->ws->sidebar->rect;
+  UI_Box *grip = &ui_nil_box;
+  String8 text = str8_lit("⋮⋮");
+  for(F32 y = sidebar.y0; y < sidebar.y1 && ui_box_is_nil(grip); y += 8)
+  {
+    d->mouse = v2f32(mix_1f32(sidebar.x0, sidebar.x1, 0.4f), y);
+    uishell_steady_frames(d, 4);
+    grip = uishell_steady_find(d->ws->ui->root, text, sidebar);
+  }
+  B32 shown = !ui_box_is_nil(grip), kept = shown, carried = 0;
+  UI_Key key = grip->key;
+  d->mouse = center_2f32(grip->rect);
+  uishell_steady_frames(d, 4);
+  uishell_steady_frame(d, UI_EventKind_Press);
+  for(U32 i = 0; i < 60; i += 1)
+  {
+    d->mouse.x += 1;
+    uishell_steady_frame(d, UI_EventKind_Null);
+    carried |= rd_drag_is_active();
+    kept = kept && uishell_steady_visible(uishell_steady_box(d, key));
+  }
+  rd_drag_kill();
+  uishell_steady_frame(d, UI_EventKind_Release);
+  d->mouse = v2f32(-10000, -10000);
+  uishell_steady_frames(d, 20);
+  SteadyCheck(shown && carried && kept, "carrying a section by its grip: %s, %s, its header %s", shown ? "found" : "NO GRIP",
+              carried ? "carried" : "NOT CARRIED", kept ? "stays as it was" : "LOSES ITS CONTROLS");
 }
 
 internal B32
@@ -343,6 +394,7 @@ uishell_steady_diagnostics(void)
     }
     SteadyCheck(jumps == 0, "an open dock follows its View's width (%u jumps)", jumps);
   }
+  uishell_steady_carry(d);
   uishell_steady_control(d, "a row's menu", str8_lit("⋯"), 1);
   uishell_steady_control(d, "a section's close button", str8_lit("×"), 0);
   fprintf(stderr, "Steady diagnostics: %s (%u failures)\n", d->failures ? "FAILED" : "passed", d->failures);

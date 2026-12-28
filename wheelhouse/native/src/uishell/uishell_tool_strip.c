@@ -252,20 +252,25 @@ internal UI_BOX_CUSTOM_DRAW(uishell_tool_strip_fade_draw)
   inst->colors[Corner_11] = solid;
 }
 
+internal UI_Key
+uishell_tool_strip_divider_key(UIShell_StripSection section)
+{
+  return ui_key_from_stringf(ui_key_zero(), "tool_strip_divider_%i", section);
+}
+
 // The divider below section `section`: dragging it resizes the section from
 // the `shown` items it shows (fewer than its setting asks for when the
 // window is short); a double click restores its default.
 internal void
 uishell_tool_strip_divider(Rng2F32 rect, UIShell_StripSection section, F32 size, F32 shown)
 {
-  F32 item_h = uishell_tool_strip_item_height();
   UI_Rect(r2f32p(rect.x0+4, floor_f32((rect.y0+rect.y1)/2), rect.x1-4, floor_f32((rect.y0+rect.y1)/2)+1))
     UI_BackgroundColor(ui_color_from_name(str8_lit("border")))
   { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
   UI_Rect(rect)
   {
     ui_set_next_hover_cursor(WM_Cursor_UpDown);
-    UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###tool_strip_divider_%i", section);
+    UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable, uishell_tool_strip_divider_key(section));
     UI_Signal sig = ui_signal_from_box(box);
     String8 name = uishell_tool_strip_size_settings[section];
     if(ui_double_clicked(sig))
@@ -278,11 +283,6 @@ uishell_tool_strip_divider(Rng2F32 rect, UIShell_StripSection section, F32 size,
     {
       F32 start = Min(size, shown);
       ui_store_drag_struct(&start);
-    }
-    else if(ui_dragging(sig))
-    {
-      F32 next = uishell_tool_strip_size_from_drag(*ui_get_drag_struct(F32), ui_drag_delta().y, item_h);
-      if(abs_f32(next - size) >= 0.005f) { uishell_tool_strip_set_size(name, next); }
     }
   }
 }
@@ -340,7 +340,16 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
   // open and close and as the Visible Workspace changes.
   F32 sizes[UIShell_StripSection_COUNT] = {0};
   for(U64 i = 0; i < ArrayCount(uishell_tool_strip_size_settings); i++)
-  { sizes[i] = Clamp(0.f, rd_setting_f32_from_name(uishell_tool_strip_size_settings[i]), (F32)UISHELL_TOOL_STRIP_SECTION_MAX); }
+  {
+    sizes[i] = Clamp(0.f, rd_setting_f32_from_name(uishell_tool_strip_size_settings[i]), (F32)UISHELL_TOOL_STRIP_SECTION_MAX);
+    // One being dragged is at the pointer before the sections are placed.
+    if(ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], uishell_tool_strip_divider_key((UIShell_StripSection)i)))
+    {
+      // As the setting keeps it, so this frame's layout is the next one's.
+      F32 next = round_f32(uishell_tool_strip_size_from_drag(*ui_get_drag_struct(F32), ui_drag_delta().y, item_h)*100)/100;
+      if(abs_f32(next - sizes[i]) >= 0.005f) { uishell_tool_strip_set_size(uishell_tool_strip_size_settings[i], next); sizes[i] = next; }
+    }
+  }
   F32 shown_above = 0;
   for(UIShell_StripSection section = 0; section < UIShell_StripSection_COUNT; section++)
   {

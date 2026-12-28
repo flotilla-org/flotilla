@@ -3289,6 +3289,15 @@ ui_pointed_at(UI_Box *box)
   return order < ui_state->pointer_holder_order;
 }
 
+// Whether `box` shows the controls it has only while pointed at. A press
+// settles it: what showed as a drag began shows until it ends, wherever the
+// pointer goes and even if it carries something, and nothing else starts to.
+internal B32
+ui_engaged(UI_Box *box)
+{
+  return ui_pointed_at(box) || (ui_state->pointer_is_pressed && ui_box_has_holder(box));
+}
+
 //- Shift turns a vertical wheel sideways. macOS has already done so by
 // the time the event arrives (its deltas are horizontal, Shift still held),
 // so a delta that already runs sideways is left as it is.

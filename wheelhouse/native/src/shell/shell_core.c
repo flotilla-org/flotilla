@@ -4160,6 +4160,12 @@ rd_panel_tab_edge_set(RD_PanelAddress panel, RD_TabEdge edge)
   rd_panel_value_set(panel, str8_lit("tab_edge"), edge == RD_TabEdge_Top ? str8_zero() : rd_tab_edge_names[edge]);
 }
 
+internal UI_Key
+rd_tab_strip_divider_key(RD_PanelAddress panel)
+{
+  return ui_key_from_stringf(rd_panel_ui_key(panel), "tab_strip_divider");
+}
+
 // A side strip's width, in ems; 0 goes back to the style's default.
 internal void
 rd_panel_tab_strip_set(RD_PanelAddress panel, F32 em)
@@ -4918,13 +4924,33 @@ uishell_controlled_split_workspace_rect(UIShell_ControlledSplit *split, Rng2F32 
   return result;
 }
 
+internal UI_Key
+uishell_controlled_split_boundary_key(UIShell_ControlledSplit *split)
+{
+  return ui_key_from_stringf(ui_key_zero(), "###control_split_boundary_%I64u", split->owner_cfg->id);
+}
+
+// Moves a boundary being dragged to the pointer. Call it before anything is
+// laid out by the boundary: the title bar, the sidebar, the workspace and the
+// boundary's own line are built at different times, and all go by its width.
+internal B32
+uishell_controlled_split_boundary_drag(UIShell_ControlledSplit *split, Rng2F32 rect)
+{
+  F32 rect_width = dim_2f32(rect).x;
+  if(rect_width <= 0 || !ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], uishell_controlled_split_boundary_key(split))) { return 0; }
+  Rng1F32 range = uishell_controlled_split_control_width_range_px(split, rect, ui_top_font_size());
+  F32 width = Clamp(range.min, *ui_get_drag_struct(F32) + ui_drag_delta().x, range.max);
+  CFG_Node *pct_cfg = cfg_node_child_from_string_or_alloc(rd_state->cfg, split->owner_cfg, str8_lit("control_split_pct"));
+  cfg_node_new_replacef(rd_state->cfg, pct_cfg, "%f", width/rect_width);
+  return 1;
+}
+
 internal B32
 uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rect)
 {
   B32 is_changing = 0;
   F32 rect_width = dim_2f32(rect).x;
   F32 control_width = uishell_controlled_split_control_width_px(split, rect);
-  Rng1F32 width_range = uishell_controlled_split_control_width_range_px(split, rect, ui_top_font_size());
   if(control_width != 0 && rect_width > 0)
   {
     F32 hit_radius = ui_top_font_size()/3.f;
@@ -4933,7 +4959,7 @@ uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rec
     UI_Rect(boundary_rect)
     {
       ui_set_next_hover_cursor(WM_Cursor_LeftRight);
-      UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###control_split_boundary_%I64u", split->owner_cfg->id);
+      UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable, uishell_controlled_split_boundary_key(split));
       UI_Signal sig = ui_signal_from_box(box);
       rd_boundary_highlight(sig, Axis2_X, boundary_rect);
       if(ui_double_clicked(sig))
@@ -4945,14 +4971,6 @@ uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rec
       else if(ui_pressed(sig))
       {
         ui_store_drag_struct(&control_width);
-      }
-      else if(ui_dragging(sig))
-      {
-        F32 start_width = *ui_get_drag_struct(F32);
-        F32 new_width = Clamp(width_range.min, start_width + ui_drag_delta().x, width_range.max);
-        CFG_Node *pct_cfg = cfg_node_child_from_string_or_alloc(rd_state->cfg, split->owner_cfg, str8_lit("control_split_pct"));
-        cfg_node_new_replacef(rd_state->cfg, pct_cfg, "%f", new_width/rect_width);
-        is_changing = 1;
       }
     }
   }
@@ -5452,8 +5470,9 @@ rd_accent_color(void)
 }
 
 // A resize boundary's line in the accent colour, shown while a press there
-// would start a drag and while it drags. Build it straight after the
-// boundary's box, before what the boundary sits over, so it draws on top.
+// would start a drag and while it drags. Build it after the boundary's box and
+// before what the boundary sits over, so it draws on top, but at where a drag
+// has moved the boundary this frame, as what it divides is.
 internal void
 rd_boundary_highlight(UI_Signal sig, Axis2 split_axis, Rng2F32 hit_rect)
 {
@@ -5468,7 +5487,19 @@ rd_boundary_highlight(UI_Signal sig, Axis2 split_axis, Rng2F32 hit_rect)
   Vec4F32 color = rd_accent_color();
   color.w = t;
   UI_Rect(line) UI_BackgroundColor(color)
-  { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
+  { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_from_stringf(sig.box->key, "highlight")); }
+}
+
+// Where the boundary between two of `panel`'s children takes a press.
+internal Rng2F32
+rd_boundary_rect_from_panel_children(Rng2F32 panel_rect, RD_PanelNode *panel, RD_PanelNode *min_child, RD_PanelNode *max_child)
+{
+  Axis2 axis = panel->split_axis;
+  F32 radius = ui_top_font_size()/3;
+  Rng2F32 rect = panel_rect;
+  rect.p0.v[axis] = rd_target_rect_from_panel_node_child(panel_rect, panel, min_child).p1.v[axis] - radius;
+  rect.p1.v[axis] = rd_target_rect_from_panel_node_child(panel_rect, panel, max_child).p0.v[axis] + radius;
+  return rect;
 }
 
 internal Vec4F32
@@ -6183,22 +6214,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           max_child = rd_panel_node_boundary_partner(panel, min_child);
           if(max_child == &rd_nil_panel_node) { continue; }
         }
-        Rng2F32 min_child_rect = rd_target_rect_from_panel_node_child(panel_rect, panel, min_child);
-        Rng2F32 max_child_rect = rd_target_rect_from_panel_node_child(panel_rect, panel, max_child);
-        Rng2F32 boundary_rect = {0};
-        {
-          boundary_rect.p0.v[split_axis] = min_child_rect.p1.v[split_axis] - ui_top_font_size()/3;
-          boundary_rect.p1.v[split_axis] = max_child_rect.p0.v[split_axis] + ui_top_font_size()/3;
-          boundary_rect.p0.v[axis2_flip(split_axis)] = panel_rect.p0.v[axis2_flip(split_axis)];
-          boundary_rect.p1.v[axis2_flip(split_axis)] = panel_rect.p1.v[axis2_flip(split_axis)];
-        }
+        Rng2F32 boundary_rect = rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child);
         
         UI_Rect(boundary_rect)
         {
           ui_set_next_hover_cursor(split_axis == Axis2_X ? WM_Cursor_LeftRight : WM_Cursor_UpDown);
           UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(rd_panel_ui_key(min_child->address), "boundary_%I64u", max_child->address.id));
           UI_Signal sig = ui_signal_from_box(box);
-          rd_boundary_highlight(sig, split_axis, boundary_rect);
           B32 sidebar_boundary = rd_dock_host_kind_from_panel_owner(panel->address.owner) == RD_DockHostKind_Sidebar;
           RD_BoundaryResize *resize = rd_boundary_resize_from_key(box->key);
           if(ui_double_clicked(sig))
@@ -6253,6 +6275,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             if(sidebar_boundary) { uishell_sidebar_manual_sizing(mount->window_cfg, 1); }
             rd_boundary_resize_commit();
           }
+          rd_boundary_highlight(sig, split_axis, rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child));
         }
       }
     }
@@ -6358,6 +6381,15 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         B32 strip_dragged = rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address);
         RD_PanelStrip strip = rd_panel_strip(panel, plan->presentation, title_row, tab_style, dim_2f32(plan->panel_rect).x,
                                              strip_dragged ? rd_state->tab_strip_drag.em : panel->tab_strip_em);
+        if(rd_tab_edge_is_side(strip.edge) && ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], rd_tab_strip_divider_key(panel->address)))
+        {
+          F32 em = ui_top_font_size();
+          F32 width = *ui_get_drag_struct(F32) + (strip.edge == RD_TabEdge_Left ? 1.f : -1.f)*ui_drag_delta().x;
+          rd_state->tab_strip_drag.active = strip_dragged = 1;
+          rd_state->tab_strip_drag.panel = panel->address;
+          rd_state->tab_strip_drag.em = Max(1.f, Clamp(em, width, Max(em, floor_f32(dim_2f32(plan->panel_rect).x*0.7f)))/em);
+          strip = rd_panel_strip(panel, plan->presentation, title_row, tab_style, dim_2f32(plan->panel_rect).x, rd_state->tab_strip_drag.em);
+        }
         if(strip_dragged && !rd_tab_edge_is_side(strip.edge)) { rd_state->tab_strip_drag.active = 0; }
         RD_TabEdge tab_edge = plan->tab_edge = strip.edge;
         plan->tab_bar_vheight = strip.vheight;
@@ -6380,6 +6412,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           RD_ViewAddress host = panel->selected_tab;
           if(rd_view_has_dock(host))
           {
+            rd_view_dock_seam_drag(host, dim_2f32(plan->content_rect).x);
             B32 seam_dragged = rd_state->dock_seam_drag.active && rd_view_address_match(rd_state->dock_seam_drag.host, host);
             F32 share = rd_view_dock_share(host);
             plan->laid_out_dock_width = rd_view_dock_width(host, dim_2f32(plan->laid_out_rect).x, share);
@@ -6850,7 +6883,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           B32 actions_shown = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive) ||
             ui_ctx_menu_is_open(menu_key) || panel_tree.focused == panel;
           UI_Key header_parts[] = {chrome_plan->tab_list.key, ui_key_from_stringf(chrome_plan->tab_list.key, "more"), ui_key_from_stringf(menu_key, "button")};
-          for EachElement(i, header_parts) { actions_shown = actions_shown || ui_pointed_at(ui_box_from_key(header_parts[i])); }
+          for EachElement(i, header_parts) { actions_shown = actions_shown || ui_engaged(ui_box_from_key(header_parts[i])); }
           F32 actions_shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!actions_shown, .rate = rd_state->menu_animation_rate);
           Rng2F32 placed_rect = arranging ? uishell_arrange_fit(content_rect, chrome_plan->shown_rect) : content_rect;
           B32 scaled = arranging && !MemoryMatchStruct(&placed_rect, &content_rect);
@@ -6941,6 +6974,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               }
               else
               {
+                rd_view_dock_seam_drag(selected_tab, dim_2f32(view_rect).x);
                 view_rect.x1 -= rd_view_dock_width(selected_tab, dim_2f32(view_rect).x, rd_view_dock_share(selected_tab));
                 rd_view_dock_ui(selected_tab, laid_out, shown);
               }
@@ -7082,24 +7116,15 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               ui_set_next_hover_cursor(WM_Cursor_LeftRight);
               UI_Rect(grab)
               {
-                UI_Box *divider = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_strip_divider"));
+                UI_Box *divider = ui_build_box_from_key(UI_BoxFlag_Clickable, rd_tab_strip_divider_key(panel->address));
                 UI_Signal dsig = ui_signal_from_box(divider);
-                F32 em = ui_top_font_size();
                 if(ui_pressed(dsig))
                 {
                   F32 initial = dim_2f32(header).x;
                   ui_store_drag_struct(&initial);
                 }
-                if(ui_dragging(dsig))
-                {
-                  F32 w = *ui_get_drag_struct(F32) + (left ? 1.f : -1.f)*ui_drag_delta().x;
-                  w = Clamp(em, w, Max(em, floor_f32(dim_2f32(panel_rect).x*0.7f)));
-                  rd_state->tab_strip_drag.active = 1;
-                  rd_state->tab_strip_drag.panel = panel->address;
-                  rd_state->tab_strip_drag.em = Max(1.f, w/em);
-                  rd_request_frame();
-                }
-                else if(rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address))
+                // The drag moves it as the strip is laid out, above.
+                if(!ui_dragging(dsig) && rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address))
                 {
                   rd_panel_tab_strip_set(panel->address, rd_state->tab_strip_drag.em);
                   rd_state->tab_strip_drag.active = 0;
@@ -7552,6 +7577,34 @@ rd_view_dock_edge_drop_ui(RD_ViewAddress host, Rng2F32 rect)
   if(rd_view_dock_drop_site(owner, edge, r2f32p(rect.x1 - width, rect.y0, rect.x1, rect.y1))) { rd_view_dock_set_collapsed(host, 0); }
 }
 
+internal UI_Key
+rd_view_dock_key(RD_PanelOwner owner)
+{
+  return ui_key_from_stringf(ui_key_zero(), "view_dock_%I64x_%I64x", *(U64 *)owner.id.v, *(U64 *)(owner.id.v+8));
+}
+
+// Moves the seam of `host`'s dock to the pointer while it is dragged, before
+// the View, `width` wide, and its dock are laid out. While arranging, the drag
+// is only shown until it is let go.
+internal void
+rd_view_dock_seam_drag(RD_ViewAddress host, F32 width)
+{
+  UI_Key seam = ui_key_from_stringf(rd_view_dock_key(rd_dock_owner_from_view(host)), "seam");
+  if(width <= 0 || !ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], seam)) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window));
+  Rng1F32 range = rd_view_dock_width_range(width);
+  F32 share = Clamp(range.min, *ui_get_drag_struct(F32) - ui_drag_delta().x, range.max)/width;
+  if(!ws->arrange_state.arranging) { rd_view_setting_set(host, str8_lit("dock_width"), push_str8f(scratch.arena, "%f", share)); }
+  else if(ui_drag_delta().x != 0)
+  {
+    rd_state->dock_seam_drag.active = 1;
+    rd_state->dock_seam_drag.host = host;
+    rd_state->dock_seam_drag.share = share;
+  }
+  scratch_end(scratch);
+}
+
 // Builds `host`'s open dock at the right of `shown`. Its Views are laid out
 // as for `laid_out`, which differs only while arranging.
 internal void
@@ -7573,7 +7626,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
   Rng2F32 column = r2f32p(shown.x1 - width, shown.y0, shown.x1, shown.y1);
   RD_DockHostNode *node = rd_dock_host_node(owner);
   if(node) { node->rect = column; }
-  UI_Key key = ui_key_from_stringf(ui_key_zero(), "view_dock_%I64x_%I64x", *(U64 *)owner.id.v, *(U64 *)(owner.id.v+8));
+  UI_Key key = rd_view_dock_key(owner);
   UIShell_RegsScope(.view = rd_nil_view_address, .tab = rd_nil_view_address)
   {
     // The toggle, at the column's foot.
@@ -7614,33 +7667,17 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
       if(ui_clicked(sig) && !current) { uishell_store_switch_facet(rd_cfg_from_view(host), n->string); }
     }
     // The seam: drag to resize; a double-click gives the default share back.
-    // While arranging, the drag is only shown until it is let go.
     F32 hit = Max(2.f, floor_f32(em*0.25f));
     Rng2F32 seam_rect = r2f32p(column.x0 - hit, column.y0, column.x0 + hit, column.y1 - strip);
     UI_Rect(seam_rect)
     {
       ui_set_next_hover_cursor(WM_Cursor_LeftRight);
-      UI_Box *seam = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###view_dock_seam_%I64x", key.u64[0]);
+      UI_Box *seam = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(key, "seam"));
       UI_Signal sig = ui_signal_from_box(seam);
       rd_boundary_highlight(sig, Axis2_X, seam_rect);
       if(ui_double_clicked(sig)) { ui_kill_action(); rd_view_setting_clear(host, str8_lit("dock_width")); }
       else if(ui_pressed(sig)) { ui_store_drag_struct(&width); }
-      else if(ui_dragging(sig))
-      {
-        Rng1F32 range = rd_view_dock_width_range(dim.x);
-        F32 next = Clamp(range.min, *ui_get_drag_struct(F32) - ui_drag_delta().x, range.max);
-        if(arranging)
-        {
-          if(ui_drag_delta().x != 0)
-          {
-            rd_state->dock_seam_drag.active = 1;
-            rd_state->dock_seam_drag.host = host;
-            rd_state->dock_seam_drag.share = next/dim.x;
-          }
-        }
-        else { rd_view_setting_set(host, str8_lit("dock_width"), push_str8f(scratch.arena, "%f", next/dim.x)); }
-      }
-      else if(seam_dragged)
+      else if(seam_dragged && !ui_dragging(sig))
       {
         rd_view_setting_set(host, str8_lit("dock_width"), push_str8f(scratch.arena, "%f", rd_state->dock_seam_drag.share));
         rd_state->dock_seam_drag.active = 0;
@@ -8322,6 +8359,7 @@ rd_window_frame(void)
     // the panel layout.
     content_rect.y0 = top_bar_rect.y1;
     if(show_status_bar) { content_rect.y1 = bottom_bar_rect.y0; }
+    B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
@@ -9723,7 +9761,7 @@ rd_window_frame(void)
 
     // The boundary first: the first box under the pointer takes a press, and
     // the sidebar's rows and the tool strip's buttons run under its edges.
-    B32 control_split_is_changing = uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
+    control_split_is_changing |= uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
     UI_TagF(on_ground ? "ground" : "")
     {
       uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
