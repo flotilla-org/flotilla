@@ -339,3 +339,67 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
         #serde
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour: what the description cannot hold is refused where it is written, naming what can be.
+    #[test]
+    fn a_type_the_description_cannot_hold_is_refused() {
+        let cases = [
+            quote!(
+                struct A {
+                    #[shape(number = 1)]
+                    a: u8,
+                    #[shape(number = 1)]
+                    b: u8,
+                }
+            ),
+            quote!(
+                enum A {
+                    #[shape(number = 2)]
+                    B,
+                    #[shape(number = 2)]
+                    C,
+                }
+            ),
+            quote!(
+                struct A {
+                    #[serde(alias = "b")]
+                    a: u8,
+                }
+            ),
+            quote!(
+                struct A {
+                    #[serde(default, skip_serializing_if = "u8::is_zero")]
+                    a: u8,
+                }
+            ),
+            quote!(
+                #[serde(content = "c")]
+                enum A {
+                    B,
+                }
+            ),
+            quote!(
+                enum A {
+                    B(u8, u8),
+                }
+            ),
+        ];
+        for case in cases {
+            let refused = expand(&syn::parse2(case.clone()).expect("parse")).expect_err("refused").to_string();
+            assert!(refused.contains(SUPPORTED), "{case} was refused without naming the list: {refused}");
+        }
+        let numbered = quote!(
+            struct A {
+                #[shape(number = 1)]
+                a: u8,
+                #[shape(number = 2)]
+                b: u8,
+            }
+        );
+        assert!(expand(&syn::parse2(numbered).expect("parse")).is_ok());
+    }
+}
