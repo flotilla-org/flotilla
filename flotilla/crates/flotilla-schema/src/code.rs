@@ -84,6 +84,20 @@ impl Code {
         Ok(Code { len: source.len() as u8, bytes })
     }
 
+    /// The code as one integer, unused bytes zero: integers order as their codes' texts do. It is
+    /// how a packed record holds a code, so reading or comparing one compares integers.
+    pub const fn tag(self) -> u64 {
+        u64::from_be_bytes(self.bytes)
+    }
+
+    /// The code whose [`Code::tag`] is `tag`.
+    pub fn from_tag(tag: u64) -> Option<Code> {
+        let bytes = tag.to_be_bytes();
+        let len = bytes.iter().position(|byte| *byte == 0).unwrap_or(Code::MAX);
+        let code = Code::parse(std::str::from_utf8(&bytes[..len]).ok()?).ok()?;
+        (code.tag() == tag).then_some(code)
+    }
+
     pub fn as_str(&self) -> &str {
         match std::str::from_utf8(&self.bytes[..usize::from(self.len)]) {
             Ok(text) => text,

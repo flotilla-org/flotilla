@@ -46,7 +46,7 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
         (Some(kind), Some((code, _))) => {
             check_kind_name(kind)?;
             let indexes = Indexes::parse(&type_attrs.indexes, &fields, None, false)?;
-            let handles = handles(input, &fields, true)?;
+            let handles = handles(input, &fields, true, None)?;
             let kind = kind_impls(input, &fields, kind, &code, &indexes, &type_attrs);
             Ok(quote!(#kind #handles))
         }
@@ -58,7 +58,7 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
                 return Err(refuse(closed, "`closed` belongs on a kind, with `kind = \"Name\"`"));
             }
             let indexes = Indexes::parse(&type_attrs.indexes, &fields, None, true)?;
-            let handles = handles(input, &fields, false)?;
+            let handles = handles(input, &fields, false, None)?;
             let part = part_impls(input, &fields, &indexes);
             Ok(quote!(#part #handles))
         }
@@ -67,40 +67,66 @@ pub(crate) fn expand(input: &DeriveInput, fields: &FieldsNamed, type_attrs: Type
 
 /// Associated consts that name the stored traits' own items: an inherent const takes precedence
 /// over a trait's in a path such as `Message::KIND`, so a handle with one of these names would
-/// silently change what that path means. `TABLES` belongs to `Element` and `Columns` (every
-/// struct), `KIND` and `CODE` to `Kind` (kinds only).
-const TRAIT_ITEMS: &[&str] = &["TABLES"];
-const KIND_ITEMS: &[&str] = &["KIND", "CODE"];
+/// silently change what that path means. `TABLES` and `COLUMNS` belong to `Element` and `Columns`
+/// (every struct), `KIND`, `CODE` and `RECORDED` to `Kind`, `KindSpec` and `Recorded` (kinds only).
+const TRAIT_ITEMS: &[&str] = &["TABLES", "COLUMNS"];
+const KIND_ITEMS: &[&str] = &["KIND", "CODE", "RECORDED"];
 
-/// The struct's edge handles (see `flotilla_schema::Edge`): one associated const per field, named
-/// by the field in upper case. A field whose handle would shadow a stored trait's item, or repeat
-/// another field's handle, is refused.
-fn handles(input: &DeriveInput, fields: &[Field<'_>], kind: bool) -> syn::Result<TokenStream> {
+fn taken(name: &str, kind: bool) -> bool {
+    TRAIT_ITEMS.contains(&name) || (kind && KIND_ITEMS.contains(&name))
+}
+
+/// The struct's handles (see `flotilla_schema::Edge` and `flotilla_schema::read`): one associated
+/// const per field, named by the field in upper case. A field whose handle would shadow a stored
+/// trait's item, or repeat another field's handle, is refused; a spec's field, whose name is its
+/// column's already, gets a handle ending in `_` instead (`KIND_`). A spec's `state` is its holder's,
+/// stored after the spec's fields.
+fn handles(input: &DeriveInput, fields: &[Field<'_>], kind: bool, state: Option<&Type>) -> syn::Result<TokenStream> {
     let mut seen = std::collections::BTreeSet::new();
     for field in fields {
         let name = field.handle_name();
-        if TRAIT_ITEMS.contains(&name.as_str()) || (kind && KIND_ITEMS.contains(&name.as_str())) {
+        if state.is_none() && taken(&name, kind) {
             return Err(refuse(
                 field.ident,
                 format_args!(
-                    "field `{}` would name its edge handle `{name}`, which the stored traits already use; rename the field",
+                    "field `{}` would name its handle `{name}`, which the stored traits already use; rename the field",
                     field.name.value()
                 ),
             ));
         }
         if !seen.insert(name.clone()) {
-            return Err(refuse(field.ident, format_args!("two fields name the same edge handle `{name}`")));
+            return Err(refuse(field.ident, format_args!("two fields name the same handle `{name}`")));
         }
     }
     let ident = &input.ident;
     // The same bounds as `Element`, so a field outside the list is reported once, by its trait.
     let Generics { impl_generics, ty_generics, where_clause } = bounds(input, fields);
-    let consts = fields.iter().filter_map(Field::handle);
+    let consts = fields.iter().enumerate().filter_map(|(index, field)| {
+        let name = field.handle_name();
+        let name = if taken(&name, kind) { format!("{name}_") } else { name };
+        let before = &fields[..index];
+        let columns = before.iter().map(Field::columns);
+        let tables = before.iter().map(Field::tables);
+        field.handle(&name, &quote!(0 #(+ #columns)*), &quote!(1 #(+ #tables)*))
+    });
+    let schema = schema();
+    let vis = &input.vis;
+    let state = state.map(|state| {
+        let via = quote!(<#schema::adapt::AsColumns as #schema::adapt::Adapter<#schema::State<#state>>>);
+        quote! {
+            /// Handle of the state its holder stores.
+            #vis const STATE: #schema::StateOf<Self, #schema::State<#state>> = #schema::StateOf::new(
+                #schema::ColumnOf::new("state", #via::TABLES, #via::encode).placed(<Self as #schema::Element>::COLUMNS),
+                <#state as #schema::StateData>::DATA,
+            );
+        }
+    });
     Ok(quote! {
         #[automatically_derived]
         #[allow(dead_code)]
         impl #impl_generics #ident #ty_generics #where_clause {
             #(#consts)*
+            #state
         }
     })
 }
@@ -129,6 +155,7 @@ fn element_impl(input: &DeriveInput, fields: &[Field<'_>], indexes: TokenStream)
     let ident = &input.ident;
     let Generics { impl_generics, ty_generics, where_clause } = bounds(input, fields);
     let tables = fields.iter().map(Field::tables);
+    let columns = fields.iter().map(Field::columns);
     let layout = fields.iter().map(Field::layout_row_field);
     let encode = fields.iter().map(|field| {
         let ident = field.ident;
@@ -141,6 +168,7 @@ fn element_impl(input: &DeriveInput, fields: &[Field<'_>], indexes: TokenStream)
         #[automatically_derived]
         impl #impl_generics #schema::Element for #ident #ty_generics #where_clause {
             const TABLES: usize = 0 #(+ #tables)*;
+            const COLUMNS: usize = 0 #(+ #columns)*;
 
             fn layout_row(layout: &mut #schema::Layout) {
                 #(#layout)*
@@ -209,14 +237,18 @@ fn kind_impls(
             }
         }
 
+        #[automatically_derived]
+        impl #impl_generics #schema::read::Recorded for #ident #ty_generics #where_clause {
+            const RECORDED: #schema::KindCode = #schema::KindCode::new(#code);
+        }
+
         #constructors
     }
 }
 
 /// A kind spec: its fields are the root row's first columns, and its indexes join the holder's
-/// table set after the holder has laid out the spec, the state and the records. Its fields have no
-/// edge handles: a spec changes only by a spec edit, and the holder's state and records have
-/// handles on the holder. The state belongs to the holder, so no field may be one or be named
+/// table set after the holder has laid out the spec, the state and the records. Its handles name
+/// what reads in place read: an edge is of the holder, so none is written by them. The state belongs to the holder, so no field may be one or be named
 /// like it.
 fn spec_impls(
     input: &DeriveInput,
@@ -235,6 +267,7 @@ fn spec_impls(
         }
     }
     let indexes = Indexes::parse(indexes, fields, Some(state), false)?;
+    let handles = handles(input, fields, true, Some(state))?;
     let schema = schema();
     let ident = &input.ident;
     let element = element_impl(input, fields, TokenStream::new());
@@ -257,7 +290,13 @@ fn spec_impls(
             }
         }
 
+        #[automatically_derived]
+        impl #impl_generics #schema::read::Recorded for #ident #ty_generics #where_clause {
+            const RECORDED: #schema::KindCode = #schema::KindCode::new(#code);
+        }
+
         #constructors
+        #handles
     })
 }
 
@@ -318,6 +357,7 @@ fn part_impls(input: &DeriveInput, fields: &[Field<'_>], indexes: &Indexes<'_, '
         #[automatically_derived]
         impl #impl_generics #schema::Columns for #ident #ty_generics #where_clause {
             const TABLES: usize = 0 #(+ #tables)*;
+            const COLUMNS: usize = <Self as #schema::Element>::COLUMNS;
 
             fn layout(layout: &mut #schema::Layout, name: &str, required: bool) {
                 #(#layout)*
@@ -418,6 +458,7 @@ pub(crate) fn newtype(input: &DeriveInput, fields: &FieldsUnnamed, type_attrs: T
             #[automatically_derived]
             impl #impl_generics #schema::Columns for #ident #ty_generics #where_clause {
                 const TABLES: usize = 0;
+                const COLUMNS: usize = 1;
 
                 fn layout(layout: &mut #schema::Layout, name: &str, required: bool) {
                     <#schema::adapt::AsInterned as #schema::adapt::Adapter<Self>>::layout(
@@ -449,6 +490,7 @@ pub(crate) fn newtype(input: &DeriveInput, fields: &FieldsUnnamed, type_attrs: T
         #[automatically_derived]
         impl #impl_generics #schema::Columns for #ident #ty_generics #where_clause {
             const TABLES: usize = <#ty as #schema::Columns>::TABLES;
+            const COLUMNS: usize = <#ty as #schema::Columns>::COLUMNS;
 
             fn layout(layout: &mut #schema::Layout, name: &str, required: bool) {
                 <#ty as #schema::Columns>::layout(layout, name, required);
@@ -472,8 +514,59 @@ pub(crate) fn newtype(input: &DeriveInput, fields: &FieldsUnnamed, type_attrs: T
         }
         },
     };
+    // Read in place and compared with an index's keys: a newtype of text as text of its type, any
+    // other as itself. The bounds are higher-ranked, as `KeyColumn`'s is.
+    let in_place = if wraps_string {
+        let interned = type_attrs.intern.is_some();
+        let cell = if interned { quote!(Str) } else { quote!(Text) };
+        quote! {
+            #[automatically_derived]
+            impl #impl_generics #schema::read::InPlace for #ident #ty_generics #where_clause {
+                type Read<'__read> = #schema::read::TextOf<'__read, Self>;
+
+                fn read(cell: #schema::Cell<'_>) -> ::core::option::Option<Self::Read<'_>> {
+                    #schema::read::TextOf::read(cell)
+                }
+            }
+
+            #[automatically_derived]
+            impl #impl_generics #schema::read::StoredText for #ident #ty_generics #where_clause {
+                const INTERNED: bool = #interned;
+            }
+
+            #[automatically_derived]
+            impl #impl_generics #schema::AsCell for #ident #ty_generics #where_clause {
+                fn as_cell(&self) -> ::core::result::Result<#schema::Cell<'_>, #schema::EncodeError> {
+                    ::core::result::Result::Ok(#schema::Cell::#cell(#schema::Intern::as_str(self)))
+                }
+            }
+        }
+    } else {
+        let itself = quote!(for<'__read> #ty: #schema::read::InPlace<Read<'__read> = #ty>);
+        let in_place = Generics::new(&input.generics, [itself]).where_clause;
+        let as_cell = Generics::new(&input.generics, [quote!(for<'__store> #ty: #schema::AsCell)]).where_clause;
+        quote! {
+            #[automatically_derived]
+            impl #impl_generics #schema::read::InPlace for #ident #ty_generics #in_place {
+                type Read<'__read> = Self;
+
+                fn read(cell: #schema::Cell<'_>) -> ::core::option::Option<Self> {
+                    <#ty as #schema::read::InPlace>::read(cell).map(Self)
+                }
+            }
+
+            #[automatically_derived]
+            impl #impl_generics #schema::AsCell for #ident #ty_generics #as_cell {
+                fn as_cell(&self) -> ::core::result::Result<#schema::Cell<'_>, #schema::EncodeError> {
+                    #schema::AsCell::as_cell(&self.0)
+                }
+            }
+        }
+    };
     Ok(quote! {
         #columns
+
+        #in_place
 
         #[automatically_derived]
         impl #impl_generics #schema::Column for #ident #ty_generics #where_clause {}

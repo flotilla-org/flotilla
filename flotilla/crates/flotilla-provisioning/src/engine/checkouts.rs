@@ -437,7 +437,7 @@ impl CheckoutRecords for EngineCheckouts {
 
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CheckoutRecord>, String> {
         self.records(&format!("of repository {repository}"), |read| {
-            indexed(read, &CheckoutRequest::by_repository(&repository.to_string().into()))
+            indexed(read, &CheckoutRequest::by_repository(repository.to_string().as_str()))
         })
     }
 
