@@ -782,7 +782,7 @@ impl Catalog {
     /// home's, and is the subject's only when the address it carries is `address`; a resource kind's
     /// is read by that name in `namespace`, its replicas carrying their home.
     pub(crate) async fn subject_held(&self, table: &Table, namespace: &str, address: &Address) -> Result<Held, String> {
-        let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind()) else {
+        let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind().token()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {

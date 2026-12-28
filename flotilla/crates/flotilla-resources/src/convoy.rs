@@ -30,7 +30,7 @@ pub fn launch_of(name: &str) -> &str {
 
 /// The checkout `convoy` adopts, if admission recorded one.
 pub fn adopted_checkout(convoy: &ConvoyRead) -> Option<crate::CheckoutSpec> {
-    convoy.launch.admission.adopted_checkout.clone().map(crate::CheckoutSpec::Observed)
+    convoy.launch.admission.as_ref()?.adopted_checkout.clone().map(crate::CheckoutSpec::Observed)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,7 +40,7 @@ pub struct VesselPlacementPin {
 }
 
 pub fn vessel_placement_pin<'a>(convoy: &'a ConvoyRead, vessel: &str) -> Option<&'a VesselPlacementPin> {
-    convoy.launch.admission.vessel_placements.get(vessel)
+    convoy.launch.admission.as_ref()?.vessel_placements.get(vessel)
 }
 
 /// The fulfilment kind work `vessel` of `convoy` is realised from: its own pin's, else its convoy's;
@@ -54,13 +54,13 @@ pub fn vessel_fulfilment_kind(convoy: &ConvoyRead, vessel: &str) -> String {
 
 /// A vessel's placement decision: its pin's, else the convoy-wide one.
 pub fn vessel_placement_decision<'a>(convoy: &'a ConvoyRead, vessel: &str) -> Option<&'a PlacementDecision> {
-    vessel_placement_pin(convoy, vessel).map(|pin| &pin.decision).or(convoy.launch.admission.placement_decision.as_ref())
+    vessel_placement_pin(convoy, vessel).map(|pin| &pin.decision).or(convoy.launch.placement())
 }
 
 /// Every placement decision the convoy holds: its own, then each vessel pin's.
 pub fn placement_decisions(convoy: &ConvoyRead) -> impl Iterator<Item = &PlacementDecision> {
-    let admission = &convoy.launch.admission;
-    admission.placement_decision.iter().chain(admission.vessel_placements.values().map(|pin| &pin.decision))
+    let pins = convoy.launch.admission.iter().flat_map(|admission| admission.vessel_placements.values());
+    convoy.launch.placement().into_iter().chain(pins.map(|pin| &pin.decision))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -189,7 +189,7 @@ pub fn convoy_subject_rows(
     context: &flotilla_protocol::ReferenceContext,
 ) -> Vec<flotilla_protocol::result_set::ConvoySubjectRow> {
     let mut rows = Vec::new();
-    for entry in &convoy.launch.admission.subjects {
+    for entry in convoy.launch.declared_subjects() {
         rows.push(flotilla_protocol::result_set::ConvoySubjectRow {
             url: entry.subject.url(context),
             short: entry.subject.short(context),
@@ -218,7 +218,7 @@ pub fn convoy_subject_rows(
 /// judgement. Distinct requests, including two in one repository, do not.
 pub fn subject_relationship_conflicts(convoy: &ConvoyRead) -> Vec<Subject> {
     let mut relationships = BTreeMap::<Subject, BTreeSet<Relationship>>::new();
-    let declared = &convoy.launch.admission.subjects;
+    let declared = convoy.launch.declared_subjects();
     let adopted = declared
         .iter()
         .filter(|entry| entry.relationship == Relationship::Adopts)
@@ -305,7 +305,7 @@ impl ConvoySpec {
 /// checkout made for it, ended or not) and its adopted refs, which are declarations on the convoy
 /// itself and count before anything holds them.
 pub fn expected_checkout_refs<'a>(convoy: &ConvoyRead, held: impl IntoIterator<Item = &'a str>) -> BTreeSet<String> {
-    let mut expected = convoy.launch.admission.adopted_checkout_refs.values().cloned().collect::<BTreeSet<_>>();
+    let mut expected = convoy.launch.adopted_checkouts().values().cloned().collect::<BTreeSet<_>>();
     expected.extend(held.into_iter().map(str::to_owned));
     expected
 }
@@ -323,8 +323,7 @@ pub fn observed_change_request_subjects(
     let expected = expected_checkout_refs(convoy, checkouts.keys().map(String::as_str));
     let adopted = convoy
         .launch
-        .admission
-        .subjects
+        .declared_subjects()
         .iter()
         .filter(|entry| entry.relationship == Relationship::Adopts)
         .map(|entry| entry.subject.clone())
@@ -364,8 +363,7 @@ fn inspected_change_request_subject(
 ) -> Result<Subject, String> {
     let repository = convoy
         .launch
-        .admission
-        .repositories
+        .repositories()
         .iter()
         .find(|repository| repository.repo_ref == *checkout.spec.repo_ref())
         .ok_or_else(|| format!("checkout {name} repository {} is absent from convoy", checkout.spec.repo_ref()))?;
@@ -428,11 +426,10 @@ pub fn convoy_change_request_names(convoy: &ConvoyRead, forges: &[crate::ForgeSp
 /// The address of a convoy's explicitly bound change request, resolving its
 /// repository's remote through `forges`.
 pub fn bound_change_request_address(convoy: &ConvoyRead, forges: &[crate::ForgeSpec]) -> Result<Option<flotilla_address::Address>, String> {
-    let Some(bound) = convoy.launch.admission.change_request() else { return Ok(None) };
+    let Some(bound) = convoy.launch.change_request() else { return Ok(None) };
     let repository = convoy
         .launch
-        .admission
-        .repositories
+        .repositories()
         .iter()
         .find(|repository| repository.repo_ref == bound.repository_ref)
         .ok_or_else(|| format!("bound change request repository {} is absent from convoy", bound.repository_ref))?;
@@ -446,7 +443,7 @@ pub fn bound_change_request_address(convoy: &ConvoyRead, forges: &[crate::ForgeS
 /// change-request settlement obligations.
 pub fn active_change_request_subjects(convoy: &ConvoyRead) -> Vec<Subject> {
     let mut subjects = Vec::new();
-    let declared = &convoy.launch.admission.subjects;
+    let declared = convoy.launch.declared_subjects();
     let discovered = convoy.launch.subjects.iter();
     let superseded = declared
         .iter()
@@ -570,7 +567,6 @@ pub fn instantiate_turn_delivery(
     let issues = if rules.iter().any(|(_, _, subject)| *subject == SubjectVariable::Issue) {
         convoy
             .launch
-            .admission
             .issues()
             .map(|issue| {
                 crate::address::issue_reference_address(&issue.reference, forges).and_then(|address| crate::address::leaf_for(&address))
@@ -682,12 +678,14 @@ fn bound_change_request_addresses(convoy: &ConvoyRead, forges: &[crate::ForgeSpe
     }))
 }
 
-pub fn pinned_workflow_ref(convoy: &ConvoyRead) -> &str {
-    convoy.launch.admission.workflow_template.as_deref().unwrap_or(&convoy.launch.workflow_ref)
+/// The workflow template admission pinned for `convoy`, else the workflow it named; none while its
+/// crew has not started.
+pub fn pinned_workflow_ref(convoy: &ConvoyRead) -> Option<&str> {
+    convoy.launch.admission.as_ref()?.workflow_template.as_deref().or(convoy.launch.workflow_ref.as_deref())
 }
 
 pub fn pinned_placement_ref(convoy: &ConvoyRead) -> Option<&str> {
-    let admission = &convoy.launch.admission;
+    let admission = convoy.launch.admission.as_ref()?;
     admission.placement_snapshot.as_deref().or(admission.placement_policy.as_deref())
 }
 
@@ -1003,7 +1001,7 @@ pub struct TargetMismatch {
     pub observed_target_ref: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct WorkflowSnapshot {
     // Decode snapshots stored before #2719; remove default after one fleet roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1323,8 +1321,6 @@ pub enum ResumeIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-
     fn linked(subject: &Subject, relationship: Relationship) -> DiscoveredSubject {
         let source = SubjectDiscovery { source: SubjectDiscoverySource::Claim, at: crate::clock::fixed() };
         DiscoveredSubject { subject: subject.clone(), relationship, sources: vec![source] }
@@ -1510,7 +1506,7 @@ mod tests {
         }
         assert!(subject_relationship_conflicts(&convoy).is_empty(), "plural production is normal");
         let mut adopted = convoy.clone();
-        Arc::make_mut(&mut adopted.launch.admission).subjects.push(DeclaredSubject {
+        adopted.launch.admission_mut().expect("started").subjects.push(DeclaredSubject {
             subject: first.clone(),
             relationship: Relationship::Adopts,
             issue: None,

@@ -146,7 +146,7 @@ async fn a_conversation_runs_in_a_project_with_no_repositories() {
     chats(&fleet).await;
     let name = converse(&fleet, CHATS, "chat", "supervisor", Vec::new()).await;
     let active = fleet.wait_convoy("Active", phase(&name, ConvoyPhase::Active)).await;
-    assert!(active.launch.admission.repositories.is_empty(), "{:?}", active.launch.admission.repositories);
+    assert!(active.launch.repositories().is_empty(), "{:?}", active.launch.repositories());
     let launch = flotilla_resources::convoy::launch_of(&name);
     let checkouts = fleet.rows("checkout", "").await;
     assert!(
@@ -207,7 +207,7 @@ async fn an_ensure_declared_for_an_ad_hoc_conversation_adopts_it() {
         .await;
     let status = adopted;
     assert_eq!(
-        status.launch.admission.ensure_admission.as_ref().map(|ensure| ensure.role.as_str()),
+        status.launch.admission.as_ref().expect("started").ensure_admission.as_ref().map(|ensure| ensure.role.as_str()),
         Some("keeper"),
         "it carries the ensure"
     );

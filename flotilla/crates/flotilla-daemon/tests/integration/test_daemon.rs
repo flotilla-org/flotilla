@@ -1034,7 +1034,7 @@ async fn a_convoys_change_request_evidence_finds_its_declared_forge() {
 async fn a_teardown_releases_its_own_workflow_snapshot_and_no_other() {
     use flotilla_resources::{WorkflowTemplate, CONVOY_LABEL};
     let daemon = TestDaemon::builder().agent("turn_delay_ms = 5000").start().await;
-    let snapshot = |convoy: &ConvoyRead| convoy.launch.admission.workflow_template.clone().expect("snapshot");
+    let snapshot = |convoy: &ConvoyRead| convoy.launch.admission.as_ref().expect("started").workflow_template.clone().expect("snapshot");
     let first = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let first_snapshot = snapshot(&daemon.convoy(&first).expect("first convoy"));
     daemon.wait_convoy("Landed", in_phase(&first, ConvoyPhase::Landed)).await;

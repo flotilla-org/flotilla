@@ -157,11 +157,12 @@ pub(crate) struct ReadPart {
 /// Every known kind's tables, to read and write parts.
 pub(crate) struct Codec {
     kinds: Arc<BTreeMap<KindCode, KindSql>>,
+    retired: BTreeSet<KindCode>,
 }
 
 impl Codec {
     pub(crate) fn new(kinds: &KindRegistry) -> Codec {
-        Codec { kinds: Arc::new(kinds.iter().map(|set| (set.code, KindSql::render(set))).collect()) }
+        Codec { kinds: Arc::new(kinds.iter().map(|set| (set.code, KindSql::render(set))).collect()), retired: kinds.retired().clone() }
     }
 
     /// Every known kind's tables.
@@ -171,6 +172,11 @@ impl Codec {
 
     pub(crate) fn knows(&self, kind: &str) -> Option<KindCode> {
         self.kinds.keys().find(|code| code.as_str() == kind).copied()
+    }
+
+    /// Whether this build has retired `kind`: what is held of it is dropped as it is read.
+    pub(crate) fn retired(&self, kind: &str) -> bool {
+        self.retired.iter().any(|code| code.as_str() == kind)
     }
 
     pub(crate) fn closed(&self, kind: KindCode) -> bool {

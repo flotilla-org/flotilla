@@ -75,7 +75,7 @@ impl ResourceStandingConvoyBackingInspector {
 impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
     async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
         // The convoy's environments are those held for its works' launches.
-        let works = convoy.admission.workflow_snapshot.vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
+        let works = convoy.workflow().vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
         let convoy_name = convoy.name.clone();
         let reads = Arc::clone(&self.lifecycle_reads);
         let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {

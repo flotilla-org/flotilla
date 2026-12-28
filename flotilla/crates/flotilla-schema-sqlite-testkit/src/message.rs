@@ -41,13 +41,14 @@ pub fn body(tc: &TestCase, pick: Pick) -> Frozen<MessageBody> {
     let body = match pick.variant(tc, 2, |index| index) {
         0 => MessageBody::Text(text(tc)),
         _ => MessageBody::Request(RequestBody::Convoy(Box::new(ConvoyRequest {
+            wanted: None,
             started_by: None,
             title: None,
             branches: Vec::new(),
             role: String::new(),
             launch_of: name(tc),
-            workflow_ref: name(tc),
-            admission: Frozen::new(AdmissionBytes::new(name(tc).into_bytes())).expect("freeze"),
+            workflow_ref: Some(name(tc)),
+            admission: Some(Frozen::new(AdmissionBytes::new(name(tc).into_bytes())).expect("freeze")),
             project: address(tc),
             promises: [(
                 PromiseId(0),
@@ -63,7 +64,7 @@ pub fn body(tc: &TestCase, pick: Pick) -> Frozen<MessageBody> {
             duties: Default::default(),
             seats: Vec::new(),
             priority: Priority(3),
-            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+            kinds: Some(Frozen::new(PromiseKinds::default()).expect("freeze")),
             features: Default::default(),
         }))),
     };

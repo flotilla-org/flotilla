@@ -8,11 +8,11 @@
 //! named field is a parameter, described by its doc comment, typed by its Rust type through `Param`,
 //! and refined by
 //! `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
-//! `#[param(default = "...")]`. A kind names its `flotilla_verbs::Kind` variant in snake case,
-//! so a kind that is none does not compile.
+//! `#[param(default = "...")]`. A kind is an address kind's token, any publisher's, so one
+//! that cannot be a kind does not compile.
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{ext::IdentExt, Data, DeriveInput, Fields, Ident, LitStr};
+use syn::{ext::IdentExt, Data, DeriveInput, Fields, LitStr};
 
 struct VerbAttrs {
     name: LitStr,
@@ -246,16 +246,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     })
 }
 
-/// `::flotilla_verbs::Kind::<Variant>` for a kind written in snake case.
+/// The open kind `kind` spells, checked when the verb compiles.
 fn kind_path(kind: &LitStr) -> TokenStream {
-    let variant: String = kind
-        .value()
-        .split('_')
-        .map(|word| {
-            let mut chars = word.chars();
-            chars.next().map(|first| first.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
-        })
-        .collect();
-    let variant = Ident::new(&variant, kind.span());
-    quote!(::flotilla_verbs::Kind::#variant)
+    quote!(const { ::flotilla_verbs::Kind::new(#kind) })
 }

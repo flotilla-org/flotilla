@@ -368,6 +368,13 @@ mod tests {
         let named = quote! { #[store(kind = "Pull", code = "pu", named_by_address = ChangeRequest)] struct Pull { a: String } };
         let expanded = expand(&syn::parse2(named).expect("parse")).expect("a kind").to_string();
         assert!(expanded.contains("layout . named_by_address (:: flotilla_schema :: AddressKind :: ChangeRequest)"), "{expanded}");
+        // Any publisher's kind, by its token.
+        let named = quote! { #[store(kind = "Window", code = "wi", named_by_address = "surface")] struct Window { a: String } };
+        let expanded = expand(&syn::parse2(named).expect("parse")).expect("a kind").to_string();
+        assert!(
+            expanded.contains(r#"layout . named_by_address (const { :: flotilla_schema :: OpenKind :: new ("surface") })"#),
+            "{expanded}"
+        );
         for (case, belongs) in [
             (quote! { #[store(named_by_address = ChangeRequest)] struct A { a: String } }, "belongs on a kind"),
             (quote! { #[store(named_by_address = ChangeRequest)] struct A(String); }, "belongs on a kind"),

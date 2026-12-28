@@ -30,7 +30,7 @@ pub fn checkout_placement_scope(convoy: &ConvoyRead, host_ref: Option<&str>) -> 
     hash.update([0]);
     hash.update(convoy.launch.admitted_at.to_rfc3339().as_bytes());
     hash.update([0]);
-    if let Some(origin_root) = convoy.launch.admission.provenance.get(ACTUATOR_SOURCE_ROOT_ANNOTATION) {
+    if let Some(origin_root) = convoy.launch.provenance(ACTUATOR_SOURCE_ROOT_ANNOTATION) {
         hash.update(origin_root.as_bytes());
     }
     let digest = format!("{:x}", hash.finalize());

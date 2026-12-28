@@ -726,16 +726,16 @@ impl VesselPlanning {
         let repository_refs = requirement
             .repository_refs
             .clone()
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
         if repository_refs.is_empty() && requirement.repository_refs.is_some() {
             return Ok(VesselPrepared::failed(format!("vessel {} has an empty repository scope", obj.work())));
         }
         let adopted_checkout_refs: BTreeMap<_, _> =
-            convoy.launch.admission.adopted_checkout_refs.iter().filter(|(repo_ref, _)| repository_refs.contains(repo_ref)).collect();
+            convoy.launch.adopted_checkouts().iter().filter(|(repo_ref, _)| repository_refs.contains(repo_ref)).collect();
         let git_ref = if repository_refs.is_empty() {
             None
         } else {
-            match convoy.launch.admission.r#ref.clone() {
+            match convoy.launch.branch().map(str::to_owned) {
                 Some(git_ref) => Some(git_ref),
                 None => return Ok(VesselPrepared::failed("convoy ref is missing".to_string())),
             }
@@ -751,7 +751,7 @@ impl VesselPlanning {
         }
         let mut convoy_repositories = Vec::new();
         for repo_ref in &repository_refs {
-            let Some(repository) = convoy.launch.admission.repositories.iter().find(|repository| &repository.repo_ref == repo_ref) else {
+            let Some(repository) = convoy.launch.repositories().iter().find(|repository| &repository.repo_ref == repo_ref) else {
                 return Ok(VesselPrepared::failed(format!("vessel {} references repository {repo_ref} outside its convoy", obj.work())));
             };
             if convoy_repositories.iter().any(|existing: &&flotilla_resources::ConvoyRepositorySpec| existing.repo_ref == *repo_ref) {
@@ -759,7 +759,7 @@ impl VesselPlanning {
             }
             convoy_repositories.push(repository);
         }
-        let multi_repository = convoy.launch.admission.repositories.len() > 1;
+        let multi_repository = convoy.launch.repositories().len() > 1;
         let workspace_slugs = convoy_repositories
             .iter()
             .map(|repository| (repository.repo_ref.clone(), repository.workspace_slug.clone()))
@@ -1262,7 +1262,7 @@ impl VesselPlanning {
             PlacementStrategy::CloneInVessel { .. } => precreated_environment.expect("a cloning strategy resolves its environment first"),
         };
         let terminal_cwd = strategy.terminal_cwd(&workspace_root, has_repositories);
-        let issue_repository_refs = convoy.launch.admission.issues().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
+        let issue_repository_refs = convoy.launch.issues().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
         let copy_to_all_repositories = issue_repository_refs.iter().any(|repository_ref| repository_ref.is_none());
         let brief_copies = checkout_paths
             .iter()
@@ -1493,7 +1493,7 @@ enum Composed {
 /// new; a brief written when a crew starts reads the convoy as it is then.
 #[derive(Debug, PartialEq)]
 struct PlanningFacts {
-    admission: Arc<AdmissionDocument>,
+    admission: Option<Arc<AdmissionDocument>>,
     phase: flotilla_resources::ConvoyPhase,
     work: BTreeMap<String, flotilla_resources::WorkPhase>,
     crew: BTreeMap<String, BTreeMap<String, flotilla_resources::CrewWorkPhase>>,

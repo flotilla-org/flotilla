@@ -7,6 +7,10 @@
 //! value percent-encoded canonically, so one address has exactly one
 //! spelling.
 //!
+//! The format itself is [`rigging_address`]'s, shared with every project; this
+//! crate is flotilla's grammar over it: its kinds, which may follow which, what
+//! each may hold, forges, lenient input and record names.
+//!
 //! - Canonical text parses with no lookups ([`Address::from_str`]) and refuses
 //!   any other spelling.
 //! - Typed input (short forms, URLs, hosts, mixed case) goes through
@@ -27,7 +31,6 @@
 mod address;
 mod completion;
 mod condition;
-mod encoding;
 mod forge;
 mod kind;
 mod lenient;
@@ -41,12 +44,12 @@ use std::fmt;
 pub use address::{Address, Segment};
 pub use completion::{complete, CompletionError};
 pub use condition::{Condition, FieldPath, Operator, Template, Variable};
-pub use encoding::{decode_canonical, encode};
 pub use forge::{BuiltinForges, Forge, ForgeKind, ForgeLookup, GITHUB_FORGE_ID, GITHUB_HOSTS};
 pub use kind::Kind;
 pub use lenient::resolve;
 pub use record::{message_record_name, record_name};
 pub use reference::{Reference, Revision};
+pub use rigging_address::encode;
 
 /// Why text did not parse or a value was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,8 +57,8 @@ pub use reference::{Reference, Revision};
 pub enum Error {
     /// No segments.
     Empty,
-    /// A segment without `kind:value`.
-    MalformedSegment(String),
+    /// Text that is not in the shared format, whatever its kinds.
+    Format(rigging_address::Error),
     /// A segment kind outside the closed enum.
     UnknownKind(String),
     /// A segment whose kind may not follow the one before it.
@@ -69,10 +72,6 @@ pub enum Error {
         value: String,
         reason: &'static str,
     },
-    /// A truncated or non-hex escape, or one that decodes to invalid UTF-8.
-    InvalidEscape(String),
-    /// Valid escapes that are not the canonical spelling.
-    NonCanonicalEncoding(String),
     /// `of:` anywhere but directly after an `artifact:` segment.
     OfNotAfterArtifact,
     /// A segment after an artifact's `of:` subject.
@@ -105,15 +104,11 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Empty => f.write_str("an address needs at least one segment"),
-            Error::MalformedSegment(segment) => write!(f, "address segment `{segment}` is not `kind:value`"),
+            Error::Format(error) => error.fmt(f),
             Error::UnknownKind(kind) => write!(f, "unknown address kind `{kind}`"),
             Error::Shape { kind, parent: None } => write!(f, "an address cannot start with `{kind}`"),
             Error::Shape { kind, parent: Some(parent) } => write!(f, "`{kind}` cannot follow `{parent}` in an address"),
             Error::InvalidValue { kind, value, reason } => write!(f, "invalid {kind} `{value}`: {reason}"),
-            Error::InvalidEscape(value) => write!(f, "invalid percent-encoding in `{value}`"),
-            Error::NonCanonicalEncoding(value) => {
-                write!(f, "`{value}` is not canonically encoded: only `A-Z a-z 0-9 - . _ ~` stay bare, escapes use uppercase hex")
-            }
             Error::OfNotAfterArtifact => f.write_str("`of:` is valid only directly after an `artifact:` segment"),
             Error::OfNotLast => f.write_str("an artifact's `of:` subject ends its address"),
             Error::ArtifactWithoutSubject => f.write_str("an artifact address ends with `of:<subject>`"),
@@ -132,3 +127,19 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+impl From<rigging_address::Error> for Error {
+    /// The format's errors as flotilla has always told them: `of:` is its one qualifier, and
+    /// every kind it reads is one of its own.
+    fn from(error: rigging_address::Error) -> Self {
+        match error {
+            rigging_address::Error::InvalidKind(token) => Error::UnknownKind(token),
+            rigging_address::Error::QualifierNotLast => Error::OfNotLast,
+            rigging_address::Error::InvalidValue { kind, value, reason } => match kind.parse() {
+                Ok(kind) => Error::InvalidValue { kind, value, reason },
+                Err(unknown) => unknown,
+            },
+            error => Error::Format(error),
+        }
+    }
+}

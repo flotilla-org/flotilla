@@ -38,7 +38,7 @@ const COLUMNS: &[Column] = &[
     // Before the role: a card's caption is the first of its columns with a value (#4962).
     (TITLE, ColumnType::Text, false, "Title"),
     (ROLE, ColumnType::Text, false, "Role"),
-    ("spec.workflow_ref", ColumnType::Text, true, "Workflow"),
+    ("spec.workflow_ref", ColumnType::Text, false, "Workflow"),
     ("spec.ref", ColumnType::Text, false, "Branch"),
     ("spec.issues", ColumnType::Cbor, false, "Issues"),
     (PHASE, ColumnType::Text, false, "Phase"),
@@ -116,7 +116,6 @@ impl ConvoyTable {
         let identity =
             ConvoyIdentity { record: &launch.name, role: Some(convoy.role()), project: Some(&launch.project), terminal: convoy.is_over() };
         let issues: Vec<_> = launch
-            .admission
             .issues()
             .map(|issue| {
                 let (source, id) = (&issue.reference.source, &issue.reference.id);
@@ -129,15 +128,15 @@ impl ConvoyTable {
             let ended = convoy.seat(vessel, &member.role).is_some_and(|seat| seat.phase.is_terminal());
             matches!(member.source, CrewSource::Agent { .. }) && !ended
         });
-        let host = launch.admission.placement_decision.as_ref().map(|decision| &decision.target_host.display_name);
-        let mut row = self.launched(&identity, &launch.home, launch.launch, launch.admitted_at, &launch.workflow_ref);
+        let host = launch.placement().map(|decision| &decision.target_host.display_name);
+        let mut row = self.launched(&identity, &launch.home, launch.launch, launch.admitted_at, launch.workflow_ref.as_deref());
         row.extend([
             (ROLE.into(), json!(convoy.role())),
             (TITLE.into(), json!(launch.title)),
-            ("spec.ref".into(), json!(launch.admission.r#ref)),
+            ("spec.ref".into(), json!(launch.branch())),
             ("spec.issues".into(), json!(issues)),
             ("ensured_from".into(), json!(launch.ensured_from())),
-            ("ensure_admission".into(), json!(launch.admission.ensure_admission)),
+            ("ensure_admission".into(), json!(launch.admission.as_ref().and_then(|admission| admission.ensure_admission.as_ref()))),
             (PHASE.into(), json!(convoy.phase)),
             (MESSAGE.into(), json!(convoy.message())),
             ("status.disposition".into(), json!(convoy.disposition())),
@@ -153,14 +152,14 @@ impl ConvoyTable {
     fn unreadable_row(&self, launch: &UnreadableLaunch) -> Row {
         let identity =
             ConvoyIdentity { record: &launch.name, role: launch.role.as_deref(), project: Some(&launch.project), terminal: false };
-        let mut row = self.launched(&identity, &launch.home, launch.launch, launch.created_at, &launch.workflow_ref);
+        let mut row = self.launched(&identity, &launch.home, launch.launch, launch.created_at, launch.workflow_ref.as_deref());
         row.insert(ROLE.into(), json!(launch.role));
         row.insert("unreadable".into(), json!(launch.reason));
         row
     }
 
     /// What every launch's row says, read or not; every other column holds nothing.
-    fn launched(&self, identity: &ConvoyIdentity<'_>, home: &str, launch: u64, at: DateTime<Utc>, workflow: &str) -> Row {
+    fn launched(&self, identity: &ConvoyIdentity<'_>, home: &str, launch: u64, at: DateTime<Utc>, workflow: Option<&str>) -> Row {
         let mut row: Row = COLUMNS.iter().map(|(name, ..)| ((*name).to_owned(), json!(null))).collect();
         row.extend([
             (NAME.into(), json!(identity.record)),

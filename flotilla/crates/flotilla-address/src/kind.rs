@@ -1,8 +1,11 @@
 use std::{fmt, str::FromStr};
 
+use rigging_address::Kind as OpenKind;
+
 use crate::Error;
 
-/// The closed set of segment kinds (ADR 0066 §4).
+/// The closed set of segment kinds flotilla's own addresses use (ADR 0066 §4): a typed view of
+/// the open [`rigging_address::Kind`], which names any publisher's ([`Kind::token`]).
 ///
 /// Adding a kind changes the parser and the canonical printer, so it is a
 /// stored-shape change made deliberately, never an extension point. `of` is
@@ -90,7 +93,7 @@ impl Kind {
     ];
 
     /// The segment token, as printed before `:`.
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             Kind::Host => "host",
             Kind::Provider => "provider",
@@ -115,6 +118,11 @@ impl Kind {
             Kind::Terminal => "terminal",
             Kind::Person => "person",
         }
+    }
+
+    /// The open kind this is.
+    pub const fn token(self) -> OpenKind<'static> {
+        OpenKind::new(self.as_str())
     }
 
     /// Whether a segment of this kind may directly follow `parent`, or start
@@ -147,6 +155,21 @@ impl Kind {
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+impl From<Kind> for OpenKind<'static> {
+    fn from(kind: Kind) -> Self {
+        kind.token()
+    }
+}
+
+impl TryFrom<OpenKind<'_>> for Kind {
+    type Error = Error;
+
+    /// Refuses a kind that is not one of flotilla's.
+    fn try_from(kind: OpenKind<'_>) -> Result<Self, Error> {
+        kind.as_str().parse()
     }
 }
 

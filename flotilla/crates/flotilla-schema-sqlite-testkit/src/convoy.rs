@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_schema::{Edge, Frozen, Records, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoySpec, ConvoyState, ConvoyWorld, Declare,
-        Deliver, Duty, DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource, MemoryConvoyWorld, Priority,
-        Progress, Promise, PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename,
-        ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName, SubjectLink, Submission, Submit, Terms, Unlink,
+        Abandon, AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoySpec, ConvoyState, ConvoyWorld,
+        CountFailures, Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, FeatureSource, HeldBranch, Keep, Link, LinkSource,
+        MemoryConvoyWorld, Priority, Progress, Promise, PromiseId, PromiseKind, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch,
+        RelaunchCause, Rename, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName, Start, SubjectLink,
+        Submission, Submit, Terms, Unlink, Want,
     },
     Ref, Resource,
 };
@@ -104,6 +105,10 @@ fn duty(tc: &TestCase, pick: Pick) -> Duty {
     Duty { owner: seat_name(tc), scope, terms }
 }
 
+fn document(tc: &TestCase) -> Frozen<AdmissionBytes> {
+    Frozen::new(AdmissionBytes::new(name(tc).into_bytes())).expect("freeze")
+}
+
 /// The fixed fields and records, drawn or covered: subject links of every source, linked and
 /// unlinked; seats with and without a parent or a Fail verdict; promises of every source and
 /// progress with zero to two submissions; and duties of both scopes.
@@ -119,18 +124,27 @@ pub fn spec(tc: &TestCase, pick: Pick) -> ConvoySpec {
             promises.append(version(tc), row).expect("room");
         }
     }
+    // A crew that has not started wants a configuration.
+    let started = pick.nth(2).some(tc, SHAPES / 2);
+    let last_failure_at = pick.nth(3).some(tc, SHAPES / 2).then(|| timestamp(tc));
     ConvoySpec {
         launch_of: name(tc).into(),
         launch: version(tc),
         role: tc.draw(gs::booleans()).then(|| name(tc)).map(Text::from),
-        workflow_ref: name(tc).into(),
-        admission: Frozen::new(AdmissionBytes::new(name(tc).into_bytes())).expect("freeze"),
+        workflow_ref: started.then(|| name(tc)).map(Text::from),
+        admission: started.then(|| document(tc)),
         project: address(tc),
         priority: Priority(tc.draw(gs::integers::<u32>())),
-        kinds: Frozen::new(kinds).expect("freeze"),
+        kinds: started.then(|| Frozen::new(kinds).expect("freeze")),
+        wanted: (!started || pick.nth(1).some(tc, SHAPES / 2)).then(|| document(tc)),
+        failures: if last_failure_at.is_some() { tc.draw(gs::integers::<u32>()) } else { 0 },
+        last_failure_at,
         subjects: records(tc, pick.nth(6), 2, |pick| subject(tc, pick)),
         branches: records(tc, pick.nth(7), 2, |_| held_branch(tc)),
-        duties: map(tc, pick.nth(4), 2, |pick, n| (DutyId(small(tc, pick, n)), duty(tc, pick))),
+        duties: match started {
+            true => map(tc, pick.nth(4), 2, |pick, n| (DutyId(small(tc, pick, n)), duty(tc, pick))),
+            false => BTreeMap::new(),
+        },
         seats: records(tc, pick.nth(5), 2, |pick| seat(tc, pick)),
         promises,
         features: map(tc, pick.nth(7), 2, |pick, n| {
@@ -154,7 +168,7 @@ pub fn state_value(tc: &TestCase, pick: Pick) -> ConvoyState {
         3 => ConvoyState::Retired,
         _ => ConvoyState::Abandoned {
             retired_duties: retired,
-            cause: code_enum(tc, pick.nth(3), &[AbandonCause::Failed, AbandonCause::Operator]),
+            cause: code_enum(tc, pick.nth(3), &[AbandonCause::Failed, AbandonCause::Operator, AbandonCause::NotDeclared]),
             reason: text(tc).into(),
         },
     }
@@ -207,11 +221,14 @@ pub fn linking(subjects: impl IntoIterator<Item = flotilla_schema::Address>) -> 
         launch_of: "c".into(),
         launch: 1,
         role: Some("coder".into()),
-        workflow_ref: "w".into(),
-        admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+        workflow_ref: Some("w".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze")),
         project: "project:p".parse().expect("address"),
         priority: Priority(1),
-        kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        kinds: Some(Frozen::new(PromiseKinds::default()).expect("freeze")),
+        wanted: None,
+        failures: 0,
+        last_failure_at: None,
         subjects: links,
         branches: Records::new(),
         duties: BTreeMap::new(),
@@ -247,6 +264,14 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     let by = seat_name(tc);
     let (word, place, prose) = (name(tc), address(tc), format!("{}.", text(tc)));
     let mut candidates: Vec<Candidate<Convoy>> = Vec::new();
+    let configuration = |seats| Configuration {
+        workflow_ref: word.clone(),
+        admission: Frozen::new(AdmissionBytes::new(word.clone().into_bytes())).expect("freeze"),
+        kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        seats,
+        retire: Vec::new(),
+        branches: Vec::new(),
+    };
     let seats: Vec<SeatName> = spec.seats.iter().map(|row| row.record.name()).collect();
     if let Some(owner) = seats.first() {
         let unused = (0..).map(PromiseId).find(|id| spec.promise(*id).is_none()).expect("an unused id");
@@ -279,6 +304,25 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
             candidates.push((reassign.into(), yes(&authority), now));
         }
     }
+    if !spec.started() {
+        let owner = SeatName::new(format!("{word}-start"), word.clone());
+        let seat = Seat {
+            failed: None,
+            retired: false,
+            replacements: 0,
+            role: owner.role.clone(),
+            seat: owner.seat.clone(),
+            parent: None,
+            supervised_by: place.clone(),
+        };
+        let duty = Duty { owner, scope: DutyScope::Lifetime, terms: Terms::default() };
+        let start = Start { configuration: configuration(vec![seat]), duties: BTreeMap::from([(DutyId(0), duty)]) };
+        candidates.push((start.into(), yes(&authority), now));
+    } else {
+        candidates.push((CountFailures { failures: 1, last_failure_at: Some(now) }.into(), yes(&authority), now));
+    }
+    let wanted = Frozen::new(AdmissionBytes::new(format!("{word}-wanted").into_bytes())).expect("freeze");
+    candidates.push((Want { wanted: Some(wanted) }.into(), yes(&authority), now));
     if let Some(parent) = seats.first() {
         let add = AddSeat {
             seat: SeatName::new(format!("{word}-fan"), word.clone()),
@@ -298,17 +342,15 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
         ));
         candidates.push((ReplaceSeat(parent.clone()).into(), yes(&authority), now));
         // A standing convoy's relaunch in place (#4957): a roll carries the configuration it applies.
-        let configuration = Configuration {
-            workflow_ref: word.clone(),
-            admission: Frozen::new(AdmissionBytes::new(word.clone().into_bytes())).expect("freeze"),
-            kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
-            seats: Vec::new(),
-            retire: Vec::new(),
-            branches: Vec::new(),
-        };
-        let relaunch =
-            Relaunch { seats: vec![parent.clone()], cause: RelaunchCause::Roll, reason: prose.clone(), configuration: Some(configuration) };
-        candidates.push((relaunch.into(), yes(&authority), now));
+        if spec.started() {
+            let relaunch = Relaunch {
+                seats: vec![parent.clone()],
+                cause: RelaunchCause::Roll,
+                reason: prose.clone(),
+                configuration: Some(configuration(Vec::new())),
+            };
+            candidates.push((relaunch.into(), yes(&authority), now));
+        }
         if spec.seat(parent).is_some_and(|(_, seat)| seat.failed.is_none()) {
             let fail = FailSeat { seat: parent.clone(), reason: prose.clone(), by: by.clone(), authority: Ref::new(authority.as_str()) };
             candidates.push((fail.into(), yes(&authority), now));
@@ -328,7 +370,9 @@ pub fn candidates(tc: &TestCase, pick: Pick, convoy: &Resource<Convoy>) -> Vec<C
     // A rename always changes the title: to `word`, or away when it already holds it.
     let title = if spec.title.as_deref() == Some(word.as_str()) { String::new() } else { word.to_string() };
     candidates.push((Rename { title, by: by.clone(), authority: Ref::new(authority.as_str()) }.into(), yes(&authority), now));
-    candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
+    if spec.started() {
+        candidates.push((Deliver { disposition: word.clone() }.into(), yes(&authority), now));
+    }
     let abandon = Abandon { by: by.clone(), cause: AbandonCause::Operator, reason: prose, authority: Ref::new(authority.as_str()) };
     candidates.push((abandon.into(), yes(&authority), now));
     candidates.push((Retire { holds: Ref::new(authority.as_str()) }.into(), yes(&authority), now));

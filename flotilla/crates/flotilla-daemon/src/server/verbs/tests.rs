@@ -62,8 +62,8 @@ struct Convoys;
 
 #[async_trait]
 impl Subjects for Convoys {
-    fn table(&self, kind: Kind) -> Option<Table> {
-        (kind == Kind::Convoy).then(convoys_table)
+    fn table(&self, kind: flotilla_verbs::Kind<'static>) -> Option<Table> {
+        (kind == Kind::Convoy.token()).then(convoys_table)
     }
 
     async fn held(&self, _namespace: &str, _address: &Address) -> Result<Held, String> {
@@ -110,7 +110,7 @@ fn the_load_check_lists_broken_verbs_with_their_reasons() {
         let mut listing = Table { name: "listing".into(), key: Vec::new(), ..convoys_table() };
         listing.columns = vec![ColumnDef::new(column, ColumnType::Text, false), ColumnDef::new("address", ColumnType::Text, false)];
         listing.columns[1].address = true;
-        listing.declare_subject(Some(kind), "address");
+        listing.declare_subject(Some(kind.token()), "address");
         registry.register_listing(listing);
     }
     let (catalog, unmatched) = Catalog::checked(registry, &Convoys);
@@ -213,7 +213,7 @@ struct Rows;
 
 #[async_trait]
 impl Subjects for Rows {
-    fn table(&self, kind: Kind) -> Option<Table> {
+    fn table(&self, kind: flotilla_verbs::Kind<'static>) -> Option<Table> {
         Convoys.table(kind)
     }
 
@@ -234,7 +234,7 @@ struct RowsAndAway;
 
 #[async_trait]
 impl Subjects for RowsAndAway {
-    fn table(&self, kind: Kind) -> Option<Table> {
+    fn table(&self, kind: flotilla_verbs::Kind<'static>) -> Option<Table> {
         Convoys.table(kind)
     }
 
