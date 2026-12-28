@@ -13,7 +13,8 @@ copy of each rule here; the C that used to hold them is gone (#5118).
 
 - **Media worker.** One *incarnation* per connection: open the route, set up a
   path (CPU frames, native import, or native read-back), post frames until the
-  producer goes or the viewer stops, then reconnect after a short delay. The
+  producer goes or the viewer stops, then reconnect after a short delay (a
+  linked source instead waits for `connect`). The
   incarnation's `Drop` is the common epilogue: cancel any wait, release the
   mailbox frame if the viewer never took it, retire release timelines once no
   held frame uses them, forget affordances and close an input track offered
@@ -58,11 +59,19 @@ a frame allocates.
 | `Link { handshake: true }` | Local Endpoint | v3 track handshake, then CPU setup on the video track |
 | `Link { handshake: false }` | Local Endpoint | the native loop gets the raw link (D3D11) |
 | `Attach` | Local Endpoint | an application exchange (Porthole's attach), then the track handshake |
+| `Linked` | none | the source is in this program: see [linked hand-over](linked-handover.md) |
 | `Service` | none | the native loop connects its own service (macOS Mach); the session opens the control link |
 
 The handshake runs on every route that has a link, including after Porthole's
 attach reply: Porthole's server has performed it there since its track-handshake
 change, and Wheelhouse's earlier C path skipped it.
+
+`State::path` says which form is running. The viewer's code is the same for
+all of them but in one respect: a linked source draws only when asked. It is
+asked for a frame when it is first shown, shown again or resized, and the
+viewer asks for each other one with
+`Session::request_frame(source_time_ns, budget_ns)`. The other routes ignore
+that call, so a viewer can make it whatever it shows.
 
 ## Native media
 

@@ -6,7 +6,7 @@ dust over a twelve-second cycle. The stock target is 640 × 360 at 12 Hz.
 Only visibility drives the publisher. Wheelhouse has no Loom dependency.
 
 The standalone Cargo workspace uses wgpu 31.0.1 and Jackstay’s
-[Metal adapter](../../../jackstay/tools/wgpu-metal/README.md). Run from
+[Metal adapter](../../../jackstay/crates/jackstay-wgpu/README.md). Run from
 the repository root on a Mac with Metal. The first command is only needed
 if the locked packages are missing from the local Cargo cache.
 

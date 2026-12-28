@@ -52,10 +52,20 @@ struct NotificationInner {
     wake: NotificationWake,
 }
 
-#[derive(Debug)]
 enum NotificationWake {
     Producer(Arc<wait::Wake>),
     Consumer(Arc<super::retirement::LocalWake>),
+    Call(Mutex<Option<Box<dyn FnOnce() + Send>>>),
+}
+
+impl Debug for NotificationWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Producer(_) => "Producer",
+            Self::Consumer(_) => "Consumer",
+            Self::Call(_) => "Call",
+        })
+    }
 }
 
 impl ReleaseNotification {
@@ -70,11 +80,25 @@ impl ReleaseNotification {
         }))
     }
 
+    /// Runs `call` once, on the thread that notifies; it must not block.
+    pub(crate) fn call(call: impl FnOnce() + Send + 'static) -> Self {
+        Self(Arc::new(NotificationInner {
+            fired: AtomicBool::new(false),
+            wake: NotificationWake::Call(Mutex::new(Some(Box::new(call)))),
+        }))
+    }
+
     pub fn notify(&self) -> std::io::Result<()> {
         if !self.0.fired.swap(true, SeqCst) {
             match &self.0.wake {
                 NotificationWake::Producer(wake) => wake.signal()?,
                 NotificationWake::Consumer(wake) => wake.signal(),
+                NotificationWake::Call(call) => {
+                    let call = call.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+                    if let Some(call) = call {
+                        call();
+                    }
+                }
             }
         }
         Ok(())
