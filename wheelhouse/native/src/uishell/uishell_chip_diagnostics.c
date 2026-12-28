@@ -88,7 +88,7 @@ uishell_tool_strip_chip_diagnostics(RD_WindowState *ws, UIShell_SidebarState *fi
   WheelhouseEntity session = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("session"), str8_lit(ChipSession));
   Vec4F32 subject_tone = uishell_sidebar_subject_color(str8_lit("awaiting_review_response"));
   // The session's glyph in each phase: its icon, then its marks.
-  String8 session_marks[] = {str8_zero(), str8_lit("…"), str8_lit("×"), str8_zero()};
+  String8 session_marks[] = {str8_zero(), str8_lit("…"), str8_lit("○"), str8_zero()};
   U64 request = 0;
   FNT_Tag main_font = rd_font_from_slot(RD_FontSlot_Main), icon_font = rd_font_from_slot(RD_FontSlot_Icons);
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(11) UI_TextPadding(3)
@@ -669,8 +669,8 @@ uishell_sidebar_chip_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *sp
         node.state = WHEELHOUSE_OPENING;
         ended_chip = str8_match(uishell_sidebar_string(node.status), str8_lit("active"), 0) &&
           str8_match(uishell_sidebar_chip_status(&fixture, node), str8_lit("ended"), 0) &&
-          str8_match(uishell_sidebar_status_mark(node, uishell_sidebar_chip_status(&fixture, node)), str8_lit("×"), 0) &&
-          str8_match(uishell_sidebar_chip_label(&fixture, node), str8_lit("reviewer ×"), 0);
+          str8_match(uishell_sidebar_status_mark(node, uishell_sidebar_chip_status(&fixture, node)), str8_lit("○"), 0) &&
+          str8_match(uishell_sidebar_chip_label(&fixture, node), str8_lit("reviewer ○"), 0);
         if(!ended_chip)
         {
           String8 activity = uishell_sidebar_string(node.status);

@@ -50,6 +50,14 @@ struct UIShell_JackstayMedia
   R_Handle readiness, release;
   U64 release_value;
 };
+// The pointer buttons a View sends its producer. The toolkit names them by
+// side; Jackstay numbers them by role (jackstay_input.h).
+typedef struct UIShell_JackstayButton UIShell_JackstayButton;
+struct UIShell_JackstayButton { UI_SignalFlags down, up; U32 button; };
+read_only global UIShell_JackstayButton uishell_jackstay_buttons[]={
+  {UI_SignalFlag_LeftPressed,UI_SignalFlag_LeftReleased,FT_INPUT_BUTTON_PRIMARY},
+  {UI_SignalFlag_RightPressed,UI_SignalFlag_RightReleased,FT_INPUT_BUTTON_SECONDARY},
+  {UI_SignalFlag_MiddlePressed,UI_SignalFlag_MiddleReleased,FT_INPUT_BUTTON_AUXILIARY}};
 struct UIShell_JackstayView
 {
   UIShell_JackstayView *next;
@@ -746,19 +754,16 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     input.x=Clamp(0,(mouse.x-image.x0)/(image.x1-image.x0),1)*state.input.geometry.width;
     input.y=Clamp(0,(mouse.y-image.y0)/(image.y1-image.y0),1)*state.input.geometry.height;
     if((inside || v->buttons) && (mouse.x!=v->mouse.x || mouse.y!=v->mouse.y)) {input.kind=FT_INPUT_MOTION;wh_js_send(v->media.session,&input);}
-    struct {U32 down,up,button;} buttons[]={
-      {UI_SignalFlag_LeftPressed,UI_SignalFlag_LeftReleased,1},
-      {UI_SignalFlag_MiddlePressed,UI_SignalFlag_MiddleReleased,2},
-      {UI_SignalFlag_RightPressed,UI_SignalFlag_RightReleased,3}};
-    for(U64 i=0;i<ArrayCount(buttons);++i) {
+    for(U64 i=0;i<ArrayCount(uishell_jackstay_buttons);++i) {
+      UIShell_JackstayButton *button=&uishell_jackstay_buttons[i];
       U32 bit=1u<<i;
-      input.kind=FT_INPUT_BUTTON;input.button=buttons[i].button;
+      input.kind=FT_INPUT_BUTTON;input.button=button->button;
       // A quick click can deliver both transitions in one shell frame.
-      if(inside && (signal.f&buttons[i].down)) {
+      if(inside && (signal.f&button->down)) {
         input.action=FT_INPUT_DOWN;
         if(wh_js_send(v->media.session,&input))v->buttons|=bit;
       }
-      if((v->buttons&bit) && (signal.f&buttons[i].up)) {
+      if((v->buttons&bit) && (signal.f&button->up)) {
         input.action=FT_INPUT_UP;
         if(wh_js_send(v->media.session,&input))v->buttons&=~bit;
       }

@@ -5,6 +5,7 @@ typedef struct
   String8 name,status;
   RD_SurfaceCacheNode *preview;
   B32 wrapper, current, attention;
+  U32 probe_slot;
 } WH_Cell;
 
 typedef struct
@@ -66,6 +67,13 @@ wh_project_panels(UIShell_Overview *o)
   if(dim.x<=0 || dim.y<=0 || !f->group_count) {return 0;}
   F32 aspect = dim.x/dim.y;
   B32 nested = s->nested_globe && f->mode==WHEELHOUSE_OVERVIEW_GROUP;
+  // Regrouping moves the first page to a different latitude. Fit before
+  // preview demand and drawing, unless the user has moved the camera.
+  if(s->lens_mode==2 && !s->lens_adjusted)
+  {
+    U64 n=f->group_count==1 && f->cluster_count>1 ? f->cluster_count : f->group_count;
+    s->lens_pitch=nested ? 1.1f : asinf(1.f-1.f/n);
+  }
   if(o->panels && o->panel_nested==nested && o->panel_mode==s->lens_mode && o->panel_aspect==aspect &&
      o->panel_yaw==s->lens_yaw && o->panel_pitch==s->lens_pitch && o->panel_zoom==s->lens_zoom)
   {
@@ -211,6 +219,15 @@ internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
       if(r.x1>r.x0 && r.y1>r.y0)
       {
         RD_SurfaceCacheNode *n = cell->preview;
+        if(cell->probe_slot)
+        {
+          // Record the revision actually referenced by this draw, even if a newer bucket is ready.
+          UIShell_OverviewBenchmark *b=&uishell_overview_benchmark;
+          B32 ready=n && !r_handle_match(n->texture,r_handle_zero());
+          fprintf(stderr,"Sample frame=%u source=%u slot=%u shell=%llu ready=%d wrapper=%d\n",
+                  b->frame,b->source_frame,cell->probe_slot-1,(unsigned long long)(ready ? n->last_render_frame_index : 0),
+                  ready,cell->wrapper);
+        }
         if(n && !r_handle_match(n->texture,r_handle_zero()))
         {
           dr_surface_img_sub(n->texture,r,cell->wrapper ? n->workspace_content_uv : r2f32p(0,0,1,1),
@@ -288,20 +305,8 @@ wh_lens_reset(UIShell_SidebarState *s, U32 mode)
   s->lens_mode=mode;
   s->lens_yaw=0;
   s->lens_pitch=0;
-  s->lens_zoom=mode==2 ? 0 : 1;
-}
-
-internal void
-wh_lens_frame(UIShell_Overview *o)
-{
-  UIShell_SidebarState *s=o->state;
-  if(s->lens_mode==2 && s->lens_zoom==0)
-  {
-    WheelhouseOverviewFrame *f=o->frame;
-    U64 n=f->group_count==1 && f->cluster_count>1 ? f->cluster_count : f->group_count;
-    s->lens_pitch=asinf(1.f-1.f/Max(1,n));
-    s->lens_zoom=1;
-  }
+  s->lens_zoom=1;
+  s->lens_adjusted=0;
 }
 
 internal B32
@@ -331,7 +336,6 @@ wh_lens_switch(UIShell_Overview *o, F32 right)
       if(ui_clicked(ui_signal_from_box(b))) { wh_lens_reset(s,i); rd_request_frame(); }
     }
   }
-  wh_lens_frame(o);
   return s->lens_mode!=0;
 }
 
@@ -537,6 +541,11 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     }
     if(id && t->view==WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW)
     {
+      UIShell_OverviewBenchmark *b=&uishell_overview_benchmark;
+      if(b->enabled && getenv("WH_BENCH_PANEL_AGE"))
+      {
+        for(U32 j=0;j<b->count;j++) {if(b->owners[j]==id){cell->probe_slot=j+1;break;}}
+      }
       eligible++;
       B32 demand=!o->panel_previews || o->panel_previews[i];
       if(probe) {wh_probe_preview(d,index,i,t->rect,demand);}
@@ -562,13 +571,21 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     cell->attention=c->attention!=0;
   }
   if(s->prism_trace && uishell_overview_benchmark.enabled && getenv("WH_BENCH_PREVIEWS"))
+  {
+    if(d->globe)
+    {
+      fprintf(stderr,"Globe frame=%u panels=%llu pitch=%.6f manual=%d\n",
+              uishell_overview_benchmark.frame,(unsigned long long)d->count,o->panel_pitch,s->lens_adjusted);
+    }
     fprintf(stderr,"Panel frame=%u eligible=%llu requested=%llu built=%llu filtered=%d\n",
             uishell_overview_benchmark.frame,eligible,requested,ws->workspace_surface_entry_count,!!o->panel_previews);
+  }
   ui_box_equip_custom_draw(scene,wh_spatial_draw,d);
   for(UI_Event *evt=0;ui_next_event(&evt);)
   {
     if(evt->kind==UI_EventKind_Magnify && contains_2f32(o->region,evt->pos))
     {
+      s->lens_adjusted=1;
       s->lens_zoom=Clamp(.4f,s->lens_zoom*uishell_overview_scale_from_event(evt),6.f);
       if(s->prism_trace) {fprintf(stderr,"Spatial magnify zoom=%.4f\n",s->lens_zoom);}
       ui_eat_event(evt);rd_request_frame();
@@ -582,13 +599,19 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     if(Max(abs_f32(delta.x),abs_f32(delta.y))>4){s->overview_dragged=1;}
     if(s->overview_dragged)
     {
+      s->lens_adjusted=1;
       s->lens_yaw=s->lens_drag.x-delta.x*2.5f/dim.x/s->lens_zoom;
       s->lens_pitch=s->lens_drag.y-delta.y*2.5f/dim.y/s->lens_zoom;
       rd_request_frame();
     }
   }
   F32 scroll=sig.scroll_px.y+sig.scroll.y*30.f;
-  if(scroll!=0){s->lens_zoom=Clamp(.4f,s->lens_zoom*exp(-scroll*.004),6.f);rd_request_frame();}
+  if(scroll!=0)
+  {
+    s->lens_adjusted=1;
+    s->lens_zoom=Clamp(.4f,s->lens_zoom*exp(-scroll*.004),6.f);
+    rd_request_frame();
+  }
   if(s->lens_mode==1)
   {
     F32 end=Min(.52f,3.864f/d->count)*(d->count-1)*.5f;
