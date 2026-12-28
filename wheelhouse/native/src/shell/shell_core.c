@@ -372,6 +372,8 @@ rd_drag_begin(UIShell_ContextRegSlot slot)
     rd_state->drag_drop_commit = 0;
     rd_state->drag_drop_whole_panel = 0;
     rd_state->drag_drop_regs_slot = slot;
+    // Build counts are each window's own, so the last drag's may not have lapsed.
+    rd_drag_refusal_build = 0;
     rd_state->drag_drop_state = RD_DragDropState_Dragging;
   }
 }
