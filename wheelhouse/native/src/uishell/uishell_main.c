@@ -139,6 +139,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_border_diagnostics.c"
 #include "uishell/uishell_panel_diagnostics.c"
 #include "uishell/uishell_arrange_diagnostics.c"
+#include "uishell/uishell_steady_diagnostics.c"
 #include "uishell/uishell_touch_diagnostics.c"
 #include "uishell/uishell_hosting_diagnostics.c"
 #include "uishell/uishell_remote_terminal_diagnostics.c"
@@ -308,7 +309,7 @@ entry_point(CmdLine *cmd_line)
       rd_state->preview_refresh_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_refresh_budget"));
       uishell_hover_cards_outside = cmd_line_has_flag(cmd_line, str8_lit("hover_cards_outside"));
       uishell_sidebar_fixture = cmd_line_has_flag(cmd_line, str8_lit("sidebar_fixture")) ||
-        cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics"));
+        cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics")) || cmd_line_has_flag(cmd_line, str8_lit("steady_diagnostics"));
 
       // The Local Endpoint, which is also the Automation Endpoint (#554):
       // --automation_socket or --andamento_socket name it, else each instance
@@ -478,6 +479,7 @@ entry_point(CmdLine *cmd_line)
       if(cmd_line_has_flag(cmd_line, str8_lit("tooltip_diagnostics")))
       { rd_state->frame_diagnostic = uishell_tooltip_and_card_diagnostics; }
       B32 run_sidebar_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("sidebar_diagnostics"));
+      uishell_sidebar_layout_screenshots_dir = cmd_line_string(cmd_line, str8_lit("sidebar_screenshots"));
       B32 run_terminal_glyph_diagnostics = cmd_line_has_flag(cmd_line, str8_lit("terminal_glyph_diagnostics"));
       String8 terminal_glyph_fixture_ppm_path = cmd_line_string(cmd_line, str8_lit("terminal_glyph_fixture_ppm"));
       if(cmd_line_has_flag(cmd_line, str8_lit("sidebar_benchmark")))
@@ -508,6 +510,11 @@ entry_point(CmdLine *cmd_line)
         { abort_self(uishell_glass_diagnostics(cmd_line) ? 0 : 1); }
         if(cmd_line_has_flag(cmd_line, str8_lit("arrange_diagnostics")))
         { abort_self(uishell_arrange_diagnostics() ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("steady_diagnostics")))
+        {
+          uishell_steady_screenshots_dir = cmd_line_string(cmd_line, str8_lit("steady_screenshots"));
+          abort_self(uishell_steady_diagnostics() ? 0 : 1);
+        }
         if(cmd_line_has_flag(cmd_line, str8_lit("touch_diagnostics")))
         { abort_self(uishell_touch_diagnostics() ? 0 : 1); }
         if(run_scroll_diagnostics)
@@ -634,6 +641,8 @@ entry_point(CmdLine *cmd_line)
                                     "--idle_frame_diagnostics\nCheck that an idle window builds no frames until something changes, and exit.\n\n"
                                     "--glass_diagnostics [--glass_expect_software:0|1]\nCheck that a menu draws as each glass level and cap says, that the renderer's cap is the expected one, and that old background keys load as glass, and exit.\n\n"
                                     "--arrange_diagnostics\nCheck that a panel's controls stay off its content, and that Arrange mode shows them without resizing a terminal, and exit.\n\n"
+                                    "--steady_diagnostics [--steady_screenshots:DIR]\n"
+                                    "Drag every divider past its limits and back, check that nothing flickers or moves by itself, write a sidebar section's drag as PPMs into DIR, and exit.\n\n"
                                     "--touch_diagnostics\nCheck what fingers on a screen do to a window, and exit.\n\n"
                                     "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks there (Windows), or is see-through and passes clicks on its shadow to what lies below (macOS), and exit.\n\n"
                                     "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
@@ -656,8 +665,8 @@ entry_point(CmdLine *cmd_line)
                                     "--no_preview_refresh_budget\nRebuild terminal previews on every content change, not at render admission's rate.\n\n"
                                     "--tooltip_diagnostics\nCheck tooltip sizing and window-edge placement and exit.\n\n"
                                     "--sidebar_fixture\nOpen the daily-driver sidebar with the fixture's subjects instead of the local workspace sidebar.\n\n"
-                                    "--sidebar_diagnostics\n"
-                                    "Check the fixture sidebar workspace bridge and exit (use temporary user/project files).\n\n"
+                                    "--sidebar_diagnostics [--sidebar_screenshots:DIR]\n"
+                                    "Check the fixture sidebar workspace bridge, write its headers, a long inbox and a row's drag as PPMs into DIR, light and dark, narrow and wide, and exit (use temporary user/project files).\n\n"
                                     "--terminal_fixture\n"
                                     "Open the deterministic terminal glyph fixture on startup.\n\n"
                                     "--terminal_clipboard_diagnostics\nCheck live clipboard effect policy, ownership, bounds and consumption with fake sinks and exit.\n\n"

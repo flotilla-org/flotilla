@@ -1630,6 +1630,7 @@ internal void rd_view_dock_set_collapsed(RD_ViewAddress host, B32 collapsed);
 internal String8List rd_view_facets(Arena *arena, RD_ViewAddress host);
 internal B32 rd_view_dock_fits(RD_ViewAddress host, F32 width);
 internal F32 rd_view_dock_share(RD_ViewAddress host);
+internal void rd_view_dock_seam_drag(RD_ViewAddress host, F32 width);
 internal F32 rd_view_dock_width(RD_ViewAddress host, F32 width, F32 share);
 internal void rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown);
 internal void rd_panel_menu_items(RD_PanelNode *panel, U64 panel_count, RD_ViewAddress view, B32 has_strip, UI_Key anchor);

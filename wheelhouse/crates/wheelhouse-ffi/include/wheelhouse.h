@@ -4284,11 +4284,11 @@ uint32_t wheelhouse_table_message_send(WheelhouseTable *table,
 // longer offered.
 uint32_t wheelhouse_table_message_sending(WheelhouseTable *table);
 
-// The table's first rows into lines, one each, as many as room lines hold, and how
-// many rows it has in all: when that is more than room, one line fewer, so that the last
-// can say how many more there are. Returns how many lines it wrote, valid until the next
-// call on table. Read each frame it is shown: an idle one allocates nothing.
+// The table's rows from first into lines, one each, as many as room lines hold, and how
+// many rows it has in all. Returns how many lines it wrote, valid until the next call on
+// table. Read each frame it is shown: an idle one allocates nothing.
 size_t wheelhouse_table_lines(WheelhouseTable *table,
+                              uint64_t first,
                               WheelhouseTableLine *lines,
                               size_t room,
                               uint64_t *total);
