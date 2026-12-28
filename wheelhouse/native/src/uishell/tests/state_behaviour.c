@@ -75,9 +75,10 @@ global U32 state_failures;
 // The sessions the scenario's producer publishes: critic and bare.
 #define StateCritic "host:h/convoy:build/role:critic/session:c1"
 #define StateBareSession "host:h/convoy:build/role:bare/session:b1"
-// What the producer reports beyond the fixture: convoy multi landed, and
+// What the producer reports beyond the fixture: convoy multi's state, and
 // session reviewer gone while its workspace is open.
-global B32 state_multi_ended, state_chip_gone;
+global char *state_multi_state;
+global B32 state_chip_gone;
 // Session critic, once published: a Suggested Layout of four slots, the
 // primary terminal, `partner` (a provider facet keeping its previous
 // instance), `watch` (one asking first) and `log` (a local recipe), which it
@@ -222,12 +223,12 @@ state_producer(UIShell_SidebarState *state)
     if(state_bare == StateBare_Retracted) { state_bare = StateBare_None; }
     scratch_end(scratch);
   }
-  if(state_multi_ended)
+  if(state_multi_state)
   {
     WheelhouseFact facts[1] = {0};
     facts[0].key = uishell_sidebar_text(str8_lit("subject.state"));
     facts[0].kind = WHEELHOUSE_FACT_TEXT;
-    facts[0].text = uishell_sidebar_text(str8_lit("Landed"));
+    facts[0].text = uishell_sidebar_text(str8_cstring(state_multi_state));
     char *error = 0;
     StateCheck(uishell_sidebar_result(state, wheelhouse_apply_entity(state->core, 0, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(str8_lit("convoy")),
       uishell_sidebar_text(str8_lit(StateMulti)), uishell_sidebar_text(str8_lit("flotilla-tables")), facts, ArrayCount(facts), &error), error));
@@ -909,30 +910,13 @@ state_has_view_state(RD_ViewAddress view)
   return 0;
 }
 
-// Turns the sidebar's Show finished over, as its control does.
-internal void
-state_toggle_finished(RD_WindowState *ws)
-{
-  state_level_choose(ws, str8_lit("project"), str8_lit("project:p"), str8_lit("Show finished"));
-}
-
-// Opens session coder's workspace from its row, kept or not. Its convoy
-// has landed by now, and a session is a row of its convoy: the row shows
-// with Show finished, which is put back after.
+// Opens session coder's workspace from its row, kept or not.
 internal CFG_Node *
-state_open_v(RD_WindowState *ws)
+state_open_coder(RD_WindowState *ws)
 {
   UIShell_SidebarNode node = {0};
-  B32 found = state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node);
-  B32 finished = !found;
-  if(finished)
-  {
-    state_toggle_finished(ws);
-    found = state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node);
-  }
-  StateCheck(found && node.openable);
+  StateCheck(state_find(ws->sidebar, str8_lit("session"), str8_lit(StateCoder), &node) && node.openable);
   state_click(ws, uishell_sidebar_activate_intent(node));
-  if(finished) { state_toggle_finished(ws); }
   CFG_Node *workspace = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
   StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0) &&
              str8_match(cfg_node_child_from_string(workspace, str8_lit("sidebar_entity_id"))->first->string, str8_lit(StateCoder), 0));
@@ -1671,7 +1655,7 @@ entry_point(CmdLine *cmdline)
   {
     // The producer, another process, reports what it did when the first
     // one quit.
-    state_multi_ended = state_chip_gone = 1;
+    state_multi_state = "Landed"; state_chip_gone = 1;
     state_pump();
     RD_WindowState *ws = state_open_window(&theme);
     state_write(dir, "fresh_restart.txt");
@@ -1694,7 +1678,7 @@ entry_point(CmdLine *cmdline)
   // opens it with, then quits, saving it.
   if(str8_match(phase, str8_lit("migrate"), 0))
   {
-    state_multi_ended = state_chip_gone = 1;
+    state_multi_state = "Landed"; state_chip_gone = 1;
     state_pump();
     RD_WindowState *ws = state_open_window(&theme);
     state_write(dir, "migrated.txt");
@@ -1988,7 +1972,7 @@ entry_point(CmdLine *cmdline)
     uishell_cmd("close_workspace", .window = window->id, .cfg = convoy->id);
     state_frame(ws);
   }
-  state_multi_ended = state_chip_gone = 1;
+  state_multi_state = "Landed"; state_chip_gone = 1;
   state_producer(state);
   state_frame(ws);
 
@@ -3516,7 +3500,7 @@ entry_point(CmdLine *cmdline)
     state = ws->sidebar;
     String8 path = push_str8f(scratch.arena, "%S/dashboard.record", state->records_dir);
     String8 before = data_from_file_path(scratch.arena, path);
-    state_toggle_finished(ws);
+    state_level_choose(ws, str8_lit("project"), str8_lit("project:p"), str8_lit("My own order"));
     U64 now = 1000000;
     // Waiting to write it draws nothing: a poll is due by then, and no frame.
     U64 frames = rd_state->num_frames_requested, poll_due_us = rd_state->idle_poll_due_us;
@@ -3537,7 +3521,7 @@ entry_point(CmdLine *cmdline)
     // A write that fails (here a directory where the record goes; on
     // Windows, a reader holding the file) is tried again a second later,
     // with nothing else changing.
-    state_toggle_finished(ws);
+    state_level_choose(ws, str8_lit("project"), str8_lit("project:p"), str8_lit("Sort by name"));
     delete_file_at_path(path);
     String8 blocker = push_str8f(scratch.arena, "%S/blocker", path);
     make_directory(path);
@@ -4010,7 +3994,12 @@ entry_point(CmdLine *cmdline)
   // again, the one with a session re-attaching to it.
   {
     window = cfg_node_from_id(ws->cfg_id);
-    CFG_Node *workspace = state_open_v(ws);
+    // Its convoy has landed with no workspace open, so it has no row: it
+    // resumes.
+    state_multi_state = "Active";
+    state_producer(ws->sidebar);
+    state_frame(ws);
+    CFG_Node *workspace = state_open_coder(ws);
     RD_PanelTree tree = state_panels(scratch.arena, workspace);
     RD_PanelNode *leaf = tree.root;
     while(leaf->first != &rd_nil_panel_node) { leaf = leaf->first; }
@@ -4097,7 +4086,7 @@ entry_point(CmdLine *cmdline)
 
     // Reopening it starts them again: the same Views, the one with a
     // session re-attached to it, the others launched afresh.
-    StateCheck(state_open_v(ws) == workspace);
+    StateCheck(state_open_coder(ws) == workspace);
     state_attached = str8_zero();
     for(U64 i = 0; i < ArrayCount(terminals); i++)
     {

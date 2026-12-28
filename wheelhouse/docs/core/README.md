@@ -115,7 +115,7 @@ references yield one row. Without `order`, producer list order is retained;
 explicit ordering overrides it. Kind, predicates, visibility, and cycle guards
 still apply. This also works in detail templates for `current_attempt`.
 Visibility rules may add `and-visible-when="show-issues"` to combine two boolean
-display variables (e.g. closed issues require both Issues and Show finished).
+display variables (e.g. closed issues require both Issues and Closed).
 
 `natural=true` compares ASCII digit runs numerically, including numbers larger
 than machine integers. Other values retain their default order; direction,

@@ -39,7 +39,7 @@ pub(crate) struct PlacementAnnotation {
     /// What ends its level: a summary per Show filter hiding something
     /// there (decision 12).
     pub summaries: Vec<LevelSummary>,
-    /// Its entry sends it to the finished group (decision 13): it has ended.
+    /// Its entry sends it to the finished group (decision 15): it has ended.
     pub finished: bool,
     /// The finished group its own level ends with, by its label.
     pub finished_group: Option<String>,
@@ -886,7 +886,7 @@ fn graft(node: &Rc<EvaluatedPlacement>, path: &[usize], orphans: &[Rc<EvaluatedP
 }
 
 /// `card` with the finished crews below it moved to one group at its end
-/// (sidebar-rules.md, decision 13), or none if it has none to move. The one
+/// (sidebar-rules.md, decision 15), or none if it has none to move. The one
 /// `in_place` stays where it is.
 fn group_finished(card: &Rc<EvaluatedPlacement>, in_place: Option<&EntityRef>) -> Option<Rc<EvaluatedPlacement>> {
     let label = card.annotation.finished_group.clone()?;
@@ -1409,7 +1409,7 @@ pub struct ControllerState {
     /// The crew of the workspace shown, while it hasn't finished.
     shown_live: Option<EntityRef>,
     /// The crew that finished while its workspace was shown, and so keeps
-    /// its place until another is (sidebar-rules.md, decision 13).
+    /// its place until another is (sidebar-rules.md, decision 15).
     finished_in_place: Option<EntityRef>,
     // Authoritative ends are terminal for an identity; new attempts use new IDs.
     ended_subjects: BTreeSet<EntityRef>,

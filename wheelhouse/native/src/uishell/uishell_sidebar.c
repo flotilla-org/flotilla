@@ -30,6 +30,8 @@ struct UIShell_SidebarNode
   uint32_t openable;
   uint32_t has_url;
   uint32_t dismissible;
+  // How the finished crew it stands for ended, in the row's words.
+  WheelhouseText outcome;
   // What its close control offers (WHEELHOUSE_CLOSE_*), as the core says.
   uint32_t close;
   uint32_t collapsed;
@@ -1013,7 +1015,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .model = m, .parent = m->parent ? m->parent->index : WHEELHOUSE_NONE, .is_section = v.is_section,
     .key = v.is_section ? uishell_sidebar_text(m->section->name) : v.key, .entity = v.entity, .stale = v.stale,
     .label = v.label, .layout = v.layout, .form = v.form, .loop_key = v.loop_key, .state = v.state,
-    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .close = v.close,
+    .workspace_id = v.workspace_id, .selected = v.selected, .openable = v.openable, .has_url = v.has_url, .dismissible = v.dismissible, .outcome = v.outcome, .close = v.close,
     .collapsed = v.collapsed, .pinned = v.pinned, .default_host = v.default_host, .has_order = v.has_order,
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
@@ -1150,16 +1152,6 @@ uishell_sidebar_loop_key(UIShell_SidebarState *state, U64 index)
   return uishell_sidebar_string(node.loop_key);
 }
 
-// The loop of a header's first child row, which its Reset order resets;
-// empty when it has none.
-internal String8
-uishell_sidebar_project_items_loop(UIShell_SidebarState *state, U64 index)
-{
-  UIShell_SidebarNode first = {0};
-  if(!uishell_sidebar_node(state, index+1, &first) || first.parent != index) { return str8_zero(); }
-  return uishell_sidebar_loop_key(state, index+1);
-}
-
 // Siblings in displayed order, which is preorder for one loop key.
 internal U64
 uishell_sidebar_siblings(Arena *arena, UIShell_SidebarState *state, String8 loop, WheelhouseEntity **out)
@@ -1234,6 +1226,41 @@ uishell_sidebar_workdirs(Arena *arena, UIShell_ControlledSplit *split)
     }
   }
   return result;
+}
+
+internal String8 uishell_store_setting(CFG_Node *node, String8 key);
+internal B32 uishell_store_user_key_valid(String8 key);
+
+// Tells the core which workspaces a terminal of the person's own (a "u:"
+// slot) still runs in. One whose program isn't known to have exited counts.
+internal void
+uishell_sidebar_observe_running(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
+{
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseWorkspaceId *running = push_array(scratch.arena, WheelhouseWorkspaceId, split->inventory.count);
+  U64 count = 0;
+  for(UIShell_MaterializedWorkspace *w = split->inventory.first; w; w = w->next)
+  {
+    RD_Arrangement *arrangement = rd_arrangement_live(w->mount.owner);
+    B32 runs = 0;
+    for(RD_ArrangementPanel *p = arrangement->root; !runs && p != &rd_nil_arrangement_panel; p = rd_arrangement_next(arrangement->root, p))
+    {
+      for(RD_ArrangementTab *tab = p->first_tab; !runs && tab; tab = tab->next)
+      {
+        CFG_Node *view = rd_cfg_from_view(tab->view);
+        if(!str8_match(view->string, str8_lit("terminal"), 0) ||
+           !uishell_store_user_key_valid(uishell_store_setting(view, str8_lit("slot")))) { continue; }
+        UIShell_TerminalViewState *tv = rd_view_state_from_view__existing(tab->view)->user_data;
+        U32 program = tv ? uishell_terminal_program_state(tv, 0) : CLEAT_PROGRAM_UNKNOWN;
+        runs = program != CLEAT_PROGRAM_EXITED && program != CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN;
+      }
+    }
+    if(runs) { running[count++] = uishell_sidebar_workspace(w->workspace_id); }
+  }
+  char *error = 0;
+  B32 ok = wheelhouse_observe_running(state->core, running, count, &error);
+  uishell_sidebar_result(state, ok, error);
+  scratch_end(scratch);
 }
 
 // A local (subjectless) workspace's own entity id: its Workspace ID.
@@ -1729,6 +1756,7 @@ uishell_sidebar_observe(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
     { state->workdirs_hash = dirs_hash; state->workdirs_retry_at = 0; changed = 1; }
     else { state->workdirs_retry_at = now+1000; }
   }
+  uishell_sidebar_observe_running(state, split);
   if(changed) { uishell_sidebar_refresh(state); rd_request_frame(); }
   if(topology_ready) { uishell_sidebar_publish(state, split); }
   // Arrangements edited since are committed, once no gesture is in flight:
@@ -1773,10 +1801,10 @@ uishell_sidebar_init(RD_WindowState *ws)
     state->initialized = 1;
     char *error = 0;
     // A host requires exactly the ABI it was built against.
-    if(wheelhouse_abi_version() != 26)
+    if(wheelhouse_abi_version() != 27)
     {
       Temp scratch = scratch_begin(0, 0);
-      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 26 is required; this library has ABI %u",
+      uishell_sidebar_set_error(state, push_str8f(scratch.arena, "Core ABI 27 is required; this library has ABI %u",
         (U32)wheelhouse_abi_version()));
       scratch_end(scratch);
       return state;
@@ -1920,6 +1948,16 @@ uishell_sidebar_populate(CFG_Node *workspace, const UIShell_SidebarResource *res
   return primary_tab;
 }
 
+// Says `message` at the sidebar's foot, until it is dismissed.
+internal void
+uishell_sidebar_say(UIShell_SidebarState *state, String8 message)
+{
+  U64 size = Min(message.size, sizeof(state->inspection)-1);
+  MemoryCopy(state->inspection, message.str, size);
+  state->inspection[size] = 0;
+  rd_request_frame();
+}
+
 // Effects change the real config tree. Bind identity before the terminal view
 // can start, and acknowledge creation before the next topology observation.
 internal void
@@ -1954,6 +1992,18 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
       { rd_request_frame(); continue; }
       failure = s && s->status.size ? s->status : str8_lit("it was read from no fleet this Dashboard is connected to");
     }
+    // The subscription's provider reads it (uishell_subscription_answers);
+    // where none can, it is only known to have finished.
+    if(effect.kind == WHEELHOUSE_EFFECT_READ_OUTCOME)
+    {
+      UIShell_Subscription *s = uishell_subscriptions.first;
+      for(; s && !str8_match(s->id, uishell_sidebar_string(effect.entity.provider), 0); s = s->next) {}
+      if(!s || !wheelhouse_tables_provider_read_state(s->tables, effect.entity, split->owner_cfg->id, effect.request_id))
+      { wheelhouse_complete_outcome(state->core, effect.request_id, (WheelhouseText){0}, 0); }
+      continue;
+    }
+    if(effect.kind == WHEELHOUSE_EFFECT_SAY)
+    { uishell_sidebar_say(state, uishell_sidebar_string(effect.recipe)); continue; }
     // A lifecycle intent's (uishell_workspace_lifecycle.c); they need no
     // completion.
     if(effect.kind == WHEELHOUSE_EFFECT_OPEN_WORKSPACE)
@@ -2051,9 +2101,7 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
     {
       Temp scratch = scratch_begin(0, 0);
       String8 message = push_str8f(scratch.arena, "%S: %S", uishell_sidebar_string(effect.entity.kind), uishell_sidebar_string(effect.entity.id));
-      U64 size = Min(message.size, sizeof(state->inspection)-1);
-      MemoryCopy(state->inspection, message.str, size);
-      state->inspection[size] = 0;
+      uishell_sidebar_say(state, message);
       scratch_end(scratch);
       continue;
     }
@@ -2323,12 +2371,12 @@ struct UIShell_SidebarRow
   B32 clickable;                  // the row's remaining area takes pointer input
   B32 reference;                  // ↗: a reference to a row that lives elsewhere
   B32 renaming;                   // the label is a field renaming the row (a local group)
-  U64 count;                      // a group header's items, shown while collapsed
+  U64 count;                      // a group header's items, shown while collapsed; a finished group's, always
   F32 title_max;                  // a group header's room for its title, after its chips
   B32 menu, menu_open;            // the row has a menu (⋯ while hovered), and it is open
   Vec4F32 background;             // what the row is drawn on: a long name fades into it
   UI_Box *slot, *row;
-  UI_Signal toggle, entry_sig, row_sig, more;
+  UI_Signal toggle, entry_sig, row_sig, more, close_all;
 };
 
 // Sidebar menus are compact: a hairline above and below, as wide as their
@@ -2673,62 +2721,13 @@ uishell_sidebar_close_label(UIShell_SidebarCloseKind kind)
 
 internal B32 uishell_sidebar_is_subject(UIShell_SidebarNode node);
 
-// The open workspace a row stands for, whose layouts its menu offers.
-internal CFG_Node *
-uishell_sidebar_node_workspace(UIShell_SidebarNode node)
-{
-  if(node.is_section || node.state != WHEELHOUSE_LIVE || uishell_sidebar_node_cfg(&node) == 0) { return &cfg_nil_node; }
-  CFG_Node *workspace = cfg_node_from_id(uishell_sidebar_node_cfg(&node));
-  return str8_match(workspace->string, str8_lit("workspace"), 0) ? workspace : &cfg_nil_node;
-}
-
-// A workspace's layout items: the other layouts, when it has more than one
-// (the current one named, but not offered), the default once another is
-// shown, and Reset once the user has rearranged it. Returns their count.
-internal U64
-uishell_sidebar_layout_labels(Arena *arena, CFG_Node *workspace, String8 *labels, String8 *names, U64 cap)
-{
-  if(workspace == &cfg_nil_node) { return 0; }
-  UIShell_WorkspaceLayouts layouts = uishell_store_layouts(arena, workspace);
-  U64 count = 0;
-#define UIShell_LayoutItem(label, name) do { if(count < cap) { labels[count] = (label); names[count] = (name); count++; } } while(0)
-  for(U64 i = 0; layouts.count > 1 && i < layouts.count; i++)
-  {
-    UIShell_LayoutItem(push_str8f(arena, i == layouts.current ? "Layout: %S (shown)" : "Layout: %S", layouts.names[i]),
-                       i == layouts.current ? str8_zero() : layouts.names[i]);
-  }
-  if(layouts.count > 1 && layouts.current != layouts.fallback) { UIShell_LayoutItem(str8_lit("Use default layout"), str8_lit(".default")); }
-  if(layouts.adjusted) { UIShell_LayoutItem(str8_lit("Reset layout"), str8_lit(".reset")); }
-#undef UIShell_LayoutItem
-  return count;
-}
-
-internal void
-uishell_sidebar_layout_buttons(UIShell_SidebarNode node)
-{
-  CFG_Node *workspace = uishell_sidebar_node_workspace(node);
-  String8 labels[16], names[16];
-  U64 count = uishell_sidebar_layout_labels(ui_build_arena(), workspace, labels, names, ArrayCount(labels));
-  for(U64 i = 0; i < count; i++)
-  {
-    if(!names[i].size) { UI_TagF("weak") ui_label(labels[i]); continue; }
-    if(!ui_clicked(ui_buttonf("%S###layout_%I64u", labels[i], i))) { continue; }
-    if(str8_match(names[i], str8_lit(".reset"), 0)) { uishell_store_reset_layout(workspace); }
-    else if(str8_match(names[i], str8_lit(".default"), 0)) { uishell_store_choose_layout(workspace, str8_zero()); }
-    else { uishell_store_choose_layout(workspace, names[i]); }
-    ui_ctx_menu_close();
-  }
-}
-
 // A row menu's width, from the items that row's menu shows
 // (uishell_sidebar_entry_signal).
 internal F32
 uishell_sidebar_row_menu_width(UIShell_SidebarNode node, UIShell_SidebarCloseKind close)
 {
-  String8 labels[24] = {str8_lit("Reset order")};
-  U64 count = 1;
-  String8 names[16];
-  count += uishell_sidebar_layout_labels(ui_build_arena(), uishell_sidebar_node_workspace(node), labels+count, names, ArrayCount(names));
+  String8 labels[8];
+  U64 count = 0;
   if(wheelhouse_has_inbox(node.entity.kind, node.entity.id)) { labels[count++] = str8_lit("Open its inbox"); }
   if(close == UIShell_SidebarCloseKind_RemovePin)
   {
@@ -2886,12 +2885,18 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   B32 dismissible = !node.is_section && node.dismissible;
   B32 has_inbox = !node.is_section && wheelhouse_has_inbox(node.entity.kind, node.entity.id);
   B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
-  // A summary shows or hides again what its level's filter matches
-  // (sidebar-rules.md, decision 12). It is no subject: nothing to drag,
-  // pin, open a menu on or show a card for.
+  // A summary shows what its level hides (sidebar-rules.md, decision 12).
+  // It is no subject: nothing to drag, pin, open a menu on or show a card
+  // for.
   if(str8_match(kind, str8_lit(".summary"), 0))
   {
     if(ui_clicked(sig)) { action = uishell_sidebar_activate_intent(node); }
+    return action;
+  }
+  // A project's finished crews, folded by a click.
+  if(str8_match(kind, str8_lit(".finished"), 0))
+  {
+    if(ui_clicked(sig)) { action = uishell_sidebar_toggle_intent(node); }
     return action;
   }
   Temp scratch = scratch_begin(0, 0);
@@ -2903,13 +2908,6 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   // pointer has left the box it pressed: a row with children has a label only
   // as wide as its text, which a hand's jitter leaves.
   B32 clicked = ui_clicked(sig) || (ui_released(sig) && length_2f32(ui_drag_delta()) <= UIShell_DragThresholdPT);
-  // A run the window has reordered offers Reset order in the row's menu.
-  String8 loop = str8_zero(); B32 ordered = 0;
-  if(!menu && (ui_right_clicked(sig) || ui_any_ctx_menu_is_open()))
-  {
-    loop = uishell_sidebar_loop_key(state, node_index);
-    ordered = uishell_sidebar_order_saved(state, loop);
-  }
   // A project's header is its project workspace: a click opens it, and its
   // disclosure collapses it. A local group's header is no workspace, so its
   // click collapses it; the release ending a double click that renames it
@@ -2932,9 +2930,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
     {
       String8 detail = subject ? push_str8f(scratch.arena, "%S — URL unavailable", full_label) :
         push_str8f(scratch.arena, "%S (%S) — no opening recipe", full_label, kind);
-      U64 size = Min(detail.size, sizeof(state->inspection)-1);
-      MemoryCopy(state->inspection, detail.str, size); state->inspection[size] = 0;
-      rd_request_frame();
+      uishell_sidebar_say(state, detail);
     }
   }
   if(!menu && local_group)
@@ -2960,23 +2956,18 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   }
   else if(header)
   {
-    // A project's header: its project workspace's menu (the close the core
-    // chooses, its layouts), and Reset order once its rows have been
-    // reordered. New workspace is the header's +.
+    // A project's header: how its rows are ordered, then the close the core
+    // chooses for its workspace. New workspace is the header's +.
     UI_Key menu_key = ui_key_from_stringf(sig.box->key, "project_menu");
-    String8 items_loop = uishell_sidebar_project_items_loop(state, node_index);
     UIShell_SidebarMenu(menu_key, uishell_sidebar_level_menu_width(state, node, uishell_sidebar_row_menu_width(node, close_kind)))
     {
+      uishell_sidebar_level_menu_buttons(state, node);
       if(close_kind != UIShell_SidebarCloseKind_None && ui_clicked(ui_button(uishell_sidebar_close_label(close_kind))))
       { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
       uishell_sidebar_discard_button(ws, node, close_kind);
-      uishell_sidebar_layout_buttons(node);
-      uishell_sidebar_level_menu_buttons(state, node);
-      if(items_loop.size && uishell_sidebar_order_saved(state, items_loop)) { uishell_sidebar_order_reset_button(state, items_loop); }
     }
     // An empty menu doesn't open.
-    B32 has_menu = close_kind != UIShell_SidebarCloseKind_None || (items_loop.size && uishell_sidebar_order_saved(state, items_loop));
-    if(ui_right_clicked(sig) && (has_menu || uishell_sidebar_level_menu_read(state, node)))
+    if(ui_right_clicked(sig) && (close_kind != UIShell_SidebarCloseKind_None || uishell_sidebar_level_menu_read(state, node)))
     { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
   else if(subject)
@@ -2996,10 +2987,8 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
         else { wm_set_clipboard_text(full_label); }
         ui_ctx_menu_close();
       }
-      uishell_sidebar_layout_buttons(node);
       uishell_sidebar_discard_button(ws, node, close_kind);
       uishell_sidebar_level_menu_buttons(state, node);
-      if(ordered) { uishell_sidebar_order_reset_button(state, loop); }
     }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
@@ -3017,7 +3006,6 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
       { uishell_sidebar_ghost_set_expanded(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id), !expanded); ui_ctx_menu_close(); }
       if(ui_clicked(ui_button(str8_lit("Remove pin"))))
       { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
-      if(ordered) { uishell_sidebar_order_reset_button(state, loop); }
     }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
@@ -3038,17 +3026,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
         ui_ctx_menu_close();
       }
       uishell_sidebar_discard_button(ws, node, close_kind);
-      uishell_sidebar_layout_buttons(node);
-      if(ordered) { uishell_sidebar_order_reset_button(state, loop); }
     }
-    if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
-  }
-  else if(!menu && ordered)
-  {
-    // `ordered` is only computed on a right click or while a menu is open.
-    UI_Key menu_key = ui_key_from_stringf(sig.box->key, "order_menu");
-    UIShell_SidebarMenu(menu_key, uishell_sidebar_row_menu_width(node, close_kind))
-    { uishell_sidebar_order_reset_button(state, loop); }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
   // A ghost's hover card is its subject's, as on its home row; Pin there
@@ -3575,6 +3553,20 @@ uishell_sidebar_placement_row(UIShell_SidebarState *state, UIShell_SidebarRow *r
   uishell_placement_annotate(r->row, node, r->selected ? UI_AnnotationFlag_Selected : 0);
 }
 
+#define UIShell_SidebarCloseAll "Close all"
+
+// How wide a row's trailing slot is: a change request's badge, how a
+// finished crew ended and its group's Close all are words; the rest, a mark.
+internal F32
+uishell_sidebar_status_width(UIShell_SidebarNode node)
+{
+  F32 em = ui_top_font_size();
+  String8 kind = uishell_sidebar_string(node.entity.kind);
+  String8 words = str8_match(kind, str8_lit(".finished"), 0) ? str8_lit(UIShell_SidebarCloseAll) : uishell_sidebar_string(node.outcome);
+  if(words.size) { return ceil_f32(fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, words).x + em*0.6f); }
+  return em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);
+}
+
 internal void
 uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
 {
@@ -3584,7 +3576,11 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   // belongs here once supplied; workspace state stays on the overview action
   // rather than being duplicated in this slot.
   B32 change_request = str8_match(uishell_sidebar_string(r->node.entity.kind), str8_lit("cr"), 0);
-  F32 slot_width = floor_f32(ui_top_font_size()*(change_request && r->present ? 10.f : 1.2f));
+  B32 finished = str8_match(uishell_sidebar_string(r->node.entity.kind), str8_lit(".finished"), 0);
+  String8 outcome = uishell_sidebar_string(r->node.outcome);
+  if(finished) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_sidebar_ended_color())
+  { ui_label(push_str8f(ui_build_arena(), "%I64u", r->count)); }
+  F32 slot_width = floor_f32(r->present ? uishell_sidebar_status_width(r->node) : ui_top_font_size()*1.2f);
   // A row with a menu shows ⋯ in its status slot while hovered, or while
   // its menu is open; its status otherwise (as the Claude app's sessions do).
   B32 more = r->menu && r->present &&
@@ -3621,9 +3617,12 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
       UI_TextColor(color) UI_TextAlignment(UI_TextAlign_Left) { ui_label(badge); }
     }
     else if(r->project) { ui_spacer(ui_em(1.2f, 1)); }
+    else if(finished) UI_TagF("weak")
+    { r->close_all = uishell_sidebar_button(push_str8f(ui_build_arena(), UIShell_SidebarCloseAll "###close_all_%S", r->key)); }
+    else if(outcome.size) UI_TextColor(uishell_sidebar_ended_color()) UI_TextAlignment(UI_TextAlign_Center) { ui_label(outcome); }
     else { ui_label(uishell_sidebar_status_mark(r->node, status)); }
   }
-  if(!r->expanded && r->count) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_sidebar_ended_color())
+  if(!finished && !r->expanded && r->count) UI_PrefWidth(ui_text_dim(4.f, 1)) UI_TextColor(uishell_sidebar_ended_color())
   { ui_label(push_str8f(ui_build_arena(), "%I64u", r->count)); }
   ui_pop_pref_height();
   ui_pop_parent(); // row
@@ -4881,7 +4880,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           F32 indent = (grouped ? 0.3f+0.4f : 0.3f)+node.indent*0.6f;
           // A group's rows sit half an icon in from its title.
           if(owner != WHEELHOUSE_NONE && owner != i) { indent += uishell_sidebar_group_row_inset; }
-          F32 status_width = em*(str8_match(kind, str8_lit("cr"), 0) ? 10.f : 1.2f);
+          B32 finished_group = str8_match(kind, str8_lit(".finished"), 0);
+          F32 status_width = uishell_sidebar_status_width(node);
           F32 row_width = Max(0.f, dim_2f32(region.viewport).x-8.f-side_margin-(owner != WHEELHOUSE_NONE ? 4.f+card_inset : 0.f));
           // Indentation yields before fixed controls at very narrow widths.
           // Keep the status and disclosure inside the row, with room to scroll
@@ -4995,9 +4995,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             String8 display = context.size ? push_str8f(scratch.arena, "%S · %S", label, context) : label;
             if(str8_match(uishell_sidebar_string(node.layout), str8_lit("fields"), 0))
             { display = uishell_sidebar_fields(scratch.arena, node, Max(0.f, dim.x-em*6.f)); }
-            // A group header's count: its rows, shown while it is collapsed.
+            // A group header's count: its rows, shown while it is collapsed;
+            // a finished group's, always.
             U64 header_count = 0;
-            for(U64 c = i+1; project && node.collapsed && c < end && depth[c] > depth[i]; c++) { header_count += nodes[c].parent == i; }
+            for(U64 c = i+1; ((project && node.collapsed) || finished_group) && c < end && depth[c] > depth[i]; c++) { header_count += nodes[c].parent == i; }
             UIShell_SidebarRow r = {.node = node, .present = 1, .key = node_key, .text = display, .status = status,
               .height = row_height, .indent = project ? 0.3f+0.4f*(depth[i]+1) : indent, .project = project, .selected = node.selected,
               .clickable = 1, .count = header_count,
@@ -5140,7 +5141,6 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // and its level's view; uishell_sidebar_entry_signal builds them).
             // Whether a project's has items is asked only as ⋯ is clicked, so
             // an idle frame asks the core nothing.
-            String8 items_loop = project_header ? uishell_sidebar_project_items_loop(state, i) : str8_zero();
             B32 header_menu = local_header || project_header;
             UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : project_header ? "project_menu" :
                                                   uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu");
@@ -5155,6 +5155,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               if(ghost) { uishell_sidebar_ghost_set_expanded(split->owner_cfg, ghost->ghost, 1); rd_request_frame(); }
               else { action = uishell_sidebar_toggle_intent(node); }
             }
+            if(ui_clicked(r.close_all))
+            { action = (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_CLOSE_FINISHED, .key = uishell_sidebar_string(node.key)}; }
             // The label and chips take their own input; the row takes the
             // remaining space, including the gap after a label's disclosure.
             {
@@ -5171,8 +5173,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               F32 width = local_header ? uishell_sidebar_local_menu_width(state, window, 0, group) : uishell_sidebar_row_menu_width(node, close);
               if(project_header || uishell_sidebar_is_subject(node)) { width = uishell_sidebar_level_menu_width(state, node, width); }
               // An empty menu doesn't open.
-              B32 items = !project_header || close != UIShell_SidebarCloseKind_None ||
-                (items_loop.size && uishell_sidebar_order_saved(state, items_loop)) || uishell_sidebar_level_menu_read(state, node);
+              B32 items = !project_header || close != UIShell_SidebarCloseKind_None || uishell_sidebar_level_menu_read(state, node);
               state->confirm_delete = 0;
               if(items) { ui_ctx_menu_open(menu_key, r.more.box->key, v2f32(dim_2f32(r.more.box->rect).x-width, dim_2f32(r.more.box->rect).y)); }
             }
@@ -6274,21 +6275,14 @@ uishell_sidebar_lost_subscription_diagnostics(UIShell_SidebarState *state)
   return ok;
 }
 
-// The index (+1) of the summary of filter `name` (sidebar-rules.md, decision
-// 12) showing what it hides or, with `hide`, hiding it again; 0 if none.
-internal U64
-uishell_sidebar_diag_summary(UIShell_SidebarState *state, String8 name, B32 hide, UIShell_SidebarNode *out)
+// The summary (sidebar-rules.md, decision 12) of what a level hides, if any.
+internal B32
+uishell_sidebar_diag_summary(UIShell_SidebarState *state, UIShell_SidebarNode *out)
 {
   for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
   {
-    UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-    String8 label = uishell_sidebar_string(node.label);
-    if(!str8_match(uishell_sidebar_string(node.entity.kind), str8_lit(".summary"), 0) ||
-       !str8_match(str8_skip(label, label.size - Min(label.size, name.size)), name, 0) ||
-       str8_match(str8_prefix(label, 5), str8_lit("Hide "), 0) != hide)
-    { continue; }
-    if(out) { *out = node; }
-    return i+1;
+    uishell_sidebar_node(state, i, out);
+    if(str8_match(uishell_sidebar_string(out->entity.kind), str8_lit(".summary"), 0)) { return 1; }
   }
   return 0;
 }
@@ -6602,62 +6596,52 @@ uishell_sidebar_diagnostics(CFG_Node *window)
                  rd_cfg_from_view(tree.root->last->selected_tab) == tools_tab;
     fprintf(stderr, "Sidebar unavailable restore diagnostics: %s\n", restore_ok ? "passed" : "FAILED");
     ok = restore_ok && ok;
-    // A level's view menu (sidebar-rules.md, decision 10) comes from the
-    // core: the project's Show finished, its orders, and Reset once it has
-    // a view; choosing an item applies it.
+    // A project's view menu (sidebar-rules.md, decision 10) comes from the
+    // core: its rows by name, or in the order they are dragged into, which
+    // keeps the order they were in.
     B32 menu_ok = 0;
     for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
     {
       UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
       if(!str8_match(uishell_sidebar_string(node.entity.kind), str8_lit("project"), 0)) { continue; }
-      String8 expected[] = {str8_lit("Show finished"), str8_lit("Default order"), str8_lit("Sort by name"), str8_lit("Sort by state")};
-      U64 count = uishell_sidebar_level_menu_read(state, node);
-      menu_ok = count == ArrayCount(expected);
-      for(U64 c = 0; menu_ok && c < count; c++)
+      String8 expected[] = {str8_lit("Sort by name"), str8_lit("My own order")};
+      menu_ok = 1;
+      for(U64 chosen = 0; menu_ok && chosen < 3; chosen++)
       {
-        WheelhouseLevelMenuItem item = {0};
-        menu_ok = wheelhouse_level_menu_item(state->core, c, &item) && str8_match(uishell_sidebar_string(item.label), expected[c], 0) &&
-          item.checked == (c == 1) && item.kind == (c == 0 ? WHEELHOUSE_LEVEL_MENU_CHECK : WHEELHOUSE_LEVEL_MENU_RADIO);
+        U64 checked = chosen & 1;
+        menu_ok = uishell_sidebar_level_menu_read(state, node) == ArrayCount(expected);
+        for(U64 c = 0; menu_ok && c < ArrayCount(expected); c++)
+        {
+          WheelhouseLevelMenuItem item = {0};
+          menu_ok = wheelhouse_level_menu_item(state->core, c, &item) && str8_match(uishell_sidebar_string(item.label), expected[c], 0) &&
+            item.checked == (c == checked) && item.kind == WHEELHOUSE_LEVEL_MENU_RADIO;
+        }
+        if(chosen < 2) { menu_ok = menu_ok && wheelhouse_level_menu_choose(state->core, !checked, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED; }
+        uishell_sidebar_refresh(state);
       }
-      menu_ok = menu_ok && wheelhouse_level_menu_choose(state->core, 0, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
-      uishell_sidebar_refresh(state);
-      WheelhouseLevelMenuItem shown = {0}, reset = {0};
-      count = uishell_sidebar_level_menu_read(state, node);
-      menu_ok = menu_ok && count == ArrayCount(expected)+1 && wheelhouse_level_menu_item(state->core, 0, &shown) && shown.checked &&
-        wheelhouse_level_menu_item(state->core, count-1, &reset) && reset.kind == WHEELHOUSE_LEVEL_MENU_ACTION &&
-        wheelhouse_level_menu_choose(state->core, count-1, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
-      uishell_sidebar_refresh(state);
-      menu_ok = menu_ok && uishell_sidebar_level_menu_read(state, node) == ArrayCount(expected);
       break;
     }
     if(!menu_ok) { fprintf(stderr, "FAIL level menu: the project's view menu\n"); }
     ok = menu_ok && ok;
     // A level that hides things ends with a summary (decision 12): activated,
-    // what it hid shows dimmed where it was, before a row to hide it again,
-    // which puts the level back.
-    UIShell_SidebarNode summary = {0};
-    B32 summary_ok = uishell_sidebar_diag_summary(state, str8_lit("finished"), 0, &summary) &&
+    // it shows them again and goes.
+    UIShell_SidebarNode node = {0}, summary = {0};
+    B32 summary_ok = !uishell_sidebar_diag_summary(state, &summary);
+    for(U64 i = 0; i < uishell_sidebar_node_count(state); i++)
+    {
+      uishell_sidebar_node(state, i, &node);
+      if(str8_match(uishell_sidebar_string(node.entity.id), str8_lit(UIShell_FixtureBuild), 0)) { break; }
+    }
+    WheelhouseLevelMenuItem issues = {0};
+    summary_ok = summary_ok && uishell_sidebar_level_menu_read(state, node) > 0 && wheelhouse_level_menu_item(state->core, 0, &issues) &&
+      str8_match(uishell_sidebar_string(issues.label), str8_lit("Show issues"), 0) &&
+      wheelhouse_level_menu_choose(state->core, 0, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
+    uishell_sidebar_refresh(state);
+    summary_ok = summary_ok && uishell_sidebar_diag_summary(state, &summary) &&
       uishell_sidebar_intend(state, uishell_sidebar_activate_intent(summary), 0);
     uishell_sidebar_refresh(state);
-    UIShell_SidebarNode hide = {0};
-    U64 at = uishell_sidebar_diag_summary(state, str8_lit("finished"), 1, &hide);
-    U64 dimmed = 0;
-    for(U64 i = at ? at-1 : 0; summary_ok && i-- > 0;)
-    {
-      UIShell_SidebarNode node = {0}; uishell_sidebar_node(state, i, &node);
-      if(node.depth < hide.depth) { break; }
-      if(node.depth == hide.depth)
-      {
-        if(!node.revealed) { break; }
-        dimmed++;
-      }
-    }
-    summary_ok = summary_ok && at && dimmed > 0 && !uishell_sidebar_diag_summary(state, str8_lit("finished"), 0, 0) &&
-      uishell_sidebar_intend(state, uishell_sidebar_activate_intent(hide), 0);
-    uishell_sidebar_refresh(state);
-    summary_ok = summary_ok && uishell_sidebar_diag_summary(state, str8_lit("finished"), 0, 0) &&
-      !uishell_sidebar_diag_summary(state, str8_lit("finished"), 1, 0);
-    if(!summary_ok) { fprintf(stderr, "FAIL summary rows: %llu dimmed before Hide\n", (unsigned long long)dimmed); }
+    summary_ok = summary_ok && !uishell_sidebar_diag_summary(state, &summary);
+    if(!summary_ok) { fprintf(stderr, "FAIL summary rows\n"); }
     ok = summary_ok && ok;
   }
   ok = markers_ok && ok;
@@ -6773,6 +6757,26 @@ uishell_sidebar_poll_signature(void)
   return hash;
 }
 
+// Closes the finished crews' workspaces that are due, reads how crews ended,
+// and wakes when the next is due.
+internal void
+uishell_sidebar_follow_finished(UIShell_SidebarState *state, RD_WindowState *ws)
+{
+  char *error = 0;
+  U64 now = (U64)now_time_unix()*1000, next = 0;
+  B32 effects = wheelhouse_follow_finished(state->core, now, &next, &error);
+  uishell_sidebar_result(state, error == 0, error);
+  if(effects)
+  {
+    Temp scratch = scratch_begin(0, 0);
+    UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
+    uishell_sidebar_effects(state, &split);
+    rd_request_frame();
+    scratch_end(scratch);
+  }
+  if(next > now) { rd_request_idle_poll_at(now_time_us() + (next-now)*1000); }
+}
+
 // Between frames, and when its tick comes due while idle (rd_state->idle_poll).
 internal void
 uishell_sidebar_poll_live(void)
@@ -6814,7 +6818,7 @@ uishell_sidebar_poll_live(void)
     uishell_sidebar_sync_agent_opens_as(state);
     // Follow what changed, so the signature sees it; a window not drawn yet
     // subscribes when it is.
-    if(state->core != 0 && state->subscribed) { uishell_sidebar_refresh(state); }
+    if(state->core != 0 && state->subscribed) { uishell_sidebar_follow_finished(state, ws); uishell_sidebar_refresh(state); }
     // Records whose generation moved are written once they are due.
     if(state->core != 0) { uishell_sidebar_records_save(state, now, 0); }
   }

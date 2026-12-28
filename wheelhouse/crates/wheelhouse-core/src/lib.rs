@@ -587,7 +587,7 @@ pub enum PlacementKey {
     /// The summary ending `parent`'s level for its Show filter `name`: what
     /// the filter hides (sidebar-rules.md, decision 12).
     Summary { parent: EntityRef, name: String },
-    /// The group of finished crews ending `parent`'s level (decision 13).
+    /// The group of finished crews ending `parent`'s level (decision 15).
     Finished { parent: EntityRef },
 }
 

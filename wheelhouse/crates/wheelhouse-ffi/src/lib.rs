@@ -666,8 +666,8 @@ pub unsafe extern "C" fn wheelhouse_observe_running(
 /// Follow finished crews' workspaces up to `unix_ms`, the wall clock's time
 /// in milliseconds: the effects close those due, and ask how crews ended
 /// (READ_OUTCOME). Call it after each change and at the time it wrote to
-/// `next_out` (0 for none), when the next one closes. With nothing changed
-/// or due it allocates nothing.
+/// `next_out` (0 for none), when the next one closes. Returns whether there
+/// are effects to take; with nothing changed or due it allocates nothing.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_follow_finished(
     h: *mut WheelhouseCore,
@@ -680,9 +680,9 @@ pub unsafe extern "C" fn wheelhouse_follow_finished(
         if let Some(next) = next_out.as_mut() {
             *next = h.sidebar.next_finished_close().unwrap_or(0);
         }
-        Ok(())
+        Ok(!h.effects.is_empty() as u32)
     })
-    .is_some() as u32
+    .unwrap_or(0)
 }
 
 /// Complete a READ_OUTCOME effect's request with the state read, empty where

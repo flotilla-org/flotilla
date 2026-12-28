@@ -403,7 +403,7 @@ fn summary_node(
 }
 
 /// The entity kind of the group of finished crews a level ends with
-/// (sidebar-rules.md, decision 13).
+/// (sidebar-rules.md, decision 15).
 pub const FINISHED_KIND: &str = ".finished";
 
 /// A summary node's entity kind, and its layout, which frontends draw muted.

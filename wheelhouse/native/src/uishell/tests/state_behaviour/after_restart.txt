@@ -47,13 +47,11 @@ window 1
         panel weight=0.28
           tab text view=workspace:"u:2" expression="query:output" selected
   sidebar
-    view convoy/project:p/convoy:build: Show issues=off, Show finished=off
+    view convoy/project:p/convoy:build: Show issues=off
     rows
       region "Inbox"
       region "Projects"
         row project/project:p "Example project" openable collapsed
-          row convoy/project:p/convoy:multi "Example workspace" live status="ended" collapsed
-            row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
           row convoy/project:p/convoy:readiness "Readiness chips" openable collapsed
             row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:1 "flotilla-org/fearnought!1" layout=inline
             row cr/forge:fixture/repo:flotilla-org%2Ffearnought/cr:2 "flotilla-org/fearnought!2" layout=inline
@@ -69,7 +67,9 @@ window 1
             row cr/forge:fixture/repo:flotilla-org%2Fwheelhouse/cr:281 "flotilla-org/wheelhouse!281" layout=inline
             row session/host:h/convoy:build/role:reviewer/session:s2 "reviewer" live status="ended"
             row .summary "+1 issue" layout=summary openable
-          row .summary "2 finished" layout=summary openable
+          row .finished "Finished, still open"
+            row convoy/project:p/convoy:multi "Example workspace" live status="ended" collapsed
+              row session/host:h/convoy:multi/role:coder/session:s1 "coder" openable
       region "Git"
       region "Local"
         section "Workspaces"

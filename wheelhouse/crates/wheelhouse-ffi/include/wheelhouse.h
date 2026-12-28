@@ -4119,8 +4119,8 @@ uint32_t wheelhouse_observe_running(WheelhouseCore *h,
 // Follow finished crews' workspaces up to `unix_ms`, the wall clock's time
 // in milliseconds: the effects close those due, and ask how crews ended
 // (READ_OUTCOME). Call it after each change and at the time it wrote to
-// `next_out` (0 for none), when the next one closes. With nothing changed
-// or due it allocates nothing.
+// `next_out` (0 for none), when the next one closes. Returns whether there
+// are effects to take; with nothing changed or due it allocates nothing.
 uint32_t wheelhouse_follow_finished(WheelhouseCore *h,
                                     uint64_t unix_ms,
                                     uint64_t *next_out,
@@ -6284,11 +6284,12 @@ void wheelhouse_strip_free(WheelhouseStrip *strip);
 
 // Whether the workspace of `subject` (NULL: a workspace with none) shows
 // its tool strip, with `views_not_showing` of its Views not on screen and
-// `layouts` Workspace Layouts.
+// `layouts` Workspace Layouts, the current one rearranged if `adjusted`.
 uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
                                 const WheelhouseEntity *subject,
                                 size_t views_not_showing,
                                 size_t layouts,
+                                uint32_t adjusted,
                                 char **error_out);
 
 // Starts setting up what Wheelhouse.app carries, when this executable is in

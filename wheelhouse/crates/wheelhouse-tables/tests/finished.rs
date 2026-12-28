@@ -1,5 +1,5 @@
 //! Finished crews whose workspaces are still open (sidebar-rules.md,
-//! decision 13): the group ending their project, how each says it ended,
+//! decision 15): the group ending their project, how each says it ended,
 //! and when their workspaces close.
 
 mod support;

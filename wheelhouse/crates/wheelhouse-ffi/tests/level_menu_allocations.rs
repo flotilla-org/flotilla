@@ -195,7 +195,7 @@ fn an_idle_frame_following_finished_crews_allocates_nothing() {
         let mut next = 0;
         let mut frame = |now| {
             assert_eq!(wheelhouse_observe_running(h, running.as_ptr(), 1, ptr::null_mut()), 1);
-            assert_eq!(wheelhouse_follow_finished(h, now, &mut next, ptr::null_mut()), 1);
+            assert_eq!(wheelhouse_follow_finished(h, now, &mut next, ptr::null_mut()), 0, "nothing is due");
         };
         frame(1_000);
         let idle = allocations(|| (0..1000).for_each(|n| frame(1_001 + n)));

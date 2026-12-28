@@ -116,7 +116,7 @@ rule "project" kind="project" {
   role "card"
   apply-template "project/native"
   // A finished crew shows only while a workspace of its own is open, in the
-  // group ending its project (sidebar-rules.md, decision 13).
+  // group ending its project (sidebar-rules.md, decision 15).
   children {
     sort "display.label" label="name"
     kind "convoy" collapsed=true order="display.label" finished="Finished, still open"

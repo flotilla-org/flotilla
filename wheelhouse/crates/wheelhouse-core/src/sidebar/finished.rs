@@ -1,5 +1,5 @@
 //! Finished crews whose workspaces are still open (sidebar-rules.md,
-//! decision 13): when each closes by itself, Close all, and asking the fleet
+//! decision 15): when each closes by itself, Close all, and asking the fleet
 //! how one ended when its rows went without saying. What finished, and where
 //! its row goes, is state.rs's.
 use std::collections::{BTreeMap, BTreeSet};

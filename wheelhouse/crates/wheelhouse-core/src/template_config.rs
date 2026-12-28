@@ -1285,7 +1285,7 @@ pub struct ChildEntry {
     pub hides: Vec<HideFilter>,
     /// Its finished crews leave the level: each shows only while a workspace
     /// of its own is open, in the group with this label ending the outermost
-    /// level that has one (decision 13).
+    /// level that has one (decision 15).
     #[serde(default)]
     pub finished: Option<String>,
     #[serde(default)]

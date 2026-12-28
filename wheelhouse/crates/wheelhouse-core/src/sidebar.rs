@@ -183,7 +183,7 @@ pub enum Intent {
     },
     /// Close every workspace of the group of finished crews `key`, for good,
     /// but those something a person started still runs in: a
-    /// [`HostEffect::Say`] names these (decision 13).
+    /// [`HostEffect::Say`] names these (decision 15).
     CloseFinished {
         key: PlacementKey,
     },
