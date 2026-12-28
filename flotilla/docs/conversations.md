@@ -19,8 +19,8 @@ crew's own `Hello` says. A `seq` grows and is
 the same however the event is read, but is not consecutive; `earlierItems` is 0 at the start and
 an estimate elsewhere; and a page can hold the result of a call that is further back. A Fearnought
 crew's events are numbered otherwise once it has finished: `after` one that was live starts over with a
-snapshot, and `before` one is refused. The stream closes when the session has ended. Any other end is an error in the body,
-as when a reader has fallen too far behind: ask again with `after`.
+snapshot, and `before` one is refused as `renumbered`. The stream closes when the session has ended.
+Any other end is an error in the body, as when a reader has fallen too far behind: ask again with `after`.
 
 | Status | `code` | |
 |---|---|---|
@@ -29,6 +29,7 @@ as when a reader has fallen too far behind: ask again with `after`.
 | 501 | `not_served` | A harness whose transcripts are not read yet, or a session Flotilla did not start |
 | 503 | `unavailable` | It cannot be read now, as while its host is out of reach |
 | 500 | `not_saved` | The crew has ended and nothing of its conversation was kept |
+| 500 | `renumbered` | The `before` is from a Fearnought crew's live conversation, and the crew has finished: open its conversation again |
 | 500 | `unreadable` | This build cannot read its record, or its vessel cannot follow a file |
 
 A crew's log is closed once all of it is saved. Where it was not (its store or its vessel was lost

@@ -323,7 +323,8 @@ async fn a_finished_fearnought_crew_is_read_from_its_harnesss_transcript() {
     let back = Viewer::open(&door, &crew, &format!("?after={live}")).await;
     assert!(back.snapshot.is_some(), "it starts over");
     let (status, why) = refused(&door, crew.as_str(), &format!("?before={live}")).await;
-    assert_eq!((status, why.contains("again")), (StatusCode::INTERNAL_SERVER_ERROR, true), "{why}");
+    assert_eq!((status, why.contains("\"renumbered\"")), (StatusCode::INTERNAL_SERVER_ERROR, true), "{why}");
+    assert!(why.contains("Open its conversation again"), "{why}");
 }
 
 // A feeder that exits in the middle of a turn ends its session, and another launch carries the thread

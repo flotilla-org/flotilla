@@ -448,7 +448,7 @@ impl Conversations for Reader {
         };
         if passed_on::is_place(before) {
             // Its transcript numbers it otherwise, and does not say where the reader was.
-            return Err(Unserved::Unreadable(format!("{} has ended. Open its conversation again to read further back.", seat.crew)));
+            return Err(Unserved::Renumbered(format!("{} has ended. Open its conversation again to read further back.", seat.crew)));
         }
         let (source, file): (Box<dyn ByteSource>, _) = if seat.ended {
             let finished = self.finished(&seat).await?;

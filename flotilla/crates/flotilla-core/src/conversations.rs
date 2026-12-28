@@ -37,6 +37,8 @@ pub enum Unserved {
     /// It could not be read now, and may be later.
     Unavailable(String),
     Unreadable(String),
+    /// What it was asked for by is a place in the conversation as it was numbered before its end.
+    Renumbered(String),
     /// It has ended, and nothing of it was kept.
     NotSaved(String),
     /// Its crew runs at this home, which can serve it.

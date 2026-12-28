@@ -96,6 +96,7 @@ pub(super) async fn events(
         Unserved::Unsupported(why) => refuse(StatusCode::NOT_IMPLEMENTED, "not_served", &why),
         Unserved::Unavailable(why) => refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why),
         Unserved::Unreadable(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "unreadable", &why),
+        Unserved::Renumbered(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "renumbered", &why),
         Unserved::NotSaved(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "not_saved", &why),
         // A host asks only the home it finds the session at, so none passes on what another asks.
         Unserved::At(_) if matches!(caller, CallerAuth::Host(_)) => {
