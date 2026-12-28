@@ -52,10 +52,11 @@ pub(super) struct Trial {
 
 impl Trial {
     pub(super) fn new(stage: &Stage) -> Self {
+        let observer = std::env::var("HELM_OBSERVER_TRIAL");
         Self {
             performance: performance::Performance::open(stage),
-            delay: std::env::var("HELM_OBSERVER_TRIAL").as_deref() == Ok("delay"),
-            stress: std::env::var("HELM_OBSERVER_TRIAL").as_deref() == Ok("1"),
+            delay: matches!(observer.as_deref(), Ok("delay" | "combined")),
+            stress: matches!(observer.as_deref(), Ok("1" | "combined")),
             movie: std::env::var_os("HELM_MOVIE").is_some(),
             draws: Vec::with_capacity(440),
             spans: Vec::with_capacity(440),

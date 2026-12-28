@@ -140,7 +140,7 @@ impl Source {
     ) -> (Option<observation::Stamp>, bool, Sample) {
         match self {
             Self::Replay => unreachable!("recorded decisions bypass sampling"),
-            Self::Observed(source) => match source.read(frame) {
+            Self::Observed(source) => match source.read(frame).1 {
                 Some((stamp, input)) => (Some(stamp), false, input),
                 None => (
                     None,

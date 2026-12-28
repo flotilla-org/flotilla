@@ -5,6 +5,7 @@ name = "prism-helm"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "prism-helm"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -22,7 +23,11 @@ arrayvec = { version = "0.7", optional = true }
 half = { version = "2", optional = true, default-features = false }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06","x11"], optional = true }
 
+prism-capture = { path = "../../crates/capture", optional = true }
+prism-shot-viewer = { path = "../shot-viewer", features = ["offline", "display"], optional = true }
+
 [features]
+delivery = ["dep:prism-capture", "dep:prism-shot-viewer", "dep:jackstay", "dep:jackstay-wgpu", "dep:prism-native-surface", "prism-world/rehearsal"]
 suspension = ["dep:prism-dynamics"]
 window = ["prism-world/rehearsal", "dep:winit", "dep:arrayvec", "dep:half"]
 display = ["window", "dep:prism-native-surface"]
@@ -30,9 +35,17 @@ display = ["window", "dep:prism-native-surface"]
 [target.'cfg(target_os = "macos")'.dependencies]
 prism-native-surface = {path="../native-surface", features=["display"], optional=true}
 
+jackstay = { path = "../../../jackstay/crates/jackstay", features = ["backend-macos"], optional = true }
+jackstay-wgpu = { path = "../../../jackstay/crates/jackstay-wgpu", optional = true }
+
 [dev-dependencies]
 prism-shot-viewer = { path = "../shot-viewer", features = ["offline"] }
 
 [[example]]
 name = "pose-film"
 path = "src/pose_film.rs"
+
+[[bin]]
+name = "helm-delivery"
+path = "src/delivery.rs"
+required-features = ["delivery"]
