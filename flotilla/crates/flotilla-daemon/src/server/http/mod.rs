@@ -378,11 +378,11 @@ async fn start_recording(
     let every = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "every");
     let every = match every.map(|(_, value)| value.parse::<u64>()) {
         None => flotilla_tracing::pprof::EVERY,
-        Some(Ok(every)) => every.max(1),
+        Some(Ok(every)) => every,
         Some(Err(_)) => return auth::refusal(StatusCode::BAD_REQUEST, "`every` is a number of bytes"),
     };
     match flotilla_tracing::pprof::start(every, nanos(router.0.logins.now())) {
-        true => Json(serde_json::json!({ "every": every })).into_response(),
+        true => StatusCode::NO_CONTENT.into_response(),
         false => auth::refusal(StatusCode::CONFLICT, "allocations are being recorded already"),
     }
 }

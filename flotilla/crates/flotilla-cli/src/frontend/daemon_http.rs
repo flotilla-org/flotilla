@@ -29,13 +29,6 @@ pub async fn request_json(daemon: &DaemonEndpoint, method: Method, path: &str, w
     json(&request(daemon, method, path, what).await?, what)
 }
 
-/// Sends `method path` to `daemon` and returns its answer as it came; refused as
-/// [`request_json`] is.
-#[cfg(unix)]
-pub async fn request_bytes(daemon: &DaemonEndpoint, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
-    request(daemon, method, path, what).await
-}
-
 /// Sends `method path` to `daemon` and returns its answer's lines, each a JSON
 /// message, as a table's rows are streamed; refused as [`request_json`] is.
 #[cfg(unix)]
@@ -57,8 +50,10 @@ pub async fn post_json(daemon: &DaemonEndpoint, path: &str, body: &Json, what: &
     json(&send(daemon, request, what).await?, what)
 }
 
+/// Sends `method path` to `daemon` and returns its answer as it came; refused as
+/// [`request_json`] is.
 #[cfg(unix)]
-async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
+pub async fn request(daemon: &DaemonEndpoint, method: Method, path: &str, what: &str) -> Result<Bytes, String> {
     let mut request = to(method, path)?;
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
     send(daemon, request, what).await

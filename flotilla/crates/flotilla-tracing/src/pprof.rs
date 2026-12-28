@@ -317,12 +317,15 @@ impl Profile {
 }
 
 fn is_allocator(function: &str) -> bool {
-    ["rigging_alloc::", "<rigging_alloc::", "__rust_alloc", "__rust_realloc", "__rustc::"].iter().any(|own| function.starts_with(own))
+    // Anywhere in the name: unoptimized, the standard library's calls are generic over its types.
+    function.contains("rigging_alloc::") || ["__rust_alloc", "__rust_realloc", "__rustc::"].iter().any(|own| function.starts_with(own))
 }
 
 /// The program's code as it is loaded, first, then the libraries'.
 mod images {
-    use object::Object as _;
+    use std::{fs::File, path::Path};
+
+    use object::{Object as _, ReadCache};
 
     use super::Image;
 
@@ -330,19 +333,24 @@ mod images {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
-    /// The program's file as it was started, though another may have its name by now.
+    /// Read from the file's headers and notes: the rest of it is not brought into memory.
+    #[cfg(target_os = "linux")]
+    fn build_id(file: &Path) -> Option<String> {
+        let read = ReadCache::new(File::open(file).ok()?);
+        let file = object::File::parse(&read).ok()?;
+        Some(hex(file.build_id().ok()??))
+    }
+
+    /// The program's file is the one it was started from, though another may have its name by now.
     #[cfg(target_os = "linux")]
     pub(super) fn loaded() -> Vec<Image> {
-        let build_id = std::fs::read("/proc/self/exe").ok().and_then(|program| {
-            let program = object::File::parse(program.as_slice()).ok()?;
-            Some(hex(program.build_id().ok()??))
-        });
         let program = std::fs::read_link("/proc/self/exe").map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
         let maps = std::fs::read_to_string("/proc/self/maps").unwrap_or_default();
         let mut images: Vec<_> = maps.lines().filter_map(mapped).collect();
         images.sort_by_key(|image| image.file != program);
-        for image in images.iter_mut().filter(|image| image.file == program) {
-            image.build_id = build_id.clone().unwrap_or_default();
+        for image in &mut images {
+            let file = if image.file == program { "/proc/self/exe" } else { &image.file };
+            image.build_id = build_id(Path::new(file)).unwrap_or_default();
         }
         images
     }
@@ -367,8 +375,8 @@ mod images {
         use object::ObjectSegment as _;
         let read = || {
             let path = std::env::current_exe().ok()?;
-            let bytes = std::fs::read(&path).ok()?;
-            let program = object::File::parse(bytes.as_slice()).ok()?;
+            let read = ReadCache::new(File::open(&path).ok()?);
+            let program = object::File::parse(&read).ok()?;
             let text = program.segments().find(|segment| segment.name().ok().flatten() == Some("__TEXT"))?;
             // SAFETY: image 0 is the program, loaded for as long as it runs.
             let start = text.address().wrapping_add(unsafe { libc::_dyld_get_image_vmaddr_slide(0) } as u64);

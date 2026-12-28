@@ -1,6 +1,6 @@
 //! A build's symbols: the functions, files and lines at a program's addresses.
 
-use std::path::Path;
+use std::{fs::File, path::Path};
 
 use color_eyre::{
     eyre::{eyre, WrapErr as _},
@@ -18,11 +18,12 @@ pub struct Symbols {
 
 impl Symbols {
     pub fn read(program: &Path) -> Result<Self> {
-        let bytes = std::fs::read(program).wrap_err_with(|| format!("read {}", program.display()))?;
-        let file = object::File::parse(bytes.as_slice()).wrap_err_with(|| format!("{} is not a program", program.display()))?;
+        // Its headers and notes: the loader below maps the rest.
+        let read = object::ReadCache::new(File::open(program).wrap_err_with(|| format!("read {}", program.display()))?);
+        let file = object::File::parse(&read).wrap_err_with(|| format!("{} is not a program", program.display()))?;
         let id = file.build_id()?.map(<[u8]>::to_vec).or(file.mach_uuid()?.map(|id| id.to_vec())).unwrap_or_default();
         let build_id = id.iter().map(|byte| format!("{byte:02x}")).collect();
-        let part = |segment: object::Segment<'_, '_>| {
+        let part = |segment: object::Segment<'_, '_, _>| {
             let (at, length) = segment.file_range();
             (at, length, segment.address())
         };

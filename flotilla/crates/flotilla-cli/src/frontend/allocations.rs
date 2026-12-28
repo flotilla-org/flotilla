@@ -20,7 +20,7 @@ mod symbols;
 pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: OutputFormat) -> Result<()> {
     use color_eyre::eyre::{eyre, WrapErr as _};
 
-    use super::daemon_http::{request_bytes, request_json, Method};
+    use super::daemon_http::{request, request_json, Method};
 
     super::connection::reset_sigpipe();
     let daemon = cli.daemon_endpoint().map_err(|error| eyre!(error))?;
@@ -28,12 +28,12 @@ pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: O
     match args.command {
         Some(AllocationsSubCommand::Start { every }) => {
             let path = format!("{RECORDING}?every={every}");
-            request_json(&daemon, Method::POST, &path, "a recording of its allocations").await.map_err(|error| eyre!(error))?;
+            request(&daemon, Method::POST, &path, "a recording of its allocations").await.map_err(|error| eyre!(error))?;
             println!("Recording. End it with `flotilla allocations stop`.");
             return Ok(());
         }
         Some(AllocationsSubCommand::Stop { output, symbols }) => {
-            let answer = request_bytes(&daemon, Method::DELETE, RECORDING, "its recording of allocations").await;
+            let answer = request(&daemon, Method::DELETE, RECORDING, "its recording of allocations").await;
             let mut profile = Profile::from_file(&answer.map_err(|error| eyre!(error))?)?;
             let named = name_calls(&mut profile, symbols.as_deref());
             // Written even without names, which a viewer can still find: the daemon's copy is gone.
@@ -57,7 +57,8 @@ pub async fn run_allocations_command(_cli: &Cli, _args: AllocationsArgs, _format
 }
 
 /// Names a profile's calls from `symbols`, which must be of the daemon's own build, or else from
-/// the program it runs; calls into libraries from their files.
+/// the program it runs; calls into libraries from this machine's files, where they are the same
+/// build.
 fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
     let program = profile.mapping.first().ok_or_else(|| eyre!("the daemon could not say where its program is loaded"))?;
     let (file, build_id) = (profile.string(program.filename).to_owned(), profile.string(program.build_id).to_owned());
@@ -75,7 +76,10 @@ fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
     let strings = profile.string_table.clone();
     profile.name_calls(|mapping, address| {
         let file = &strings[mapping.filename as usize];
-        let symbols = files.entry(file.clone()).or_insert_with(|| Symbols::read(Path::new(file)).ok());
+        let symbols = files.entry(file.clone()).or_insert_with(|| {
+            let loaded = &strings[mapping.build_id as usize];
+            Symbols::read(Path::new(file)).ok().filter(|here| !loaded.is_empty() && here.build_id == *loaded)
+        });
         let offset = address - mapping.memory_start + mapping.file_offset;
         symbols.as_ref().map(|symbols| symbols.calls_at(offset)).unwrap_or_default()
     });

@@ -1595,7 +1595,8 @@ a thread allocates (`--every`), and the figures are estimates of the whole from 
 
 The daemon records addresses and holds no line tables. `stop` names them on the machine it runs
 on, from the daemon's own program: functions, and no lines. For lines, and for a daemon on another
-machine, give it the whole program of the daemon's build, which must have the same build id:
+machine, give it the whole program of the daemon's build, which must have the same build id. Calls in
+a library are named only where this machine has the same build of it.
 
 ```bash
 flotilla allocations stop -o heap.pb.gz --symbols ./flotillad

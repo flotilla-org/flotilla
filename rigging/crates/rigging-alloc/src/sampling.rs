@@ -397,11 +397,6 @@ pub fn stop() -> Option<Recorded> {
     Some(unsafe { Box::from_raw(recording) }.read())
 }
 
-/// Whether a recording is being made.
-pub fn recording() -> bool {
-    on()
-}
-
 #[cfg(unix)]
 mod unwind {
     use std::ffi::{c_int, c_void};

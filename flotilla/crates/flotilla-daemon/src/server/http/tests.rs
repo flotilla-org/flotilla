@@ -194,7 +194,7 @@ async fn allocations_are_recorded_from_a_start_to_a_stop() {
     }
     assert_eq!(daemon.call(CallerAuth::Bearer, stop()).await.status, StatusCode::CONFLICT, "nothing to stop");
     assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=lots"))).await.status, StatusCode::BAD_REQUEST);
-    assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=4096"))).await.json()["every"], 4096);
+    assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=4096"))).await.status, StatusCode::NO_CONTENT);
     assert_eq!(daemon.call(CallerAuth::Socket(None), post(path)).await.status, StatusCode::CONFLICT, "one at a time");
     daemon.clock.advance(chrono::TimeDelta::seconds(90));
     let reply = daemon.call(CallerAuth::Bearer, stop()).await;
