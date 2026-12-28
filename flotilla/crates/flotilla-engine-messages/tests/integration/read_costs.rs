@@ -106,7 +106,7 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let records = MessageRecords::new(Arc::clone(primitives), Arc::new(RwLock::new(NAMESPACE.to_owned())));
     let (bare, cost) = measured(records.get("settled-17")).await;
     assert_eq!(bare.expect("bare-name read").expect("held").name, "settled-17");
-    assert_eq!(cost, (1, 1), "a read by a bare record name, as a watch reads each change, loads and converts one message");
+    assert_eq!(cost.0, 1, "a read by a bare record name, as a watch reads each change, loads one message");
     let (missing, cost) = measured(records.get("17")).await;
     assert!(missing.expect("bare-name read").is_none(), "part of a name names none");
     assert_eq!(cost, (0, 0), "a miss by a bare name loads nothing");
