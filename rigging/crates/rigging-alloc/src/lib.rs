@@ -54,17 +54,6 @@ impl Counts {
             freed_bytes: self.freed_bytes.saturating_sub(earlier.freed_bytes),
         }
     }
-
-    /// Bytes allocated and not freed. A thread may free what another allocated, so this means
-    /// something for the process, and for one thread only while it keeps to its own.
-    pub fn live_bytes(&self) -> i64 {
-        self.allocated_bytes.wrapping_sub(self.freed_bytes) as i64
-    }
-
-    /// Allocations not freed; see [`Self::live_bytes`].
-    pub fn live_allocations(&self) -> i64 {
-        self.allocations.wrapping_sub(self.frees) as i64
-    }
 }
 
 impl AddAssign for Counts {

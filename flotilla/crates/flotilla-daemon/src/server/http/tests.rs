@@ -160,6 +160,9 @@ async fn hello_reports_build_identity_and_version_ranges() {
 async fn requests_are_operations_in_the_allocation_report() {
     use tracing_subscriber::layer::SubscriberExt as _;
     let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(flotilla_tracing::allocations::layer()));
+    // While one subscriber exists, tracing asks the default of whichever thread first reaches a
+    // span whether anybody wants it, and another test's thread has none.
+    let _second = tracing::Dispatch::new(tracing_subscriber::registry());
     let daemon = Incarnation::new();
     for table in ["one", "two"] {
         daemon.call(CallerAuth::Bearer, get(&format!("/tables/{table}/rows"))).await;
