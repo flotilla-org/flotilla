@@ -9,11 +9,11 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_address::{Address, Kind};
+use flotilla_address::Address;
 use flotilla_protocol::table::Row;
 use flotilla_schema::{ColumnType, Layout, Table, TableRole, TableSet};
 use flotilla_verbs::{
-    Handler, ParamDeclaration, ParamType, Picks, Presentation, Registered, VerbDeclaration, VerbEffect, VerbRegistry, Verbs,
+    Handler, Kind, ParamDeclaration, ParamType, Picks, Presentation, Registered, VerbDeclaration, VerbEffect, VerbRegistry, Verbs,
 };
 use serde_json::{json, Map, Value};
 
@@ -26,7 +26,7 @@ use crate::server::tables::Held;
 #[async_trait]
 pub(crate) trait Subjects: Send + Sync {
     /// The table holding `kind`'s rows; none when no table serves the kind.
-    fn table(&self, kind: Kind) -> Option<Table>;
+    fn table(&self, kind: Kind<'static>) -> Option<Table>;
 
     /// Where the subject at `address` in `namespace` is held: its current row when it is this
     /// host's own, or the home holding it.
@@ -85,7 +85,7 @@ impl Catalog {
         let Verbs { verbs, unmatched, listings } = registry.into_verbs();
         let mut entries = BTreeMap::new();
         // Each kind's default is the first of its defaults by name; any other is broken.
-        let mut first_defaults: BTreeMap<Kind, &'static str> = BTreeMap::new();
+        let mut first_defaults: BTreeMap<Kind<'static>, &'static str> = BTreeMap::new();
         for registered in verbs.iter().filter(|registered| registered.presentation.default) {
             let declaration = registered.handler.declaration();
             let first = first_defaults.entry(declaration.subject).or_insert(declaration.name);
@@ -116,6 +116,15 @@ impl Catalog {
                     }
                 }
                 None => problems.push(format!("no table serves `{}` subjects", declaration.subject)),
+            }
+            // A declaration takes any publisher's kind, but this daemon reads addresses of flotilla's
+            // alone. The subject's was checked by its table.
+            let named = declaration.params.iter().filter_map(|param| match param.ty {
+                ParamType::Subject(kind) => Some(kind),
+                _ => None,
+            });
+            for kind in named.chain(declaration.result).filter(|kind| flotilla_address::Kind::try_from(*kind).is_err()) {
+                problems.push(format!("`{kind}` is no kind of flotilla's"));
             }
             for (name, pick) in &presentation.params {
                 let Some(param) = declaration.params.iter().find(|param| param.name == name) else {
@@ -303,7 +312,7 @@ fn literal(param: &ParamDeclaration, default: &str) -> Result<Value, String> {
         ParamType::Enum if !param.options.contains(&default) => {
             return Err(format!("default `{default}` is not one of {}", param.options.join(", ")))
         }
-        ParamType::Subject(kind) if default.parse::<Address>().map_or(true, |address| address.kind() != kind) => {
+        ParamType::Subject(kind) if default.parse::<Address>().map_or(true, |address| address.kind().token() != kind) => {
             return Err(format!("default `{default}` is not a {kind} address"))
         }
         _ => Some(Value::from(default)),

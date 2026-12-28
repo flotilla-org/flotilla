@@ -116,6 +116,7 @@ pub use query::{interned_value, key_value, IndexQuery};
 pub use records::{Position, RecordRow, Records, RecordsFull};
 pub use reference::Ref;
 pub use registry::{AnyValue, KindRegistry, RegistryError, Typed};
+pub use rigging_address::Kind as OpenKind;
 #[doc(hidden)]
 pub use state::StateDelta;
 pub use state::{RowEdit, State};

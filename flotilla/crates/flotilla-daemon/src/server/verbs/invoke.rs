@@ -227,7 +227,7 @@ impl Verbs {
         let mut addresses: Vec<Address> = Vec::new();
         for subject in &request.subjects {
             let address: Address = subject.parse().map_err(|error| Refusal::Invalid(format!("subject `{subject}`: {error}")))?;
-            if address.kind() != entry.declaration.subject {
+            if address.kind().token() != entry.declaration.subject {
                 return Err(Refusal::Invalid(format!("subject `{subject}` is not a {}", entry.declaration.subject)));
             }
             if addresses.contains(&address) {
@@ -448,7 +448,9 @@ fn params(entry: &Entry, given: Map<String, Value>) -> Result<Params, Refusal> {
                 return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not one of {}", param.options.join(", "))));
             }
             // Text that is no address is a name the verb resolves.
-            (ParamType::Subject(kind), Value::String(text)) if text.parse::<Address>().is_ok_and(|address| address.kind() != kind) => {
+            (ParamType::Subject(kind), Value::String(text))
+                if text.parse::<Address>().is_ok_and(|address| address.kind().token() != kind) =>
+            {
                 return Err(Refusal::Invalid(format!("parameter `{name}`: `{text}` is not a {kind}")));
             }
             _ => {}

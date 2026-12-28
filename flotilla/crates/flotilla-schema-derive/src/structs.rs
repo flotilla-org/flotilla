@@ -185,7 +185,10 @@ fn kind_impls(
         .edges
         .as_ref()
         .map(|edges| quote!(layout.edges(<#edges as #schema::CodeEnum>::CODES, <#edges as #schema::CodeEnum>::NAMES);));
-    let named_by_address = type_attrs.named_by_address.as_ref().map(|kind| quote!(layout.named_by_address(#schema::AddressKind::#kind);));
+    let named_by_address = type_attrs.named_by_address.as_ref().map(|kind| {
+        let kind = kind.path(&schema);
+        quote!(layout.named_by_address(#kind);)
+    });
     let closed = type_attrs.closed.as_ref().map(|_| quote!(layout.closed();));
     quote! {
         #element

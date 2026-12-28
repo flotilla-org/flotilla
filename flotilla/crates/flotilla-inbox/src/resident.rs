@@ -2,10 +2,7 @@
 //! store/log and caller-owned ports/evidence are not replica allocations.
 //! `tests/resident_allocations.rs` calibrates these heuristic charges against
 //! live Rust allocations; extend its shape coverage when accepted types change.
-use std::{
-    collections::BTreeMap,
-    mem::{size_of, size_of_val},
-};
+use std::{collections::BTreeMap, mem::size_of};
 
 use flotilla_schema::{Address, Timestamp};
 use flotilla_state_machines::{
@@ -42,12 +39,12 @@ pub struct Residency {
 }
 
 pub(crate) fn address(value: &Address) -> usize {
-    // Address clones allocate canonical text, segment Vec and decoded strings.
-    // Two segment slots per live segment cover Vec growth; canonical length
+    // Address clones allocate canonical text, the Vec of values and decoded strings.
+    // Two value slots per live segment cover Vec growth; canonical length
     // plus parse-time String growth bounds decoded values/optional subject.
     // A factor of two failed calibration for a 142-byte parsed address; four
     // covers that capacity. Calibration measures freshly parsed and cloned shapes.
-    size_of::<Address>() + value.as_str().len() * 4 + size_of_val(value.segments()) * 2
+    size_of::<Address>() + value.as_str().len() * 4 + value.segments().len() * size_of::<String>() * 2
 }
 
 pub(crate) fn receiver(value: &Receiver) -> usize {

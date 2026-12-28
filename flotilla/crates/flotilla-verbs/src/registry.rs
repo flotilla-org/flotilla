@@ -5,8 +5,8 @@
 //! [`SubjectTable`] here too.
 use std::{fmt, sync::Arc};
 
-use flotilla_address::Kind;
 use flotilla_schema::Table;
+use rigging_address::Kind;
 
 use crate::{Handler, NativeVerb, Presentation, SubjectTable};
 
@@ -23,7 +23,7 @@ pub struct Registered {
 pub enum Duplicate {
     Verb(&'static str),
     Presentation(String),
-    Subject(Kind),
+    Subject(Kind<'static>),
 }
 
 impl fmt::Display for Duplicate {
@@ -174,10 +174,10 @@ mod tests {
     // refused and the first is kept.
     #[test]
     fn a_subject_kind_is_registered_once() {
-        let table = |table| SubjectTable { kind: Kind::Convoy, table, address: |_| None, described: &[], parent: None };
+        let table = |table| SubjectTable { kind: Kind::new("convoy"), table, address: |_| None, described: &[], parent: None };
         let mut registry = VerbRegistry::new();
         registry.register_subject(table("convoys")).unwrap();
-        assert_eq!(registry.register_subject(table("other")), Err(Duplicate::Subject(Kind::Convoy)));
+        assert_eq!(registry.register_subject(table("other")), Err(Duplicate::Subject(Kind::new("convoy"))));
         assert_eq!(registry.subjects().iter().map(|subject| subject.table).collect::<Vec<_>>(), ["convoys"]);
     }
 }

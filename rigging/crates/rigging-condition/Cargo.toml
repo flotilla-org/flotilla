@@ -10,6 +10,7 @@ edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 [dependencies]
+rigging-address = {workspace = true}
 serde.workspace = true
 serde.features = ["derive"]
 thiserror = {workspace = true}

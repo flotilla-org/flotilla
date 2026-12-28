@@ -544,7 +544,7 @@ async fn pending_spill_and_restart_use_declared_index() {
     async fn run<L: InboxLog + Clone + 'static>(source: L) {
         let source = CountingLog::wrap(source);
         let evidence = Arc::new(Evidence::default());
-        let backend = EngineInbox::open_with_budgets("test", source.clone(), evidence.clone(), Arc::new(Supervisors), 65536, 1100).unwrap(); // two message addresses fit, a third spills
+        let backend = EngineInbox::open_with_budgets("test", source.clone(), evidence.clone(), Arc::new(Supervisors), 65536, 1000).unwrap(); // two message addresses fit, a third spills
         backend.bind(inbox(), consumer("a")).await.unwrap();
         let mut names = Vec::new();
         for _ in 0..2 {
@@ -578,7 +578,7 @@ async fn pending_spill_and_restart_use_declared_index() {
         assert_eq!(source.read_counts().pending_pages, 0, "fitting inbox serves cached order");
         drop(backend);
         source.reset_read_counts();
-        let recovered = EngineInbox::open_with_budgets("test", source.clone(), evidence.clone(), Arc::new(Supervisors), 0, 1100).unwrap();
+        let recovered = EngineInbox::open_with_budgets("test", source.clone(), evidence.clone(), Arc::new(Supervisors), 0, 1000).unwrap();
         assert!(source.read_counts().pending_key_pages > 0, "restart reads key-only declared index to rebuild cache");
         assert_eq!(source.read_counts().scan_resource_loads, 4, "startup decodes each current body once");
         assert_eq!(source.read_counts().resource_loads, 0, "rebuilding Pending order decodes no bodies");

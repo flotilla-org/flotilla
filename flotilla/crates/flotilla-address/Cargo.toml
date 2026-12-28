@@ -4,11 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "ADR 0066 addresses: typed segments, canonical encoding, normalisation, record names and the condition grammar"
 
-# Depends on no other flotilla crate, so the engine and storage stack and
-# sibling projects can adopt it on its own.
+# flotilla's own grammar over rigging-address, which holds the format every project shares.
+# Depends on no other flotilla crate, so the engine and storage stack can adopt it on its own.
 license = "Apache-2.0 OR MIT"
 [dependencies]
-percent-encoding = {workspace = true}
+rigging-address = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 sha2 = {workspace = true}

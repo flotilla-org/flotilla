@@ -24,7 +24,7 @@ pub enum Type {
     String,
     /// One of the listed strings: equality and `in` only, no ordering.
     Enum(BTreeSet<String>),
-    /// Canonical ADR 0066 address text: equality, `in` and `under`, no ordering.
+    /// Canonical address text ([`rigging_address`]): equality, `in` and `under`, no ordering.
     Address,
     Timestamp,
     Duration,
@@ -163,9 +163,10 @@ impl Schema {
         Ok(())
     }
 
-    /// The hook that validates `address` literals and bound values, such as
-    /// flotilla's check for canonical ADR 0066 text. `under` is defined on
-    /// canonical text alone, so a consumer with addresses should set one.
+    /// The hook that validates `address` literals and bound values, for a
+    /// consumer whose own grammar is stricter than the shared format, such as
+    /// flotilla's. Without one they are checked by [`rigging_address`]:
+    /// `under` is defined on canonical text alone.
     pub fn validate_addresses(&mut self, check: impl Fn(&str) -> Result<(), String> + Send + Sync + 'static) {
         self.addresses = Some(Arc::new(check));
     }
@@ -185,7 +186,7 @@ impl Schema {
     fn check_address(&self, text: &str) -> Result<(), String> {
         match &self.addresses {
             Some(check) => check(text),
-            None => Ok(()),
+            None => text.parse::<rigging_address::Address>().map(drop).map_err(|error| error.to_string()),
         }
     }
 }

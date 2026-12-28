@@ -1,8 +1,13 @@
 //! Parsing `#[store(...)]`: the closed attribute list, and nothing else.
 
 use proc_macro2::{Span, TokenStream};
-use quote::ToTokens;
-use syn::{parenthesized, spanned::Spanned, Attribute, LitStr};
+use quote::{quote, ToTokens};
+use syn::{
+    parenthesized,
+    parse::{Parse, ParseStream},
+    spanned::Spanned,
+    Attribute, LitStr,
+};
 
 /// The closed attribute list, named by every refusal. `flotilla-schema` repeats this text in its
 /// trait diagnostics and a test there keeps the two equal.
@@ -41,8 +46,45 @@ pub(crate) struct TypeAttrs {
     /// it is stored, a map key or set value included, as an `Address` is in `ad`.
     pub intern: Option<LitStr>,
     /// `named_by_address = ChangeRequest` on a kind: each record's name is the canonical address
-    /// of a subject of that `flotilla_address::Kind`.
-    pub named_by_address: Option<syn::Ident>,
+    /// of a subject of that `flotilla_address::Kind`, or of any publisher's kind written as its
+    /// token, `named_by_address = "surface"`.
+    pub named_by_address: Option<AddressKind>,
+}
+
+/// The address kind of `named_by_address`: a variant of flotilla's own kinds, or the token of any
+/// publisher's.
+pub(crate) enum AddressKind {
+    Flotilla(syn::Ident),
+    Token(LitStr),
+}
+
+impl AddressKind {
+    /// The kind, as an expression.
+    pub fn path(&self, schema: &TokenStream) -> TokenStream {
+        match self {
+            Self::Flotilla(variant) => quote!(#schema::AddressKind::#variant),
+            Self::Token(token) => quote!(const { #schema::OpenKind::new(#token) }),
+        }
+    }
+}
+
+impl Parse for AddressKind {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(LitStr) {
+            input.parse().map(Self::Token)
+        } else {
+            input.parse().map(Self::Flotilla)
+        }
+    }
+}
+
+impl ToTokens for AddressKind {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        match self {
+            Self::Flotilla(variant) => variant.to_tokens(tokens),
+            Self::Token(token) => token.to_tokens(tokens),
+        }
+    }
 }
 
 /// A field's storage attributes: at most one shape attribute, and an optional `alias = "old"`
@@ -203,7 +245,7 @@ pub(crate) fn type_attrs(attrs: &[Attribute]) -> syn::Result<TypeAttrs> {
                     }
                 }
                 "named_by_address" => {
-                    let value: syn::Ident = meta.value()?.parse()?;
+                    let value = meta.value()?.parse()?;
                     if parsed.named_by_address.replace(value).is_some() {
                         return Err(meta.error("`named_by_address` is given twice"));
                     }

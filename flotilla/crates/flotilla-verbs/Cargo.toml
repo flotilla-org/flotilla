@@ -14,6 +14,7 @@ flotilla-presentation = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-schema = {workspace = true}
 flotilla-schema-derive = {workspace = true}
+rigging-address = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 
