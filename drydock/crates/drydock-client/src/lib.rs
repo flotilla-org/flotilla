@@ -216,9 +216,11 @@ impl Client {
         let limit = self.request_timeout.unwrap_or(limit);
         tokio::time::timeout(limit, call).await.map_err(|_| Error::Timeout(limit))?
     }
-    async fn execute_buffered(&self, request: reqwest::RequestBuilder) -> Result<http::Response<bytes::Bytes>> {
-        let request = request.build().map_err(|e| Error::InvalidRequest(chain(&e)))?;
-        http_execute!(self.http, request).map_err(Error::Transport)
+    async fn execute_buffered(&self, limit: Duration, request: reqwest::RequestBuilder) -> Result<http::Response<bytes::Bytes>> {
+        let mut request = request.build().map_err(|e| Error::InvalidRequest(chain(&e)))?;
+        // In place of the transport's own limit, and later than ours, which says what it was.
+        *request.timeout_mut() = Some(self.request_timeout.unwrap_or(limit).saturating_add(ORDINARY));
+        self.within(limit, async { http_execute!(self.http, request).map_err(Error::Transport) }).await
     }
     async fn call<T: DeserializeOwned, B: Serialize + ?Sized>(&self, method: Method, segments: &[&str], body: Option<&B>) -> Result<T> {
         let mut request = self.request(method, segments)?;
@@ -248,13 +250,13 @@ impl Client {
         limit: Duration,
         request: reqwest::RequestBuilder,
     ) -> std::result::Result<(u16, T), ProvisionError> {
-        provisioned(self.within(limit, self.execute_buffered(request)).await)
+        provisioned(self.execute_buffered(limit, request).await)
     }
     async fn execute_response<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<(u16, T)> {
         self.execute_within(ORDINARY, request).await
     }
     async fn execute_within<T: DeserializeOwned>(&self, limit: Duration, request: reqwest::RequestBuilder) -> Result<(u16, T)> {
-        decode(self.within(limit, self.execute_buffered(request)).await?)
+        decode(self.execute_buffered(limit, request).await?)
     }
     /// Replace the bearer credential while preserving the endpoint and HTTP port.
     pub fn with_bearer(mut self, bearer: Option<Secret>) -> Self {
@@ -294,7 +296,7 @@ impl Client {
         if let Some(body) = body {
             request = request.json(body);
         }
-        let response = self.bounded(self.execute_buffered(request)).await?;
+        let response = self.execute_buffered(ORDINARY, request).await?;
         let value = if response.body().is_empty() {
             serde_json::Value::Null
         } else {

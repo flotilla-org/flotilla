@@ -122,6 +122,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Command::Shell { provider, id } => {
+            // Its route asks the provider for the environment's reach.
+            let client = client.clone().with_request_timeout(client.wait_for(&provider, "reach").await?);
             let session: drydock::shell::Session =
                 call(&client, Method::POST, &["v1", "providers", &provider, "environments", &id, "shell"], None).await?;
             let status = drydock::shell::SshCommand::new(session)?.run().await?;

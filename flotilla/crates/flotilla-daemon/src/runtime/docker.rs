@@ -419,7 +419,7 @@ impl DockerControllerRuntime {
         let handle = match provider.provision(env_id.clone(), &prepared, opts.into()).await {
             Ok(handle) => handle,
             // Retained backing may still use staged credentials and harness homes.
-            Err(error @ (EnvironmentProvisionError::RetryAdoption(_) | EnvironmentProvisionError::Unanswered(_))) => return Err(error),
+            Err(error @ EnvironmentProvisionError::RetryAdoption(_)) => return Err(error),
             Err(error) => {
                 let cleanup_errors =
                     forget_environment_state(self.state.credential_store.as_deref(), self.state.agent_material.as_deref(), name).await;

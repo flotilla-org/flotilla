@@ -131,6 +131,12 @@ const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const OBSERVATION: KindCode = <HostObservation as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
 
+/// A failure time alone may fix: tried again on the kind's backoff, up to its failure limit.
+fn tried_again(detail: String) -> ProviderFailure {
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+    ProviderFailure { retry_at: Some(now), ..failed(detail, true) }
+}
+
 fn failed(detail: impl Into<String>, retryable: bool) -> ProviderFailure {
     let category = if retryable { CauseCategory::Transient } else { CauseCategory::External };
     ProviderFailure::new(Cause::new(category, detail.into()), retryable)
@@ -274,13 +280,12 @@ where
             Ok(provisioning) => provisioning,
             // The backing is retained; another attempt adopts it.
             Err(EnvironmentProvisionError::RetryAdoption(message)) => {
-                return Err(failed(format!("adoption failed; backing retained for retry: {message}"), true))
+                return Err(tried_again(format!("adoption failed; backing retained for retry: {message}")))
             }
             // The provider may still be making it. Asked again under the same name, on the kind's
             // backoff and within its failure limit, it answers with the one it made.
             Err(EnvironmentProvisionError::Unanswered(message)) => {
-                let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
-                return Err(ProviderFailure { retry_at: Some(now), ..failed(message, true) });
+                return Err(tried_again(message));
             }
             Err(error) if spec.docker.is_some() && error.to_string().starts_with("waiting on build:") => {
                 return Err(failed(error.to_string(), true))

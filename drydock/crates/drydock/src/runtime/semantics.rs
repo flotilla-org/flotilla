@@ -355,7 +355,18 @@ impl Provider for Added {
         self.inner.rate_limits()
     }
     fn time_limits(&self) -> Vec<TimeLimit> {
-        self.inner.time_limits()
+        // What drydockd waits for once the module has answered is time the operation takes too.
+        let mut limits = self.inner.time_limits();
+        if self.settle {
+            for limit in limits.iter_mut().filter(|limit| matches!(limit.operation.as_str(), "provision" | "suspend" | "pause" | "resume"))
+            {
+                limit.seconds = limit.seconds.saturating_add(self.wait.as_secs());
+            }
+            if self.stops_first {
+                limits.push(TimeLimit::new("destroy", self.wait.as_secs()));
+            }
+        }
+        limits
     }
     async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
         self.inner.prepare(r, c).await

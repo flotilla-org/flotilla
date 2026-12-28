@@ -636,3 +636,21 @@ async fn a_vessel_on_the_host_filesystem_keeps_its_agents_user() {
         }
     }
 }
+
+// #5666: a set-up step whose answer is lost costs the new vessel nothing: it is kept, and the next
+// try sets up the same one.
+#[tokio::test]
+async fn a_lost_answer_in_set_up_keeps_the_new_vessel_for_the_next_try() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider().with_lab_reach(Some(("lab.internal".into(), 3000))).with_guest_lab_port(8443);
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    *fixture.api.lost_outwards.lock().unwrap() = 1;
+    let id = EnvironmentId::new("vessel");
+    let lost = provider.provision(id.clone(), &prepared, Default::default()).await.err().expect("no answer");
+    assert!(matches!(&lost, EnvironmentProvisionError::Unanswered(why) if why.contains("connection reset")), "{lost:?}");
+    let kept = fixture.api.list("memory").await.unwrap();
+    assert_eq!(kept.len(), 1, "the new vessel is kept");
+    let handle = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
+    assert_eq!(handle.backing_id(), kept[0].id);
+    assert_eq!(fixture.api.list("memory").await.unwrap().len(), 1);
+}

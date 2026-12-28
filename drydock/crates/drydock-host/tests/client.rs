@@ -217,7 +217,8 @@ async fn version_mismatch_refused() {
     assert_eq!(http.calls.lock().unwrap().len(), 1);
 }
 
-/// A server that declares `limits` and answers a prepare or a list only after `takes`.
+/// A server that declares `limits` and answers a prepare or a list only after `takes`, behind a
+/// transport that, as the one to a URL, allows a request that states no limit 30 s.
 struct Slow {
     limits: serde_json::Value,
     takes: Duration,
@@ -229,6 +230,11 @@ impl rigging_http_client::HttpClient for Slow {
         request: reqwest::Request,
         _: &rigging_http_client::ChannelLabel,
     ) -> Result<http::Response<bytes::Bytes>, String> {
+        let transport = request.timeout().copied().unwrap_or(Duration::from_secs(30));
+        let answered = async |body| match tokio::time::timeout(transport, tokio::time::sleep(self.takes)).await {
+            Ok(()) => Ok(body),
+            Err(_) => Err("the transport's limit".to_owned()),
+        };
         let body = match request.url().path().rsplit('/').next().unwrap() {
             "a" => {
                 let mut declaration = serde_json::json!({"provider":"a","module":"memory","capabilities":{"workspace_root":"/","suspend_resume":false,"export":false,"egress":{"routes":[],"model":{"shapes":[],"enforced":"none","mutable_while_running":false}},"fallback_runner":false,"bootstrap":"bake","usage":false,"quota":false},"readiness":{"status":"ready"},"rate_limits":[],"ports":{"exec":false,"suspend_resume":false,"export":false,"usage":false,"quota":false}});
@@ -237,14 +243,11 @@ impl rigging_http_client::HttpClient for Slow {
                 }
                 declaration
             }
-            "prepare" => {
-                tokio::time::sleep(self.takes).await;
-                serde_json::json!({"provider":"a","id":"i","platform":{"os":"linux","architecture":"amd64"},"image_digest":"i","tools_digest":"t"})
-            }
-            _ => {
-                tokio::time::sleep(self.takes).await;
-                serde_json::json!([])
-            }
+            "prepare" => answered(
+                serde_json::json!({"provider":"a","id":"i","platform":{"os":"linux","architecture":"amd64"},"image_digest":"i","tools_digest":"t"}),
+            )
+            .await?,
+            _ => answered(serde_json::json!([])).await?,
         };
         Ok(http::Response::new(bytes::Bytes::from(body.to_string())))
     }

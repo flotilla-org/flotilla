@@ -841,6 +841,9 @@ mod semantics_layer {
             c.destroys_stopped_only = self.1.stopping.load(std::sync::atomic::Ordering::SeqCst) > 0;
             c
         }
+        fn time_limits(&self) -> Vec<TimeLimit> {
+            vec![TimeLimit::new("provision", 700)]
+        }
         async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
             self.0.prepare(r, c).await
         }
@@ -983,6 +986,17 @@ mod semantics_layer {
     }
     fn refused(result: &std::result::Result<(), crate::client::Error>) -> bool {
         matches!(result, Err(crate::client::Error::Protocol(ProtocolError::Refused { .. })))
+    }
+
+    // #5666: what drydockd waits for around the module's own step, an environment to settle or to
+    // stop, is in the limit it keeps and declares.
+    #[tokio::test]
+    async fn a_limit_includes_the_wait_for_an_environment_to_settle() {
+        let vendor = Arc::new(Vendor { stopping: 1.into(), ..Default::default() });
+        let host = configured(&vendor, serde_json::json!({"semantics": {"wait_seconds": 50}})).await;
+        let declared = ProviderApi::provider(&host, "a").await.unwrap().time_limits;
+        let limit = |operation| time_limit(&declared, operation).map(|limit| limit.as_secs());
+        assert_eq!((limit("provision"), limit("destroy"), limit("prepare")), (Some(780), Some(80), Some(600)));
     }
 
     // On a shared account, every by-id operation on an environment the
