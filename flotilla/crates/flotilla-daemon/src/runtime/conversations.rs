@@ -15,7 +15,6 @@ use std::{
     future::Future,
     path::PathBuf,
     sync::Arc,
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -32,10 +31,7 @@ use flotilla_schema::{reads::carry, Kind};
 use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Shipped, SourceFile, VesselFiles};
 use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
 use futures::{future::pending, stream, stream::BoxStream, Stream, StreamExt};
-use tokio::{
-    task::spawn_blocking,
-    time::{sleep_until, Instant},
-};
+use tokio::task::spawn_blocking;
 use tracing::info;
 
 use super::{
@@ -56,9 +52,6 @@ const READ_ENOUGH: u64 = 8 * 1024 * 1024;
 
 /// The number an event had at its crew's server, and what it is passed on as.
 type Passed = Result<(u64, Vec<Event>), String>;
-
-/// How soon after a crew's stream closed its session's record says it has ended, if that is why.
-const SAID_WITHIN: Duration = Duration::from_secs(10);
 
 type Sessions = Resource<AgentSession>;
 
@@ -275,17 +268,8 @@ impl Reader {
     async fn passed_on(&self, address: &Address, fed: Fed, watch: EngineWatch, after: Option<u64>) -> Result<Watched, Unserved> {
         let socket = self.server(&fed).await?;
         let (hello, events) = passed_on::watch(&socket, &fed.thread, after).await.map_err(unread)?;
-        let feed = Feed {
-            reader: self.clone(),
-            address: address.clone(),
-            fed,
-            socket,
-            watch,
-            events: Some(events.boxed()),
-            closed: None,
-            read: 0,
-            last: None,
-        };
+        let feed =
+            Feed { reader: self.clone(), address: address.clone(), fed, socket, watch, events: Some(events.boxed()), read: 0, last: None };
         Ok(Watched { hello, more_at: None, events: feed.events().boxed() })
     }
 
@@ -508,10 +492,8 @@ struct Feed {
     fed: Fed,
     socket: PathBuf,
     watch: EngineWatch,
-    /// None once it closed or failed.
+    /// None once its server closed it: the session's record then says that it has ended.
     events: Option<BoxStream<'static, Passed>>,
-    /// Until when the session's record may say that its end closed the stream, and why else it did.
-    closed: Option<(Instant, Option<String>)>,
     /// The newest of the server's events read.
     read: u64,
     /// The newest there is, once the session has ended.
@@ -529,13 +511,9 @@ impl Steps for Feed {
                 return Ok((Vec::new(), false));
             }
             let event = async {
-                match (&mut self.events, &self.closed) {
-                    (Some(events), _) => events.next().await,
-                    (None, Some((until, _))) => {
-                        sleep_until(*until).await;
-                        None
-                    }
-                    (None, None) => pending().await,
+                match &mut self.events {
+                    Some(events) => events.next().await,
+                    None => pending().await,
                 }
             };
             tokio::select! {
@@ -546,12 +524,8 @@ impl Steps for Feed {
                         Change::Rescan(home) => home == self.fed.home,
                     });
                     if changed && self.ended().await? {
-                        match self.closed.take() {
-                            // A server closes a stream it has sent all of; one that broke off has more, in
-                            // what the crew's harness kept.
-                            Some((_, Some(why))) => return Err(why),
-                            Some((_, None)) => return Ok((Vec::new(), false)),
-                            None => {}
+                        if self.events.is_none() {
+                            return Ok((Vec::new(), false));
                         }
                         // What its server has still to say, if that is there: it says no more once closed.
                         self.last = Some(passed_on::newest(&self.socket, &self.fed.thread).await.unwrap_or(u64::MAX));
@@ -564,21 +538,13 @@ impl Steps for Feed {
                             return Ok((events, true));
                         }
                     }
-                    ended if self.last.is_some() => {
-                        ended.transpose()?;
-                        return match self.last {
-                            Some(last) if last != u64::MAX => Err("its server closed the stream before its end".into()),
-                            _ => Ok((Vec::new(), false)),
-                        };
-                    }
-                    None if self.closed.is_some() => {
-                        let why = self.closed.take().and_then(|(_, why)| why);
-                        return Err(why.unwrap_or_else(|| "its server closed the stream".into()));
-                    }
-                    ended => {
-                        self.events = None;
-                        self.closed = Some((Instant::now() + SAID_WITHIN, ended.and_then(Result::err)));
-                    }
+                    // One that broke off has more, in what the crew's harness kept.
+                    Some(Err(why)) => return Err(why),
+                    None => match self.last {
+                        None => self.events = None,
+                        Some(u64::MAX) => return Ok((Vec::new(), false)),
+                        Some(_) => return Err("its server closed the stream before its end".into()),
+                    },
                 },
             }
         }
