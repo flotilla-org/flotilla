@@ -121,3 +121,16 @@ fn a_refusal_says_where() {
     let session: Session = read(written()).expect("reads");
     assert_eq!(write(&session, serde_json::value::Serializer).expect("writes"), written());
 }
+
+#[test]
+fn an_authoring_surface_still_names_each_unknown_field() {
+    // How `manifest apply` and `flotillad validate` find them: the format's reader is wrapped.
+    let mut value = written();
+    value["phase"]["lost"]["atempts"] = json!(3);
+    value["typo"] = json!({"deep": true});
+    let mut unknown = Vec::new();
+    let read: Session = serde_ignored::deserialize(value, |path| unknown.push(path.to_string())).expect("reads");
+    assert_eq!(read.phase, Phase::Lost { attempts: 2 });
+    unknown.sort();
+    assert_eq!(unknown, ["phase.lost.atempts", "typo"]);
+}
