@@ -49,12 +49,12 @@ pub(crate) struct RecordExtras {
 }
 
 impl RecordExtras {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.columns.is_empty() && self.tables.is_empty()
     }
 
     /// Whether it holds a value this build would have to leave out of the record.
-    fn holds_values(&self) -> bool {
+    pub(super) fn holds_values(&self) -> bool {
         self.columns.values().any(|(_, rows)| rows.values().flatten().any(|value| *value != Value::Null))
             || self.tables.iter().any(|(_, rows)| !rows.is_empty())
     }
@@ -126,7 +126,7 @@ pub(crate) fn row_documents(rows: &Rows, into: &mut BTreeSet<Hash>) {
     into.extend(rows.tables.iter().flatten().flat_map(|row| row.key.iter().chain(&row.values)).filter_map(object));
 }
 
-/// A record as a state holds it between entries.
+/// A record in its row form, as parts are read and written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Held {
     pub record: StateRecord,
@@ -138,19 +138,15 @@ pub(crate) struct Held {
 impl Held {
     /// The record as readers see it: unread when marked, or when its kind is closed and the
     /// snapshot held a value of it this build leaves out.
-    pub(crate) fn seen(&self, closed: bool) -> StateRecord {
-        StateRecord { unread: self.unread(closed), ..self.record.clone() }
-    }
-
-    /// Whether a reader finds the record unread: see [`Held::seen`].
-    pub(crate) fn unread(&self, closed: bool) -> bool {
-        self.marked || closed && self.extras.holds_values()
+    pub(crate) fn seen(self, closed: bool) -> StateRecord {
+        StateRecord { unread: self.marked || closed && self.extras.holds_values(), ..self.record }
     }
 }
 
-/// One kind's state read from a part: its records by name, and the deleted ones.
-pub(crate) struct ReadPart {
-    pub records: BTreeMap<String, Held>,
+/// One kind's state read from a part: its records by name, each as its reader keeps it, and the
+/// deleted ones.
+pub(crate) struct ReadPart<T> {
+    pub records: BTreeMap<String, T>,
     pub deleted: BTreeMap<String, u64>,
 }
 
@@ -192,8 +188,14 @@ impl Codec {
         sql.headers().into_iter().map(|header| SnapshotTable { path: header.path, key: header.key, columns: header.columns }).collect()
     }
 
-    /// Reads `part`, of a kind this build knows, by name.
-    pub(crate) fn read(&self, log: &str, kind: KindCode, part: &SnapshotPart) -> Result<ReadPart, StateError> {
+    /// Reads `part`, of a kind this build knows, by name, keeping each record as `keep` makes it.
+    pub(crate) fn read<T>(
+        &self,
+        log: &str,
+        kind: KindCode,
+        part: &SnapshotPart,
+        keep: impl Fn(Held) -> T,
+    ) -> Result<ReadPart<T>, StateError> {
         let refuse = |reason: String| StateError::Snapshot { log: log.to_owned(), kind: part.kind.clone(), reason };
         let document = SnapshotDocument::decode(&part.body).map_err(|error| refuse(error.to_string()))?;
         if document.kind != part.kind {
@@ -265,23 +267,23 @@ impl Codec {
                 marked: record.u,
                 extras,
             };
-            records.insert(record.n, held);
+            records.insert(record.n, keep(held));
         }
         let deleted = document.deleted.into_iter().map(|deleted| (deleted.n, deleted.s)).collect();
         Ok(ReadPart { records, deleted })
     }
 
     /// Writes `kind`'s records and deleted records as a part.
-    pub(crate) fn write<'h>(
+    pub(crate) fn write<'n>(
         &self,
         kind: KindCode,
-        records: impl IntoIterator<Item = &'h Held>,
-        deleted: impl IntoIterator<Item = (&'h str, u64)>,
+        records: impl IntoIterator<Item = Held>,
+        deleted: impl IntoIterator<Item = (&'n str, u64)>,
     ) -> Result<SnapshotPart, StateError> {
         let sql = self.kinds.get(&kind).ok_or_else(|| StateError::storage(format!("kind {kind} is not known")))?;
         let mut tables = Codec::headers(sql);
         let declared = tables.len();
-        let records: Vec<&Held> = records.into_iter().collect();
+        let records: Vec<Held> = records.into_iter().collect();
         let extras: Vec<RecordExtras> = records.iter().map(|held| held.extras.retained(&held.record.rows)).collect();
         // Undeclared columns, per declared table, in the order first met.
         let mut extra_columns: BTreeMap<usize, Vec<String>> = BTreeMap::new();
@@ -305,26 +307,26 @@ impl Codec {
         }
         let mut document = SnapshotDocument::new(kind.as_str(), tables.clone());
         for (held, extra) in records.into_iter().zip(&extras) {
-            let record = &held.record;
+            let record = held.record;
             let mut r: Vec<Vec<Vec<Value>>> = Vec::with_capacity(tables.len());
-            for (table, rows) in record.rows.tables.iter().enumerate().take(declared) {
+            for (table, rows) in record.rows.tables.into_iter().enumerate().take(declared) {
                 let names = extra_columns.get(&table).map(Vec::as_slice).unwrap_or_default();
                 let found = extra.columns.get(&table);
-                let mut sorted: Vec<&Row> = rows.iter().collect();
+                let mut sorted = rows;
                 sorted.sort_by(|left, right| left.key.cmp(&right.key));
                 r.push(
                     sorted
                         .into_iter()
                         .map(|row| {
-                            let mut flat: Vec<Value> = row.key.iter().chain(&row.values).cloned().collect();
-                            for name in names {
+                            let more = names.iter().map(|name| {
                                 let value = found.and_then(|(held_names, values)| {
                                     let at = held_names.iter().position(|held| held == name)?;
                                     values.get(&row.key)?.get(at).cloned()
                                 });
-                                flat.push(value.unwrap_or(Value::Null));
-                            }
-                            flat
+                                value.unwrap_or(Value::Null)
+                            });
+                            let more: Vec<Value> = more.collect();
+                            row.key.into_iter().chain(row.values).chain(more).collect()
                         })
                         .collect(),
                 );
@@ -333,10 +335,10 @@ impl Codec {
                 r.push(extra.tables.iter().find(|(held, _)| held == header).map(|(_, rows)| rows.clone()).unwrap_or_default());
             }
             document.records.push(SnapshotRecord {
-                n: record.name.clone(),
+                n: record.name,
                 s: record.position,
                 c: record.created,
-                w: record.why.clone(),
+                w: record.why,
                 r,
                 u: held.marked,
             });

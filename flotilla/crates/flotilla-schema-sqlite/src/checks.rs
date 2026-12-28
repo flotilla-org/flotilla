@@ -4,16 +4,19 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{ColumnDef, ColumnType, Guard, Row, Rows, Rule, Table, TableSet, Value, When};
+use flotilla_schema::{ColumnDef, ColumnType, Guard, Rule, Table, TableSet, When};
 
-use crate::StoreError;
+use crate::{
+    engine_state::{Cell, Flat, FlatRow},
+    StoreError,
+};
 
-/// Refuses `rows`, one record of `set`'s kind, when a row breaks a rule of its table.
-pub(crate) fn check_rows(set: &TableSet, rows: &Rows) -> Result<(), StoreError> {
-    for (table, rows) in set.tables.iter().zip(&rows.tables) {
+/// Refuses `record`, of `set`'s kind, when a row breaks a rule of its table.
+pub(crate) fn check_rows(set: &TableSet, record: &Flat) -> Result<(), StoreError> {
+    for (at, table) in set.tables.iter().enumerate() {
         let refuse = |reason: String| StoreError::Row { table: table.name.clone(), reason };
-        for row in rows {
-            let cells = table.key.iter().zip(&row.key).chain(table.columns.iter().zip(&row.values));
+        for row in record.rows(at) {
+            let cells = table.key.iter().zip(row.keys()).chain(table.columns.iter().zip(row.values()));
             for (column, value) in cells {
                 if !fits(column, value) {
                     return Err(refuse(format!("column {} takes no such value", column.name)));
@@ -28,11 +31,11 @@ pub(crate) fn check_rows(set: &TableSet, rows: &Rows) -> Result<(), StoreError> 
         }
         for index in set.indexes.iter().filter(|index| index.unique && index.table == table.name) {
             let mut seen = BTreeSet::new();
-            for row in rows {
+            for row in record.rows(at) {
                 // The owner is the parent row, as the index leads with its key.
-                let owner = &row.key[..table.parent_key().len()];
-                let key: Vec<&Value> = index.eq.iter().filter_map(|name| cell(table, row, name)).collect();
-                if !key.contains(&&Value::Null) && !seen.insert((owner, key)) {
+                let owner: Vec<Cell<'_>> = row.keys().take(table.parent_key().len()).collect();
+                let key: Vec<Cell<'_>> = index.eq.iter().filter_map(|name| cell(table, row, name)).collect();
+                if !key.contains(&Cell::Null) && !seen.insert((owner, key)) {
                     return Err(refuse(format!("two rows of one owner share {}", index.eq.join(", "))));
                 }
             }
@@ -41,31 +44,31 @@ pub(crate) fn check_rows(set: &TableSet, rows: &Rows) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn fits(column: &ColumnDef, value: &Value) -> bool {
+fn fits(column: &ColumnDef, value: Cell<'_>) -> bool {
     match (&column.ty, value) {
-        (_, Value::Null) => column.nullable,
-        (ColumnType::Bool, Value::Int(value)) => matches!(value, 0 | 1),
-        (ColumnType::Integer | ColumnType::Timestamp, Value::Int(_)) => true,
-        (ColumnType::Text | ColumnType::Code(_), Value::Text(_)) => true,
-        (ColumnType::Blob | ColumnType::Cbor, Value::Blob(_)) => true,
-        (ColumnType::Interned(_), Value::Str(_)) => true,
-        (ColumnType::Ref, Value::Ref(_)) => true,
-        (ColumnType::Frozen, Value::Object(_)) => true,
+        (_, Cell::Null) => column.nullable,
+        (ColumnType::Bool, Cell::Int(value)) => matches!(value, 0 | 1),
+        (ColumnType::Integer | ColumnType::Timestamp, Cell::Int(_)) => true,
+        (ColumnType::Text | ColumnType::Code(_), Cell::Text(_)) => true,
+        (ColumnType::Blob | ColumnType::Cbor, Cell::Blob(_)) => true,
+        (ColumnType::Interned(_), Cell::Str(_)) => true,
+        (ColumnType::Ref, Cell::Ref(_)) => true,
+        (ColumnType::Frozen, Cell::Object(_)) => true,
         _ => false,
     }
 }
 
-fn cell<'r>(table: &Table, row: &'r Row, name: &str) -> Option<&'r Value> {
-    let key = table.key.iter().position(|column| column.name == name).and_then(|at| row.key.get(at));
-    key.or_else(|| table.columns.iter().position(|column| column.name == name).and_then(|at| row.values.get(at)))
+fn cell<'r>(table: &Table, row: FlatRow<'r>, name: &str) -> Option<Cell<'r>> {
+    let key = table.key.iter().position(|column| column.name == name).and_then(|at| row.key(at));
+    key.or_else(|| table.columns.iter().position(|column| column.name == name).and_then(|at| row.value(at)))
 }
 
-fn holds(table: &Table, guard: &Guard, row: &Row) -> bool {
-    let null = |name: &String| cell(table, row, name).is_none_or(|value| *value == Value::Null);
+fn holds(table: &Table, guard: &Guard, row: FlatRow<'_>) -> bool {
+    let null = |name: &String| cell(table, row, name).is_none_or(|value| value == Cell::Null);
     let active = match (&guard.when, cell(table, row, &guard.column)) {
-        (_, None | Some(Value::Null)) => false,
+        (_, None | Some(Cell::Null)) => false,
         (When::Present, Some(_)) => true,
-        (When::Is(code), Some(value)) => matches!(value, Value::Text(text) if text == code),
+        (When::Is(code), Some(value)) => matches!(value, Cell::Text(text) if text == code.as_str()),
     };
     match active {
         true => !guard.required.iter().any(null) && guard.absent.iter().all(null),
@@ -73,11 +76,11 @@ fn holds(table: &Table, guard: &Guard, row: &Row) -> bool {
     }
 }
 
-fn keeps(table: &Table, rule: &Rule, row: &Row) -> bool {
-    let null = |name: &str| cell(table, row, name).is_none_or(|value| *value == Value::Null);
+fn keeps(table: &Table, rule: &Rule, row: FlatRow<'_>) -> bool {
+    let null = |name: &str| cell(table, row, name).is_none_or(|value| value == Cell::Null);
     match rule {
         Rule::Together(columns) => columns.iter().all(|name| null(name)) || !columns.iter().any(|name| null(name)),
         Rule::AnyOf(columns) => columns.iter().any(|name| !null(name)),
-        Rule::Counted { count, needs } => matches!(cell(table, row, count), Some(Value::Int(0))) || !null(needs),
+        Rule::Counted { count, needs } => matches!(cell(table, row, count), Some(Cell::Int(0))) || !null(needs),
     }
 }
