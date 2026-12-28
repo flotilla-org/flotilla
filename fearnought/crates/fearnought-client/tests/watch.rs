@@ -5,21 +5,25 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
+use axum::http::header::CONNECTION;
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::Router;
+use axum::{Json, Router};
 use conversation_events::{Event, Hello, Page, RunFinished, RunStarted, Snapshot, StateSnapshot, TextMessageContent, CONTRACT, STATUS};
 use fearnought_client::{Connection, Endpoint, Moment, PostStatus, Route, Step, Tail, Update, Watch, MOST_PENDING};
 use futures_util::stream::{self, StreamExt};
 use rigging_http_wire::Encoding;
 use serde::Deserialize;
+use tender_types::api::{BindingEntry, Diagnostics, Instance, PeerState, PeerStatus, BINDINGS, DIAGNOSTICS};
+use tender_types::{paths, BindingState, Fingerprint, Label, PublicKey, PublicationId, UnavailableReason};
 use tokio::net::UnixListener;
 use tokio::sync::{broadcast, watch};
 
@@ -150,14 +154,22 @@ async fn run(body: String) -> Response {
     }
 }
 
+fn app(producer: Arc<Producer>) -> Router {
+    Router::new().route("/threads/{id}/events", get(events)).route("/threads/{id}/run", post(run)).with_state(producer)
+}
+
 /// Serves `producer` until the test ends, on a socket in a directory of its own, which goes with
 /// the returned guard.
 fn serve(producer: Arc<Producer>) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("producer.sock");
-    let app = Router::new().route("/threads/{id}/events", get(events)).route("/threads/{id}/run", post(run)).with_state(producer);
+    serve_at(socket.clone(), app(producer));
+    (dir, socket)
+}
+
+fn serve_at(path: PathBuf, app: Router) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let (ready, listening) = mpsc::channel();
-    let path = socket.clone();
     thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async move {
@@ -167,7 +179,6 @@ fn serve(producer: Arc<Producer>) -> (tempfile::TempDir, PathBuf) {
         });
     });
     listening.recv().unwrap();
-    (dir, socket)
 }
 
 /// A watch and everything it has delivered so far.
@@ -394,83 +405,6 @@ fn watches_and_posts_of_one_endpoint_share_it_while_it_is_in_use() {
     watcher.until("snapshot", has_seq(3));
 }
 
-/// The ssh forwards go through: a script on `FEARNOUGHT_SSH` that logs
-/// each start under its host, fails as an unresolvable host would for one
-/// named `unreachable-*`, and otherwise runs [`fake_ssh`]. The tests running at
-/// once share it, as they share the variable, and it goes with the last of them.
-struct FakeSsh(tempfile::TempDir);
-
-impl FakeSsh {
-    fn install() -> Arc<FakeSsh> {
-        static SHARED: Mutex<Weak<FakeSsh>> = Mutex::new(Weak::new());
-        let mut shared = SHARED.lock().unwrap();
-        if let Some(ssh) = shared.upgrade() {
-            return ssh;
-        }
-        let ssh = Arc::new(FakeSsh(tempfile::tempdir().unwrap()));
-        let exe = std::env::current_exe().unwrap();
-        let script = ssh.0.path().join("ssh");
-        let body = format!(
-            r#"#!/bin/sh
-for host; do :; done
-echo $$ >> "{dir}/$host.started"
-case "$host" in
-  unreachable-*) echo "ssh: Could not resolve hostname $host: Name or service not known" >&2; exit 255;;
-esac
-FAKE_SSH_ARGS=$(printf '%s\n' "$@") exec "{exe}" --exact fake_ssh --nocapture --test-threads=1
-"#,
-            dir = ssh.0.path().display(),
-            exe = exe.display()
-        );
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        std::env::set_var("FEARNOUGHT_SSH", &script);
-        *shared = Arc::downgrade(&ssh);
-        ssh
-    }
-
-    /// The fake ssh processes started for `host`, oldest first.
-    fn started(&self, host: &str) -> Vec<String> {
-        std::fs::read_to_string(self.0.path().join(format!("{host}.started"))).unwrap_or_default().lines().map(str::to_owned).collect()
-    }
-}
-
-/// Stands in for ssh at the process boundary when the script runs it, as a
-/// test does nothing: it serves `-L <local>:<remote>` as OpenSSH does,
-/// saying why when the remote socket refuses.
-#[test]
-fn fake_ssh() {
-    let Ok(args) = std::env::var("FAKE_SSH_ARGS") else { return };
-    let args: Vec<&str> = args.lines().collect();
-    for needed in ["-N", "ExitOnForwardFailure=yes", "BatchMode=yes", "--"] {
-        if !args.contains(&needed) {
-            eprintln!("fake ssh: no {needed} in {args:?}");
-            std::process::exit(255);
-        }
-    }
-    let forward = args.iter().position(|a| *a == "-L").and_then(|i| args.get(i + 1)).unwrap();
-    let (local, remote) = forward.split_once(':').unwrap();
-    let listener = std::os::unix::net::UnixListener::bind(local).unwrap();
-    for (n, client) in listener.incoming().enumerate() {
-        let client = client.unwrap();
-        match std::os::unix::net::UnixStream::connect(remote) {
-            Err(error) => eprintln!("channel {n}: open failed: connect failed: {error}"),
-            Ok(producer) => {
-                for (mut from, mut to) in [(client.try_clone().unwrap(), producer.try_clone().unwrap()), (producer, client)] {
-                    thread::spawn(move || {
-                        let _ = std::io::copy(&mut from, &mut to);
-                        let _ = to.shutdown(std::net::Shutdown::Write);
-                    });
-                }
-            }
-        }
-    }
-}
-
-fn signal(pid: &str, signal: &str) -> bool {
-    std::process::Command::new("kill").args([signal, pid]).status().unwrap().success()
-}
-
 fn settle(post: fearnought_client::Post) -> PostStatus {
     let deadline = Instant::now() + Duration::from_secs(5);
     while post.status() == PostStatus::Sending && Instant::now() < deadline {
@@ -479,65 +413,95 @@ fn settle(post: fearnought_client::Post) -> PostStatus {
     post.status()
 }
 
-fn retrying_with(text: &'static str) -> impl Fn(&[Update]) -> bool {
-    move |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Retrying { why, .. }) if why.contains(text)))
+/// Tender as a client sees it: its control API, and `producer` at the Local Endpoint of the
+/// Binding of [`publication`], which stands as `state` says.
+struct FakeTender {
+    runtime: tempfile::TempDir,
+    state: Arc<Mutex<BindingState>>,
 }
 
-// One forward serves every watch and post of a producer over ssh (flotilla-org/wheelhouse#737); a
-// forward that dies is started again under the watch's retry, which
-// resumes, and the last user's going ends it.
+fn publication() -> PublicationId {
+    PublicationId::new("tender/ab12", "agent-view/fearnought")
+}
+
+fn available() -> BindingState {
+    BindingState::Available { route: tender_types::Route { instance: Fingerprint("ab12".into()), via: None } }
+}
+
+impl FakeTender {
+    fn start(producer: Arc<Producer>) -> FakeTender {
+        let runtime = tempfile::tempdir().unwrap();
+        let state = Arc::new(Mutex::new(available()));
+        let shared = state.clone();
+        let bindings = move || async move {
+            Json(vec![BindingEntry {
+                publication: publication(),
+                label: Label("agent-view".into()),
+                display: String::new(),
+                local_endpoint: PathBuf::new(),
+                state: shared.lock().unwrap().clone(),
+                protection: None,
+            }])
+        };
+        let diagnostics = Diagnostics {
+            instance: Instance { key: PublicKey("key".into()), fingerprint: Fingerprint("ff00".into()), peer_socket: PathBuf::new() },
+            publications: 0,
+            trusted: 1,
+            bindings: 1,
+            peers: vec![PeerStatus {
+                fingerprint: Fingerprint("ab12".into()),
+                name: "feta".into(),
+                state: PeerState::Following { publications: 1 },
+            }],
+            routes: vec![],
+        };
+        let control = Router::new().route(BINDINGS, get(bindings)).route(DIAGNOSTICS, get(|| async move { Json(diagnostics) }));
+        serve_at(paths::control_socket(runtime.path()), control);
+        // A Binding that closes takes its connections with it, so none is left here for another request.
+        let closing = map_response(|answer: Response| async move { ([(CONNECTION, "close")], answer) });
+        serve_at(paths::binding_path(runtime.path(), &publication()), app(producer).layer(closing));
+        FakeTender { runtime, state }
+    }
+
+    fn route(&self) -> Route {
+        Route::Publication { tender: self.runtime.path().to_owned(), publication: publication() }
+    }
+}
+
+// A producer on another host is followed by the name it is published under. While that is closed
+// a watch and a post say so, and the watch goes on from where it was once it opens.
 #[test]
-fn watches_and_posts_over_ssh_share_one_forward_that_is_restarted_and_ends_with_them() {
-    let fake = FakeSsh::install();
+fn a_published_producer_is_followed_and_says_why_when_it_is_closed() {
     let producer = Producer::new(10, 10);
-    let (_dir, socket) = serve(producer.clone());
-    let route = Route::Ssh { host: "feta".into(), socket: socket.to_str().unwrap().into() };
-    let endpoint = Endpoint::shared(&route).unwrap();
-    assert!(Endpoint::shared(&route).unwrap().same(&endpoint));
+    let tender = FakeTender::start(producer.clone());
+    let endpoint = Endpoint::shared(&tender.route()).unwrap();
+    assert!(Endpoint::shared(&tender.route()).unwrap().same(&endpoint));
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("snapshot", has_seq(10));
-    producer.emit(11);
-    watcher.until("a live event", has_seq(11));
     assert_eq!(settle(endpoint.post("/threads/t1/run", br#"{"messages":[]}"#.to_vec())), PostStatus::Accepted);
-    assert_eq!(fake.started("feta").len(), 1, "one forward for the watch and the post");
 
-    assert!(signal(&fake.started("feta")[0], "-KILL"));
-    watcher.until("a retry", |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Retrying { .. }))));
-    producer.emit(12);
-    watcher.until("the event after the forward died", has_seq(12));
-    assert_eq!(watcher.seqs(), (1..=12).collect::<Vec<_>>());
-    let ssh = fake.started("feta");
-    assert_eq!(ssh.len(), 2);
+    *tender.state.lock().unwrap() = BindingState::Unavailable { reason: UnavailableReason::Withdrawn, route: None };
+    producer.drop_streams();
+    let closed = |why: &str| why.contains("could not open a connection: tender/ab12:agent-view/fearnought is withdrawn");
+    watcher.until("two retries saying why", |seen| {
+        seen.iter().filter(|u| matches!(u, Update::Connection(Connection::Retrying { why, .. }) if closed(why))).count() >= 2
+    });
+    let PostStatus::Failed(why) = settle(endpoint.post("/threads/t1/run", b"{}".to_vec())) else { panic!("a post to nowhere") };
+    assert!(closed(&why), "{why}");
 
-    drop((watcher, endpoint));
-    assert!(!signal(&ssh[1], "-0"), "the forward outlived its last user");
+    producer.emit(11);
+    *tender.state.lock().unwrap() = available();
+    watcher.until("the event while it was closed", has_seq(11));
+    assert_eq!(watcher.seqs(), (1..=11).collect::<Vec<_>>());
 }
 
-// An endpoint that can't be reached says why, in the watch's connection
-// state and a post's failure, and the watch keeps trying (flotilla-org/wheelhouse#737).
+// With no Tender here a publication can't be reached, and that is what is said.
 #[test]
-fn an_unreachable_producer_over_ssh_shows_why_and_is_retried() {
-    let fake = FakeSsh::install();
-    let route = Route::Ssh { host: "unreachable-host".into(), socket: "/run/producer.sock".into() };
-    let endpoint = Endpoint::open(&route).unwrap();
-    let mut watcher = Watcher::open(&endpoint, THREAD);
-    watcher.until("two retries saying why", |seen| {
-        seen.iter()
-            .filter(|u| matches!(u, Update::Connection(Connection::Retrying { why, .. }) if why.contains("Could not resolve hostname")))
-            .count()
-            >= 2
-    });
-    assert!(fake.started("unreachable-host").len() >= 2, "each retry starts ssh again");
-    let PostStatus::Failed(why) = settle(endpoint.post("/threads/t1/run", b"{}".to_vec())) else { panic!("a post to nowhere") };
-    assert!(why.contains("Could not resolve hostname"), "{why}");
-
-    // ssh connects, but nothing listens at the far socket.
-    let empty = tempfile::tempdir().unwrap();
-    let missing = empty.path().join("refused.sock");
-    let route = Route::Ssh { host: "feta-refused".into(), socket: missing.to_str().unwrap().into() };
-    let mut watcher = Watcher::open(&Endpoint::open(&route).unwrap(), THREAD);
-    watcher.until("the refusal", retrying_with("open failed"));
-    assert_eq!(fake.started("feta-refused").len(), 1, "a refused connection leaves the forward up");
+fn a_publication_with_no_tender_says_so() {
+    let runtime = tempfile::tempdir().unwrap();
+    let route = Route::Publication { tender: runtime.path().to_owned(), publication: publication() };
+    let why = Endpoint::open(&route).unwrap().threads().unwrap_err();
+    assert!(why.contains("no Tender runs"), "{why}");
 }
 
 /// `turns` turns of a thread from `seq` on, each ending idle, then one that

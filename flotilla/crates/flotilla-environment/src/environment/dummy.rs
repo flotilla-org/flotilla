@@ -65,6 +65,7 @@ pub const DUMMY_FLEET_ENV: &str = "FLOTILLA_DUMMY_FLEET";
 
 /// The dummy crew's harness, the one program a dummy environment's detection finds.
 pub const DUMMY_CREW_BINARY: &str = flotilla_connector_dummy::CREW;
+const DUMMY_CREW_PATH: &str = "/usr/local/bin/flotilla-dummy-crew";
 
 /// The directories a dummy image holds, a workspace not among them.
 const IMAGE_DIRECTORIES: [&str; 5] = [DUMMY_HOME, "/opt", "/run", "/tmp", "/var/lib"];
@@ -1079,12 +1080,12 @@ impl ProvisionedEnvironment for DummyEnvironment {
     async fn observe(&self) -> super::ProviderObservation {
         let vendor = self.vendor.load(Ordering::Acquire);
         let state = if self.destroyed.load(Ordering::Acquire) {
-            super::ObservationState::Gone { cause: super::GoneCause::DestroyedByRequest }
+            super::ObservationState::Gone { cause: Some(super::GoneCause::DestroyedByRequest) }
         } else {
             match vendor {
-                VANISHED => super::ObservationState::Gone { cause: super::GoneCause::EvictedByProvider },
-                STOPPED => super::ObservationState::Stopped { cause: super::StoppedCause::PausedByProvider },
-                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: super::StoppedCause::GuestHalted },
+                VANISHED => super::ObservationState::Gone { cause: Some(super::GoneCause::EvictedByProvider) },
+                STOPPED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::PausedByProvider) },
+                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: Some(super::StoppedCause::GuestHalted) },
                 _ => super::ObservationState::Running,
             }
         };
@@ -1326,6 +1327,8 @@ impl DummyCommandRunner {
                 ["-c", script, positional @ ..] => Self::script(script, positional),
                 _ => failed_with(2, format!("{cmd}: only `-c` scripts run in a dummy environment")),
             },
+            // The version the dummy connector declares its session log at.
+            DUMMY_CREW_BINARY | DUMMY_CREW_PATH if args == ["--version"] => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
             program => absent(program),
         }
     }
@@ -1382,7 +1385,7 @@ impl DummyCommandRunner {
     /// Where a program present in a dummy environment's image is installed.
     fn installed(name: &str) -> Option<&'static str> {
         match name {
-            DUMMY_CREW_BINARY => Some("/usr/local/bin/flotilla-dummy-crew"),
+            DUMMY_CREW_BINARY => Some(DUMMY_CREW_PATH),
             "sh" => Some("/bin/sh"),
             // Crew images carry bash; a session's shell is looked up by name.
             "bash" => Some("/bin/bash"),
@@ -1564,7 +1567,10 @@ mod tests {
         let one = provision(&provider, "one").await.expect("one");
         provision(&provider, "two").await.expect("two");
         one.destroy().await.expect("destroy active handle");
-        assert_eq!(one.observe().await.state, super::super::ObservationState::Gone { cause: super::super::GoneCause::DestroyedByRequest });
+        assert_eq!(
+            one.observe().await.state,
+            super::super::ObservationState::Gone { cause: Some(super::super::GoneCause::DestroyedByRequest) }
+        );
         provider.destroy("flotilla-dummy-one").await.expect("destroy one");
         provider.destroy("one").await.expect("idempotent destroy");
         assert_eq!(*removed.lock().expect("removed"), vec!["one"]);
@@ -1585,14 +1591,17 @@ mod tests {
         let paused = provision(&provider, "paused").await.expect("paused");
         assert!(provider.vanish("flotilla-dummy-gone"), "addressed by backing name");
         assert!(!provider.vanish("gone"), "a vanished backing is no longer held");
-        assert_eq!(gone.observe().await.state, super::super::ObservationState::Gone { cause: super::super::GoneCause::EvictedByProvider });
+        assert_eq!(
+            gone.observe().await.state,
+            super::super::ObservationState::Gone { cause: Some(super::super::GoneCause::EvictedByProvider) }
+        );
         assert!(EnvironmentProvider::inspect(&provider, &EnvironmentId::new("gone")).await.expect("inspect").is_none());
         assert_eq!(*removed.lock().expect("removed"), vec!["gone"]);
 
         assert!(provider.stop("paused"));
         assert_eq!(
             paused.observe().await.state,
-            super::super::ObservationState::Stopped { cause: super::super::StoppedCause::PausedByProvider }
+            super::super::ObservationState::Stopped { cause: Some(super::super::StoppedCause::PausedByProvider) }
         );
         assert_eq!(provider.list().await.expect("list").len(), 1, "a stopped backing stays in the inventory");
         assert!(!provider.stop("paused"), "a stopped backing stops once");

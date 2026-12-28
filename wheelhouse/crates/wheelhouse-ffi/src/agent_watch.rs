@@ -12,7 +12,7 @@ use fearnought_client::{retry_after, Connection, Endpoint, Route, Update, Watch}
 use wheelhouse_core::suggested_layout::{invalid_agent_field, CleatTransport};
 
 use crate::rich_text::WheelhouseRichText;
-use crate::slots::agent_transport;
+use crate::slots::{agent_endpoint, AgentEndpoint};
 
 /// wheelhouse_agent_watch_pump's flags: the conversation changed.
 pub const WHEELHOUSE_AGENT_CHANGED: u32 = 1;
@@ -60,11 +60,13 @@ impl Handle for WheelhouseAgentWatch {
     }
 }
 
-/// Watches `thread` at the Local Endpoint whose socket is `endpoint`, on
-/// this machine (`transport` "local" or empty) or over "ssh" on `host`,
-/// sharing its connection with every other watch and post of it. `wake`
-/// (if not NULL) is called from another thread whenever updates wait.
-/// Free it with wheelhouse_agent_watch_free.
+/// Watches `thread` at `endpoint`: a Local Endpoint's socket on this machine
+/// (`transport` "local" or empty), or over "tender" the publication
+/// <scope>:<name>, whichever host carries it. `host` is empty for both; an
+/// endpoint saved over "ssh" is refused, saying so. It shares its connection
+/// with every other watch and post of it. `wake` (if not NULL) is called from
+/// another thread whenever updates wait. Free it with
+/// wheelhouse_agent_watch_free.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_agent_watch_open(
     transport: Text,
@@ -84,17 +86,28 @@ pub unsafe extern "C" fn wheelhouse_agent_watch_open(
     .unwrap_or(ptr::null_mut())
 }
 
+/// What an agent session saved over ssh shows: Wheelhouse no longer reads one.
+const OVER_SSH: &str = "an agent reached over ssh isn't read any more: publish it through Tender, and open its publication";
+
 /// Where a View's agent session is, if a host can reach it: its settings
 /// are the user's to edit, so they are checked as a Suggested Layout's are.
 pub(crate) fn route(transport: &str, host: String, endpoint: String, thread: &str) -> Result<Route, String> {
-    let transport = agent_transport(transport)?;
-    if let Some(field) = invalid_agent_field(transport, &host, &endpoint, thread) {
-        return Err(format!("the agent session's {field} can't be reached over {}", transport.as_str()));
-    }
-    Ok(match transport {
-        CleatTransport::Local => Route::Local(PathBuf::from(endpoint)),
-        CleatTransport::Ssh => Route::Ssh { host, socket: endpoint },
-    })
+    let socket = match agent_endpoint(transport, endpoint)? {
+        AgentEndpoint::Published(publication) => {
+            if thread.is_empty() {
+                return Err(format!("no thread of {publication} is named"));
+            }
+            let tender =
+                tender_types::paths::runtime_dir_from_env().map_err(|error| format!("no Tender runtime directory here ({error})"))?;
+            return Ok(Route::Publication { tender, publication });
+        }
+        AgentEndpoint::At(CleatTransport::Ssh, _) => return Err(OVER_SSH.to_owned()),
+        AgentEndpoint::At(transport, endpoint) => match invalid_agent_field(transport, &host, &endpoint, thread) {
+            Some(field) => return Err(format!("the agent session's {field} can't be reached over {}", transport.as_str())),
+            None => endpoint,
+        },
+    };
+    Ok(Route::Local(PathBuf::from(socket)))
 }
 
 #[no_mangle]

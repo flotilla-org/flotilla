@@ -14,8 +14,8 @@ use flotilla_agent::account_access::AccountProvisioners;
 use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
-        DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyVendorJournal, DUMMY_CLOUD_ENVIRONMENT_INSTANCE,
-        DUMMY_ENVIRONMENT_INSTANCE,
+        DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyVendorChange, DummyVendorJournal,
+        DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
     },
     factories::dummy::DummyEnvironmentFactory,
 };
@@ -489,6 +489,18 @@ impl DummyVendor {
     /// crews' processes end with it. False when no vendor holds it.
     pub fn vanish(&self, environment: &str) -> bool {
         self.each().any(|vendor| vendor.vanish(environment))
+    }
+
+    /// The cloud vendor makes a backing labelled `label` that this daemon has been told nothing of:
+    /// another client's, or that of a provision still in flight.
+    pub fn make_untold(&self, label: &str) {
+        let [_, cloud] = &self.factories;
+        cloud.restore(DummyVendorChange::Provisioned {
+            id: label.to_owned(),
+            image: String::new(),
+            mounts: Default::default(),
+            environment: Default::default(),
+        });
     }
 
     /// Stop `environment`'s backing. False when no vendor holds it running.

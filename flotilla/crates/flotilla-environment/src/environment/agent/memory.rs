@@ -125,7 +125,10 @@ pub(crate) struct MemoryLink(pub Arc<MemoryAgent>);
 
 #[async_trait]
 impl AgentLink for MemoryLink {
-    async fn connect<'a>(&self, _: &mut Open<'a>, _: &Platform, _: &[u8], timeout: Duration) -> io::Result<Arc<dyn AgentClient>> {
+    async fn connect<'a>(&self, open: &mut Open<'a>, platform: &Platform, _: &[u8], timeout: Duration) -> io::Result<Arc<dyn AgentClient>> {
+        self.connect_running(open, platform, timeout).await
+    }
+    async fn connect_running<'a>(&self, _: &mut Open<'a>, _: &Platform, timeout: Duration) -> io::Result<Arc<dyn AgentClient>> {
         tokio::time::timeout(timeout, async {
             loop {
                 if let Ok(client) = AgentConnector::connect(self.0.as_ref()).await {

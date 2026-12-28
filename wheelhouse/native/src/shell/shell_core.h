@@ -897,6 +897,9 @@ struct RD_WindowState
   // preview scale (sidebar rows, zoom view)
   RD_WorkspaceSurfaceEntry *workspace_surface_entries;
   U64 workspace_surface_entry_count;
+#if WH_PRISM_PAGES
+  U64 workspace_observe_tick, workspace_change_tick;
+#endif
   RD_WorkspaceSurfaceEntry *active_workspace_surface_entry; // entry being built right now; views declare versions into it
   // previews the scheduler admits first next frame, chosen when it admits this
   // frame's, so their views can build what will be drawn (rd_workspace_surface_admitted)

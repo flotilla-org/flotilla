@@ -155,8 +155,13 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
         "coder",
         "claude",
     );
-    let recorded = started.facts.agent.and_then(|agent| agent.home);
-    assert_eq!(recorded.as_deref(), home.to_str(), "the launch records the home its harness runs with");
+    let recorded = started.facts.agent.expect("an agent's launch");
+    assert_eq!(recorded.home.as_deref(), home.to_str(), "the launch records the home its harness runs with");
+    let version = match harness_in_image {
+        true => Some(IMAGE_CLAUDE_VERSION),
+        false => flotilla_resources::stdlib::stdlib_harness_pins().get("claude-code").map(String::as_str),
+    };
+    assert_eq!(recorded.version.as_deref(), version, "the launch records the version of the harness it runs");
     let launched = stand_in
         .pool
         .ensured
@@ -1622,7 +1627,6 @@ fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> Arc<DrydockEnvir
     Arc::new(
         DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
             .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
-            .with_agent_build(BUILD.to_vec())
             .with_guest_agent_socket(root.join("vessel/agent.sock")),
     )
 }
@@ -1780,7 +1784,8 @@ async fn stand_in_built(
     let config = Arc::new(ConfigStore::with_base(config_base));
     let pool = Arc::new(FakeTerminalPool::new());
     let mut discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_terminal_pool(pool.clone()));
-    discovery.host_detectors = Arc::new(vec![Box::new(GuestHarness(harness_in_image)) as Box<dyn HostDetector>]);
+    discovery.host_detectors =
+        Arc::new(vec![Box::new(GuestHarness(harness_in_image.then(|| image_claude(root)))) as Box<dyn HostDetector>]);
     let git = git_process_discovery(false);
     discovery.factories.vcs = git.factories.vcs;
     discovery.repo_detectors = git.repo_detectors;
@@ -1876,15 +1881,28 @@ async fn stand_in_built(
     }
 }
 
-/// The vessel's image, as interior discovery finds it: with its harnesses, or without any.
-struct GuestHarness(bool);
+const IMAGE_CLAUDE_VERSION: &str = "2.0.7";
+
+/// The Claude Code of the vessel's image, which says its version.
+fn image_claude(root: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let binary = root.join("image/claude");
+    fs::create_dir_all(binary.parent().expect("image")).expect("image directory");
+    fs::write(&binary, format!("#!/bin/sh\necho '{IMAGE_CLAUDE_VERSION} (Claude Code)'\n")).expect("image harness");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).expect("harness mode");
+    binary
+}
+
+/// The vessel's image, as interior discovery finds it: with its harnesses, this Claude Code among
+/// them, or without any.
+struct GuestHarness(Option<PathBuf>);
 
 #[async_trait]
 impl HostDetector for GuestHarness {
     async fn detect(&self, _: &dyn CommandRunner, _: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
         let mut found = vec![EnvironmentAssertion::binary("git", "/usr/bin/git")];
-        if self.0 {
-            found.push(EnvironmentAssertion::binary("claude", "/usr/local/bin/claude"));
+        if let Some(claude) = &self.0 {
+            found.push(EnvironmentAssertion::binary("claude", claude));
             found.push(EnvironmentAssertion::binary("codex", "/usr/local/bin/codex"));
         }
         Ok(found)

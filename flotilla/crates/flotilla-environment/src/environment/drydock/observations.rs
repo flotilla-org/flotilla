@@ -87,14 +87,15 @@ fn snapshot_state(
             .iter()
             .find(|e| e.provider == provider && e.id == backing)
             .map(|e| observation(e.state.clone()))
-            .unwrap_or(ObservationState::Gone { cause: GoneCause::MissingOnList }),
+            .unwrap_or(ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }),
     )
 }
 /// The vessel's state an event reports; an exposure's event reports none.
 fn event_observation(event: wire::EventKind) -> Option<ObservationState> {
     Some(match event {
         wire::EventKind::Running { .. } | wire::EventKind::Resumed => ObservationState::Running,
-        wire::EventKind::Stopped { cause } | wire::EventKind::Paused { cause } => observation(wire::Observation::Stopped { cause }),
+        wire::EventKind::Stopped { cause } => observation(wire::Observation::Stopped { cause }),
+        wire::EventKind::Paused { cause } => observation(wire::Observation::Stopped { cause: Some(cause) }),
         wire::EventKind::Gone { cause } => observation(wire::Observation::Gone { cause }),
         wire::EventKind::Created => ObservationState::Unknown {
             reason: UnknownReason::ProviderApiError { message: "environment created; awaiting running".into() },
@@ -118,6 +119,13 @@ mod tests {
     fn event(cursor: &str, id: &str, event: wire::EventKind) -> wire::ObserveRecord {
         wire::ObserveRecord::Event { event: wire::Event { cursor: cursor.into(), id: id.into(), provider: "p".into(), event } }
     }
+    // An event that states no cause for an ending reports one with none.
+    #[test]
+    fn an_event_with_no_stated_cause_reports_none() {
+        let read = |kind: &str| event_observation(serde_json::from_value(serde_json::json!({ "kind": kind })).expect("an event"));
+        assert_eq!(read("stopped"), Some(ObservationState::Stopped { cause: None }));
+        assert_eq!(read("gone"), Some(ObservationState::Gone { cause: None }));
+    }
     // A provider owns one stream across inventory handles, resumes its opaque
     // cursor after disconnect, and never turns unavailable inventory into Gone.
     #[tokio::test(start_paused = true)]
@@ -128,11 +136,11 @@ mod tests {
         let second = hub.watch("two".into());
         let again = hub.watch("one".into());
         assert!(Arc::ptr_eq(&first.state, &again.state));
-        let record = event("terminal-cursor", "one", wire::EventKind::Gone { cause: wire::GoneCause::LifetimeCapReached });
+        let record = event("terminal-cursor", "one", wire::EventKind::Gone { cause: Some(wire::GoneCause::LifetimeCapReached) });
         tx.send(Box::pin(futures::stream::iter([Ok(record), Err(ApiError::Other("disconnected".into()))])) as wire::ObservationStream)
             .await
             .unwrap();
-        until(|| matches!(*first.state.read().unwrap(), Some(ObservationState::Gone { cause: GoneCause::LifetimeCapReached }))).await;
+        until(|| matches!(*first.state.read().unwrap(), Some(ObservationState::Gone { cause: Some(GoneCause::LifetimeCapReached) }))).await;
         until(|| api.cursors.lock().unwrap().len() == 2).await;
         assert_eq!(*api.cursors.lock().unwrap(), vec![None, Some("terminal-cursor".into())]);
         assert!(second.state.read().unwrap().is_none());

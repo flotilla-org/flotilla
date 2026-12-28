@@ -22,7 +22,6 @@ use super::{
 };
 pub use api::ProviderApi;
 use api::{self as wire, ApiError};
-pub use connector::installed_agent_build;
 use flotilla_protocol::provider::AgentConnectionReport;
 use flotilla_resources::HostImageAction;
 use power::DrydockPower;
@@ -68,7 +67,6 @@ pub struct DrydockEnvironmentProvider {
     guest: GuestLayout,
     agent_timeout: Duration,
     owner: Arc<()>,
-    executable: Arc<tokio::sync::OnceCell<Vec<u8>>>,
     declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
@@ -89,20 +87,12 @@ impl DrydockEnvironmentProvider {
             guest: GuestLayout::default(),
             agent_timeout: AGENT_CONNECT_TIMEOUT,
             owner: Arc::new(()),
-            executable: Default::default(),
             declared: RwLock::new(None),
             provision_locks: Default::default(),
             observations: Default::default(),
             active: Default::default(),
             resume_tokens: Default::default(),
         }
-    }
-    /// The agent build this instance's vessels run, instead of the installed
-    /// generation's companion: for hosts and tests without one. Drydock must be
-    /// given the same build.
-    pub fn with_agent_build(mut self, build: Vec<u8>) -> Self {
-        self.executable = Arc::new(tokio::sync::OnceCell::new_with(Some(build)));
-        self
     }
     /// Where the guest's agent listens, for a stand-in vessel that is not a
     /// drydock guest.
@@ -177,7 +167,6 @@ impl DrydockEnvironmentProvider {
                 socket: self.guest.agent.clone(),
                 timeout: self.agent_timeout,
                 platform: platform.clone(),
-                executable: self.executable.clone(),
                 report: report.clone(),
                 relayed: Default::default(),
             };
@@ -428,9 +417,6 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         if prepared.platform != platform {
             return Err(format!("unsupported guest platform {}", prepared.platform));
         }
-        // Fail now for a missing agent companion, rather than obscuring an
-        // installation error as guest boot latency.
-        connector::agent_build(&self.executable, &prepared.platform).await?;
         Ok(PreparedEnvironment::new(&self.owner, Prepared { prepared, spec: spec.clone() }))
     }
     async fn provision(
@@ -708,7 +694,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let cached = self.watch.state.read().expect("observation lock").clone();
         // A snapshot may have been collected before this handle was created.
         // Confirm snapshot-derived absence directly before declaring work lost.
-        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: GoneCause::MissingOnList }));
+        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }));
         let inspected = match cached.is_none() || self.states_resources.load(Ordering::Acquire) {
             true => Some(self.api.inspect(&self.instance, &self.backing).await),
             false => None,
@@ -724,7 +710,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let state = match (cached, inspected) {
             (Some(state), _) => state,
             (None, Some(Ok(environment))) => observation(environment.state),
-            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: GoneCause::MissingOnList },
+            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
             (None, Some(Err(error))) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
             (None, None) => unreachable!("an uncached state is inspected"),
         };
@@ -802,14 +788,14 @@ fn observation(o: wire::Observation) -> ObservationState {
     match o {
         wire::Observation::Running => ObservationState::Running,
         wire::Observation::Stopped { cause } => ObservationState::Stopped {
-            cause: match cause {
+            cause: cause.map(|cause| match cause {
                 wire::StopCause::SuspendedByRequest => StoppedCause::SuspendedByRequest,
                 wire::StopCause::PausedByProvider => StoppedCause::PausedByProvider,
                 wire::StopCause::GuestHalted => StoppedCause::GuestHalted,
-            },
+            }),
         },
         wire::Observation::Gone { cause } => ObservationState::Gone {
-            cause: match cause {
+            cause: cause.map(|cause| match cause {
                 wire::GoneCause::LifetimeCapReached => GoneCause::LifetimeCapReached,
                 wire::GoneCause::EvictedByProvider | wire::GoneCause::DestroyedAtProvider | wire::GoneCause::ParentGone { .. } => {
                     GoneCause::EvictedByProvider
@@ -819,7 +805,7 @@ fn observation(o: wire::Observation) -> ObservationState {
                 wire::GoneCause::GuestPoweredOff => GoneCause::GuestPoweredOff,
                 wire::GoneCause::MissingOnList => GoneCause::MissingOnList,
                 wire::GoneCause::DestroyedByRequest => GoneCause::DestroyedByRequest,
-            },
+            }),
         },
         wire::Observation::Transitioning { .. } => {
             ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: "provider transitioning".into() } }

@@ -382,8 +382,43 @@ r_mtl_hold_read(R_MTL_Tex2D *tex, id<MTLCommandBuffer> buffer)
     const void *lease = tex->read_lease;
     void (*end_read)(const void *) = tex->end_read;
     tex->hold_read(lease);
+#if WH_PRISM_PAGES
+    if(tex->read_result)
+    {
+      void (*result)(const void *, U32) = tex->read_result;
+      [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed){
+        result(lease,completed.status==MTLCommandBufferStatusCompleted);
+        end_read(lease);
+      }];
+      return;
+    }
+#endif
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed){end_read(lease);}];
   }
+}
+
+// On Quit the final windows have retired their images but no future frame
+// will drain the ring. End only the wrappers' reads. Already submitted Metal
+// work owns independent references through r_mtl_hold_read.
+internal U64
+r_mtl_finish_retired_reads(void)
+{
+  if(!r_mtl_state) { return 0; }
+  U64 ended = 0;
+  MutexScopeW(r_mtl_state->device_rw_mutex)
+  {
+    for EachIndex(slot, ArrayCount(r_mtl_state->retired_tex2d))
+    {
+      for(R_MTL_Tex2D *tex = r_mtl_state->retired_tex2d[slot]; tex; tex = tex->next)
+      {
+        if(!tex->read_lease) { continue; }
+        tex->end_read(tex->read_lease);
+        tex->read_lease = 0;
+        ended++;
+      }
+    }
+  }
+  return ended;
 }
 
 internal void
@@ -1637,6 +1672,11 @@ r_mtl_encode_ui_pass(id<MTLCommandBuffer> command_buffer, MTLRenderPassDescripto
     }
   }
   [encoder endEncoding];
+#if WH_PRISM_PAGES
+  // The observer can replace the native mesh, so a sample of this atlas
+  // is optional. Acknowledge its write on the submitting command buffer.
+  if(to_surface && target->read_result) {r_mtl_hold_read(target,command_buffer);}
+#endif
 }
 
 // Encodes one effect: a fullscreen triangle from params->source into

@@ -39,7 +39,9 @@ use tracing::{debug, info, warn};
 use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch};
 use super::account_access::AccountLaunch;
 use super::agent_exit::{exited_at_every_launch, gave_up};
-use super::crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew};
+use super::crew_launch::{
+    brief_body, build_environment, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
+};
 use super::environments::backing_gone_now;
 use super::last_output::last_output;
 use super::restore::{rebuild_home, Launching};
@@ -499,9 +501,9 @@ impl TerminalControllerRuntime {
                     deliver_access(&self.state, &launch, agent, &credential_env).await?
                 };
                 // #3909: a harness the access layer delivered is the one this launch runs.
-                let adapter = match &delivered.executable {
-                    Some(executable) => {
-                        AgentAdapterRegistry::delivered(&requirement.adapter, executable, &delivered.environment, launch_runner()?)
+                let adapter = match &delivered.harness {
+                    Some(harness) => {
+                        AgentAdapterRegistry::delivered(&requirement.adapter, &harness.executable, &delivered.environment, launch_runner()?)
                             .ok_or_else(|| format!("agent adapter {} has no built-in harness", requirement.adapter))?
                     }
                     None => self.session_adapter(launch, &requirement.adapter).await?,
@@ -555,16 +557,9 @@ impl TerminalControllerRuntime {
                 let fulfilment_grants = fulfilment_grants_for_terminal(&cards, self.state.daemon.lifecycle_reads().as_ref(), context).await;
                 let named = (context.namespace.as_str(), context.convoy.as_str(), context.vessel_ref.as_str(), launch.role.as_str());
                 crew_environment(&mut credential_env, &launch.name, git_identity, named);
-                let vessel_name = Some(work_of(&context.convoy, launched(&context.vessel_ref)));
-                let version = placed_harness_version(
-                    &reads,
-                    self.state.daemon.lifecycle_reads().as_ref(),
-                    &context.namespace,
-                    &context.convoy,
-                    vessel_name,
-                    &requirement.adapter,
-                )
-                .await;
+                let work = (context.convoy.as_str(), work_of(&context.convoy, launched(&context.vessel_ref)));
+                let version =
+                    launched_version(&self.state, work, &launch.environment, &requirement.adapter, delivered.harness.as_ref()).await;
                 let home = self.state.launched_home(&launch.environment, &credential_env, |environment| adapter.harness_home(environment));
                 // Its AgentSession is named as the launch, as its earlier launches' were.
                 let launching = Launching {
