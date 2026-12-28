@@ -28,10 +28,12 @@ pub fn read_cell<'de, D: Deserializer<'de>>(shape: &'static Shape, deserializer:
 /// Reads the field `name` of a record or a variant, passing over the others unread.
 /// [`Cell::Missing`] where it was not written, or the variant has none of that name.
 pub fn read_field<'de, D: Deserializer<'de>>(shape: &'static Shape, name: &str, deserializer: D) -> Result<Cell, D::Error> {
-    let cell = walk(Seed { only: Some(name), ..Seed::new(shape, Unnamed::Ignored) }, deserializer)?;
-    let (Cell::Record(mut cells) | Cell::Choice(_, mut cells)) = cell else { return Ok(Cell::Missing) };
-    // The one read is the only one that is not missing.
-    Ok(cells.iter().position(|cell| *cell != Cell::Missing).map_or(Cell::Missing, |found| cells.swap_remove(found)))
+    match shape.body {
+        Body::Record(_) | Body::Choice(Choice { tagging: Tagging::Beside { .. }, .. }) => {
+            walk(Seed { only: Some(name), ..Seed::new(shape, Unnamed::Ignored) }, deserializer)
+        }
+        _ => Err(D::Error::custom(format!("{} has no fields of its own", shape.name))),
+    }
 }
 
 /// What becomes of a field or variant the shape does not name.
@@ -53,6 +55,7 @@ struct Seed<'n> {
     name: &'static str,
     body: Body,
     unnamed: Unnamed,
+    /// The one field to read of a record; its cell stands for the whole.
     only: Option<&'n str>,
 }
 
@@ -498,6 +501,11 @@ impl Open<'_> {
 
     fn close(mut self) -> Result<Cell, Refused> {
         self.settle()?;
+        if self.seed.only.is_some() {
+            // Only the wanted field was read, at whichever level has it.
+            let read = self.levels.into_iter().flat_map(|level| level.cells).find(|cell| *cell != Cell::Missing);
+            return Ok(read.unwrap_or(Cell::Missing));
+        }
         let mut inner = None;
         let mut unknown = mem::take(&mut self.unknown);
         for level in self.levels.into_iter().rev() {
@@ -512,7 +520,7 @@ impl Open<'_> {
                     for (field, cell) in fields.iter().zip(&mut cells) {
                         if field.flatten {
                             *cell = inner.take().unwrap_or(Cell::Missing);
-                        } else if *cell == Cell::Missing && field.missing == Missing::Refused && self.seed.only.is_none() {
+                        } else if *cell == Cell::Missing && field.missing == Missing::Refused {
                             return Err(Refused::new(format!("missing field `{}`", field.name)));
                         }
                     }
