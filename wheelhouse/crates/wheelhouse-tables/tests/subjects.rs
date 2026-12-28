@@ -260,6 +260,10 @@ fn a_crew_is_each_roles_current_session() {
     let convoy = "project:wheelhouse/convoy:c1";
     let sessions = [("coder%231", "coder", "Ended"), ("coder%239", "coder", "Ended"), ("review%234", "reviewer", "Live")];
     fleet.rows("agent_session", sessions.map(|(name, role, state)| session(name, "c1", role, state)).to_vec());
+    // A vessel is a convoy's too, and none of its crew.
+    let vessel = json!({"metadata.name": "c1-coder", "spec.vessel_name": "coder", "status.phase": "Ready",
+        "address": format!("{convoy}/vessel:coder"), "spec.convoy_ref": "c1"});
+    fleet.rows("vessels", vec![vessel]);
     let address = |name: &str, role: &str| session_address(name, "c1", role);
     let crew = fleet.subjects.crew(convoy).unwrap();
     let addresses: Vec<&str> = crew.sessions.iter().map(|member| member.address.as_str()).collect();

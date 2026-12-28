@@ -96,8 +96,19 @@ struct Stream {
 }
 
 struct Lost {
-    nothing_yet: bool,
+    kind: Kind,
     why: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// There is no conversation yet.
+    NothingYet,
+    /// What there is can't be read, and won't be.
+    Unreadable,
+    /// The server doesn't know who asks.
+    SignedOut,
+    Other,
 }
 
 pub struct Conversation {
@@ -106,6 +117,8 @@ pub struct Conversation {
     /// The seat shown of a convoy: a relaunch in it takes over.
     seat: Option<String>,
     crew: Option<Crew>,
+    /// The crew's convoy, though it is no longer listed.
+    title: String,
     /// Every table that would list it has come.
     known: bool,
     stream: Option<Stream>,
@@ -122,6 +135,7 @@ impl Conversation {
             address: address.to_owned(),
             seat: None,
             crew: None,
+            title: String::new(),
             known: false,
             stream: None,
             number: streams,
@@ -151,14 +165,29 @@ impl Conversation {
             }
             _ => None,
         };
-        if let Some(shown) = shown {
+        // A finished convoy leaves the tables with its sessions, but what was
+        // saved of them is still served.
+        let unlisted = (known && crew.is_none()).then(|| match &self.stream {
+            Some(stream) => Some(Member { running: false, ..stream.session.clone() }),
+            None => Member::unlisted(&self.address),
+        });
+        let unlisted = unlisted.flatten();
+        if let Some(shown) = shown.or(unlisted.as_ref()) {
             if self.seat.as_deref() != Some(shown.seat()) {
                 self.seat = Some(shown.seat().to_owned());
             }
             match &mut self.stream {
-                Some(stream) if stream.session.address == shown.address => stream.session = shown.clone(),
+                Some(stream) if stream.session.address == shown.address => {
+                    if shown.running && !stream.session.running && matches!(stream.phase, Phase::Refused | Phase::Done) {
+                        stream.phase = Phase::Waiting(now);
+                    }
+                    stream.session = shown.clone();
+                }
                 _ => self.stream = Some(Stream { session: shown.clone(), phase: Phase::Waiting(now), failures: 0, lost: None }),
             }
+        }
+        if let Some(crew) = &crew {
+            self.title.clone_from(&crew.title);
         }
         self.crew = crew;
     }
@@ -189,7 +218,12 @@ impl Conversation {
     /// The server refused stream `number` with `status` and `body`.
     pub fn refused(&mut self, number: u64, status: u16, body: &str, now: Duration) {
         let Some(stream) = self.asked(number) else { return };
-        let nothing_yet = status == 404;
+        let kind = match status {
+            404 => Kind::NothingYet,
+            401 | 403 => Kind::SignedOut,
+            500 if code(body).as_deref() == Some("unreadable") => Kind::Unreadable,
+            _ => Kind::Other,
+        };
         let again = match status {
             404 => stream.session.running,
             408 | 429 => true,
@@ -197,7 +231,7 @@ impl Conversation {
             // it won't; the rest are of what stands before it.
             _ => status > 501,
         };
-        stream.lost = Some(Lost { nothing_yet, why: reason(status, body) });
+        stream.lost = Some(Lost { kind, why: reason(status, body) });
         match again {
             true => self.again(now),
             false => stream.phase = Phase::Refused,
@@ -215,7 +249,7 @@ impl Conversation {
             stream.phase = Phase::Done;
             return;
         }
-        stream.lost = Some(Lost { nothing_yet: false, why: why.unwrap_or("it was closed").to_owned() });
+        stream.lost = Some(Lost { kind: Kind::Other, why: why.unwrap_or("it was closed").to_owned() });
         self.again(now);
     }
 
@@ -246,7 +280,7 @@ impl Conversation {
         let session = self.stream.as_ref().map(|stream| &stream.session);
         let sessions = self.crew.iter().flat_map(|crew| &crew.sessions);
         ConversationView {
-            title: self.crew.as_ref().map(|crew| crew.title.clone()).unwrap_or_default(),
+            title: self.title.clone(),
             session: session.map(|session| session.address.clone()),
             role: session.map(|session| session.label.clone()).unwrap_or_default(),
             crew: sessions
@@ -272,8 +306,15 @@ impl Conversation {
             };
         };
         match (&stream.phase, &stream.lost) {
-            (Phase::Refused, Some(Lost { why, nothing_yet: true })) => {
+            (Phase::Refused, Some(Lost { why, kind: Kind::NothingYet })) => {
                 (Follows::Refused, format!("There is no conversation to read: {why}"))
+            }
+            (Phase::Refused, Some(Lost { kind: Kind::SignedOut, .. })) => {
+                (Follows::Refused, "Sign in again to follow this conversation.".to_owned())
+            }
+            // Once its session has ended, only what was saved of it is left.
+            (Phase::Refused, Some(Lost { why, kind: Kind::Unreadable })) if !stream.session.running => {
+                (Follows::Refused, format!("This conversation wasn't saved: {why}"))
             }
             (Phase::Refused, lost) => {
                 let why = lost.as_ref().map_or("", |lost| &lost.why);
@@ -284,7 +325,7 @@ impl Conversation {
             }
             (Phase::Done, _) | (Phase::Open(_), _) => (Follows::Live, String::new()),
             (_, None) => (Follows::Connecting, "Connecting…".to_owned()),
-            (_, Some(Lost { why, nothing_yet: true })) => (Follows::NothingYet, format!("No conversation yet: {why}")),
+            (_, Some(Lost { why, kind: Kind::NothingYet })) => (Follows::NothingYet, format!("No conversation yet: {why}")),
             (_, Some(Lost { why, .. })) => (Follows::Lost, format!("Reconnecting: {why}")),
         }
     }
@@ -312,6 +353,12 @@ pub fn reason(status: u16, body: &str) -> String {
     let json: Value = serde_json::from_str(body).unwrap_or_default();
     let said = [&json["error"]["message"], &json["message"], &json["error"]].into_iter().find_map(Value::as_str);
     said.filter(|said| !said.is_empty()).map_or_else(|| format!("HTTP {status}"), str::to_owned)
+}
+
+/// The code flotillad gives with a refusal.
+fn code(body: &str) -> Option<String> {
+    let json: Value = serde_json::from_str(body).ok()?;
+    json["code"].as_str().or_else(|| json["error"]["code"].as_str()).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -419,6 +466,44 @@ mod tests {
         let view = open.view(None);
         assert_eq!((view.follows, view.says.as_str()), (Follows::Refused, "This conversation can't be read: its log is damaged"));
         assert_eq!(open.due(), None);
+    }
+
+    #[test]
+    fn signed_out_it_asks_to_sign_in_and_follows_again_after() {
+        let (mut open, coder, stream) = opened();
+        open.refused(stream, 401, "", AT);
+        let view = open.view(None);
+        assert_eq!((view.follows, view.says.as_str()), (Follows::Refused, "Sign in again to follow this conversation."));
+        assert_eq!(open.due(), None);
+        open.retry(AT);
+        assert_eq!(followed(&mut open, AT).1, coder.address);
+    }
+
+    #[test]
+    fn a_crew_no_longer_listed_has_finished_and_what_was_saved_is_still_asked_for() {
+        let (mut open, coder, stream) = opened();
+        open.opened(stream, AT);
+        open.staffed(None, false, AT);
+        assert_eq!(open.view(None).follows, Follows::Live, "it may yet be listed");
+        open.staffed(None, true, AT);
+        let view = open.view(None);
+        assert_eq!((view.follows, view.title.as_str(), view.role.as_str()), (Follows::Finished, "Berths", "coder"));
+        open.ended(stream, Some("its vessel is gone"), AT);
+        let now = open.due().expect("it asks what was saved");
+        let (stream, _) = followed(&mut open, now);
+        open.refused(stream, 500, r#"{"code":"unreadable","message":"its transcript was not shipped"}"#, now);
+        assert_eq!(open.view(None).says, "This conversation wasn't saved: its transcript was not shipped");
+        assert_eq!(open.due(), None);
+
+        // Opened by its address alone, and followed again once it is listed.
+        let mut open = Conversation::open(&coder.address, 0, 1);
+        open.staffed(None, true, AT);
+        let (stream, session) = followed(&mut open, AT);
+        assert_eq!((session, open.view(None).role.as_str()), (coder.address.clone(), "coder"));
+        open.refused(stream, 404, r#"{"code":"unknown_session","message":"no session coder"}"#, AT);
+        assert_eq!((open.view(None).follows, open.due()), (Follows::Refused, None));
+        open.staffed(crew(&coder, &[&coder]), true, AT);
+        assert_eq!(followed(&mut open, AT).1, coder.address);
     }
 
     #[test]

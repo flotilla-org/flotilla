@@ -577,7 +577,7 @@ impl Subjects {
             _ => return None,
         };
         let title = convoy.as_ref().and_then(|convoy| rows(convoy).find_map(|read| read.label.clone()));
-        let seats = convoy.as_ref().map(|convoy| self.seats(convoy, |_| true)).unwrap_or_default();
+        let seats = convoy.as_ref().map(|convoy| self.seats(convoy, |child| child.kind == SESSION_KIND)).unwrap_or_default();
         let newest = seats.values().max_by_key(|(launch, _)| *launch).and_then(|(_, read)| Member::of(read));
         let sessions = seats.values().filter_map(|(_, read)| Member::of(read)).collect();
         Some(Crew { title: title.unwrap_or_default(), session, newest, sessions })
@@ -624,6 +624,16 @@ impl Member {
             running: Launch::of(subject, read.state.as_deref()).running,
             inbox: read.inbox.clone(),
         })
+    }
+
+    /// The session at `address`, by what that says alone: for one no table
+    /// lists any more.
+    pub fn unlisted(address: &str) -> Option<Member> {
+        if address_kind(address) != Some(SESSION_KIND) {
+            return None;
+        }
+        let role = address.split('/').find_map(|segment| segment.strip_prefix("role:")).and_then(decoded);
+        Some(Member { address: address.to_owned(), label: role.unwrap_or_else(|| "agent".to_owned()), running: false, inbox: None })
     }
 
     pub fn seat(&self) -> &str {

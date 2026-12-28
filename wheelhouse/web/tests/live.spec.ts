@@ -43,6 +43,15 @@ const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
     },
     rows: [CODER, REVIEWER],
   },
+  vessels: {
+    schema: {
+      fields: [text("name"), text("convoy"), text("role", { roles: ["caption"] }), text("address")],
+      primaryKey: ["name"],
+      subject: { kind: "vessel", field: "address" },
+      foreignKeys: [{ fields: ["convoy"], reference: { resource: "convoys", fields: ["name"] }, relation: "parent" }],
+    },
+    rows: [{ name: "c-coder", convoy: "c", role: "coder", address: "project:p/convoy:c/vessel:coder" }],
+  },
   crew: {
     schema: {
       fields: [text("address"), text("role", { roles: ["caption"] }), text("takes", { roles: ["message"] })],
@@ -109,6 +118,7 @@ async function flotillad(page: Page) {
       kinds: [
         { kind: "Project", root: "projects", tables: ["projects"], subjects: ["projects"] },
         { kind: "Convoy", root: "convoys", tables: ["convoys"], subjects: ["convoys"] },
+        { kind: "Vessel", root: "vessels", tables: ["vessels"], subjects: ["vessels"] },
         { kind: "AgentSession", root: "agent_session", tables: ["agent_session"], subjects: ["agent_session"] },
       ],
     },
@@ -345,7 +355,9 @@ test("a conversation outlives its connection", async ({ page }) => {
   const talk = await conversations(page, { [reviewer]: recorded(["parallel-tools"]) });
   await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
   await follows(page, "live");
-  const last = recorded(["parallel-tools"]).at(-1)!.seq;
+  const last = recorded(["parallel-tools"]).at(-1)!.seq + 1;
+  talk.say(reviewer, [{ type: "StateSnapshot", threadId: "t", seq: last, key: "status", snapshot: "running" }]);
+  await expect(page.getByText("Working…")).toBeVisible();
   talk.cut();
   talk.refuse(503, { error: "its machine is away" });
   await follows(page, "lost");
@@ -355,6 +367,8 @@ test("a conversation outlives its connection", async ({ page }) => {
   const tries = talk.requests.length;
   await expect.poll(() => talk.requests.length).toBeGreaterThan(tries + 1);
   await expect(says).toContainText("Reconnecting: its machine is away");
+  // Whether the agent is working isn't known now.
+  await expect(page.getByText("Working…")).toBeHidden();
   talk.refuse(404, { error: "no such session" });
   await expect(says).toContainText("no such session");
   const events = page.locator(".events .fn-scroller");
@@ -401,6 +415,31 @@ test("a conversation that can't be read says why", async ({ page }) => {
   await page.getByRole("button", { name: "coder" }).click();
   await follows(page, "nothing-yet");
   await expect(page.locator(".conversation .follows")).toContainText("No conversation yet: its agent has not started");
+});
+
+// A finished convoy leaves every table with its crew, and its stream breaks.
+// What was read stays, under its name; its address still opens it.
+test("a finished conversation that wasn't saved says so", async ({ page }) => {
+  const fleet = await flotillad(page);
+  const talk = await conversations(page, { [reviewer]: said("r", "assistant", "The north berth is clear.", 20) });
+  await page.goto(`/?subject=${encodeURIComponent(CONVOY)}`);
+  await follows(page, "live");
+  // As flotillad words it.
+  talk.refuse(500, { code: "unreadable", message: "reviewer#4 has ended and its transcript was not shipped" });
+  fleet.remove("agent_session", "coder#1", 2);
+  fleet.remove("agent_session", "reviewer#4", 3);
+  fleet.remove("convoys", "c", 2);
+  await follows(page, "finished");
+  talk.cut();
+  const says = page.locator(".conversation .follows");
+  const why = "This conversation wasn't saved: reviewer#4 has ended and its transcript was not shipped";
+  await expect(says).toContainText(why);
+  await expect(page.locator(".conversation h1")).toHaveText("c");
+  await expect(page.locator(".conversation .role")).toHaveText("reviewer");
+  await expect(page.locator(".events")).toContainText("The north berth is clear.");
+
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await expect(says).toContainText("reviewer#4");
 });
 
 // What is typed stays until it is accepted, and with whom it is for; it is

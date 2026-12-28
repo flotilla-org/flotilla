@@ -339,6 +339,10 @@ body {
 .conversation:is([data-follows="lost"], [data-follows="refused"]) > .follows {
   color: var(--attention);
 }
+/* What the agent does is known only while it is followed. */
+.conversation:not([data-follows="live"]) .fn-activity {
+  display: none;
+}
 .again {
   margin-left: 8px;
   text-decoration: underline;
