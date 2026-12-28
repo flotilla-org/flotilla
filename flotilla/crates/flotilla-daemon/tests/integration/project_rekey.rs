@@ -328,6 +328,8 @@ async fn a_half_moved_fleet_converges_when_each_home_registers_its_project() {
     settle(&fleet.feta, &fleet.kiwi).await;
     assert_eq!(members(&fleet.kiwi, "wheelhouse").await, remote_keys(), "wheelhouse moves only at kiwi");
     registered(&register(&fleet.kiwi, &fleet.kiwi_ops, "wheelhouse").await, "wheelhouse");
+    // feta retires its own old records only once no Project it holds names them.
+    settle(&fleet.feta, &fleet.kiwi).await;
     let refreshed = fleet.feta.execute(CommandAction::ProjectRefresh { name: "flotilla".into() }).await;
     assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
     converged(&fleet).await;
