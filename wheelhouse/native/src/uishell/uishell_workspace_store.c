@@ -2828,8 +2828,8 @@ uishell_store_strip_shown(CFG_Node *workspace)
     CFG_Node *view = views.v[i].view;
     not_showing += view == &cfg_nil_node || !rd_view_is_selected(rd_view_address_from_cfg(view));
   }
-  U64 layouts = uishell_store_layouts(scratch.arena, workspace).count;
-  B32 shown = !!UIShell_StoreCall(state, wheelhouse_strip_shown(state->core, subject.kind.len ? &subject : 0, not_showing, layouts, 0));
+  UIShell_WorkspaceLayouts layouts = uishell_store_layouts(scratch.arena, workspace);
+  B32 shown = !!UIShell_StoreCall(state, wheelhouse_strip_shown(state->core, subject.kind.len ? &subject : 0, not_showing, layouts.count, layouts.adjusted, 0));
   scratch_end(scratch);
   return shown;
 }

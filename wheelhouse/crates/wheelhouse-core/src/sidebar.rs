@@ -25,13 +25,13 @@ use crate::{
     locals::{Edit, Locals},
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
-    presentation::{system, PlacementNode, PresentationState, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION},
+    presentation::{system, PlacementNode, PresentationState, SurfaceSnapshot, FINISHED_KIND, SUMMARY_KIND, UNPLACED_WORKSPACES_SECTION},
     profile,
     records::{recordable, DashboardRecord, DashboardState, RecordName, SubjectRecord},
     row_drop::{self, RowPlace},
     sidebar_arrangement::{self, Declared, LocalSection, Report, SidebarArrangement, SidebarDoc, SidebarView},
     slots::{ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, USER_PREFIX},
-    state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation},
+    state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation, KEY_SUBJECT_STATE},
     stream::{self, SidebarDelta, SubscriptionId, UnknownSubscription},
     suggested_layout::{
         AgentOpensAs, Content, Facet, PrimarySlot, RebindPolicy, Slot, SlotResolution, SuggestedLayout, ViewSpec, PRIMARY_SLOT,
@@ -44,6 +44,9 @@ use crate::{
     DisplayVariableValue, EntityRef, MaterializeLatentRequest, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, NodeKey,
     PlacementKey, PlacementLoopKey, RailUiAction, WorkspaceId, LOCAL_PROVIDER,
 };
+
+mod finished;
+use finished::Finished;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -171,15 +174,17 @@ pub enum Intent {
         show: bool,
     },
     /// Sort the level under `key` by one of the sorts its rule offers, or
-    /// (None) by its default order (decision 10).
+    /// (None) in the person's own order: the one they last dragged, else as
+    /// it is shown now (decision 10).
     SetLevelSort {
         key: PlacementKey,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sort: Option<String>,
     },
-    /// Forget the view of the level under `key`: its Show filters, sort and
-    /// hand order. Collapse stays.
-    ResetLevel {
+    /// Close every workspace of the group of finished crews `key`, for good,
+    /// but those pinned or something a person started still runs in: a
+    /// [`HostEffect::Say`] names these (decision 15).
+    CloseFinished {
         key: PlacementKey,
     },
     /// Place a dropped row in its sibling run (the run `loop_key` names,
@@ -215,8 +220,6 @@ pub enum LevelMenuKind {
     Check,
     /// One of the level's orders: the chosen one is checked.
     Radio,
-    /// Reset.
-    Action,
 }
 
 /// The name [`Sidebar::dispatch`]'s callers use; it goes with `dispatch`.
@@ -245,7 +248,7 @@ impl Intent {
             Self::RemoveEnded { .. } => "remove-ended",
             Self::SetLevelShow { .. } => "set-level-show",
             Self::SetLevelSort { .. } => "set-level-sort",
-            Self::ResetLevel { .. } => "reset-level",
+            Self::CloseFinished { .. } => "close-finished",
             Self::PlaceRow { .. } => "place-row",
             Self::EditLocals(edit) => edit.name(),
         }
@@ -402,6 +405,17 @@ pub enum HostEffect {
         recipe: Option<String>,
         cwd: Option<String>,
     },
+    /// Say this where the person sees it: what became of what they asked.
+    Say {
+        text: String,
+    },
+    /// Read the row of `entity`, a finished crew, by its address, over the
+    /// connection its provider's tables are read on, then
+    /// [`Sidebar::complete_outcome`] the request with its state.
+    ReadOutcome {
+        request_id: u64,
+        entity: EntityRef,
+    },
     /// No materialization is available; the frontend can show its inspector.
     Inspect {
         entity: EntityRef,
@@ -425,6 +439,7 @@ enum Pending {
     Focus(EntityRef),
     Materialize(EntityRef, MaterializeLatentRequest),
     Dismiss(EntityRef),
+    Outcome(EntityRef),
 }
 
 /// What went wrong with something a person asked of an entity.
@@ -511,6 +526,7 @@ pub struct Sidebar {
     start_refusals: BTreeMap<WorkspaceId, String>,
     /// What the picker remembers, kept in the dashboard record.
     picker: picker::Memory,
+    finished: Finished,
 }
 
 #[derive(Default)]
@@ -614,6 +630,8 @@ impl Sidebar {
         let templates = parse_template_config_kdl(config_kdl).map_err(|e| e.to_string())?;
         self.state.set_template_catalog(Some(TemplateConfigCatalog::with_bundled_defaults(templates)));
         self.placement_keys = self.state.placement_fact_keys();
+        // How a finished crew ended, which its row says after a restart.
+        self.placement_keys.insert(KEY_SUBJECT_STATE.to_owned());
         self.invalidate();
         self.follow_sidebar_declarations();
         // Workspace templates may have changed every workspace's slots and
@@ -717,6 +735,7 @@ impl Sidebar {
         let maintenance = profile::span("workspace-maintenance");
         changed |= self.state.refresh_retained_subjects();
         changed |= self.state.mark_ended_workspace_paths(&self.retained_paths, &subjects);
+        changed |= self.follow_shown_crew(&subjects);
         drop(maintenance);
         if changed {
             self.drop_settled_errors();
@@ -773,8 +792,7 @@ impl Sidebar {
                 self.retained_paths.insert(*id, subject.retained.keys().cloned().collect());
             }
         }
-        self.retained_paths
-            .retain(|id, subjects_on_path| subjects.contains_key(id) && !retained_workspace_expired(&self.state, subjects_on_path));
+        self.retained_paths.retain(|id, _| subjects.contains_key(id));
         let saved = self.saved_subjects();
         let mut retained: BTreeSet<EntityRef> = self.retained_paths.values().flatten().cloned().collect();
         let workspaces = self.state.set_workspace_retained(retained.clone());
@@ -843,6 +861,7 @@ impl Sidebar {
         }
         changed |= self.retain_workspace_paths(&subjects);
         changed |= self.state.mark_ended_workspace_paths(&self.retained_paths, &subjects);
+        changed |= self.follow_shown_crew(&subjects);
         if changed {
             self.invalidate();
         }
@@ -1221,6 +1240,29 @@ impl Sidebar {
         Ok(())
     }
 
+    /// Whether the level under `key` has an order dragged by hand.
+    fn has_own_order(&self, key: &PlacementKey) -> bool {
+        self.state.sibling_orders().keys().any(|loop_key| loop_key.parent == *key)
+    }
+
+    /// The level under `key`'s runs, each in shown order. The core's own
+    /// rows, such as the finished group, end the level whatever its order.
+    fn runs_under(&self, key: &PlacementKey) -> BTreeMap<PlacementLoopKey, Vec<EntityRef>> {
+        fn walk(nodes: &[Rc<PlacementNode>], key: &PlacementKey, runs: &mut BTreeMap<PlacementLoopKey, Vec<EntityRef>>) {
+            for node in nodes {
+                if node.loop_key.parent == *key && ![SUMMARY_KIND, FINISHED_KIND].contains(&node.entity.kind.as_str()) {
+                    runs.entry(node.loop_key.clone()).or_default().push(node.entity.clone());
+                }
+                walk(&node.children, key, runs);
+            }
+        }
+        let mut runs = BTreeMap::new();
+        for section in &self.snapshot_shared().surface.sections {
+            walk(&section.nodes, key, &mut runs);
+        }
+        runs
+    }
+
     /// The entities of the run `loop_key` names, in shown order.
     fn sibling_run(&mut self, loop_key: &PlacementLoopKey) -> Vec<EntityRef> {
         fn walk(nodes: &[Rc<PlacementNode>], loop_key: &PlacementLoopKey, run: &mut Vec<EntityRef>) {
@@ -1502,6 +1544,7 @@ impl Sidebar {
         changed |= self.retain_workspace_paths(&subjects);
         changed |= self.state.refresh_retained_subjects();
         changed |= self.state.mark_ended_workspace_paths(&self.retained_paths, &subjects);
+        changed |= self.follow_shown_crew(&subjects);
         if changed {
             self.drop_settled_errors();
             self.invalidate();
@@ -2244,7 +2287,9 @@ impl Sidebar {
         // resolving.
         let key_resolves = |key: &PlacementKey| match key {
             PlacementKey::Path(segments) => segments.iter().all(|s| loop_resolves(&s.loop_name)),
-            PlacementKey::Subject(_) | PlacementKey::Reference { .. } | PlacementKey::Summary { .. } => true,
+            PlacementKey::Subject(_) | PlacementKey::Reference { .. } | PlacementKey::Summary { .. } | PlacementKey::Finished { .. } => {
+                true
+            }
         };
         let key_text = |key: &PlacementKey| match key {
             PlacementKey::Path(segments) => {
@@ -2253,6 +2298,7 @@ impl Sidebar {
             PlacementKey::Subject(subject) => subject.action_target(),
             PlacementKey::Reference { parent, subject } => format!("{}>{}", parent.action_target(), subject.action_target()),
             PlacementKey::Summary { parent, name } => format!("{}>{name}", parent.action_target()),
+            PlacementKey::Finished { parent } => format!("{}>{FINISHED_KIND}", parent.action_target()),
         };
         let mut unresolved = Vec::new();
         for name in self.state.recorded_display_variables().keys() {
@@ -2360,9 +2406,10 @@ impl Sidebar {
     }
 
     /// The view menu of the level under `key` (sidebar-rules.md, decision
-    /// 10): a check per Show filter, the orders it offers as radio items,
-    /// then Reset while it has a view to reset. Empty for a level offering
-    /// nothing, or no level. The top level is the default key.
+    /// 10): a check per Show filter, then the orders it offers as radio
+    /// items, the person's own last. Until they choose one, or drag a row,
+    /// the first is what they have. Empty for a level offering nothing, or
+    /// no level. The top level is the default key.
     pub fn level_menu(&self, key: &PlacementKey) -> Vec<LevelMenuItem> {
         self.snapshot_shared();
         let Some(LevelOffers { hides, sorts }) = self.state.level_offers(key) else {
@@ -2370,8 +2417,8 @@ impl Sidebar {
         };
         let view = self.state.level_views().get(key);
         let mut items = vec![];
-        for (name, shown) in hides {
-            let checked = view.and_then(|view| view.show.get(&name)).copied().unwrap_or(shown);
+        for name in hides {
+            let checked = view.and_then(|view| view.show.get(&name)).copied().unwrap_or(true);
             items.push(LevelMenuItem {
                 label: format!("Show {name}"),
                 kind: LevelMenuKind::Check,
@@ -2381,29 +2428,20 @@ impl Sidebar {
         }
         if !sorts.is_empty() {
             let chosen = self.state.chosen_sort(key);
-            let sorted = chosen.as_ref();
-            items.push(LevelMenuItem {
-                label: "Default order".into(),
-                kind: LevelMenuKind::Radio,
-                checked: sorted.is_none(),
-                intent: Intent::SetLevelSort { key: key.clone(), sort: None },
-            });
-            for choice in sorts {
+            let own = chosen.is_none() && self.has_own_order(key);
+            for (at, choice) in sorts.into_iter().enumerate() {
                 items.push(LevelMenuItem {
                     label: format!("Sort by {}", choice.label),
                     kind: LevelMenuKind::Radio,
-                    checked: sorted == Some(&choice.key),
+                    checked: chosen.as_ref().map_or(!own && at == 0, |chosen| *chosen == choice.key),
                     intent: Intent::SetLevelSort { key: key.clone(), sort: Some(choice.key) },
                 });
             }
-        }
-        let ordered = self.state.sibling_orders().keys().any(|loop_key| loop_key.parent == *key);
-        if !items.is_empty() && (view.is_some() || ordered) {
             items.push(LevelMenuItem {
-                label: "Reset view".into(),
-                kind: LevelMenuKind::Action,
-                checked: false,
-                intent: Intent::ResetLevel { key: key.clone() },
+                label: "My own order".into(),
+                kind: LevelMenuKind::Radio,
+                checked: own,
+                intent: Intent::SetLevelSort { key: key.clone(), sort: None },
             });
         }
         items
@@ -2674,24 +2712,16 @@ impl Sidebar {
                     reason: "Dismissed from Wheelhouse".into(),
                 }])
             }
-            // A summary shows what its filter hides, or hides it again
-            // (sidebar-rules.md, decision 12).
+            // A summary shows what its filter hides (sidebar-rules.md,
+            // decision 12).
             Intent::ActivatePlacement { key: PlacementKey::Summary { parent, name } } => {
                 self.snapshot_shared()
                     .surface
                     .node(&PlacementKey::Summary { parent: parent.clone(), name: name.clone() })
                     .ok_or("unknown placement")?;
-                let key = PlacementKey::Subject(parent);
-                let offers = self.state.level_offers(&key).ok_or("not a level")?;
-                let shown = offers
-                    .hides
-                    .iter()
-                    .find(|(hide, _)| *hide == name)
-                    .map(|(_, shown)| *shown)
-                    .ok_or("the level has no such Show filter")?;
-                let show = !self.state.level_views().get(&key).and_then(|view| view.show.get(&name)).copied().unwrap_or(shown);
-                self.perform(Intent::SetLevelShow { key, name, show })
+                self.perform(Intent::SetLevelShow { key: PlacementKey::Subject(parent), name, show: true })
             }
+            Intent::ActivatePlacement { key: key @ PlacementKey::Finished { .. } } => self.perform(Intent::TogglePlacement { key }),
             Intent::ActivatePlacement { key } => {
                 let node = self.snapshot_shared().surface.node(&key).ok_or("unknown placement")?;
                 // A reference activates what it presents.
@@ -2763,7 +2793,7 @@ impl Sidebar {
                 // What the level offers is read from the evaluation.
                 self.snapshot_shared();
                 let offers = self.state.level_offers(&key).ok_or("not a level")?;
-                if !offers.hides.iter().any(|(hide, _)| *hide == name) {
+                if !offers.hides.contains(&name) {
                     return Err("the level has no such Show filter".into());
                 }
                 self.state.apply_rail_ui_action(RailUiAction::SetLevelShow { key, name, show });
@@ -2777,6 +2807,11 @@ impl Sidebar {
                 if sort.as_ref().is_some_and(|sort| !offers.sorts.iter().any(|choice| choice.key == *sort)) {
                     return Err("the level offers no such sort".into());
                 }
+                if sort.is_none() && !self.has_own_order(&key) {
+                    for (loop_key, order) in self.runs_under(&key) {
+                        self.state.apply_rail_ui_action(RailUiAction::SetSiblingOrder { loop_key, order });
+                    }
+                }
                 self.state.apply_rail_ui_action(RailUiAction::SetLevelSort { key, sort });
                 self.invalidate();
                 Ok(vec![])
@@ -2787,13 +2822,9 @@ impl Sidebar {
                 self.set_sibling_order(loop_key, row_drop::place(&run, &entity, &place))?;
                 Ok(vec![])
             }
-            Intent::ResetLevel { key } => {
-                // What the level offers is read from the evaluation.
-                self.snapshot_shared();
-                self.state.level_offers(&key).ok_or("not a level")?;
-                self.state.apply_rail_ui_action(RailUiAction::ResetLevel { key });
-                self.invalidate();
-                Ok(vec![])
+            Intent::CloseFinished { key } => {
+                let effects = self.close_finished_group(&key)?;
+                Ok(self.keep_one_open(effects))
             }
         }
     }
@@ -2806,6 +2837,8 @@ impl Sidebar {
             return false;
         };
         match pending {
+            // Not read: its row goes on saying only that it finished.
+            Pending::Outcome(_) => return true,
             Pending::Focus(entity) => {
                 if let Err(error) = result {
                     self.fail(entity, error, false);
@@ -2859,7 +2892,7 @@ impl Sidebar {
         self.pending.values().any(|pending| match pending {
             Pending::Focus(e) | Pending::Materialize(e, _) => e == entity,
             // It can still be opened.
-            Pending::Dismiss(_) => false,
+            Pending::Dismiss(_) | Pending::Outcome(_) => false,
         })
     }
 
@@ -2896,9 +2929,6 @@ impl Sidebar {
     }
 }
 
-/// Ended presentation expiry policy is intentionally undecided. Keep the seam
-/// shared by all retained workspace paths; user close is the only expiry today.
-// TODO: apply the policy decided in flotilla-org/wheelhouse#159 here.
 /// Plans the layout `record`'s workspace shows, as its subject's facts and
 /// the user's choice are now; it holds no borrow of the record.
 fn planner<'a>(state: &'a ControllerState, record: &WorkspaceRecord) -> impl Fn(&[SlotInfo]) -> Option<LayoutPlan> + 'a {
@@ -2917,10 +2947,6 @@ pub struct LayoutInfo {
     pub default: bool,
     /// The layout the workspace shows now.
     pub current: bool,
-}
-
-fn retained_workspace_expired(_state: &ControllerState, _subjects: &BTreeSet<EntityRef>) -> bool {
-    false
 }
 
 #[cfg(test)]

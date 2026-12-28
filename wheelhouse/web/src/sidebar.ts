@@ -84,7 +84,7 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
     caret.setAttribute("aria-label", "toggle");
     const leaf = element("span", "caret");
     const label = button("label", "", () => intend({ intent: "activate-placement", key }));
-    const status = element("span", "status");
+    const mark = element("span", "status");
     const menu = levelMenu(key);
     li.dataset.key = key;
     li.append(line);
@@ -93,7 +93,8 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
       list,
       draw() {
         const node = section.nodes[key];
-        const { status: says, attention } = node.content.presented;
+        const { status, attention } = node.content.presented;
+        const says = node.outcome ?? status;
         li.className = Object.entries({ stale: node.stale, revealed: node.revealed, attention })
           .flatMap(([name, on]) => (on ? [name] : []))
           .join(" ");
@@ -103,9 +104,9 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
         say(caret, node.collapsed ? "▸" : "▾");
         say(label, node.label);
         label.dataset.state = node.state.state;
-        say(status, says ?? "");
+        say(mark, says ?? "");
         menu.draw();
-        place(line, [node.discloses ? caret : leaf, label, ...(says ? [status] : []), menu.at]);
+        place(line, [node.discloses ? caret : leaf, label, ...(says ? [mark] : []), menu.at]);
       },
     };
   }

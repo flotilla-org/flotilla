@@ -296,7 +296,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
   StringJoin join = {.sep = str8_lit(" ")};
   ReorderCheck(str8_match(str8_list_join(scratch.arena, &leaves, &join), str8_lit("convoy c2 convoy c3 convoy c1"), 0),
     "the dashboard record keeps the run's full order");
-  ReorderCheck(uishell_sidebar_order_saved(&state, loop), "a saved order offers Reset order");
+  ReorderCheck(uishell_sidebar_order_saved(&state, loop), "the order is saved");
 
   // A gap that leaves the row where it is shows no line and changes nothing.
   UIShell_ReorderDrag same = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c2"), v2f32(0, 0), str8_lit("c3"), 0.2f, UIShell_ReorderMode_Drag, str8_zero());
@@ -481,9 +481,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     rd_fixture_remove_panel(rd_panel_address(dock->owner, panel));
   }
 
-  // A reordered run's row offers Reset order, which returns it to data order.
-  UIShell_ReorderDrag menu = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c3"), v2f32(0, 0), str8_zero(), 0, UIShell_ReorderMode_RightClick, str8_zero());
-  ReorderCheck(menu.menu, "reordered row opens its menu");
+  // A local group's Reset order returns a run to data order.
   state.order_pending = 1; state.order_loop = loop; state.order_row = (WheelhouseEntity){0};
   uishell_sidebar_order_commit(&state);
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "reset returns data order");

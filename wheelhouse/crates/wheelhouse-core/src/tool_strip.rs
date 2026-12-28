@@ -62,9 +62,10 @@ pub struct StripEntry {
 /// Whether a workspace shows its tool strip: always when its subject's kind
 /// declares a `strip`, which lists what the workspace is among, and
 /// otherwise only while the strip holds something not already on screen: a
-/// View that isn't showing, or a second layout to choose.
-pub fn shown(declared: bool, views_not_showing: usize, layouts: usize) -> bool {
-    declared || views_not_showing > 0 || layouts >= 2
+/// View that isn't showing, a second layout to choose, or a rearranged one to
+/// reset (no other menu offers that).
+pub fn shown(declared: bool, views_not_showing: usize, layouts: usize, adjusted: bool) -> bool {
+    declared || views_not_showing > 0 || layouts >= 2 || adjusted
 }
 
 /// Read a `strip` node: its `related` and `linked` sections, each a list of

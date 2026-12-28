@@ -108,9 +108,15 @@ illustrative. They show the shape, not the final grammar.
 
 ### Your view of it
 
-10. **Each level has a view menu:** Group by, Sort by, Show and Reset. The
+10. **Each level has a view menu:** Group by, Sort by and Show. The
     settings are personal, kept per parent, with the template as the
-    default. Reset deletes them.
+    default. There is no Reset: each setting's default is one of its items.
+    - A level's orders are Sort by name, the default, and **My own order**.
+      Dragging a row chooses My own order, and so does the menu, which
+      starts from the order shown. Sort by name keeps the order a person
+      made for My own order to return to.
+    - The project's menu is its orders, then its workspace's close items.
+      A workspace's layouts are in its tool strip, not in any row's menu.
 11. **Group-by adds group nodes** such as "Active" or "Landed":
     - they can be collapsed, with the state kept per parent, field and
       value;
@@ -121,21 +127,19 @@ illustrative. They show the shape, not the final grammar.
       the template declares no value order;
     - each has a stable key.
 12. **The global Show toggles go** (the I and F buttons in the Projects
-    header). Show filters (finished, issues, sessions and so on) live in
-    each level's menu. A level that hides things ends with a summary row,
-    such as "3 finished", which expands in place.
+    header). Show filters (issues) live in each level's menu. A
+    level that hides things ends with a summary row, such as "3 issues",
+    which expands in place.
     - The template's children entries say what each level hides: a
-      named `hide` block, hidden by default unless `shown=true`. The
+      named `hide` block, shown until the person hides it. The
       `sort` choices a level offers are on its `children` block (for the
       top level, on its `roots` blocks, together). A chosen sort orders
       every entry's run at that level. A saved sort the template no longer
       offers counts as no sort.
     - The count is of what is still hidden: a revealed row isn't counted.
     - Expanding it turns on that level's Show filter, the same personal
-      setting as the menu's, kept per parent. What the filter then shows
-      opens where the summary was: last in the level, dimmed like a
-      revealed row, followed by a row such as "Hide 3 finished". A filter
-      shown by default has no Hide row.
+      setting as the menu's, kept per parent. What it hid is back in its
+      place and the summary goes; the menu hides it again.
     - The count goes to the first filter, in declaration order, that hides
       the row. A level's chips end with a muted chip instead, such as
       "+1 issue"; a `hide` block's `one` names a count of one. A rule's
@@ -158,9 +162,29 @@ illustrative. They show the shape, not the final grammar.
     This replaces `PlacementKey`, the path through the template's loops,
     which breaks whenever the template or nesting changes.
 
+15. **Finished crews leave the list** (#1001). A crew is a convoy, and it
+    has finished once its record says Landed or Abandoned, or has retired.
+    - One with a workspace open moves into a group at the end of its
+      project's list, "Finished, still open", with a count and Close all. It
+      can be folded, which is remembered. With no workspace open it isn't
+      shown. The convoy entry's `finished` names the group.
+    - One that finishes while its workspace is shown keeps its place until
+      another workspace is shown, so nothing moves under the person. A crew
+      still running under a finished one takes its place in the list.
+    - Its row ends with how it ended, Landed or Abandoned, in place of the
+      ended mark. A retired record is in no listing, so its row is read once
+      by its address. Where that says neither, or can't be read, the row says
+      Finished.
+    - Its workspace closes 4 hours after it was last shown, or after the
+      crew finished if that is later (`CLOSE_FINISHED_AFTER_MS`,
+      `lifecycle.rs`). The time is kept in the workspace's record. It doesn't
+      close while it is shown, while it or its crew is pinned, or while a
+      terminal the person opened in it still runs.
+    - Close all closes the group's workspaces, the one shown included. It
+      leaves open those pinned or with such a terminal, and says which.
+
 ### Later, not yet
 
-- A workspace whose subject has ended closes by itself after a while.
 - An ended subject's default workspace content becomes a history of what
   happened.
 - A "Show archived/settled" filter in the level menu.
@@ -177,17 +201,14 @@ roots {
 rule "project" kind="project" {
   role "card"
   children {
-    sort "subject.state" label="state"   // offered in the view menu
-    kind "convoy" collapsed=true {
-      hide "finished" { match "subject.state" value="Landed"; }
-    }
+    kind "convoy" collapsed=true order="display.label" finished="Finished, still open"
   }
 }
 rule "convoy" kind="convoy" {
   role "row"
   children {
     kind "cr"      role="chip" inline=true
-    kind "issue"   role="chip" inline=true { hide "issues" shown=true one="issue"; }
+    kind "issue"   role="chip" inline=true { hide "issues" one="issue"; }
     kind "session" hidden=true      // revealed when opened
     kind "convoy"  collapsed=true   // sub-convoys
   }

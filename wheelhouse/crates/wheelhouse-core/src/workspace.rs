@@ -62,13 +62,24 @@ pub struct WorkspaceRecord {
     /// written before this part existed reads with `kept: None`.
     #[serde(default)]
     pub life: Versioned<Life>,
+    #[serde(default)]
+    pub finished: Versioned<FinishedCrew>,
+}
+
+/// What a workspace keeps of its crew having finished.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FinishedCrew {
+    /// When it was last looked at, or the crew was first known to have
+    /// finished if that is later, by the wall clock; none while the crew
+    /// hasn't finished.
+    pub idle_since_ms: Option<u64>,
 }
 
 impl WorkspaceRecord {
     /// The record's generation: it changes whenever any part does, and is
     /// never reused.
     pub fn generation(&self) -> u64 {
-        self.subject.generation().max(self.content_generation()).max(self.life.generation())
+        self.subject.generation().max(self.content_generation()).max(self.life.generation()).max(self.finished.generation())
     }
 
     /// The generation of what a host reads as workspace content: slots,
@@ -114,6 +125,7 @@ impl WorkspaceRecord {
         workspace.subject.restamp(clock);
         workspace.slots.restamp(clock);
         workspace.life.restamp(clock);
+        workspace.finished.restamp(clock);
         let stamp = clock.next();
         if !workspace.resolutions.follow(clock, |r| r.restamp(stamp)) {
             workspace.resolutions.restamp(clock);

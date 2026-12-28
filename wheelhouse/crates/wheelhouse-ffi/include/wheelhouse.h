@@ -149,6 +149,14 @@ typedef struct BinnacleGrid BinnacleGrid;
 // WHEELHOUSE_COMPLETE_VERB, or WHEELHOUSE_COMPLETE_ERROR with why not.
 #define WHEELHOUSE_EFFECT_INVOKE_VERB 9
 
+// Say recipe where the person sees it; needs no completion.
+#define WHEELHOUSE_EFFECT_SAY 10
+
+// Read the state of entity, a finished crew, from its row
+// (wheelhouse_tables_provider_read_state of its provider), then
+// wheelhouse_complete_outcome with it.
+#define WHEELHOUSE_EFFECT_READ_OUTCOME 11
+
 // Text of several lines.
 #define WHEELHOUSE_FIELD_TEXT 0
 
@@ -1277,13 +1285,13 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY 13
 
-// How a level menu item shows: a Show filter, on or off; one of the
-// level's orders, the chosen one checked; or Reset.
+#define WHEELHOUSE_INTENT_CLOSE_FINISHED 14
+
+// How a level menu item shows: a Show filter, on or off; or one of the
+// level's orders, the chosen one checked.
 #define WHEELHOUSE_LEVEL_MENU_CHECK 0
 
 #define WHEELHOUSE_LEVEL_MENU_RADIO 1
-
-#define WHEELHOUSE_LEVEL_MENU_ACTION 2
 
 // What a node's close control offers: nothing; close its workspace and
 // keep it (CLOSE_WORKSPACE with keep); close and destroy it (without
@@ -1665,12 +1673,12 @@ typedef struct {
   // Kept Workspace, workspace_id, which the host reopens and completes
   // with rather than making a new one.
   uint32_t kept;
-  // A MATERIALIZE, INSPECT or INVOKE_VERB effect's entity; empty otherwise.
+  // A MATERIALIZE, INSPECT, INVOKE_VERB or READ_OUTCOME effect's entity; empty otherwise.
   WheelhouseEntity entity;
   // The workspace's name, or an INVOKE_VERB effect's verb.
   WheelhouseText name;
   // A MATERIALIZE effect's recipe, an OPEN_URL or COPY_URL effect's URL,
-  // or an INVOKE_VERB effect's reason.
+  // an INVOKE_VERB effect's reason, or what a SAY effect says.
   WheelhouseText recipe;
   uint32_t has_cwd;
   WheelhouseText cwd;
@@ -3437,6 +3445,9 @@ typedef struct {
   uint32_t has_url;
   // Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
   uint32_t dismissible;
+  // How the crew it presents ended, in the words its row says it with
+  // (Landed, Abandoned, Finished); empty for any other node.
+  WheelhouseText outcome;
   // What its close control offers (WHEELHOUSE_CLOSE_*).
   uint32_t close;
   uint32_t collapsed;
@@ -3508,7 +3519,8 @@ typedef struct {
 } WheelhouseActivationError;
 
 // An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
-// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`; COPY_SUBJECT_URL,
+// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
+// CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
 // ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 // `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 // A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
@@ -3714,6 +3726,15 @@ typedef struct {
   // Why not, when not `done`.
   WheelhouseText why;
 } WheelhouseVerbAnswer;
+
+// The state wheelhouse_tables_provider_read_state read.
+typedef struct {
+  // As given to wheelhouse_tables_provider_read_state.
+  uint64_t window;
+  uint64_t request;
+  // Empty where the fleet has no row of the entity, or can't be asked.
+  WheelhouseText state;
+} WheelhouseStateRead;
 
 typedef struct {
   // WH_TEXT_FONT_*.
@@ -4085,6 +4106,31 @@ uint32_t wheelhouse_observe(WheelhouseCore *h,
 uint32_t wheelhouse_observe_workdirs(WheelhouseCore *h,
                                      const WheelhouseWorkdir *workdirs,
                                      size_t count,
+                                     char **error_out);
+
+// Replace the workspaces something a person started still runs in, such as
+// a terminal of their own: no finished crew's workspace closes by itself,
+// or by CLOSE_FINISHED, while it is one of these.
+uint32_t wheelhouse_observe_running(WheelhouseCore *h,
+                                    const WheelhouseWorkspaceId *workspaces,
+                                    size_t count,
+                                    char **error_out);
+
+// Follow finished crews' workspaces up to `unix_ms`, the wall clock's time
+// in milliseconds: the effects close those due, and ask how crews ended
+// (READ_OUTCOME). Call it after each change and at the time it wrote to
+// `next_out` (0 for none), when the next one closes. Returns whether there
+// are effects to take; with nothing changed or due it allocates nothing.
+uint32_t wheelhouse_follow_finished(WheelhouseCore *h,
+                                    uint64_t unix_ms,
+                                    uint64_t *next_out,
+                                    char **error_out);
+
+// Complete a READ_OUTCOME effect's request with the state read, empty where
+// there was none. Unknown or repeated request IDs are ignored.
+uint32_t wheelhouse_complete_outcome(WheelhouseCore *h,
+                                     uint64_t request_id,
+                                     WheelhouseText state,
                                      char **error_out);
 
 // Complete a FOCUS, MATERIALIZE or INVOKE_VERB effect's request (every one, including
@@ -6209,7 +6255,7 @@ uint32_t wheelhouse_apply_intent(WheelhouseCore *h,
 
 // Read the view menu of the level under the node with `key` (a key a delta
 // gave; empty: the top level), and return how many items it has: Show
-// filters, then orders, then Reset (sidebar-rules.md, decision 10). Its
+// filters, then orders (sidebar-rules.md, decision 10). Its
 // items stay readable, and choosable, until the next call; read it again
 // as a menu opens, since a choice is what the item said when read. Asked
 // again with nothing changed, it allocates nothing.
@@ -6238,11 +6284,12 @@ void wheelhouse_strip_free(WheelhouseStrip *strip);
 
 // Whether the workspace of `subject` (NULL: a workspace with none) shows
 // its tool strip, with `views_not_showing` of its Views not on screen and
-// `layouts` Workspace Layouts.
+// `layouts` Workspace Layouts, the current one rearranged if `adjusted`.
 uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
                                 const WheelhouseEntity *subject,
                                 size_t views_not_showing,
                                 size_t layouts,
+                                uint32_t adjusted,
                                 char **error_out);
 
 // Starts setting up what Wheelhouse.app carries, when this executable is in
@@ -6604,6 +6651,27 @@ uint32_t wheelhouse_tables_provider_run(WheelhouseTablesProvider *provider,
 uint32_t wheelhouse_tables_provider_answer(WheelhouseTablesProvider *provider,
                                            uint32_t closing,
                                            WheelhouseVerbAnswer *out);
+
+// Reads the state of `entity`, one of the provider's, from its own row, by
+// its address, which finds one that has retired (wheelhouse-tables'
+// `Provider::read_state`). It comes with a later poll, from
+// wheelhouse_tables_provider_state, with this `window` and `request`.
+// Returns 0, and reads nothing, for a NULL provider or malformed text.
+//
+// # Safety
+// `provider` is NULL or a live handle; `entity` is valid for the call.
+uint32_t wheelhouse_tables_provider_read_state(WheelhouseTablesProvider *provider,
+                                               WheelhouseEntity entity,
+                                               uint64_t window,
+                                               uint64_t request);
+
+// The next state read, borrowed until the next call: 0 for none. Asked with
+// none read, it allocates nothing.
+//
+// # Safety
+// `provider` is NULL or a live handle; `out` is NULL or writable.
+uint32_t wheelhouse_tables_provider_state(WheelhouseTablesProvider *provider,
+                                          WheelhouseStateRead *out);
 
 // # Safety
 // `provider` is NULL or a live handle, never used again.

@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use stream::{apply_list, list_ops};
 pub use stream::{ListOp, SubscriptionId, UnknownSubscription};
 
-use crate::lifecycle::CloseKind;
+use crate::lifecycle::{CloseKind, Outcome};
 use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section};
 use crate::sidebar::{ActivationError, Snapshot};
 use crate::template_config::{SectionTable, TemplateVariableDefinition};
@@ -99,6 +99,9 @@ pub struct NodeContent {
     /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismissible: bool,
+    /// How the crew it presents ended, once it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<Outcome>,
     /// What its close control offers: none, or detach, destroy or remove
     /// the pin (lifecycle::close_kind).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,6 +212,7 @@ impl NodeContent {
             stale: node.stale,
             has_url: node.has_url,
             dismissible: node.dismissible,
+            outcome: node.outcome,
             close: node.close,
             role: node.role,
             depth: node.depth,
@@ -236,6 +240,7 @@ fn same_content(a: &PlacementNode, b: &PlacementNode) -> bool {
         && a.stale == b.stale
         && a.has_url == b.has_url
         && a.dismissible == b.dismissible
+        && a.outcome == b.outcome
         && a.close == b.close
         && a.role == b.role
         && a.depth == b.depth

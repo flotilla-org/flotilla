@@ -215,6 +215,20 @@ fn cell(ty: &Type, value: &Value) -> Option<Cell> {
     })
 }
 
+/// The one value `filter` needs `column` to equal, if it is a conjunction with such a term.
+pub(crate) fn equal_to<'a>(filter: &'a Checked<Condition>, fields: &Filterable, column: &str) -> Option<&'a str> {
+    let terms = match &**filter {
+        Condition::And(terms) => terms.as_slice(),
+        term => std::slice::from_ref(term),
+    };
+    terms.iter().find_map(|term| match term {
+        Condition::Compare { field: Field { path, key: None }, op: Relop::Eq, operand: Operand::Literal(Literal::String(value)) } => {
+            (fields.column(path) == Some(column)).then_some(value.as_str())
+        }
+        _ => None,
+    })
+}
+
 /// Whether `filter` keeps `row`: only a true condition does (§4.5).
 pub(crate) fn keeps(filter: &Checked<Condition>, fields: &Filterable, row: &Row) -> bool {
     filter.evaluate(&Cells { row, fields }).is_true()
