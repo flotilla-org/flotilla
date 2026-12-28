@@ -27,6 +27,10 @@ input and presentation targets.
 * [`prism-fathom`](crates/fathom/README.md) renders an ocean dive with
   a simulated school and multiple lenses. See the [pod study](docs/pod.md)
   for a moving camera and a seek through a mesh detail change.
+* [Small Hours](tools/small-hours/README.md) animates five nested worlds
+  in a single layer. The [film viewer](tools/shot-viewer/README.md)
+  and offline exporter use the same scene and camera. Window dependencies
+  stay in the standalone tool workspace.
 * [Lampway](tools/lampway/README.md) is a playable descent in a separate
   Cargo workspace. Replay the same steering inputs in a window or render
   them offline from three cameras. Only the window build needs SDL3.
