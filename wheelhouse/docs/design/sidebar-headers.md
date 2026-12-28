@@ -29,6 +29,10 @@ preset "Groups redesign"; the operator's knob values are at the end.
   group's opening recipe.
 - **Actions** appear on hover after the title: `⋯` opens the same menu as a
   right-click.
+- **Hovered** is one rule (`ui_pointed_at`) for all that shows only then: the
+  pointer is over it, nothing on top has the pointer, and no press or drag
+  from elsewhere holds it. So nothing shows or hides as a divider is dragged
+  past, and a press on a control keeps the control.
 
 ## One row, one workspace
 
