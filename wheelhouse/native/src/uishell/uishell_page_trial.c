@@ -61,7 +61,7 @@ wh_page_trial(RD_WindowState *ws, UIShell_Overview *o, WH_Spatial *d, Vec2S32 si
   if(interactive && !o->frame->flying) {ws->workspace_observe_tick=rd_state->frame_index+1;}
   // A worker wake can build UI without a drawable. Keep both the displayed
   // pick map and the writable ticket intact until Metal can use them.
-  if(interactive && !ws->render_ready)
+  if(foreground && !ws->render_ready)
   {
     if(!s->page_trial || r_handle_match(s->page_image,r_handle_zero()) ||
        s->page_source<s->page_dirty_frame || view.revision!=s->page_revision ||
@@ -90,7 +90,6 @@ wh_page_trial(RD_WindowState *ws, UIShell_Overview *o, WH_Spatial *d, Vec2S32 si
     {
       d->page_image=s->page_image;
       d->source=source;
-      d->draw_frame=&s->page_draw_frame;
       d->draw_rect=&s->page_draw_rect;
       d->trace=s->prism_trace;
       d->revision=view.revision;

@@ -203,6 +203,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       unsigned frame; char kind; float x,y,dy;
       if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
       if(b->frame==frame && kind=='v') {b->viewport_offsets[peer]=v2f32(x,y);}
+      // Replay a UI build without replacing the displayed surface.
+      else if(b->frame==frame && kind=='u') {ws->render_ready=0;}
       else if(b->frame==frame)
       {
         rd_state->frame_replay.mouse=b->pointers[peer]=v2f32(x,y);

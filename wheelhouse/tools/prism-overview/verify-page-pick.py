@@ -11,6 +11,7 @@ here = Path(__file__).parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
+parser.add_argument('--skipped', action='store_true', help='exercise a missing drawable and a moving target')
 parser.add_argument('--translate', action='store_true', help='also move the viewport during a click')
 parser.add_argument('--occlusion', action='store_true', help='repeat the click with a solid pin and then click again')
 args = parser.parse_args()
@@ -30,7 +31,12 @@ if not args.audit:
     events = '128 s 815 450 -420;150 k 1 0 0;163 m 1160 810 0;165 p 1160 810 0;171 r 1160 810 0'
     env.update(WH_BENCH_PANEL_PROBES='1', WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1',
                WH_GLOBE_MAPPING='surface', WH_GLOBE_FOCUS='1', WH_SPATIAL_INPUT=events)
-    for mode in ['native', *worlds] + (['solid'] if args.occlusion else []):
+    for mode in ['native', *worlds] + (['skipped', 'drift'] if args.skipped else []) + (['solid'] if args.occlusion else []):
+        if mode == 'skipped':
+            env['WH_SPATIAL_INPUT'] = events + ';164 u 0 0 0'
+        if mode == 'drift':
+            env['WH_SPATIAL_INPUT'] = (events + ';166 v 280 0 0;172 v 0 0 0;'
+                                       '174 p 1160 810 0;177 r 1160 810 0')
         if mode == 'solid':
             env.update(WH_GLOBE_FOCUS='solid', WH_SPATIAL_INPUT=events + ';174 p 1160 810 0;177 r 1160 810 0')
         if mode == 'translated':
@@ -93,3 +99,16 @@ if args.occlusion:
     if 'Overview pointer opened' in log.split('World pick frame=177 ')[0] or activated('solid') != native:
         raise ValueError('Unexpected activation after blocked press')
     print('Solid marker intercepted initial gesture, subsequent click opened', native)
+
+
+if args.skipped:
+    log = (root / 'skipped' / 'output.log').read_text()
+    shown, = re.findall(r'^World page shown frame=163 source=(\d+)', log, re.M)
+    if ('World page shown frame=164 ' in log or
+            f'World pick frame=165 source={shown} page=0 ' not in log or activated('skipped') != native):
+        raise ValueError('Skipped build replaced the displayed pick map')
+    log = (root / 'drift' / 'output.log').read_text()
+    if ('World blocked release frame=171\n' not in log or
+            'Overview pointer opened' in log.split('World pick frame=174 ')[0] or activated('drift') != native):
+        raise ValueError('A moving target captured a stationary click')
+    print('Skipped build retained the map and a moving target could not steal the click')

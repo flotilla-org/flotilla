@@ -283,6 +283,11 @@ internal UI_BOX_CUSTOM_DRAW(wh_spatial_draw)
     return;
   }
 #endif
+#if WH_PRISM_PAGES
+  // Only a drawn fallback replaces the visible page. A UI update with
+  // no drawable must leave the previous pick map in charge.
+  if(d->draw_frame) {*d->draw_frame=0;}
+#endif
   R_Handle card, reflection, indices;
   rd_coverflow_meshes(&card,&reflection,&indices);
   R_PassParams_Geo3D *pass = dr_geo3d_begin(box->rect,mat_4x4f32(1),mat_4x4f32(1));
@@ -484,7 +489,8 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   // image. Native draws and keyboard navigation retain the host chart.
   U32 blocked=0;
   U32 input_frame=wh_page_frame();
-  if(d->chart && s->page_trial && s->page_draw_frame && s->page_draw_frame+1==input_frame)
+  if(ws->render_ready) {d->draw_frame=&s->page_draw_frame;}
+  if(d->chart && s->page_trial && s->page_draw_frame)
   {
     WH_PageView view=wh_page_view(o,d);
     // Input sees the preceding draw. The next layout may already have
@@ -703,14 +709,27 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   s->lens_pitch=Clamp(-vertical,s->lens_pitch,vertical);
 #if WH_PRISM_PAGES
   // Pressing can clear focus and remove the marker before release.
-  if(ui_pressed(sig)){s->page_press_blocked=blocked;}
+  // A late surface must never turn a press on empty space or a
+  // different tile into a click on the workspace now under the cursor.
+  if(ui_pressed(sig))
+  {
+    s->page_press_active=d->chart && s->page_trial;
+    s->page_press_tile=has_item;
+    s->page_press_item=has_item ? f->tiles[item_index].item_id : 0;
+    s->page_press_blocked=blocked || (s->page_press_active && picked==max_U64);
+  }
+  if(s->page_press_active && ui_clicked(sig) &&
+     (has_item!=s->page_press_tile || (has_item && f->tiles[item_index].item_id!=s->page_press_item)))
+  {
+    s->page_press_blocked=1;
+  }
   if(s->page_press_blocked && ui_clicked(sig))
   {
     picked=max_U64;
     has_item=0;
     if(s->prism_trace){fprintf(stderr,"World blocked release frame=%u\n",input_frame);}
   }
-  if(ui_released(sig)){s->page_press_blocked=0;}
+  if(ui_released(sig)){s->page_press_blocked=s->page_press_active=0;}
 #endif
   U64 item=has_item ? f->tiles[item_index].item_id : 0;
   if(s->prism_trace && (ui_released(sig) || scroll!=0 || ui_pressed(sig)))

@@ -405,7 +405,8 @@ struct UIShell_SidebarState
   R_Handle page_loan,page_image;
   U32 page_source,page_draw_frame,page_dirty_frame;
   Rng2F32 page_draw_rect;
-  B32 page_press_blocked;
+  B32 page_press_blocked, page_press_active, page_press_tile;
+  U64 page_press_item;
   U64 page_generation,page_revision,page_content;
 #endif
   R_Handle chart_vertices,chart_indices;
@@ -773,7 +774,7 @@ wh_chart_close(UIShell_SidebarState *s)
   wh_pages_free(s->page_trial);
   s->page_trial=0;
   s->page_draw_frame=s->page_dirty_frame=0;
-  s->page_press_blocked=0;
+  s->page_press_blocked=s->page_press_active=0;
   s->page_generation=s->page_revision=s->page_content=0;
   if(!r_handle_match(s->page_loan,r_handle_zero())) {r_tex2d_release(s->page_loan);}
   s->page_loan=r_handle_zero();
