@@ -18,12 +18,34 @@ pub struct EmbeddedLayerDirectory {
 /// The layer directories this release ships.
 pub static STDLIB_IMAGE_LAYERS: &[EmbeddedLayerDirectory] = include!(concat!(env!("OUT_DIR"), "/stdlib_image_layers.rs"));
 
+/// The tree commit Buck compiles into this library, the same for every build, so that a new commit
+/// does not rebuild the crates above it. The executable knows the real one.
+pub const UNSTAMPED_TREE_COMMIT: &str = "0000000000000000000000000000000000000000";
+
+static TREE_COMMIT: OnceLock<&'static str> = OnceLock::new();
+
+/// Name the tree commit the executable was built from, before anything reads the stdlib: it
+/// replaces [`UNSTAMPED_TREE_COMMIT`] in the layers. A Cargo build compiles the commit in and
+/// needs no call.
+pub fn initialize_tree_commit(commit: &'static str) {
+    assert!(commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()), "{commit:?} is not a commit");
+    assert_eq!(*TREE_COMMIT.get_or_init(|| commit), commit, "cannot change the initialized tree commit");
+}
+
 /// Parse embedded layer directories as stdlib definitions.
 pub fn parse_stdlib_layers(directories: &[EmbeddedLayerDirectory]) -> Result<Vec<ImageLayerSpec>, String> {
+    parse_stdlib_layers_at(directories, UNSTAMPED_TREE_COMMIT)
+}
+
+fn parse_stdlib_layers_at(directories: &[EmbeddedLayerDirectory], commit: &str) -> Result<Vec<ImageLayerSpec>, String> {
+    let stamped = |contents: &[u8]| match std::str::from_utf8(contents) {
+        Ok(text) if text.contains(UNSTAMPED_TREE_COMMIT) => text.replace(UNSTAMPED_TREE_COMMIT, commit).into_bytes(),
+        _ => contents.to_vec(),
+    };
     directories
         .iter()
         .map(|directory| {
-            let files = directory.files.iter().map(|(path, contents, _)| (path.to_string(), contents.to_vec())).collect::<BTreeMap<_, _>>();
+            let files = directory.files.iter().map(|(path, contents, _)| (path.to_string(), stamped(contents))).collect::<BTreeMap<_, _>>();
             let executable = directory
                 .files
                 .iter()
@@ -41,7 +63,7 @@ pub fn parse_stdlib_layers(directories: &[EmbeddedLayerDirectory]) -> Result<Vec
 /// layer refuses with the parse error, never an empty stdlib.
 pub fn stdlib_image_layers() -> Result<&'static [ImageLayerSpec], &'static str> {
     static LAYERS: OnceLock<Result<Vec<ImageLayerSpec>, String>> = OnceLock::new();
-    match LAYERS.get_or_init(|| parse_stdlib_layers(STDLIB_IMAGE_LAYERS)) {
+    match LAYERS.get_or_init(|| parse_stdlib_layers_at(STDLIB_IMAGE_LAYERS, TREE_COMMIT.get().copied().unwrap_or(UNSTAMPED_TREE_COMMIT))) {
         Ok(layers) => Ok(layers),
         Err(error) => Err(error),
     }
@@ -127,6 +149,29 @@ mod tests {
         assert_eq!(layers.len(), STDLIB_IMAGE_LAYERS.len());
         assert!(layers.iter().all(|layer| layer.source == ImageLayerSource::Stdlib && layer.project.is_none()));
         ImageCatalogue::new(layers).effective("any-project").check().expect("clean catalogue");
+    }
+
+    // The executable's commit is the one a layer's pin names; other pins stay as they are.
+    #[test]
+    fn a_stamped_commit_reaches_the_pins_that_name_the_tree() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        static LAYER: &[EmbeddedLayerDirectory] = &[EmbeddedLayerDirectory {
+            directory: "tree-tool",
+            files: &[
+                ("Dockerfile.fragment", b"FROM ${BASE}\nRUN true\n", false),
+                (
+                    "layer.yaml",
+                    b"name: tree-tool\nversion: 1.0.0\ntier: shared\nprovides: [tool:tree]\nprobe: 'true'\npins:\n  tree:\n    version: \"0000000000000000000000000000000000000000\"\n  other:\n    version: \"1.2.3\"\n",
+                    false,
+                ),
+            ],
+        }];
+        let versions = |layers: Vec<ImageLayerSpec>| {
+            layers[0].pins.iter().map(|(name, pin)| (name.to_string(), pin.version.to_string())).collect::<BTreeMap<_, _>>()
+        };
+        let stamped = versions(parse_stdlib_layers_at(LAYER, COMMIT).expect("layer parses"));
+        assert_eq!(stamped, BTreeMap::from([("tree".to_string(), COMMIT.to_string()), ("other".to_string(), "1.2.3".to_string())]));
+        assert_eq!(versions(parse_stdlib_layers(LAYER).expect("layer parses"))["tree"], UNSTAMPED_TREE_COMMIT);
     }
 
     fn shipped_catalogue() -> ImageCatalogue {
