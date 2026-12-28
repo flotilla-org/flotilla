@@ -1,10 +1,11 @@
 """Compare two live Wheelhouse observers before and after a shared preparation cue."""
 from pathlib import Path
+from contextlib import closing
 import os
 import re
 import subprocess
 import sys
-import time
+import select
 
 root = Path(sys.argv[1]).resolve()
 root.mkdir(exist_ok=True, parents=True)
@@ -26,15 +27,28 @@ def capture(name, cue=None):
         env.update(WH_PRISM_RECIPE=str(recipe), WH_PRISM_RECIPE_POSE=str(cue))
     if '--audit' not in sys.argv:
         cmd = [sys.executable, '-B', driver, out, '--world', '3D Scatter', '--live', '--phase-frames', '100', '--peer', peer]
-        with subprocess.Popen(cmd, env=env) as child:
-            if name == 'late':
-                while child.poll() is None and not (out / 'phase-3.ppm').exists():
-                    time.sleep(.025)
-                replacement = recipe.with_suffix('.tmp')
-                replacement.write_text(source.read_text())
-                replacement.replace(recipe)
-            if child.wait():
-                raise RuntimeError(f'{name} failed')
+        if name != 'late':
+            subprocess.run(cmd, env=env, check=True)
+        else:
+            # Subscribe before launch. The native worker reports the shared
+            # preparation after its adoption decision, independently of capture.
+            out.mkdir(exist_ok=True)
+            with (out / 'output.log').open('w+b') as trace, closing(select.kqueue()) as events:
+                watch = select.kevent(trace, filter=select.KQ_FILTER_VNODE,
+                                      flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                      fflags=select.KQ_NOTE_WRITE)
+                events.control([watch], 0)
+                with subprocess.Popen(cmd, env=env) as child:
+                    seen = b''
+                    while not re.search(rb'^Prism pose .* pose=%d ' % cue, seen, re.M):
+                        if not events.control(None, 1, 30):
+                            raise TimeoutError(f'No preparation {cue} in {out}')
+                        seen += trace.read()
+                    replacement = recipe.with_suffix('.tmp')
+                    replacement.write_text(source.read_text())
+                    replacement.replace(recipe)
+                    if child.wait():
+                        raise RuntimeError(f'{name} failed')
     log = (out / 'output.log').read_text()
     frames = re.findall(r'^Prism pose worker=(\S+) recipe=(\d+) pose=(\d+) version=(\d+) revision=\d+ yaw=(\S+) upload=(\w+)$', log, re.M)
     observers = {w for w, *_ in frames}
