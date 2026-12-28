@@ -128,6 +128,7 @@ fn the_lines_add_up_to_the_process_total() {
     let after = report();
     drop(running);
 
+    // More, if anything was given to two lines. What was given to none is in `running`.
     for of in [
         |line: &Allocated| line.bytes,
         |line: &Allocated| line.allocations,
@@ -144,7 +145,8 @@ fn the_lines_add_up_to_the_process_total() {
     assert_eq!(runs, 2000);
     assert!((2000 * 2000..2000 * 3000).contains(&outer.bytes), "its own, and what making its inner spans takes: {outer:?}");
     assert_eq!(line(&after, "adds up.inner").1.bytes, 2000 * 1000);
-    assert!(after.running.bytes >= 1 << 20, "{:?}", after.running);
+    let running = after.running.bytes;
+    assert!((1 << 20..(1 << 20) + 100_000).contains(&running), "the running span's, and what making the report takes: {running}");
     let outside = after.outside.bytes - before.outside.bytes;
     assert!(outside >= 2000 * 500 + 500 * 3000, "{outside}");
 }

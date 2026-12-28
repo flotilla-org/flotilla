@@ -623,18 +623,13 @@ mod tests {
             total: of(1_000),
         });
         let text = out.finish();
-        let scrape = prometheus_parse::Scrape::parse(text.lines().map(|line| Ok(line.to_owned()))).unwrap();
-        let sum = |name: &str| -> f64 {
-            let samples = scrape.samples.iter().filter(|sample| sample.metric == name);
-            samples
-                .map(|sample| match sample.value {
-                    prometheus_parse::Value::Counter(value) | prometheus_parse::Value::Gauge(value) => value,
-                    _ => panic!("{name} is a counter or a gauge"),
-                })
-                .sum()
+        // Each line of the family `name`, its value after the last space.
+        let sum = |name: &str| -> u64 {
+            let lines = text.lines().filter(|line| line.starts_with(&format!("{name}{{")));
+            lines.map(|line| line.rsplit_once(' ').expect("a value").1.parse::<u64>().expect("a number")).sum()
         };
-        assert_eq!(sum("flotilla_process_allocated_bytes_total"), 1_000.0);
-        assert_eq!(sum("flotilla_allocated_bytes_total") + sum("flotilla_allocating_now_bytes"), 1_000.0);
+        assert_eq!(sum("flotilla_process_allocated_bytes_total"), 1_000);
+        assert_eq!(sum("flotilla_allocated_bytes_total") + sum("flotilla_allocating_now_bytes"), 1_000);
         assert!(text.contains("flotilla_allocated_bytes_total{host=\"here\",operation=\"outside any span\"} 60"), "{text}");
         assert!(text.contains("flotilla_operation_runs_total{host=\"here\",operation=\"views.load\"} 3"), "{text}");
     }
