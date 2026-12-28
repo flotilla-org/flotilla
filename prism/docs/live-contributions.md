@@ -157,6 +157,28 @@ Keep [scene quality](https://github.com/flotilla-org/flotilla/issues/5562)
 and [platform work](https://github.com/flotilla-org/flotilla/issues/5467)
 independently reviewable. Avoid requiring a full game engine in every host.
 
+### Next integration trial across the five waves
+
+[Follow the Moth from Slipstream into its own world](scene-handover.md).
+Use the same performer to connect two independently directed scenes.
+Then leave it behind and continue through a third world. The
+[onward route](scene-handover.md#the-onward-route) distinguishes a
+camera exercise from a sequence with independently authored departures.
+Change the order of the remaining work while keeping the
+[original acceptance checks](#intake-and-remaining-work).
+
+| Wave | Change to the next integration step |
+| --- | --- |
+| 1. Review and inventory | Record which placements offer close-up geometry, which can draw a requested lens and which only supply frames. Keep this in the existing review stack. |
+| 2. Shared decisions | Record object lifetime separately from camera authority. Identify the affected view, deadline, committed tick, cancellation and return. Exercise a second observer that stays with the race. |
+| 3. Native delivery | Measure warm overlap and last-reader retirement during a real switch. Keep the existing motion channel until a measured need for a richer representation appears. |
+| 4. Spatial authorship | Prioritise a matched approach, change of environment and departure over another standalone scene. Prove it locally before changing process placement. |
+| 5. Renderer convergence | Test two placements of one pose, independent lens history and lighting continuity. Continue Fathom and Resonance work in parallel as a separate test of shared simulation inputs. |
+
+Keep transition policy in the composition. Avoid a universal scene format,
+a required agent runtime or new requirements for Wheelhouse's ordinary
+2D views. Revisit the shared API after a second independent pairing.
+
 ### Later. Audience agents and distributed creation
 
 A livestream could publish a bounded brief to audience agents. They spend
@@ -278,7 +300,7 @@ Helm's scene or its scheduled director.
 Record an experiment's consumer, replacement boundary and acceptance
 check before considering it integrated. These are separate decisions.
 
-| Consumer | Usable today on this branch | Next acceptance check |
+| Consumer | Starting capability | Acceptance check |
 | --- | --- | --- |
 | Wheelhouse overview | Optional activity tint via a private file. The host supplies placement identity. | Hold a validated alternative until a named overview revision. Prove two different observers adopt together and stale taps stay invalid. |
 | Orbit Stage | The companion player has deck estimates, camera focus and a canvas mapping. Its next pin must explicitly enable the World rehearsal feature for native Stage. | In the redesigned signed player compare held and moving inputs. Check silence, seek and a real crossfade. Preserve the UI branch's placement of controls. |
@@ -286,6 +308,7 @@ check before considering it integrated. These are separate decisions.
 | Linked Nightbloom, Loom and Tide | Finished frames have their own delivery paths. Helm sends predictable pose blocks. | Feed unpredictable observations with source epoch and validity. Compare complete frames with local pose rendering under the same demand. |
 | Shared renderer | Companion pipeline reuse and native window teardown are measured separately. | Trace the native close, failed acquisitions and duplicate startup stamps. Repeat on a quiet host with a slow second observer and repeated replacements. |
 | Creative integration | Racing and the moth have separate authors. | Place a new moving object on either car by named anchor. Verify occlusion and reflected light from two lenses, then hand off one camera on sustained dominance. Exercise withdrawal mid-transition and loss of either input. |
+| Cross-world direction (linked trial) | A signed Orbit study follows the Moth into the sanctuary and looks through an iris into a separate archipelago. The optional causeway arch reveals the continuing race before return. Four race monitors stay in the same canvas. | Verify separate windows, cold admission, independent retirement and another matched object. [Trial and evidence](scene-handover.md). |
 | Renderer programme | Prior scenes and isolated extensions remain available. | Try Fathom and Resonance through one pass contract. Document depth, sky, history and lighting ownership. Recheck the empty path and evaluate intentional changes in motion. |
 
 The shared worker now watches a directory and rechecks the candidate
@@ -299,3 +322,211 @@ a stable occurrence and its validity. The producer owns motion and the host
 owns placement, input and optional camera direction. Request a richer
 representation only when the shot needs one. Do not make every background
 depend on a physics solver or every host on Prism.
+
+## Five-wave integration review after #5682
+
+The acceptance checks above remain the scope. A host result only covers
+the named path. The original review stack merged into main. Each later host check
+below records the tested boundary independently of publication.
+
+1. **Review and inventory.** [#5680](https://github.com/flotilla-org/flotilla/pull/5680),
+   [#5681](https://github.com/flotilla-org/flotilla/pull/5681) and
+   [#5682](https://github.com/flotilla-org/flotilla/pull/5682) landed as
+   5dec1a3d, 6c72272a and 8528f028. The final tree matches 57f361d4.
+   No companion Orbit branch was merged by these PRs.
+2. **Shared decisions.** The signed [Wheelhouse pair](../../wheelhouse/crates/prism-overview/SPATIAL-COMPOSITION.md#cueing-an-activity-mapping)
+   adopts at a named local preparation. Both cameras match before and
+   after. A late proposal misses. The pressure and stale pick tests also
+   ran on Metal. The [signed input check](../../wheelhouse/tools/prism-overview/verify-cue-pick.py)
+   held a press through a regroup while two observers adopted pose 2.
+   The old release did nothing. A fresh click activated the new cluster.
+   Group recreation resets numbering. Orbit's independent
+   integration worktree at 7ad9996b exercised changes in a signed silent
+   player. Orbit ec387dd8 fixes tracking a closed strip during the
+   450 ms qualification interval. The redesigned signed client exercised
+   seek, silence and moving decks with opposing simulated strip levels,
+   an interrupted handover, a full transfer and manual takeover.
+   A later signed run at d03b4791 included the 2f150695 drawer and loop
+   updates. The original verifier accepted a loading image. Orbit d0254dd7
+   checks the first race draw against the opening observation. Both cabin
+   choices and the empty control passed with eight seconds of warm-up.
+   All six endpoint images were inspected. Under load the viewer missed
+   many refreshes even in the empty control. Across four trials 154 gaps
+   over 15 ms fell between Prism callbacks and six inside them. These are
+   CPU intervals and cannot assign blame for individual display stalls.
+   Physical mixer motion remains untested. No UI owner branch edits.
+3. **Delivery and lifetime.** [Helm](../tools/helm/SHOW.md#adoptions-with-no-advance-notice)
+   records unscheduled edits in the moving show and in paired interactive
+   rehearsal. A [paired re-entry test](../tools/helm/SHOW.md#re-entry-after-an-independent-author-quits)
+   at 111c9d51 also matched 47 operator commands and 28 readbacks after
+   two malformed restarts. It holds the revision across a pose child restart. The
+   child computes predictable motion. A [separate live input](../tools/helm/SHOW.md#unknown-observations-and-retirement)
+   replaced it with unknown panel samples. Two expiries and three source
+   generations matched authorless replay and the neutral control. No equivalent result is claimed
+   for arbitrary live input, free-running OS events or Shot Viewer.
+   Native close diagnostics distinguish the drawable and owning window.
+   Helm f461e476 survives loss of the second drawable. Replaying seven
+   changes (including a rejected edit and two withdrawals) matched 24
+   captures. Injected missing acquisitions left 19 comparable views, all
+   matched. Delaying the observer by two refreshes blocked the next
+   foreground turn by 22–25 ms. That injection cannot quantify real OS
+   stalls. Repeat on a quiet desktop. The [native delivery comparison](../tools/helm/delivery/README.md)
+   matched eight images and a common request prefix using recorded inputs
+   and one queue. A [second queue](../tools/helm/delivery/README.md#independent-queue)
+   also matched those exports. The viewer can reuse a completed image
+   without waiting and clears on disconnect. The receiver observed 590
+   distinct displayed replies in one run. A 650 ms producer stall with
+   a 200 ms test validity cleared the image, rejected the overdue reply
+   and recovered without closing the window. Separate runs showed 551
+   distinct replies in 578 active presentations on the normal path and
+   460 in 497 with the stall. Repeated presentations count separately.
+   A [separate publisher](../tools/helm/delivery/README.md#a-separate-local-publisher)
+   delivered the same eight exposures over local Jackstay XPC. One
+   viewer retained its last image during publisher replacement with a
+   30 ms interval to the next new picture. Source loss and expiry were
+   tested independently. This uses a prepared successor, a private
+   request socket, recorded controls and a reconstructible panel.
+   In nine trials with the successor already running, connecting on
+   demand cost three refreshes. Attaching and drawing a neutral frame in
+   advance reduced the gap to one refresh for all three warm handovers.
+   That work cost 25–41 ms upfront. General state migration, hardware
+   input and cold process startup remain open.
+
+   [Repeated replacement](../tools/helm/delivery/README.md#repeated-replacement-in-one-receiver)
+   then exercised five publishers in one receiver. Twelve transitions
+   retained a picture, with three or four refreshes between fresh ones.
+   [Live delivery](../tools/helm/delivery/README.md#live-observations-and-independently-replaced-gpu-publishers)
+   now shares the observation reader with Helm. In five live trials,
+   55 source textures matched exports at the actual fractional camera
+   times. A delayed reply from a retired generation was discarded before
+   its timeout. Both asynchronous paths briefly cleared on changes in
+   validity. The cases used independent windows in sequence, one Mac
+   and a synthetic writer. A common wall-clock input across applications
+   and arbitrary simulation state transfer remain unproven.
+4. **Spatial authorship.** The [Moth guest](../tools/moth/HANDOFF.md)
+   now borrows cabin placement, host lens and depth, projected sunlight
+   and planar passes. Its own authoring path remains. Orbit 1c1e9eb1
+   provides a disposable signed adapter in orbit/tools/prism/stage/study.
+   Both placements, withdrawal, opposing levels and camera policy ran in
+   the silent player. The second lens and both depth conventions ran
+   offscreen. An isolated receiver proved shadow and water transfer.
+   No shadow difference was visible on the filmed dry road. A second
+   author at the same anchor could overlap. Registration is local and
+   opt-in. No general external geometry transport is proven.
+5. **Renderer convergence.** [Fathom](../crates/fathom/README.md#an-independently-clocked-layer)
+   and Orbit's Black Tide (8cf1a0ab) shared a native offscreen pass in
+   both depth modes with independent clocks. The unsubstituted film at
+   5, 21, 46 and 95 seconds matched exactly in a repeat forward run.
+   Across the first forward and repeat reverse comparisons the largest
+   count of changed pixels was 29 of 230400, with a maximum channel
+   difference across comparisons of 10. Keep this variability visible.
+   The native Shot Viewer also ran both paths at 1280×720 in the Orbit
+   study at 3ba22afc. Tide reached about 77 submissions per second versus
+   84–89 stock. The later pair at Flotilla 228a7a07 and Orbit 245b515b
+   adds field replay, a moving perimeter and three lights that enter and
+   leave with the guest. Height and velocity matched after rewind in
+   both depth modes. A separate earlier render had a 148-channel
+   discrepancy. The lit viewer reached 80 vs 96–97 stock submissions
+   per second. It withdraws the layer while rebuilding long jumps.
+   The independent 1440×2560 Resonance references passed the existing
+   checks for all nine combinations, with largest channel differences
+   of 56 for Tide and 1 each for Glass and Forge. Orbit d6945836 tested 1920×1080 in both depth
+   modes offscreen. Rebuilt fields matched exactly and one camera differed
+   by three channels at one level on replay. An earlier held control
+   differed by 30 summed levels. The side camera exposes the flat extent
+   of the plume. At Orbit c13cd05f and Flotilla 09883fc3, a native
+   1080p window showed 257–262 combined frames over five seconds versus
+   302–314 stock. Moving the layer thirty seconds forward took 2.22–2.27 s
+   at one batch per draw. Four batches took 0.79–0.80 s but raised
+   foreground p95 intervals from 20 to 30–40 ms. Keep the default.
+   The long runs verified the draw schedule and foreground receipts.
+   They did not compare a thirty-second field against linear playback.
+   The fish receive light but no new forces. The other two studies still
+   run as full-screen effects. No existing renderer can be retired yet.
+
+The shared [Metal receipts](../tools/shot-viewer/README.md#measure-display-intervals-on-metal)
+now separate acquisition and display intervals. Across four seconds
+starting two seconds after first presentation, the lit view showed
+316 and 305 frames versus 384 and 365 stock. A separate cost sweep lost
+frames with Tide alone. The lamps alone had no clear incremental cost.
+See Orbit's resonance/layer/study/README.md for the input controls and
+comparison. The 100 Hz target remains open.
+
+Do not derive a release decision from a single combined score. Keep
+identity, timing, visual differences and interaction failures separately
+observable. A fallback can preserve the picture while hiding source loss.
+
+### Cross-host recheck after the window loop changes
+
+The four local review layers through 7fde6dcc reproduce the 17ca336b
+tree. The separate test merge 3759afda includes Wheelhouse #5684 and
+#5686 through a1d301e5. No PR publication is implied.
+
+* A fresh signed release on M4 passed verify-cue.py. Both windows
+  adopted at preparation 3 or 5 as requested. Neither adopted the
+  missed cue. The 64 phase images across four runs matched the previous
+  signed captures byte for byte. This compares prepared views, not
+  simultaneous physical display. All-feature prism-overview passed 67
+  ordinary tests, 13 serial graphics tests and the isolated control
+  study with WH_CONTROL_STUDY=1 and again with lights.
+* Orbit 924693f1 includes deck-local overviews through 15d20892.
+  Three signed interrupted handover runs and one play, stop and seek
+  run passed with the silent adapter. Both drivers now reject an
+  opening observation earlier than the first race draw. The separate
+  manual lens showed the live B guest. The two simultaneous lenses and
+  isolated receivers remain fixture checks.
+* Orbit ed51c531 adds the missing long field comparison. In each depth
+  mode, all height and velocity bytes matched linear playback after
+  jumping from tick 90 to 3690, including after abandoning a longer
+  reconstruction. That readback ran separately from native timings.
+  Recorded rehearsal controls do not recover unobserved input.
+
+### Independent motion and underwater lighting follow-up
+
+* [Moth's motion author](../tools/moth/HANDOFF.md) at 2b4b2ab2 and
+  Orbit 328ff84f let a signed player replace an external author and
+  resume from the last accepted animation state. The renderer still
+  owns the installed geometry, shaders and placement. In two remote
+  trials the signed player showed 550 frames each at 1135×464 versus
+  544 and 540 locally. A median 31 µs worker round trip is not an
+  end-to-end latency bound. These are simulated decks. The camera
+  handover and the author replacement solve different problems.
+* Orbit c6d2368e bounds Black Tide's caustic projection. The visible
+  results matched all 132 field comparisons and nine standalone PNGs
+  on M4. Orbit 34ee4e11 with Flotilla 119bd71a compares an optional
+  [shaft filter](../crates/fathom/README.md) at 1080p in Shot Viewer.
+  Four launches per arm gave 62 vs 66.75 median displayed fps over
+  four seconds. Local pixel differences and a 20 ms p95 in both arms
+  preclude treating it as a drop-in quality or 100 Hz solution.
+  Neither the filter nor the timing study changes the player default.
+  The shared sheet still lacks volumetric thickness and the fish do
+  not respond physically to the field.
+
+### What the follow-ups establish before a world change
+
+These are local integration results, separate from the merged review stack.
+
+* [Helm and Shot Viewer](../tools/helm/delivery/README.md#late-join-across-native-hosts)
+  at 2889dd6b shared an observation origin on one Mac. Both primary
+  views saw the same six transitions. A suspended observer missed the
+  entire neutral interval. A common expiry clock does not imply
+  simultaneous presentation or cross-machine synchronisation.
+* Orbit c5d64747 exercised the signed study client 3902a80ebed5 with
+  simulated returns. The Moth author stopped during the incoming move.
+  The object vanished while the lens continued following valid music.
+  Closing the strip reversed the move. The next activation began with
+  fresh motion. The camera stayed within Slipstream throughout.
+* [Fathom](../crates/fathom/README.md#moving-avoidance-sources) at
+  a4855dc4 and Orbit f3b06c56 sampled the same rehearsed contacts for
+  avoidance, light and wave generation. Native Shot Viewer exercised
+  the combination. The fish still do not sample propagated wave heights
+  or send wakes back. This proves a shared cause across simulations,
+  leaving state migration and world handover open.
+
+The [combined Mac trial](../tools/helm/delivery/README.md#concurrent-publisher-and-observer-failure)
+changed publishers at source ticks 188 and 288. The viewer rejected the
+reply issued at 156 when it arrived at 174, before timeout. Both primary
+views displayed all six states. The secondary missed neutral and first
+showed one state 460 ms later than primary. Nineteen surviving Helm
+captures matched offline. This tests the delivery mechanism separately
+from the linked [onward route](scene-handover.md#the-onward-route).

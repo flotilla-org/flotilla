@@ -46,8 +46,43 @@ pub struct ShellAnchor {
 #[derive(Default)]
 pub struct RailLayer {
     rails: [Option<Rail>; 2],
+    standby: Option<Box<Standby>>,
 }
+
+struct Standby {
+    course: Course,
+    banks: [Option<Rail>; 2],
+}
+
 impl RailLayer {
+    /// Reserve both banks on the renderer's device before its first use.
+    /// No active geometry is published until update receives valid inputs.
+    pub fn warm(&mut self, d: &Device, course: Course) {
+        if self.standby.as_ref().is_some_and(|s| s.course == course) || self.active() {
+            return;
+        }
+        let start = trace_start();
+        let a = Rail::build(d, course, None);
+        let b = Rail::build(d, course, Some(&a));
+        self.standby = Some(Box::new(Standby {
+            course,
+            banks: [Some(a), Some(b)],
+        }));
+        trace_end(start, "warm", -1, course);
+    }
+
+    fn release(&mut self, bank: usize) {
+        let Some(mut rail) = self.rails[bank].take() else {
+            return;
+        };
+        if let Some(pool) = self.standby.as_mut().filter(|s| s.course == rail.course) {
+            rail.visible = false;
+            rail.cached = None;
+            rail.lens = None;
+            pool.banks[bank] = Some(rail);
+        }
+    }
+
     pub(crate) fn active(&self) -> bool {
         self.rails[0].is_some()
     }
@@ -69,18 +104,37 @@ impl RailLayer {
                 .flatten()
                 .any(|(m, _, _)| m.bins.len() != crate::TILE_BYTES)
         {
-            self.rails = [None, None];
+            self.release(0);
+            self.release(1);
             return false;
         }
-        for (slot, source) in self.rails.iter_mut().zip(banks) {
-            if let Some((m, sec, scale)) = source {
-                if slot.as_ref().is_some_and(|r| r.course != course) {
-                    *slot = None;
-                }
-                slot.get_or_insert_with(|| Rail::new(d, course))
-                    .update(q, e, m, sec, scale, offset);
+        for (bank, source) in banks.into_iter().enumerate() {
+            let Some((m, sec, scale)) = source else {
+                self.release(bank);
+                continue;
+            };
+            if self.rails[bank]
+                .as_ref()
+                .is_some_and(|r| r.course != course)
+            {
+                self.release(bank);
+            }
+            if let Some(rail) = &mut self.rails[bank] {
+                rail.update(q, e, m, sec, scale, offset);
             } else {
-                *slot = None;
+                let start = trace_start();
+                let ready = self
+                    .standby
+                    .as_mut()
+                    .filter(|s| s.course == course)
+                    .and_then(|s| s.banks[bank].take());
+                let event = if ready.is_some() { "adopt" } else { "cold" };
+                let mut rail = ready.unwrap_or_else(|| Rail::new(d, course));
+                trace_end(start, event, bank as i8, course);
+                let first = trace_start();
+                rail.update(q, e, m, sec, scale, offset);
+                self.rails[bank] = Some(rail);
+                trace_end(first, "first", bank as i8, course);
             }
         }
         true
@@ -148,20 +202,25 @@ struct Rail {
 }
 impl Rail {
     pub fn new(d: &Device, course: Course) -> Self {
+        Self::build(d, course, None)
+    }
+    fn build(d: &Device, course: Course, shared: Option<&Self>) -> Self {
         let (columns, _, _) = course.span();
         use BufferUsages as U;
-        let shader = d.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Matter in Prism"),
-            source: ShaderSource::Wgsl(
-                concat!(
-                    include_str!("shaders/types.wgsl"),
-                    "\n",
-                    include_str!("shaders/solid.wgsl"),
-                    "\n",
-                    include_str!("rail.wgsl")
-                )
-                .into(),
-            ),
+        let shader = shared.is_none().then(|| {
+            d.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Matter in Prism"),
+                source: ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("shaders/types.wgsl"),
+                        "\n",
+                        include_str!("shaders/solid.wgsl"),
+                        "\n",
+                        include_str!("rail.wgsl")
+                    )
+                    .into(),
+                ),
+            })
         });
         let buf = |size, usage| {
             d.create_buffer(&BufferDescriptor {
@@ -178,18 +237,21 @@ impl Rail {
             u64::from(columns * ROWS) * 48,
             U::STORAGE | U::VERTEX | if cfg!(test) { U::COPY_SRC } else { U::empty() },
         );
-        let pipeline = |name| {
+        let pipeline = |name, existing: Option<&ComputePipeline>| {
+            if let Some(compiled) = existing {
+                return compiled.clone();
+            }
             d.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(name),
                 layout: None,
-                module: &shader,
+                module: shader.as_ref().unwrap(),
                 entry_point: Some(name),
                 compilation_options: Default::default(),
                 cache: None,
             })
         };
-        let pass = |name, bindings: &[(u32, &Buffer)]| {
-            let pipeline = pipeline(name);
+        let pass = |name, existing, bindings: &[(u32, &Buffer)]| {
+            let pipeline = pipeline(name, existing);
             let group = d.create_bind_group(&BindGroupDescriptor {
                 label: Some(name),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -203,32 +265,41 @@ impl Rail {
             });
             (pipeline, group)
         };
-        let form = pass("form", &[(0, &uniform), (1, &bins), (2, &rings)]);
+        let form = pass(
+            "form",
+            shared.map(|r| &r.form.0),
+            &[(0, &uniform), (1, &bins), (2, &rings)],
+        );
         let sweep = pass(
             "sweep",
+            shared.map(|r| &r.sweep.0),
             &[(0, &uniform), (1, &bins), (3, &rings), (5, &vertices)],
         );
-        let mut ix = Vec::new();
-        // Draw adjacent faces together for reuse in the vertex cache.
-        for block in (0..ROWS).step_by(8) {
-            for i in 0..columns - 1 {
-                for j in block..block + 8 {
-                    let next = if j < 96 {
-                        (j + 1) % 96
-                    } else {
-                        j / 4 * 4 + (j + 1) % 4
-                    };
-                    let a = i * ROWS + j;
-                    let b = i * ROWS + next;
-                    ix.extend([a, b, a + ROWS, b, b + ROWS, a + ROWS]);
+        let indices = if let Some(other) = shared {
+            other.indices.clone()
+        } else {
+            let mut ix = Vec::new();
+            // Draw adjacent faces together for reuse in the vertex cache.
+            for block in (0..ROWS).step_by(8) {
+                for i in 0..columns - 1 {
+                    for j in block..block + 8 {
+                        let next = if j < 96 {
+                            (j + 1) % 96
+                        } else {
+                            j / 4 * 4 + (j + 1) % 4
+                        };
+                        let a = i * ROWS + j;
+                        let b = i * ROWS + next;
+                        ix.extend([a, b, a + ROWS, b, b + ROWS, a + ROWS]);
+                    }
                 }
             }
-        }
-        let indices = d.create_buffer_init(&util::BufferInitDescriptor {
-            label: None,
-            contents: bytemuck::cast_slice(&ix),
-            usage: U::INDEX,
-        });
+            d.create_buffer_init(&util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&ix),
+                usage: U::INDEX,
+            })
+        };
         let offsets = d.create_buffer_init(&util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&rail_poses(5.1)),
@@ -236,7 +307,7 @@ impl Rail {
         });
         let anchor = buf(16, U::UNIFORM | U::COPY_DST);
         Self {
-            aim: pipeline("aim"),
+            aim: pipeline("aim", shared.map(|r| &r.aim)),
             lens: None,
             anchor,
             course,
@@ -347,6 +418,69 @@ impl Rail {
         pass.dispatch_workgroups(1, 1, 1);
     }
 }
+
+// Opt-in signed-host instrumentation. Only construction and first use
+// consult the probe. Never open or write the trace on the drawing thread.
+#[cfg(target_os = "macos")]
+type TraceRow = (&'static str, i8, Course, f64, f64);
+#[cfg(target_os = "macos")]
+static TRACE: std::sync::OnceLock<Option<std::sync::mpsc::SyncSender<TraceRow>>> =
+    std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+fn media_time() -> f64 {
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {
+        fn CACurrentMediaTime() -> f64;
+    }
+    // SAFETY: QuartzCore's monotonic clock has no preconditions.
+    unsafe { CACurrentMediaTime() }
+}
+
+fn trace_start() -> f64 {
+    #[cfg(target_os = "macos")]
+    if TRACE
+        .get_or_init(|| {
+            use std::io::Write;
+            let path = std::path::PathBuf::from(std::env::var_os("PRISM_RAIL_TRACE")?);
+            if !path.is_absolute() {
+                return None;
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel::<TraceRow>(64);
+            std::thread::Builder::new()
+                .name("Rail trace".into())
+                .spawn(move || {
+                    let Ok(mut file) = std::fs::File::create_new(path) else {
+                        return;
+                    };
+                    for (name, bank, course, start, end) in rx {
+                        let course = match course {
+                            Course::Swell => "swell",
+                            Course::Wake => "wake",
+                        };
+                        if writeln!(file, "{name},{bank},{course},{start:.9},{end:.9}").is_err() {
+                            break;
+                        }
+                    }
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .is_some()
+    {
+        return media_time();
+    }
+    0.
+}
+
+#[cfg(target_os = "macos")]
+fn trace_end(start: f64, name: &'static str, bank: i8, course: Course) {
+    if let Some(Some(tx)) = TRACE.get() {
+        let _ = tx.try_send((name, bank, course, start, media_time()));
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn trace_end(_: f64, _: &'static str, _: i8, _: Course) {}
 
 #[test]
 fn trips_cover_the_same_horizon_at_deck_resolution() {

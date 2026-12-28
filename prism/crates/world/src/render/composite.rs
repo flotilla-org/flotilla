@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct Composite {
     uniform: Buffer,
     group: BindGroup,
-    image: Option<BindGroup>,
+    image: Option<(BindGroup, TextureView)>,
     armed: bool,
 }
 
@@ -14,13 +14,13 @@ impl Composite {
         &mut self,
         encoder: &mut CommandEncoder,
         frame: &Buffer,
-        image: &BindGroup,
+        image: &OpticalImage,
     ) -> bool {
         if !std::mem::take(&mut self.armed) {
             return false;
         }
         encoder.copy_buffer_to_buffer(frame, 0, &self.uniform, 0, size_of::<Frame>() as u64);
-        self.image = Some(image.clone());
+        self.image = Some((image.develop.clone(), image.lit.clone()));
         true
     }
 }
@@ -57,8 +57,18 @@ impl Renderer {
         Some((
             self.finish.pipeline.clone(),
             slot.group.clone(),
-            slot.image.take()?,
+            slot.image.take()?.0,
         ))
+    }
+
+    /// Consume a deferred single lens as scene-linear colour, before the
+    /// output transform. This is the resolved attachment, including any
+    /// custom layer chain. Encode its use before reusing this renderer.
+    /// Mutually exclusive with take_develop for the same request.
+    pub fn take_deferred_hdr(&mut self) -> Option<TextureView> {
+        let slot = self.composite.as_mut()?;
+        slot.armed = false;
+        Some(slot.image.take()?.1)
     }
 
     pub fn composite_timestamp(&mut self) -> Option<RenderPassTimestampWrites<'_>> {

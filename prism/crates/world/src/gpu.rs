@@ -142,6 +142,8 @@ pub const SUN_BIAS: DepthBiasState = DepthBiasState {
 pub enum Stage {
     /// Opaque, on Prism's multisampled colour and depth.
     World,
+    /// Single-sample geometry in a reflection or refraction with the lens depth convention.
+    Planar,
     /// Premultiplied over [Stage::World]. Tests depth without writing it and
     /// keeps the inverse depth already in alpha.
     Glaze,
@@ -316,10 +318,12 @@ fn pipeline(
             }),
             ColorWrites::ALL,
         ),
-        Stage::World | Stage::Sun(_) | Stage::Cover | Stage::CoverTo(_) => (None, ColorWrites::ALL),
+        Stage::World | Stage::Planar | Stage::Sun(_) | Stage::Cover | Stage::CoverTo(_) => {
+            (None, ColorWrites::ALL)
+        }
     };
     let depth = match stage {
-        Stage::World => Some((true, raster.world_bias)),
+        Stage::World | Stage::Planar => Some((true, raster.world_bias)),
         Stage::Glaze => Some((false, DepthBiasState::default())),
         Stage::Sun(bias) => Some((true, bias)),
         Stage::Cover | Stage::CoverTo(_) | Stage::Over | Stage::Add(_) | Stage::Mix => None,
@@ -351,7 +355,7 @@ fn pipeline(
             format: LAYER_FORMATS.depth,
             depth_write_enabled: Some(write),
             depth_compare: Some(
-                if reversed && matches!(stage, Stage::World | Stage::Glaze) {
+                if reversed && matches!(stage, Stage::World | Stage::Glaze | Stage::Planar) {
                     CompareFunction::GreaterEqual
                 } else {
                     CompareFunction::LessEqual
