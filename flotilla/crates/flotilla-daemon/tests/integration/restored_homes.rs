@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use flotilla_agent_connector::{StreamKey, ThreadId};
 use flotilla_daemon_testkit::daemon::TestDaemon;
-use flotilla_dummy_fleet::catalog::{self, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND};
+use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{agent_choice::FEARNOUGHT_NEED, table::Row};
 use flotilla_resources::{FulfilmentGrant, FulfilmentKind, RepositorySpec};
 use flotilla_session_log_shipper::Generation;
@@ -85,11 +85,17 @@ async fn a_crew_relaunched_on_another_vendors_vessel_resumes_its_thread() {
     assert_eq!(third.thread, first.thread, "{} continues the thread of {}", third.name, second.name);
 }
 
-// Behaviour (#5141): a crew running since before its launch could record its harness version ships its
-// log from the start once a restarted daemon has asked its vessel, and its next launch, on another
-// vendor's vessel, resumes its thread from there. Here the harness does not answer as it launches.
+// Behaviour (#5141): a crew whose launch recorded no harness version ships its log from the start once
+// its vessel says it, whether to a daemon started since or to one its vessel did not answer before. Its
+// next launch, on another vendor's vessel, resumes its thread from there.
 #[tokio::test(start_paused = true)]
 async fn a_running_crew_whose_launch_recorded_no_version_ships_and_is_resumed() {
+    for restarted in [true, false] {
+        ships_once_its_vessel_answers(restarted).await;
+    }
+}
+
+async fn ships_once_its_vessel_answers(restarted: bool) {
     let (mut role, first) = Role::start().await;
     role.0.kind = DUMMY_CLOUD_FULFILMENT_KIND.to_owned();
     let before: Vec<String> = environments(&role).await;
@@ -106,7 +112,12 @@ async fn a_running_crew_whose_launch_recorded_no_version_ships_and_is_resumed() 
     assert!(log.iter().all(|generation| generation.launch != second.name), "its version is not known");
 
     assert!(role.0.fleet.vendor().fail_commands(&vessel, "", 0));
-    role.0.fleet = role.0.fleet.restart().await;
+    if restarted {
+        role.0.fleet = role.0.fleet.restart().await;
+    } else {
+        // Another crew's launch is another look at the running crews.
+        role.0.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    }
     let log = shipped_log(&role.0.fleet, "dummy", &second.thread, |generation| generation.launch == second.name).await;
     let [before, after] = log.as_slice() else { panic!("a generation a launch: {log:?}") };
     assert_eq!(after.start, before.bytes.len() as u64, "all it wrote is there");

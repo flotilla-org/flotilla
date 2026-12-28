@@ -480,7 +480,8 @@ enum Version {
         refused: bool,
     },
     Is(String),
-    /// It did not say: asked again at the next pass.
+    /// It did not say, as a loaded host's may not in time: asked again at the next pass, or its
+    /// conversation would be lost to one failure.
     Refused,
 }
 
