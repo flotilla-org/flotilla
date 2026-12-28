@@ -1323,10 +1323,23 @@ state_section_height(RD_WindowState *ws, String8 key, String8 next)
   return ui_box_from_key(state_heading_key(next))->rect.y0 - ui_box_from_key(state_heading_key(key))->rect.y0;
 }
 
-// Drags the boundary under section `key`, down by `by`.
+// How many labels section `key`'s heading shows, its controls among them.
+internal U64
+state_heading_labels(RD_WindowState *ws, String8 key)
+{
+  U64 count = 0;
+  ui_select_state(ws->ui);
+  UI_Box *heading = ui_box_from_key(state_heading_key(key));
+  for(UI_Box *b = heading; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, heading).next) { count += ui_box_display_string(b).size != 0; }
+  return count;
+}
+
+// Drags the boundary under section `key`, down by `by`. The heading below goes
+// with the pointer, in the frame it moves, and shows no more or less for it.
 internal void
 state_drag_boundary(RD_WindowState *ws, String8 key, String8 next, F32 by)
 {
+  U64 labels = state_heading_labels(ws, next);
   ui_select_state(ws->ui);
   Rng2F32 below = ui_box_from_key(state_heading_key(next))->rect;
   Vec2F32 at = v2f32(center_2f32(below).x, below.y0 - 1);
@@ -1338,6 +1351,9 @@ state_drag_boundary(RD_WindowState *ws, String8 key, String8 next, F32 by)
     { ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step == 1 ? UI_EventKind_Press : UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = wm_stub_mouse}); }
     state_window_frame(ws);
     MemoryZeroStruct(&ws->ui_events);
+    ui_select_state(ws->ui);
+    F32 behind = wm_stub_mouse.y - (ui_box_from_key(state_heading_key(next))->rect.y0 - 1);
+    StateCheck(abs_f32(behind) <= 1 && state_heading_labels(ws, next) == labels);
   }
   wm_stub_focused = 0;
   wm_stub_mouse = v2f32(0, 0);
