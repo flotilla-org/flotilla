@@ -32,7 +32,7 @@ echo null > "$out/new" && mv "$out/new" "$out/binding.json"
 ```
 
 This is the [trusted local file reader](../../crates/world/src/rehearsal.rs).
-It samples every 250 ms. Malformed replacements leave the incumbent and its
+It watches the parent directory for replacements. Malformed replacements leave the incumbent and its
 grip intact. Adoption before the next draw group invalidates old input.
 A click still referring to a displayed image from the retired placement
 cannot grab the new one. Both paths run the same geometry checks and offscreen GPU rehearsal.

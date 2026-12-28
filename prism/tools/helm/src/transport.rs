@@ -89,21 +89,27 @@ impl Peer {
         })
     }
 
+    fn accept(&mut self, block: Block) {
+        self.pending = None;
+        self.cache[1] = self.cache[0].take();
+        self.cache[0] = Some(block);
+    }
+
+    fn disconnect(&mut self) {
+        self.failed = true;
+        let _ = self.retire.try_send(());
+    }
+
     fn poll(&mut self, key: Key) {
         if self.failed {
             return;
         }
         if let Some(start) = self.pending {
             match self.reply.try_recv() {
-                Ok(block) => {
-                    self.pending = None;
-                    self.cache[1] = self.cache[0].take();
-                    self.cache[0] = Some(block);
-                }
+                Ok(block) => self.accept(block),
                 Err(TryRecvError::Empty) if start.elapsed() < Duration::from_secs(2) => return,
                 Err(_) => {
-                    self.failed = true;
-                    let _ = self.retire.try_send(());
+                    self.disconnect();
                     return;
                 }
             }
@@ -173,15 +179,24 @@ impl Poses {
 
 /// Offline exporters and verification only. A window must use sample().
 pub(crate) fn wait_for_export(source: &mut Poses, epoch: u64, tick: u64) -> io::Result<Sample> {
-    let start = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         if let Some(pose) = source.sample(epoch, tick) {
             return Ok(pose);
         }
-        if source.failed() || start.elapsed() > Duration::from_secs(3) {
+        let peer = source.0.as_mut().unwrap();
+        if peer.failed {
             return Err(io::Error::other("pose producer absent"));
         }
-        thread::sleep(Duration::from_micros(100));
+        // A prefetched reply may still belong to the epoch before a seek.
+        // Let sample select by key again after consuming that reply.
+        match peer.reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(block) => peer.accept(block),
+            Err(reason) => {
+                peer.disconnect();
+                return Err(io::Error::other(reason));
+            }
+        }
     }
 }
 

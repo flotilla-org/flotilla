@@ -13,20 +13,10 @@ pub(super) enum Pipeline {
     Deferred(Arc<Deferred>),
 }
 
-impl Pipeline {
-    fn share(&self) -> Self {
-        match self {
-            Self::Ready(pipeline) => Self::Ready(pipeline.clone()),
-            Self::Deferred(job) => Self::Deferred(job.clone()),
-        }
-    }
-}
-
 pub(super) struct Deferred {
     device: Device,
     recipe: Recipe,
     layout: PipelineLayout,
-    lighting: BindGroupLayout,
     compiled: std::sync::OnceLock<RenderPipeline>,
     trace: bool,
 }
@@ -326,91 +316,15 @@ impl Recipe {
     }
 }
 
-pub(super) type Entry = (&'static str, Option<&'static str>);
-
-pub(super) struct Program {
-    pipeline: Pipeline,
-    reverse: Option<RenderPipeline>,
-    layout: BindGroupLayout,
-}
-
-pub(super) type Programs = std::collections::HashMap<Entry, Program>;
-
-impl Renderer {
-    /// Create independent worlds on this device with the same output format,
-    /// depth convention and shader variants. Only startup pipelines and their
-    /// layouts cross the boundary. Every call allocates fresh bindings, maps,
-    /// geometry and lens targets. Optional layers remain host-owned.
-    pub fn companion_builder(&self) -> (TextureFormat, impl Fn() -> Self + 'static) {
-        let device = self.device.clone();
-        let format = self.output_format;
-        let rigid = self.rigid.is_some();
-        let startup = RendererStartup {
-            options: RendererOptions {
-                depth: self.depth,
-                cel: self.finish.entry.1 == Some("finishCel"),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let passes = [
-            &self.surface,
-            &self.reveal,
-            &self.finish,
-            &self.shadow,
-            &self.guide,
-            &self.facing,
-            &self.mirror,
-            &self.bed,
-            &self.study,
-            &self.sky,
-            #[cfg(feature = "lakeside-shaders")]
-            &self.dry,
-            #[cfg(feature = "lakeside-shaders")]
-            &self.lake_surface,
-            #[cfg(feature = "opaque-terrain")]
-            &self.terrain,
-        ]
-        .into_iter()
-        .chain(self.rigid.as_deref())
-        .chain(&self.panes)
-        .chain(&self.reflected_panes);
-        #[cfg(feature = "water")]
-        let passes = passes
-            .chain(&self.fluid_passes.sheet_passes)
-            .chain(&self.fluid_passes.mist);
-        let programs = passes
-            .map(|pass| {
-                let layout = match &pass.pipeline {
-                    Pipeline::Ready(pipeline) => pipeline.get_bind_group_layout(0),
-                    Pipeline::Deferred(job) => job.lighting.clone(),
-                };
-                (
-                    pass.entry,
-                    Program {
-                        pipeline: pass.pipeline.share(),
-                        reverse: pass.reverse.clone(),
-                        layout,
-                    },
-                )
-            })
-            .collect();
-        (format, move || {
-            Self::build_passes(&device, format, startup, None, rigid, Some(&programs))
-        })
-    }
-}
-
 pub(super) struct Factory<'a> {
     pub shadow_layouts: &'a mut Vec<(BindGroupLayout, usize)>,
     pub device: &'a Device,
-    pub shared: Option<&'a Programs>,
-    pub world: Option<&'a ShaderModule>,
+    pub world: &'a ShaderModule,
     pub world_source: &'static str,
-    pub guide: Option<&'a ShaderModule>,
+    pub guide: &'a ShaderModule,
     pub guide_source: &'static str,
     #[cfg(feature = "water")]
-    pub spray: Option<&'a ShaderModule>,
+    pub spray: &'a ShaderModule,
     #[cfg(feature = "water")]
     pub spray_source: &'static str,
     pub depth: depth::Policy,
@@ -430,20 +344,10 @@ impl Factory<'_> {
     ) -> Pass {
         let start = self.trace.then(std::time::Instant::now);
         let device = self.device;
-        if let Some(programs) = self.shared {
-            let program = &programs[&(vs, fs)];
-            return self.bind(
-                (vs, fs),
-                entries,
-                program.pipeline.share(),
-                program.reverse.clone(),
-                program.layout.clone(),
-            );
-        }
-        let (shader, source) = (self.world.unwrap(), self.world_source);
+        let (shader, source) = (self.world, self.world_source);
         #[cfg(feature = "water")]
         let (shader, source) = if matches!(fs, Some("scatterSheet" | "scatterSpray")) {
-            (self.spray.unwrap(), self.spray_source)
+            (self.spray, self.spray_source)
         } else {
             (shader, source)
         };
@@ -465,7 +369,7 @@ impl Factory<'_> {
             samples,
             output,
             vertex: shader.clone(),
-            fragment: (fs == Some("guide")).then(|| self.guide.unwrap().clone()),
+            fragment: (fs == Some("guide")).then(|| self.guide.clone()),
             key,
         };
         let paired = self.depth != depth::Policy::Forward
@@ -495,7 +399,6 @@ impl Factory<'_> {
                 device: device.clone(),
                 recipe,
                 layout,
-                lighting: lighting.clone(),
                 compiled: Default::default(),
                 trace: self.trace,
             };
@@ -505,6 +408,16 @@ impl Factory<'_> {
             let layout = pipeline.get_bind_group_layout(0);
             (Pipeline::Ready(pipeline), reverse, layout)
         };
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some(vs),
+            layout: &layout,
+            entries,
+        });
+        // Every pass uses a prefix of bindings(), where slot 1 is the sun map.
+        let shadow_group = (entries.len() > 1).then(|| {
+            self.shadow_layouts.push((layout, entries.len()));
+            self.shadow_layouts.len() - 1
+        });
         if let Some(start) = start {
             trace(format!(
                 "Prism pass vs={vs} fs={} deferred={} build_us={} thread={}\n",
@@ -514,29 +427,7 @@ impl Factory<'_> {
                 std::thread::current().name().unwrap_or("unnamed")
             ));
         }
-        self.bind((vs, fs), entries, pipeline, reverse, layout)
-    }
-
-    fn bind(
-        &mut self,
-        entry: Entry,
-        entries: &[BindGroupEntry],
-        pipeline: Pipeline,
-        reverse: Option<RenderPipeline>,
-        layout: BindGroupLayout,
-    ) -> Pass {
-        let group = self.device.create_bind_group(&BindGroupDescriptor {
-            label: Some(entry.0),
-            layout: &layout,
-            entries,
-        });
-        // Every pass uses a prefix of bindings(), where slot 1 is the sun map.
-        let shadow_group = (entries.len() > 1).then(|| {
-            self.shadow_layouts.push((layout, entries.len()));
-            self.shadow_layouts.len() - 1
-        });
         Pass {
-            entry,
             reverse,
             pipeline,
             group,
@@ -617,41 +508,5 @@ fn queued_work_follows_renderer_lifetime() -> Result<(), Box<dyn std::error::Err
     let retired = renderer.pending_pipelines(Effect::Water).next().unwrap();
     drop(renderer);
     assert!(!retired.prepare());
-    Ok(())
-}
-
-#[test]
-#[ignore = "requires Metal"]
-fn companions_share_compilation_and_own_their_targets() -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = crate::block_on(
-        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
-            .request_adapter(&Default::default()),
-    )?;
-    let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
-    let host = RendererStartup {
-        options: RendererOptions {
-            defer_effects: true,
-            cel: true,
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-    .build_with_rigid_surface(&device, TextureFormat::Bgra8UnormSrgb);
-    let (format, build) = host.companion_builder();
-    assert_eq!(format, TextureFormat::Bgra8UnormSrgb);
-    let child = build();
-    assert_eq!(host.finish.lens(false), child.finish.lens(false));
-    assert_ne!(host.frame, child.frame);
-    assert_ne!(host.map, child.map);
-    assert_ne!(host.surface.group, child.surface.group);
-    assert_eq!(host.pending_pipelines(Effect::Glass).count(), 2);
-    assert!(child
-        .pending_pipelines(Effect::Glass)
-        .all(PipelineWarmup::prepare));
-    assert_eq!(host.pending_pipelines(Effect::Glass).count(), 0);
-    drop(host);
-    let next = build();
-    assert_eq!(next.pending_pipelines(Effect::Glass).count(), 0);
-    assert_ne!(child.views.image.lit, next.views.image.lit);
     Ok(())
 }
