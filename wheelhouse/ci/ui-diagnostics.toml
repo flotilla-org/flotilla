@@ -276,6 +276,12 @@ flag = "arrange"
 prefix = "arrange"
 os = ["linux", "macos", "windows"]
 
+# Dragging any divider makes nothing flicker, with injected time and events.
+[[diagnostic]]
+flag = "steady"
+prefix = "steady"
+os = ["linux", "macos", "windows"]
+
 # Fingers on a screen, from the window manager's events on (#5509).
 [[diagnostic]]
 flag = "touch"
