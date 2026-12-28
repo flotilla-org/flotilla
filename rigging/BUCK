@@ -4714,6 +4714,382 @@ rustfmt_check(
 )
 
 export_file(
+    name = "rigging-text.Cargo.toml",
+    src = "crates/rigging-text/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-text",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**", "crates/rigging-text/tests/**", "crates/rigging-text/benches/**"]),
+    crate = "rigging_text",
+    crate_root = "crates/rigging-text/src/lib.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_text",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-unittest",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "rigging_text",
+    crate_root = "crates/rigging-text/src/lib.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_text",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-inputs",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "inputs",
+    crate_root = "crates/rigging-text/tests/inputs.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "inputs",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-parity",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "parity",
+    crate_root = "crates/rigging-text/tests/parity.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "parity",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-properties",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "properties",
+    crate_root = "crates/rigging-text/tests/properties.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "properties",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-text-test-snapshots",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    crate = "snapshots",
+    crate_root = "crates/rigging-text/tests/snapshots.rs",
+    edition = "2021",
+    features = [
+        "complex-scripts",
+        "default",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "snapshots",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rigging-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"complex-scripts\",\"default\"))",
+    ],
+    deps = [
+        "//third-party:fontique",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:parley",
+        "//third-party:read-fonts",
+        ":rigging-text",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:objc2-core-foundation",
+            "//third-party:objc2-core-text",
+        ],
+        "prelude//os:windows": [
+            "//third-party:windows",
+            "//third-party:windows-core",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental("rigging-text"),
+    use_content_based_paths = not incremental("rigging-text"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-text-rustfmt",
+    srcs = glob(["crates/rigging-text/**"], exclude = ["crates/rigging-text/target/**", "crates/rigging-text/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/rigging-text/src/lib.rs", "crates/rigging-text/tests/inputs.rs", "crates/rigging-text/tests/parity.rs", "crates/rigging-text/tests/properties.rs", "crates/rigging-text/tests/snapshots.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "rigging-tls.Cargo.toml",
     src = "crates/rigging-tls/Cargo.toml",
     mode = "reference",
@@ -7277,6 +7653,12 @@ rust_library(
     doctests = False,
     incremental_enabled = incremental("tender-types"),
     use_content_based_paths = not incremental("tender-types"),
+    visibility = ["PUBLIC"],
+)
+
+filegroup(
+    name = "rigging-text-sources",
+    srcs = glob(["crates/rigging-text/src/**"]),
     visibility = ["PUBLIC"],
 )
 

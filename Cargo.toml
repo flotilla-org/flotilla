@@ -148,7 +148,6 @@ members = [
     "wheelhouse/crates/wheelhouse-tables-http",
     "wheelhouse/crates/wheelhouse-terminal",
     "wheelhouse/crates/wheelhouse-testkit",
-    "wheelhouse/crates/wheelhouse-text",
     "wheelhouse/crates/wheelhouse-tui",
     "wheelhouse/crates/wheelhouse-wasm",
 ]
@@ -448,6 +447,7 @@ rigging-sqlite = {path = "rigging/crates/rigging-sqlite"}
 rigging-sqlite-testkit = {path = "rigging/crates/rigging-sqlite-testkit"}
 rigging-ssh = {path = "rigging/crates/rigging-ssh"}
 rigging-stream = {path = "rigging/crates/rigging-stream"}
+rigging-text = {path = "rigging/crates/rigging-text"}
 rigging-tls = {path = "rigging/crates/rigging-tls"}
 rigging-verbs = {path = "rigging/crates/rigging-verbs"}
 ring = "0.17"
@@ -533,7 +533,6 @@ wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
 wheelhouse-tables-http = {path = "wheelhouse/crates/wheelhouse-tables-http"}
 wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}
 wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
-wheelhouse-text = {path = "wheelhouse/crates/wheelhouse-text"}
 windows = "0.62.2"
 windows-core = "0.62.2"
 windows-sys = "0.61.2"

@@ -1,10 +1,10 @@
 use super::*;
-use std::{cell::RefCell, ffi::c_void, mem, str};
-use wheelhouse_text::{
+use rigging_text::{
     query, Affinity, Align, Cluster, Family, Feature, FontSource, Glyph, InlineBox, Input, Line, Paragraph, PlacedBox, Rect, Run, Segment,
     Style, StyleRun, TextContext, View, CLUSTER_ELLIPSIS, CLUSTER_HARD_BREAK, CLUSTER_LIGATURE_CONTINUATION, CLUSTER_RTL, CLUSTER_TAB,
     CLUSTER_WHITESPACE, CLUSTER_WORD_START,
 };
+use std::{cell::RefCell, ffi::c_void, mem, str};
 
 pub const WH_TEXT_FAMILY_MAIN: u32 = 0;
 pub const WH_TEXT_FAMILY_CODE: u32 = 1;

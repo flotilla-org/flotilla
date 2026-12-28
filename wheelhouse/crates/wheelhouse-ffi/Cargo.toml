@@ -31,7 +31,7 @@ binnacle-group.workspace = true
 binnacle-memory.workspace = true
 binnacle-ffi.workspace = true
 png.workspace = true
-wheelhouse-text.workspace = true
+rigging-text.workspace = true
 tender-types.workspace = true
 serde_json = {workspace = true, optional = true}
 prism-overview = { path = "../prism-overview", optional = true }
@@ -46,6 +46,10 @@ tokio = {workspace = true, features = ["rt", "macros", "sync", "net", "io-util"]
 
 [[bench]]
 name = "text"
+harness = false
+
+[[bench]]
+name = "text_layout"
 harness = false
 
 [target.'cfg(windows)'.dependencies.jackstay]

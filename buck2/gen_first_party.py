@@ -223,6 +223,7 @@ TEST_RUN_ENV = {
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},
+    "rigging-text": {"RIGGING_TEXT_FONTS": "$(location //wheelhouse:bundled-fonts)/data"},
     # A variant's own entry (`<package>--<variant>`) replaces its package's.
     # The SSH proof drives the tree's Cleat.
     "tender--ssh-cleat-proof": {"TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)"},
@@ -238,6 +239,10 @@ EXPORTED_FILES = {
         "claude-code-recordings": ["crates/conversation-events/fixtures/claude-code/**"],
         "feeders": ["feeders/**"],
     },
+    # wheelhouse.h is generated from its types too.
+    "rigging": {"rigging-text-sources": ["crates/rigging-text/src/**"]},
+    # rigging-text's tests shape with the fonts Wheelhouse bundles.
+    "wheelhouse": {"bundled-fonts": ["data/*.ttf"]},
 }
 # Programs a crate's tests expect to fail to compile, with rustc's diagnostics
 # in a directory of `<case>.txt` (buck2/defs.bzl): trybuild's cases under Cargo.

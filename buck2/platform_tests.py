@@ -72,7 +72,7 @@ PLATFORMS = {
             ("//wheelhouse:wheelhouse-tables-http-unittest", []),
             ("//wheelhouse:wheelhouse-tables-http-test-binding", []),
             ("//wheelhouse:wheelhouse-tables-http-test-provider", []),
-            ("//wheelhouse:wheelhouse-text-test-parity", []),
+            ("//rigging:rigging-text-test-parity", []),
             # Wheelhouse.app's setup: ditto and quarantine, and starting from a bundle.
             "wheelhouse-suite", ("//wheelhouse:wheelhouse-ffi-test-suite", []),
             # The client, and the shared memory it lends images in.
@@ -140,7 +140,7 @@ PLATFORMS = {
             ("//wheelhouse:wheelhouse-tables-test-subjects", []),
             ("//wheelhouse:wheelhouse-tables-http-unittest", []),
             ("//wheelhouse:wheelhouse-tables-http-test-binding", []),
-            ("//wheelhouse:wheelhouse-text-test-parity", []),
+            ("//rigging:rigging-text-test-parity", []),
             ("//flotilla:flotilla-client-unittest", ["windows_tests::", "endpoint::", "reconnect::tests::"]),
             ("//flotilla:flotilla-cli-unittest", ["terminal::tests::"]),
             ("//flotilla:flotilla-manifest-unittest", ["sink::tests::"]),

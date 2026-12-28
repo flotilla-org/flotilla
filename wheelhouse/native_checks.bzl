@@ -288,7 +288,7 @@ def native_checks(build):
 
     # fontique's font picks beside fontconfig's or CoreText's (#560): the
     # tables it prints are docs/research/fontique-parity.md's evidence.
-    _run("fontique-parity", ["$(location :wheelhouse-text-test-parity)", "--ignored", "--nocapture"], UNIX)
+    _run("fontique-parity", ["$(location //rigging:rigging-text-test-parity)", "--ignored", "--nocapture"], UNIX)
 
     # --- macOS ----------------------------------------------------------------------
     # CoreText and the real font cache and draw runs, without a window or GPU.
