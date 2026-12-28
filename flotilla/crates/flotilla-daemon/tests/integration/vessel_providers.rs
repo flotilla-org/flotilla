@@ -97,8 +97,10 @@ async fn an_environment_still_being_provisioned_is_not_reclaimed() {
     let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
     let name = text(&row, "resource.name");
     daemon.vendor().make_untold(name);
-    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    tokio::time::sleep(Duration::from_secs(55 * 60)).await;
     assert_eq!(daemon.counts().environments_destroyed, 0);
+    let waiting = daemon.rows("environment", "").await;
+    assert!(waiting.iter().any(|row| requested(row) && text(row, "resource.name") == name), "still in flight: {waiting:?}");
     assert_eq!(realised(&daemon).await, name);
 }
 
