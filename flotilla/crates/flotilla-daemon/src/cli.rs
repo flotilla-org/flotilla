@@ -17,7 +17,9 @@ use flotilla_tracing::allocations::{self, traced};
 use flotilla_tracing::TracerProvider as _;
 use flotilla_tracing::{KeyValue, QueueIdGenerator, Resource, Sampler, SdkTracerProvider};
 use tracing::{info, Subscriber};
-use tracing_subscriber::{filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt, registry::LookupSpan, util::SubscriberInitExt, Layer as _};
+use tracing_subscriber::{
+    filter::filter_fn, fmt::MakeWriter, layer::SubscriberExt, registry::LookupSpan, util::SubscriberInitExt, Layer as _,
+};
 
 use crate::{
     blobs::FleetStore,
@@ -178,7 +180,11 @@ pub async fn run(
 
 /// The daemon's subscriber: what each operation allocates, its spans exported through `traces`, and
 /// its log written to `log`.
-pub fn subscriber<W>(filter: tracing_subscriber::EnvFilter, traces: &SdkTracerProvider, log: W) -> impl Subscriber + Send + Sync + for<'a> LookupSpan<'a>
+pub fn subscriber<W>(
+    filter: tracing_subscriber::EnvFilter,
+    traces: &SdkTracerProvider,
+    log: W,
+) -> impl Subscriber + Send + Sync + for<'a> LookupSpan<'a>
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {

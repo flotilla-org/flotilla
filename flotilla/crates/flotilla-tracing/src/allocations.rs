@@ -154,9 +154,10 @@ fn operation(attributes: &Attributes<'_>) -> &'static Operation {
         Some((_, value)) => format!("{} {value}", metadata.name()),
         None => metadata.name().to_owned(),
     };
-    let operation = *operations.by_name.entry(name.clone().into()).or_insert_with(|| {
-        Box::leak(Box::new(Operation { name: name.into(), runs: AtomicU64::new(0), cost: Cost::default() }))
-    });
+    let operation = *operations
+        .by_name
+        .entry(name.clone().into())
+        .or_insert_with(|| Box::leak(Box::new(Operation { name: name.into(), runs: AtomicU64::new(0), cost: Cost::default() })));
     let callsite = operations.by_callsite.entry(callsite).or_default();
     match distinguished {
         Some((_, value)) => {
@@ -253,7 +254,8 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for AllocationLayer {
         if !traced(span.metadata()) {
             return;
         }
-        let exported = self.0.get().and_then(WeakDispatch::upgrade).and_then(|dispatch| tracing_opentelemetry::get_otel_context(&id, &dispatch));
+        let exported =
+            self.0.get().and_then(WeakDispatch::upgrade).and_then(|dispatch| tracing_opentelemetry::get_otel_context(&id, &dispatch));
         if let Some(exported) = exported.as_ref().map(|exported| exported.span()).filter(|exported| exported.is_recording()) {
             exported.set_attributes([
                 KeyValue::new("alloc.bytes", total.allocated_bytes as i64),
@@ -318,10 +320,5 @@ pub fn report() -> Report {
     // Read after the operations, so what they hold is part of it.
     let process = rigging_alloc::process();
     operations.sort_by(|a, b| b.allocated.bytes.cmp(&a.allocated.bytes).then_with(|| a.operation.cmp(&b.operation)));
-    Report {
-        operations,
-        outside: process.outside.into(),
-        running: process.inside.since(&given).into(),
-        total: process.sum().into(),
-    }
+    Report { operations, outside: process.outside.into(), running: process.inside.since(&given).into(), total: process.sum().into() }
 }

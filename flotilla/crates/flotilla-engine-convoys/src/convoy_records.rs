@@ -41,7 +41,7 @@ use flotilla_resources::{
     relaunches::launch_name,
     DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
-use flotilla_schema::{Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
+use flotilla_schema::{reads::operation, Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
@@ -55,6 +55,7 @@ use flotilla_state_machines::{
 
 use super::{convoy_map as map, convoys::newest_launch, holds::holds};
 use flotilla_engine_messages::awaiting::{OpenAwaiting, STALL};
+use tracing::Instrument;
 
 /// How many changes a slow follower may fall behind by; one that lags rereads everything.
 const CHANGES: usize = 256;
@@ -112,7 +113,7 @@ impl EngineConvoyRecords {
     pub fn follow(&self) -> Result<tokio::task::JoinHandle<()>, String> {
         let mut watch = EngineWatch::start(Arc::clone(&self.service), followed_kinds()).map_err(|error| error.to_string())?;
         let (views, changes) = (self.views.clone(), self.changes.clone());
-        Ok(tokio::spawn(async move {
+        let following = async move {
             loop {
                 watch.woken().await;
                 let followed = watch.take();
@@ -122,7 +123,8 @@ impl EngineConvoyRecords {
                     Err(error) => tracing::warn!(%error, "the convoys' changes could not be read; a reader rereads at its next pass"),
                 }
             }
-        }))
+        };
+        Ok(tokio::spawn(following.instrument(operation("convoy changes"))))
     }
 
     /// [`entry`] over this port's views and what it holds of them.

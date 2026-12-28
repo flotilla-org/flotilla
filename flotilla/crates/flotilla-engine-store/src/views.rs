@@ -816,7 +816,9 @@ impl Views {
                 };
                 if schedule {
                     let views = Arc::downgrade(&inner);
-                    inner.runtime.spawn_blocking(move || views.upgrade().inspect(Inner::follow));
+                    inner.runtime.spawn_blocking(move || {
+                        flotilla_schema::reads::operation("views follower").in_scope(|| views.upgrade().inspect(Inner::follow))
+                    });
                 }
             })
         };
@@ -1086,6 +1088,7 @@ impl Inner {
     }
 
     /// `home`'s partition from its checkpoint.
+    #[tracing::instrument(name = "views.load", skip_all, fields(home))]
     fn load(&self, home: &str) -> Result<Partition, StoreError> {
         let (position, snapshots) = self.source.checkpoint(home)?;
         let mut partition = Partition::empty(home);

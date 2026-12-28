@@ -120,8 +120,12 @@ mod tests {
                 allocated: allocated(bytes, allocations),
             })
             .to_vec();
-        let report =
-            Report { operations, outside: allocated(900_000, 40), running: allocated(53_000, 1), total: allocated(2_161_000_000, 15_000_058) };
+        let report = Report {
+            operations,
+            outside: allocated(900_000, 40),
+            running: allocated(53_000, 1),
+            total: allocated(2_161_000_000, 15_000_058),
+        };
         let printed = ranking(&report, 1);
         let rows = printed
             .lines()

@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use rigging_alloc::{Counts, CountingAllocator, process, set_inside, thread as counted};
+use rigging_alloc::{CountingAllocator, Counts, process, set_inside, thread as counted};
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;

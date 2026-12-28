@@ -43,11 +43,7 @@ fn counted() -> Dispatch {
 
 /// How many times `operation` ran, and what it holds.
 fn line(report: &Report, operation: &str) -> (u64, Allocated) {
-    report
-        .operations
-        .iter()
-        .find(|line| line.operation == operation)
-        .map_or((0, Allocated::default()), |line| (line.runs, line.allocated))
+    report.operations.iter().find(|line| line.operation == operation).map_or((0, Allocated::default()), |line| (line.runs, line.allocated))
 }
 
 /// Ready at its second poll.
@@ -132,9 +128,12 @@ fn the_lines_add_up_to_the_process_total() {
     let after = report();
     drop(running);
 
-    for of in [|line: &Allocated| line.bytes, |line: &Allocated| line.allocations, |line: &Allocated| line.freed_bytes, |line: &Allocated| {
-        line.frees
-    }] {
+    for of in [
+        |line: &Allocated| line.bytes,
+        |line: &Allocated| line.allocations,
+        |line: &Allocated| line.freed_bytes,
+        |line: &Allocated| line.frees,
+    ] {
         let lines = after.operations.iter().map(|line| of(&line.allocated)).sum::<u64>() + of(&after.outside) + of(&after.running);
         assert_eq!(lines, of(&after.total));
     }
@@ -218,8 +217,7 @@ fn a_named_scope_is_an_operation() {
     assert_eq!(task.as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(()));
     let carried = within(&caller("scope: carried"), || carry(|| allocate(4000)));
     on_another_thread(Box::new(carried));
-    let in_span =
-        within(&caller("scope: outer"), || info_span!("scope.span", task = "carried").in_scope(|| carry(|| allocate(8000))));
+    let in_span = within(&caller("scope: outer"), || info_span!("scope.span", task = "carried").in_scope(|| carry(|| allocate(8000))));
     on_another_thread(Box::new(in_span));
 
     let report = report();

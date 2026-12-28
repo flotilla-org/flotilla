@@ -36,6 +36,7 @@ absolute_paths = "warn"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 flotilla-build-features = {workspace = true}
 flotilla-build-features-base = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
 flotilla-build-features-types = {workspace = true}
 
 # Hegel reaches libc in tests; match the workspace test feature context.
