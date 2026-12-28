@@ -26,12 +26,14 @@ enum Processes {
     Building,
 }
 
-/// A memory-keeping vessel provider: it reports the vessel's processes, suspends at once, and
+/// A memory-keeping vessel provider: it reports the vessel's processes, suspends as the test says, at
+/// once unless it holds the answer back, and
 /// resumes only once the vendor has switched, when the test settles it.
 struct Provider {
     clock: Arc<PausedClock>,
     processes: Processes,
     suspends: AtomicUsize,
+    suspended: tokio::sync::watch::Sender<Option<Result<(), String>>>,
     resumes: AtomicUsize,
     switched: tokio::sync::watch::Sender<bool>,
 }
@@ -42,6 +44,7 @@ impl Provider {
             clock,
             processes,
             suspends: AtomicUsize::new(0),
+            suspended: tokio::sync::watch::channel(Some(Ok(()))).0,
             resumes: AtomicUsize::new(0),
             switched: tokio::sync::watch::channel(false).0,
         })
@@ -76,7 +79,9 @@ impl VesselPower for Provider {
 
     async fn suspend(&self) -> Result<(), String> {
         self.suspends.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        let mut suspended = self.suspended.subscribe();
+        let answer = suspended.wait_for(Option::is_some).await.map_err(|error| error.to_string())?;
+        answer.clone().expect("an answer")
     }
 
     async fn resume(&self) -> Result<(), String> {
@@ -136,6 +141,20 @@ async fn an_idle_crew_is_suspended_after_its_grace() {
     elapse(10, &loop_task).await;
     assert_eq!(provider.suspends(), 1, "not suspended once its grace ran out");
     assert_eq!(power(&case), Some(VesselPowerState::Suspended), "the vessel does not show it is suspended");
+}
+
+// A vessel shows it is suspended from before its provider is asked, so that its stop is never read as
+// a loss, and shows it is running again if the provider refuses.
+#[tokio::test(start_paused = true)]
+async fn a_suspend_is_recorded_before_it_is_made() {
+    let (case, provider, loop_task) = metered_coder(Processes::Harness, TerminalAttentionState::Idle).await;
+    provider.suspended.send_replace(None);
+    elapse(GRACE_SECONDS + 5, &loop_task).await;
+    assert_eq!(provider.suspends(), 1, "precondition: a suspend is under way");
+    assert_eq!(power(&case), Some(VesselPowerState::Suspended), "the suspend under way is not recorded");
+    provider.suspended.send_replace(Some(Err("refused".into())));
+    elapse(1, &loop_task).await;
+    assert_eq!(power(&case), Some(VesselPowerState::Running), "a vessel that was not suspended shows it is");
 }
 
 // A vessel whose processes beyond the harness are at work is not suspended, however long its
