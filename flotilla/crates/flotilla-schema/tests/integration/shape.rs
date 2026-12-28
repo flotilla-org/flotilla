@@ -1,24 +1,27 @@
 //! What a described type offers beyond serde's derives (#4539). Its bytes against theirs are
 //! `flotilla-protocol`'s `command_bytes` test.
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
+
 use chrono::{DateTime, Utc};
 use flotilla_address::Address;
-use flotilla_schema::shape::{read, read_field, write, Body, Cell, Document, Meaning, Shaped};
+use flotilla_schema::shape::{read, read_field, write, Body, Cell, Document, Format, Meaning, Refused, Shape, Shaped};
 use flotilla_schema::Shaped;
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, PartialEq, Shaped)]
 struct Session {
-    #[shape(number = 1, intern = "nm")]
+    #[shape(intern = "nm")]
     name: String,
-    #[shape(number = 4)]
     phase: Phase,
-    #[shape(number = 2)]
     since: DateTime<Utc>,
-    #[shape(number = 3, reference = "Convoy")]
+    #[shape(reference = "Convoy")]
     convoy: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     watchers: Vec<Address>,
-    #[shape(held)]
+    #[shape(held(Origin, json))]
     document: Option<String>,
     #[serde(flatten)]
     origin: Origin,
@@ -27,9 +30,7 @@ struct Session {
 #[derive(Debug, Clone, PartialEq, Shaped)]
 #[serde(rename_all = "snake_case")]
 enum Phase {
-    #[shape(number = 1)]
     Running,
-    #[shape(number = 2)]
     Lost { attempts: u8 },
 }
 
@@ -56,7 +57,6 @@ fn a_field_is_read_without_reading_the_others() {
     assert_eq!(field("name"), Cell::Text("coder".into()));
     assert_eq!(Phase::build(field("phase")), Ok(Phase::Lost { attempts: 2 }));
     assert_eq!(field("convoy"), Cell::Null);
-    assert_eq!(field("no such field"), Cell::Missing);
     assert_eq!(field("home"), Cell::Text("feta".into()), "a field of the value flattened into it");
     assert!(read_field(Phase::SHAPE, "attempts", json!("running")).is_err(), "it has no fields of its own");
     // A variant's field, whose variant is known only once its name is read: `home` comes first.
@@ -64,7 +64,7 @@ fn a_field_is_read_without_reading_the_others() {
 }
 
 #[test]
-fn a_field_is_replaced_without_the_type_and_what_is_not_known_is_kept() {
+fn a_field_is_replaced_without_the_type_and_what_is_not_known_beside_it_is_kept() {
     let mut value = written();
     value["added later"] = json!({"deep": [1, -1, 2.5, null]});
     let mut document = Document::read(Session::SHAPE, value.clone()).expect("reads");
@@ -72,13 +72,17 @@ fn a_field_is_replaced_without_the_type_and_what_is_not_known_is_kept() {
     assert_eq!(document.get::<Option<String>>("convoy"), Ok(Some(None)));
     assert_eq!(serde_json::to_value(&document).expect("writes"), value);
 
-    document.set("phase", &Phase::Running).expect("sets");
-    document.set("convoy", &Some("c1".to_string())).expect("sets");
+    document.replace("phase", &Phase::Running).expect("sets");
+    document.replace("convoy", &Some("c1".to_string())).expect("sets");
+    // A field of the value flattened into it.
+    assert_eq!(document.get::<String>("home"), Ok(Some("feta".into())));
+    document.replace("home", &"kiwi".to_string()).expect("sets");
     value["phase"] = json!("running");
     value["convoy"] = json!("c1");
+    value["home"] = json!("kiwi");
     assert_eq!(serde_json::to_value(&document).expect("writes"), value);
-    assert!(document.set("phase", &7_u32).is_err(), "a value of another shape is refused");
-    assert!(document.set("nothing", &7_u32).is_err());
+    assert!(document.replace("phase", &7_u32).is_err(), "a value of another shape is refused");
+    assert!(document.replace("nothing", &7_u32).is_err());
     // The type itself still reads it, and knows only its own fields.
     assert_eq!(read::<Session, _>(value).expect("reads").phase, Phase::Running);
 }
@@ -90,7 +94,8 @@ fn a_variant_of_a_later_build_is_kept_where_the_type_refuses_it() {
     let refused = read::<Session, _>(nested.clone()).expect_err("an unknown variant").to_string();
     assert!(refused.contains("unknown variant"), "{refused}");
     let mut document = Document::read(Session::SHAPE, nested.clone()).expect("reads");
-    document.set("name", &"tester".to_string()).expect("sets");
+    document.replace("name", &"tester".to_string()).expect("sets");
+    assert!(document.get::<String>("home").is_err(), "whether it is the unknown variant's cannot be told");
     let mut expected = nested;
     expected["name"] = json!("tester");
     assert_eq!(serde_json::to_value(&document).expect("writes"), expected);
@@ -102,14 +107,127 @@ fn a_variant_of_a_later_build_is_kept_where_the_type_refuses_it() {
 }
 
 #[test]
-fn a_description_holds_numbers_and_meanings() {
-    let Body::Record(fields) = Session::SHAPE.body else { panic!("a record") };
-    let of = |name: &str| fields.iter().find(|field| field.name == name).expect("the field");
-    assert_eq!((of("name").number, of("name").meaning()), (Some(1), Meaning::Name("nm")));
-    assert_eq!((of("since").number, of("since").meaning()), (Some(2), Meaning::Time));
-    assert_eq!((of("convoy").number, of("convoy").meaning()), (Some(3), Meaning::Reference("Convoy")));
-    assert_eq!((of("document").number, of("document").meaning()), (None, Meaning::Held));
-    assert_eq!(Address::SHAPE.meaning, Meaning::Reference(""));
+fn what_is_wrong_beside_a_field_does_not_stop_its_reading() {
+    let mut value = written();
+    value["source"] = json!("teleported");
+    assert_eq!(read_field(Session::SHAPE, "name", value.clone()).expect("reads"), Cell::Text("coder".into()));
+    let refused = read_field(Session::SHAPE, "home", value).expect_err("it may be the unknown variant's").to_string();
+    assert!(refused.contains("unknown variant `teleported`"), "{refused}");
+}
+
+#[test]
+fn a_misspelt_name_and_a_required_field_that_is_missing_are_refused() {
+    let mut value = written();
+    for field in ["name", "convoy", "watchers", "home"] {
+        value.as_object_mut().expect("a map").remove(field);
+    }
+    let field = |name: &str| read_field(Session::SHAPE, name, value.clone()).map_err(|error| error.to_string());
+    assert_eq!(field("nmae"), Err("Session has no field `nmae`".into()));
+    assert_eq!(field("name"), Err("missing field `name`".into()));
+    assert_eq!(field("home"), Err("missing field `home`".into()));
+    assert_eq!(field("convoy"), Ok(Cell::Missing));
+    assert_eq!(field("watchers"), Ok(Cell::Missing));
+    assert_eq!(read_field(Origin::SHAPE, "home", json!({"source": "local"})).expect("reads"), Cell::Missing, "another variant's");
+
+    let document = Document::read(Origin::SHAPE, json!({"source": "local"})).expect("reads");
+    assert_eq!(document.get::<String>("home"), Ok(None));
+    assert!(document.clone().replace("home", &"feta".to_string()).is_err());
+    assert_eq!(document.get::<String>("hmoe"), Err(Refused::new("Origin has no field `hmoe`")));
+}
+
+#[test]
+fn replacing_a_field_is_not_a_patch() {
+    let mut value = written();
+    value["phase"]["lost"]["added later"] = json!(1);
+    let mut document = Document::read(Session::SHAPE, value.clone()).expect("reads");
+    assert_eq!(serde_json::to_value(&document).expect("writes"), value);
+    document.replace("phase", &Phase::Lost { attempts: 3 }).expect("sets");
+    assert_eq!(serde_json::to_value(&document).expect("writes")["phase"], json!({"lost": {"attempts": 3}}));
+}
+
+#[derive(Debug, Clone, PartialEq, Shaped)]
+struct Since(DateTime<Utc>);
+
+#[derive(Debug, Clone, PartialEq, Shaped)]
+struct Seat(Address);
+
+#[derive(Debug, Clone, PartialEq, Shaped)]
+#[shape(reference = "Convoy")]
+struct ConvoyId(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Shaped)]
+#[serde(rename_all = "snake_case")]
+enum Colour {
+    Red,
+    DeepBlue,
+}
+
+#[derive(Debug, Clone, PartialEq, Shaped)]
+#[shape(serde)]
+struct Collections {
+    #[shape(intern = "nm")]
+    names: Option<BTreeSet<String>>,
+    seats: Vec<Seat>,
+    #[shape(intern = "nm")]
+    by_name: BTreeMap<String, ConvoyId>,
+    by_colour: BTreeMap<Colour, u8>,
+    by_time: BTreeMap<DateTime<Utc>, u8>,
+}
+
+#[test]
+fn a_meaning_is_the_innermost_values() {
+    let field = |shape: &Shape, name: &str| {
+        let Body::Record(fields) = shape.body else { panic!("a record") };
+        *fields.iter().find(|field| field.name == name).expect("the field")
+    };
+    assert!(matches!(field(Session::SHAPE, "name").meaning(), Meaning::Name("nm")));
+    assert!(matches!(field(Session::SHAPE, "convoy").meaning(), Meaning::Reference("Convoy")));
+    assert!(matches!(field(Session::SHAPE, "watchers").meaning(), Meaning::Reference("")));
+    let Meaning::Held { shape, format: Format::Json } = field(Session::SHAPE, "document").meaning() else { panic!("a held document") };
+    assert_eq!(shape.name, "Origin");
+
+    assert!(matches!(Since::SHAPE.body, Body::Time));
+    assert!(matches!(Seat::SHAPE.meaning, Meaning::Reference("")));
+    assert!(matches!(field(Collections::SHAPE, "names").meaning(), Meaning::Name("nm")));
+    assert!(matches!(field(Collections::SHAPE, "seats").meaning(), Meaning::Reference("")));
+    // A map's keys have the meaning written on it, and its values their own.
+    let by_name = field(Collections::SHAPE, "by_name");
+    assert!(matches!(by_name.meaning(), Meaning::Name("nm")));
+    assert!(matches!(by_name.shape.body, Body::Map(_, Shape { meaning: Meaning::Reference("Convoy"), .. })));
+}
+
+// A derived type makes this check in a constant, so there it stops the build.
+#[test]
+#[should_panic(expected = "say what text means")]
+fn a_meaning_with_no_text_to_land_on_is_refused() {
+    let _ = Meaning::Name("nm").on(<Vec<DateTime<Utc>>>::SHAPE.body);
+}
+
+#[test]
+fn a_set_is_not_a_list_and_a_map_has_keys_of_its_own() {
+    let Body::Record([names, _, _, by_colour, by_time]) = Collections::SHAPE.body else { panic!("a record") };
+    assert!(matches!(names.shape.body, Body::Optional(Shape { body: Body::Set(Shape { body: Body::Text, .. }), .. })));
+    assert!(matches!(by_colour.shape.body, Body::Map(Shape { name: "Colour", body: Body::Choice(_), .. }, _)));
+    assert!(matches!(by_time.shape.body, Body::Map(Shape { body: Body::Time, .. }, _)));
+
+    let value = json!({"names": ["a", "b"], "seats": ["host:feta"], "by_name": {"a": "c1"},
+        "by_colour": {"deep_blue": 2, "red": 1}, "by_time": {"2026-12-27T01:02:03.500Z": 1}});
+    let read: Collections = read(value.clone()).expect("reads");
+    assert_eq!(read.by_colour, BTreeMap::from([(Colour::Red, 1), (Colour::DeepBlue, 2)]));
+    assert_eq!(write(&read, serde_json::value::Serializer).expect("writes"), value);
+    let cbor = flotilla_cbor::to_vec(&read, &flotilla_cbor::Limits::default()).expect("writes CBOR");
+    let again = flotilla_cbor::from_slice::<Collections>(&cbor, &flotilla_cbor::Limits::default()).expect("reads CBOR");
+    assert_eq!(again, read);
+}
+
+#[test]
+fn text_is_borrowed_until_a_type_keeps_it() {
+    let text = written().to_string();
+    let field = read_field(Session::SHAPE, "name", &mut serde_json::Deserializer::from_str(&text)).expect("reads");
+    assert!(matches!(field, Cell::Text(Cow::Borrowed("coder"))));
+    // Nor does a record that lies flat in memory have to give its text away.
+    let flat = String::from("coder");
+    assert_eq!(String::build(Cell::Text(Cow::Borrowed(&flat))), Ok(flat.clone()));
 }
 
 #[test]

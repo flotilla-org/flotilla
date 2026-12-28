@@ -7,7 +7,7 @@ use std::{
     path::PathBuf,
 };
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Reference, Revision};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -20,7 +20,7 @@ macro_rules! integers {
         fn view(&self) -> View<'_> {
             View::$view(*self as $wide)
         }
-        fn build(cell: Cell) -> Result<Self, Refused> {
+        fn build(cell: Cell<'_>) -> Result<Self, Refused> {
             match cell {
                 Cell::Uint(value) => value.try_into().ok(),
                 Cell::Int(value) => value.try_into().ok(),
@@ -38,7 +38,7 @@ impl Shaped for bool {
     fn view(&self) -> View<'_> {
         View::Bool(*self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         match cell {
             Cell::Bool(value) => Ok(value),
             other => Err(Refused::found("a boolean", &other)),
@@ -51,7 +51,7 @@ impl Shaped for f64 {
     fn view(&self) -> View<'_> {
         View::Float(*self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         match cell {
             Cell::Float(value) => Ok(value),
             Cell::Uint(value) => Ok(value as f64),
@@ -66,11 +66,8 @@ impl Shaped for String {
     fn view(&self) -> View<'_> {
         View::Text(Cow::Borrowed(self))
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
-        match cell {
-            Cell::Text(text) => Ok(text),
-            other => Err(Refused::found("a string", &other)),
-        }
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
+        cell.into_text().map(Cow::into_owned)
     }
 }
 
@@ -87,20 +84,17 @@ macro_rules! shaped_as_text {
                 }
                 text(self, $view)
             }
-            fn build(cell: $crate::shape::Cell) -> ::core::result::Result<Self, $crate::shape::Refused> {
-                let text = <::std::string::String as $crate::shape::Shaped>::build(cell)?;
+            fn build(cell: $crate::shape::Cell<'_>) -> ::core::result::Result<Self, $crate::shape::Refused> {
+                let text = cell.into_text()?;
                 #[allow(clippy::redundant_closure_call)]
-                ($build)(text).map_err(|refused| $crate::shape::Refused::new(refused.to_string()))
+                ($build)(&text).map_err(|refused| $crate::shape::Refused::new(refused.to_string()))
             }
         }
     };
 }
 
-shaped_as_text!(DateTime<Utc>, Meaning::Time, |time| Cow::Owned(time.to_rfc3339_opts(SecondsFormat::AutoSi, true)), |text: String| {
-    text.parse::<DateTime<Utc>>()
-});
-shaped_as_text!(Address, Meaning::Reference(""), |address| Cow::Owned(address.to_string()), |text: String| text.parse::<Address>());
-shaped_as_text!(Revision, Meaning::Plain, |revision| Cow::Borrowed(revision.as_str()), Revision::new);
+shaped_as_text!(Address, Meaning::Reference(""), |address| Cow::Owned(address.to_string()), |text: &str| text.parse::<Address>());
+shaped_as_text!(Revision, Meaning::Plain, |revision| Cow::Borrowed(revision.as_str()), |text: &str| Revision::new(text));
 
 impl Fields for Reference {
     fn field(&self, index: usize) -> View<'_> {
@@ -122,14 +116,14 @@ impl Shaped for Reference {
     fn view(&self) -> View<'_> {
         View::Record(self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         let mut cells = Cells::of_record(cell)?;
         Ok(Self { address: cells.take("address")?, revision: cells.take("revision")? })
     }
 }
 
 const fn required(name: &'static str, shape: &'static Shape) -> Field {
-    Field { name, number: None, shape, missing: Missing::Refused, omit: Omit::Never, flatten: false, meaning: None }
+    Field { name, shape, missing: Missing::Refused, omit: Omit::Never, flatten: false, meaning: None }
 }
 
 impl Shaped for PathBuf {
@@ -137,8 +131,18 @@ impl Shaped for PathBuf {
     fn view(&self) -> View<'_> {
         self.to_str().map_or(View::Refused("path contains invalid UTF-8 characters"), |path| View::Text(Cow::Borrowed(path)))
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         String::build(cell).map(PathBuf::from)
+    }
+}
+
+impl Shaped for DateTime<Utc> {
+    const SHAPE: &'static Shape = &Shape { name: "a time", body: Body::Time, meaning: Meaning::Plain };
+    fn view(&self) -> View<'_> {
+        View::Time(self)
+    }
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
+        cell.into_text()?.parse().map_err(|error: chrono::ParseError| Refused::new(error.to_string()))
     }
 }
 
@@ -147,7 +151,7 @@ impl Shaped for Uuid {
     fn view(&self) -> View<'_> {
         View::Uuid(self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         match &cell {
             Cell::Text(text) => Uuid::parse_str(text),
             Cell::Bytes(bytes) => Uuid::from_slice(bytes),
@@ -162,7 +166,7 @@ impl Shaped for Value {
     fn view(&self) -> View<'_> {
         View::Json(self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         match cell {
             Cell::Json(value) => Ok(value),
             Cell::Null => Ok(Value::Null),
@@ -181,12 +185,12 @@ impl Entries for Map<String, Value> {
 }
 
 impl Shaped for Map<String, Value> {
-    const SHAPE: &'static Shape = &Shape { name: "a map", body: Body::Map(Value::SHAPE), meaning: Meaning::Plain };
+    const SHAPE: &'static Shape = &Shape { name: "a map", body: Body::Map(String::SHAPE, Value::SHAPE), meaning: Meaning::Plain };
     fn view(&self) -> View<'_> {
         View::Map(self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
-        entries(cell)?.into_iter().map(|(key, value)| Ok((key, Value::build(value)?))).collect()
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
+        entries(cell)?.into_iter().map(|(key, value)| Ok((String::build(key)?, Value::build(value)?))).collect()
     }
 }
 
@@ -195,7 +199,7 @@ impl<T: Shaped> Shaped for Box<T> {
     fn view(&self) -> View<'_> {
         T::view(self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         T::build(cell).map(Box::new)
     }
 }
@@ -205,7 +209,7 @@ impl<T: Shaped> Shaped for Option<T> {
     fn view(&self) -> View<'_> {
         self.as_ref().map_or(View::Null, T::view)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         match cell {
             Cell::Missing | Cell::Null => Ok(None),
             cell => T::build(cell).map(Some),
@@ -214,7 +218,7 @@ impl<T: Shaped> Shaped for Option<T> {
 }
 
 macro_rules! lists {
-    ($($list:ident $([$bound:ident])?),*) => {$(
+    ($($list:ident $([$bound:ident])? is $body:ident),*) => {$(
         impl<T: Shaped $(+ $bound)?> Items for $list<T> {
             fn len(&self) -> usize {
                 $list::len(self)
@@ -225,18 +229,18 @@ macro_rules! lists {
         }
 
         impl<T: Shaped $(+ $bound)?> Shaped for $list<T> {
-            const SHAPE: &'static Shape = &Shape { name: "a sequence", body: Body::List(T::SHAPE), meaning: Meaning::Plain };
+            const SHAPE: &'static Shape = &Shape { name: "a sequence", body: Body::$body(T::SHAPE), meaning: T::SHAPE.meaning };
             fn view(&self) -> View<'_> {
                 View::List(self)
             }
-            fn build(cell: Cell) -> Result<Self, Refused> {
+            fn build(cell: Cell<'_>) -> Result<Self, Refused> {
                 let value = |(index, cell)| T::build(cell).map_err(|refused: Refused| refused.at(&format!("{index}")));
                 items(cell)?.into_iter().enumerate().map(value).collect()
             }
         }
     )*};
 }
-lists!(Vec, BTreeSet[Ord]);
+lists!(Vec is List, BTreeSet[Ord] is Set);
 
 impl<A: Shaped, B: Shaped> Items for (A, B) {
     fn len(&self) -> usize {
@@ -252,7 +256,7 @@ impl<A: Shaped, B: Shaped> Shaped for (A, B) {
     fn view(&self) -> View<'_> {
         View::List(self)
     }
-    fn build(cell: Cell) -> Result<Self, Refused> {
+    fn build(cell: Cell<'_>) -> Result<Self, Refused> {
         let mut cells = Cells::new(items(cell)?);
         Ok((cells.take("0")?, cells.take("1")?))
     }
@@ -271,16 +275,16 @@ macro_rules! maps {
 
         impl<K: Shaped $(+ $bound)*, V: Shaped> Shaped for $map<K, V> {
             const SHAPE: &'static Shape = {
-                assert!(matches!(K::SHAPE.body, Body::Text), "a map is keyed by text");
-                &Shape { name: "a map", body: Body::Map(V::SHAPE), meaning: Meaning::Plain }
+                assert!(K::SHAPE.body.is_name(), "a map is keyed by what every format writes as text");
+                &Shape { name: "a map", body: Body::Map(K::SHAPE, V::SHAPE), meaning: K::SHAPE.meaning }
             };
             fn view(&self) -> View<'_> {
                 View::Map(self)
             }
-            fn build(cell: Cell) -> Result<Self, Refused> {
-                let entry = |(key, cell): (String, Cell)| {
-                    let value = V::build(cell).map_err(|refused| refused.at(&key))?;
-                    Ok((K::build(Cell::Text(key))?, value))
+            fn build(cell: Cell<'_>) -> Result<Self, Refused> {
+                let entry = |(key, cell): (Cell<'_>, Cell<'_>)| {
+                    let value = V::build(cell).map_err(|refused| refused.at(if let Cell::Text(key) = &key { key } else { "a key" }))?;
+                    Ok((K::build(key)?, value))
                 };
                 entries(cell)?.into_iter().map(entry).collect()
             }
@@ -289,14 +293,14 @@ macro_rules! maps {
 }
 maps!(BTreeMap[Ord], HashMap[Eq, Hash]);
 
-fn items(cell: Cell) -> Result<Vec<Cell>, Refused> {
+fn items(cell: Cell<'_>) -> Result<Vec<Cell<'_>>, Refused> {
     match cell {
         Cell::List(cells) => Ok(cells),
         other => Err(Refused::found("a sequence", &other)),
     }
 }
 
-fn entries(cell: Cell) -> Result<Vec<(String, Cell)>, Refused> {
+fn entries(cell: Cell<'_>) -> Result<Vec<(Cell<'_>, Cell<'_>)>, Refused> {
     match cell {
         Cell::Map(entries) => Ok(entries),
         other => Err(Refused::found("a map", &other)),

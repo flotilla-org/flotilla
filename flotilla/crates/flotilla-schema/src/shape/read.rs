@@ -1,6 +1,6 @@
 //! The one reader: any format serde reads, walked along a shape into a [`Cell`].
 
-use std::{fmt, mem};
+use std::{borrow::Cow, fmt, mem};
 
 use serde::{
     de::{
@@ -21,15 +21,20 @@ pub fn read<'de, T: Shaped, D: Deserializer<'de>>(deserializer: D) -> Result<T, 
 
 /// Reads a value's cell, keeping what its shape does not name: an unknown field after the known
 /// ones, a value of an unknown variant whole.
-pub fn read_cell<'de, D: Deserializer<'de>>(shape: &'static Shape, deserializer: D) -> Result<Cell, D::Error> {
+pub fn read_cell<'de, D: Deserializer<'de>>(shape: &'static Shape, deserializer: D) -> Result<Cell<'de>, D::Error> {
     walk(Seed::new(shape, Unnamed::Kept), deserializer)
 }
 
-/// Reads the field `name` of a record or a variant, passing over the others unread.
-/// [`Cell::Missing`] where it was not written, or the variant has none of that name.
-pub fn read_field<'de, D: Deserializer<'de>>(shape: &'static Shape, name: &str, deserializer: D) -> Result<Cell, D::Error> {
+/// Reads the field `name` of a record or a variant, or of the value flattened into it, passing
+/// over the others unread. What is wrong with those does not matter, a variant of a later build
+/// among them, unless the field is one of its own.
+///
+/// A name the shape has nowhere is refused, and so is a field that must be written and was not.
+/// [`Cell::Missing`] is a field that may be left out, or one of another variant.
+pub fn read_field<'de, D: Deserializer<'de>>(shape: &'static Shape, name: &str, deserializer: D) -> Result<Cell<'de>, D::Error> {
     match shape.body {
         Body::Record(_) | Body::Choice(Choice { tagging: Tagging::Beside { .. }, .. }) => {
+            shape.expect(name).map_err(D::Error::custom)?;
             walk(Seed { only: Some(name), ..Seed::new(shape, Unnamed::Ignored) }, deserializer)
         }
         _ => Err(D::Error::custom(format!("{} has no fields of its own", shape.name))),
@@ -45,7 +50,7 @@ enum Unnamed {
 
 // Generic over the format alone. Not inlined, so that crates above share one copy of it.
 #[inline(never)]
-fn walk<'de, D: Deserializer<'de>>(seed: Seed<'_>, deserializer: D) -> Result<Cell, D::Error> {
+fn walk<'de, D: Deserializer<'de>>(seed: Seed<'_>, deserializer: D) -> Result<Cell<'de>, D::Error> {
     seed.deserialize(deserializer)
 }
 
@@ -63,6 +68,26 @@ const TEXT: &Shape = &Shape { name: "a string", body: Body::Text, meaning: Meani
 const ANY: &Shape = &Shape { name: "any value", body: Body::Any, meaning: Meaning::Plain };
 
 impl Seed<'_> {
+    /// Text is taken as `T`, and copied by `keep` only where it is kept as text.
+    fn text<'de, T: AsRef<str>, E: Error>(self, text: T, keep: impl FnOnce(T) -> Cow<'de, str>) -> Result<Cell<'de>, E> {
+        match self.body {
+            Body::Text | Body::Uuid | Body::Time | Body::Any => Ok(Cell::Text(keep(text))),
+            Body::Choice(choice @ Choice { tagging: Tagging::Outside, .. }) => match position(&choice, text.as_ref()) {
+                Ok((index, Variant { payload: Payload::Nothing, .. })) => Ok(Cell::Choice(index, Vec::new())),
+                Ok(_) => Err(E::invalid_type(Unexpected::UnitVariant, &"a variant with a value")),
+                Err(refused) => self.foreign(Cell::Text(keep(text))).ok_or_else(|| E::custom(refused)),
+            },
+            _ => Err(E::invalid_type(Unexpected::Str(text.as_ref()), &self)),
+        }
+    }
+
+    fn bytes<'de, E: Error>(self, bytes: Cow<'de, [u8]>) -> Result<Cell<'de>, E> {
+        match self.body {
+            Body::Uuid | Body::Any => Ok(Cell::Bytes(bytes)),
+            _ => Err(E::invalid_type(Unexpected::Bytes(&bytes), &self)),
+        }
+    }
+
     fn new(shape: &Shape, unnamed: Unnamed) -> Self {
         Seed { name: shape.name, body: shape.body, unnamed, only: None }
     }
@@ -71,15 +96,15 @@ impl Seed<'_> {
         Seed { only: None, ..Self::new(shape, self.unnamed) }
     }
 
-    fn foreign(&self, cell: Cell) -> Option<Cell> {
+    fn foreign<'de>(&self, cell: Cell<'de>) -> Option<Cell<'de>> {
         (self.unnamed == Unnamed::Kept).then_some(cell)
     }
 }
 
 impl<'de> DeserializeSeed<'de> for Seed<'_> {
-    type Value = Cell;
+    type Value = Cell<'de>;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Cell, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Cell<'de>, D::Error> {
         match self.body {
             // A format that tells integers from floats refuses one for the other here only.
             Body::Float => deserializer.deserialize_f64(self),
@@ -91,7 +116,7 @@ impl<'de> DeserializeSeed<'de> for Seed<'_> {
 }
 
 impl<'de> Visitor<'de> for Seed<'_> {
-    type Value = Cell;
+    type Value = Cell<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.body {
@@ -101,14 +126,14 @@ impl<'de> Visitor<'de> for Seed<'_> {
         }
     }
 
-    fn visit_bool<E: Error>(self, value: bool) -> Result<Cell, E> {
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Cell<'de>, E> {
         match self.body {
             Body::Bool | Body::Any => Ok(Cell::Bool(value)),
             _ => Err(E::invalid_type(Unexpected::Bool(value), &self)),
         }
     }
 
-    fn visit_i64<E: Error>(self, value: i64) -> Result<Cell, E> {
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Cell<'de>, E> {
         if let Ok(value) = u64::try_from(value) {
             return self.visit_u64(value);
         }
@@ -121,7 +146,7 @@ impl<'de> Visitor<'de> for Seed<'_> {
         }
     }
 
-    fn visit_u64<E: Error>(self, value: u64) -> Result<Cell, E> {
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Cell<'de>, E> {
         match self.body {
             Body::Int { signed, bits } if value <= u64::MAX >> (64 - u32::from(bits) + u32::from(signed)) => Ok(Cell::Uint(value)),
             Body::Int { .. } => Err(E::invalid_value(Unexpected::Unsigned(value), &self)),
@@ -131,61 +156,59 @@ impl<'de> Visitor<'de> for Seed<'_> {
         }
     }
 
-    fn visit_f64<E: Error>(self, value: f64) -> Result<Cell, E> {
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Cell<'de>, E> {
         match self.body {
             Body::Float | Body::Any => Ok(Cell::Float(value)),
             _ => Err(E::invalid_type(Unexpected::Float(value), &self)),
         }
     }
 
-    fn visit_str<E: Error>(self, text: &str) -> Result<Cell, E> {
-        match self.body {
-            Body::Choice(choice @ Choice { tagging: Tagging::Outside, .. }) => match position(&choice, text) {
-                Ok((index, Variant { payload: Payload::Nothing, .. })) => Ok(Cell::Choice(index, Vec::new())),
-                Ok(_) => Err(E::invalid_type(Unexpected::UnitVariant, &"a variant with a value")),
-                Err(refused) => self.foreign(Cell::Text(text.to_owned())).ok_or_else(|| E::custom(refused)),
-            },
-            _ => self.visit_string(text.to_owned()),
-        }
+    fn visit_str<E: Error>(self, text: &str) -> Result<Cell<'de>, E> {
+        self.text(text, |text| Cow::Owned(text.to_owned()))
     }
 
-    fn visit_string<E: Error>(self, text: String) -> Result<Cell, E> {
-        match self.body {
-            Body::Text | Body::Uuid | Body::Any => Ok(Cell::Text(text)),
-            Body::Choice(Choice { tagging: Tagging::Outside, .. }) => self.visit_str(&text),
-            _ => Err(E::invalid_type(Unexpected::Str(&text), &self)),
-        }
+    fn visit_borrowed_str<E: Error>(self, text: &'de str) -> Result<Cell<'de>, E> {
+        self.text(text, Cow::Borrowed)
     }
 
-    fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Cell, E> {
-        match self.body {
-            Body::Uuid | Body::Any => Ok(Cell::Bytes(bytes.to_vec())),
-            _ => Err(E::invalid_type(Unexpected::Bytes(bytes), &self)),
-        }
+    fn visit_string<E: Error>(self, text: String) -> Result<Cell<'de>, E> {
+        self.text(text, Cow::Owned)
     }
 
-    fn visit_unit<E: Error>(self) -> Result<Cell, E> {
+    fn visit_bytes<E: Error>(self, bytes: &[u8]) -> Result<Cell<'de>, E> {
+        self.visit_byte_buf(bytes.to_vec())
+    }
+
+    fn visit_borrowed_bytes<E: Error>(self, bytes: &'de [u8]) -> Result<Cell<'de>, E> {
+        self.bytes(Cow::Borrowed(bytes))
+    }
+
+    fn visit_byte_buf<E: Error>(self, bytes: Vec<u8>) -> Result<Cell<'de>, E> {
+        self.bytes(Cow::Owned(bytes))
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Cell<'de>, E> {
         match self.body {
             Body::Optional(_) | Body::Any => Ok(Cell::Null),
             _ => Err(E::invalid_type(Unexpected::Unit, &self)),
         }
     }
 
-    fn visit_none<E: Error>(self) -> Result<Cell, E> {
+    fn visit_none<E: Error>(self) -> Result<Cell<'de>, E> {
         self.visit_unit()
     }
 
-    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Cell, D::Error> {
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Cell<'de>, D::Error> {
         match self.body {
             Body::Optional(inner) => self.part(inner).deserialize(deserializer),
             _ => self.deserialize(deserializer),
         }
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Cell, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Cell<'de>, A::Error> {
         let mut cells = Vec::new();
         match self.body {
-            Body::List(item) => {
+            Body::List(item) | Body::Set(item) => {
                 while let Some(cell) = seq.next_element_seed(self.part(item))? {
                     cells.push(cell);
                 }
@@ -205,10 +228,10 @@ impl<'de> Visitor<'de> for Seed<'_> {
         Ok(Cell::List(cells))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Cell, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Cell<'de>, A::Error> {
         match self.body {
-            Body::Map(value) => entries(self.part(value), map),
-            Body::Any => entries(self, map),
+            Body::Map(key, value) => entries(self.part(key), self.part(value), map),
+            Body::Any => entries(self.part(TEXT), self, map),
             Body::Record(_) | Body::Choice(Choice { tagging: Tagging::Beside { .. }, .. }) => open(self, map),
             Body::Choice(choice @ Choice { tagging: Tagging::Apart { tag, content }, .. }) => apart(self, &choice, tag, content, map),
             Body::Choice(choice) => {
@@ -217,7 +240,7 @@ impl<'de> Visitor<'de> for Seed<'_> {
                     Ok(found) => found,
                     Err(refused) => {
                         let value = map.next_value_seed(self.part(ANY))?;
-                        return self.foreign(Cell::Map(vec![(name, value)])).ok_or_else(|| A::Error::custom(refused));
+                        return self.foreign(Cell::Map(vec![(Cell::Text(name.into()), value)])).ok_or_else(|| A::Error::custom(refused));
                     }
                 };
                 let cells = map.next_value_seed(Content { seed: self, payload: variant.payload })?;
@@ -231,9 +254,14 @@ impl<'de> Visitor<'de> for Seed<'_> {
     }
 
     // A format that has enums of its own; none we read does, but serde lets one.
-    fn visit_enum<A: EnumAccess<'de>>(self, _: A) -> Result<Cell, A::Error> {
+    fn visit_enum<A: EnumAccess<'de>>(self, _: A) -> Result<Cell<'de>, A::Error> {
         Err(A::Error::invalid_type(Unexpected::Enum, &self))
     }
+}
+
+/// A value of a variant nothing here names, whole.
+fn kept<'de>(fields: impl Iterator<Item = (String, Cell<'de>)>) -> Cell<'de> {
+    Cell::Map(fields.map(|(key, cell)| (Cell::Text(key.into()), cell)).collect())
 }
 
 fn position(choice: &Choice, name: &str) -> Result<(usize, &'static Variant), Refused> {
@@ -243,9 +271,9 @@ fn position(choice: &Choice, name: &str) -> Result<(usize, &'static Variant), Re
     })
 }
 
-fn entries<'de, A: MapAccess<'de>>(value: Seed<'_>, mut map: A) -> Result<Cell, A::Error> {
+fn entries<'de, A: MapAccess<'de>>(key: Seed<'_>, value: Seed<'_>, mut map: A) -> Result<Cell<'de>, A::Error> {
     let mut entries = Vec::new();
-    while let Some(key) = map.next_key::<String>()? {
+    while let Some(key) = map.next_key_seed(key)? {
         entries.push((key, map.next_value_seed(value)?));
     }
     Ok(Cell::Map(entries))
@@ -258,9 +286,9 @@ struct Content<'n> {
 }
 
 impl<'de> DeserializeSeed<'de> for Content<'_> {
-    type Value = Vec<Cell>;
+    type Value = Vec<Cell<'de>>;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<Cell>, D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Vec<Cell<'de>>, D::Error> {
         match self.payload {
             Payload::Nothing => match self.seed.part(ANY).deserialize(deserializer)? {
                 Cell::Null => Ok(Vec::new()),
@@ -282,7 +310,7 @@ fn apart<'de, A: MapAccess<'de>>(
     tag: &'static str,
     content: &'static str,
     mut map: A,
-) -> Result<Cell, A::Error> {
+) -> Result<Cell<'de>, A::Error> {
     let (mut name, mut cells, mut early, mut unknown) = (None::<String>, None, None, Vec::new());
     while let Some(key) = map.next_key::<String>()? {
         if key == tag {
@@ -307,9 +335,8 @@ fn apart<'de, A: MapAccess<'de>>(
     let (index, variant) = match position(choice, &name) {
         Ok(found) => found,
         Err(refused) => {
-            let whole = [Some((tag.to_owned(), Cell::Text(name))), early.map(|cell| (content.to_owned(), cell))];
-            let whole = whole.into_iter().flatten().chain(unknown).collect();
-            return seed.foreign(Cell::Map(whole)).ok_or_else(|| A::Error::custom(refused));
+            let whole = [Some((tag.to_owned(), Cell::Text(name.into()))), early.map(|cell| (content.to_owned(), cell))];
+            return seed.foreign(kept(whole.into_iter().flatten().chain(unknown))).ok_or_else(|| A::Error::custom(refused));
         }
     };
     let mut cells = match (cells, early) {
@@ -328,7 +355,7 @@ fn apart<'de, A: MapAccess<'de>>(
 }
 
 /// Reads a record, or a choice whose name stands beside its payload's fields.
-fn open<'de, A: MapAccess<'de>>(seed: Seed<'_>, mut map: A) -> Result<Cell, A::Error> {
+fn open<'de, A: MapAccess<'de>>(seed: Seed<'_>, mut map: A) -> Result<Cell<'de>, A::Error> {
     let mut open = Open { seed, levels: Vec::with_capacity(2), early: Vec::new(), unknown: Vec::new() };
     open.enter(seed.name, seed.body).map_err(A::Error::custom)?;
     while let Some(place) = map.next_key_seed(Key(&mut open))? {
@@ -360,18 +387,18 @@ fn open<'de, A: MapAccess<'de>>(seed: Seed<'_>, mut map: A) -> Result<Cell, A::E
 /// The record being read. Several descriptions can share one map: a record's own fields and those
 /// of the one flattened into it, a variant's name and its payload's. Each is a level, and a key
 /// belongs to the first level that names it. Nothing here depends on the format.
-struct Open<'n> {
+struct Open<'n, 'de> {
     seed: Seed<'n>,
-    levels: Vec<Level>,
+    levels: Vec<Level<'de>>,
     /// What was read before the name that says whose it is.
-    early: Vec<(String, Cell)>,
-    unknown: Vec<(String, Cell)>,
+    early: Vec<(String, Cell<'de>)>,
+    unknown: Vec<(String, Cell<'de>)>,
 }
 
-struct Level {
+struct Level<'de> {
     name: &'static str,
     part: Part,
-    cells: Vec<Cell>,
+    cells: Vec<Cell<'de>>,
     /// Where the next field is looked for first: writers keep the description's order.
     next: usize,
 }
@@ -381,6 +408,8 @@ enum Part {
     Choice(Choice, &'static str, Option<usize>),
     /// A document with a variant's name beside its own entries, or a variant nothing here names.
     Document,
+    /// Of a variant nothing here names, where one field is wanted: refused only if it is one of its own.
+    Later(Refused),
 }
 
 enum Place {
@@ -391,16 +420,16 @@ enum Place {
     Ignored,
 }
 
-struct Key<'o, 'n>(&'o mut Open<'n>);
+struct Key<'o, 'n, 'de>(&'o mut Open<'n, 'de>);
 
-impl<'de> DeserializeSeed<'de> for Key<'_, '_> {
+impl<'de> DeserializeSeed<'de> for Key<'_, '_, 'de> {
     type Value = Place;
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Place, D::Error> {
         deserializer.deserialize_str(self)
     }
 }
 
-impl<'de> Visitor<'de> for Key<'_, '_> {
+impl<'de> Visitor<'de> for Key<'_, '_, 'de> {
     type Value = Place;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a field name")
@@ -410,7 +439,7 @@ impl<'de> Visitor<'de> for Key<'_, '_> {
     }
 }
 
-impl Open<'_> {
+impl<'de> Open<'_, 'de> {
     fn enter(&mut self, name: &'static str, body: Body) -> Result<(), Refused> {
         let level = |part, cells| Level { name, part, cells: vec![Cell::Missing; cells], next: 0 };
         match body {
@@ -447,7 +476,7 @@ impl Open<'_> {
                     return if chosen.is_some() { Err(duplicate(key)) } else { Ok(Place::Tag(at)) };
                 }
                 Part::Choice(_, _, None) => return Ok(Place::Early(key.to_owned())),
-                Part::Choice(..) => {}
+                Part::Choice(..) | Part::Later(_) => {}
                 Part::Document => return Ok(Place::Unknown(key.to_owned())),
             }
         }
@@ -455,11 +484,15 @@ impl Open<'_> {
     }
 
     /// The choice at `level` is the variant `name`: its payload's fields may follow.
-    fn name(&mut self, level: usize, name: Cell) -> Result<(), Refused> {
+    fn name(&mut self, level: usize, name: Cell<'de>) -> Result<(), Refused> {
         let Cell::Text(name) = name else { return Err(Refused::found("a variant's name", &name)) };
         let Part::Choice(choice, tag, chosen) = &mut self.levels[level].part else { return Ok(()) };
         let (index, variant) = match position(choice, &name) {
             Ok(found) => found,
+            Err(refused) if self.seed.only.is_some() => {
+                self.levels[level].part = Part::Later(refused);
+                return Ok(());
+            }
             Err(refused) if self.seed.unnamed == Unnamed::Ignored => return Err(refused),
             Err(_) => {
                 self.unknown.push(((*tag).to_owned(), Cell::Text(name)));
@@ -499,18 +532,18 @@ impl Open<'_> {
         Ok(())
     }
 
-    fn close(mut self) -> Result<Cell, Refused> {
+    fn close(mut self) -> Result<Cell<'de>, Refused> {
         self.settle()?;
-        if self.seed.only.is_some() {
-            // Only the wanted field was read, at whichever level has it.
-            let read = self.levels.into_iter().flat_map(|level| level.cells).find(|cell| *cell != Cell::Missing);
-            return Ok(read.unwrap_or(Cell::Missing));
+        if let Some(only) = self.seed.only {
+            return self.levels.into_iter().find_map(|level| level.wanted(only)).unwrap_or(Ok(Cell::Missing));
         }
         let mut inner = None;
         let mut unknown = mem::take(&mut self.unknown);
         for level in self.levels.into_iter().rev() {
             inner = Some(match level.part {
-                Part::Document if self.seed.unnamed == Unnamed::Kept && level.name == self.seed.name => Cell::Map(mem::take(&mut unknown)),
+                Part::Document if self.seed.unnamed == Unnamed::Kept && level.name == self.seed.name => {
+                    kept(mem::take(&mut unknown).into_iter())
+                }
                 Part::Document => {
                     let map = mem::take(&mut unknown).into_iter().map(|(key, cell)| Ok((key, Value::deserialize(cell)?)));
                     Cell::Json(Value::Object(map.collect::<Result<_, Refused>>()?))
@@ -521,12 +554,13 @@ impl Open<'_> {
                         if field.flatten {
                             *cell = inner.take().unwrap_or(Cell::Missing);
                         } else if *cell == Cell::Missing && field.missing == Missing::Refused {
-                            return Err(Refused::new(format!("missing field `{}`", field.name)));
+                            return Err(missing(field.name));
                         }
                     }
                     Cell::Record(cells)
                 }
-                Part::Choice(_, tag, None) => return Err(Refused::new(format!("missing field `{tag}`"))),
+                Part::Choice(_, tag, None) => return Err(missing(tag)),
+                Part::Later(refused) => return Err(refused),
                 Part::Choice(choice, _, Some(index)) => match (choice.variants[index].payload, inner.take()) {
                     (Payload::Record(_), Some(Cell::Record(cells))) => Cell::Choice(index, cells),
                     (_, inner) => Cell::Choice(index, inner.into_iter().collect()),
@@ -541,12 +575,33 @@ impl Open<'_> {
     }
 }
 
+impl<'de> Level<'de> {
+    /// The field `name`, if it is one of this level's, or why that cannot be told.
+    fn wanted(mut self, name: &str) -> Option<Result<Cell<'de>, Refused>> {
+        match self.part {
+            Part::Record(fields) => {
+                let index = fields.iter().position(|field| !field.flatten && field.name == name)?;
+                let cell = self.cells.swap_remove(index);
+                let refused = cell == Cell::Missing && fields[index].missing == Missing::Refused;
+                Some(if refused { Err(missing(name)) } else { Ok(cell) })
+            }
+            Part::Choice(_, tag, None) => Some(Err(missing(tag))),
+            Part::Later(refused) => Some(Err(refused)),
+            Part::Choice(..) | Part::Document => None,
+        }
+    }
+}
+
+fn missing(key: &str) -> Refused {
+    Refused::new(format!("missing field `{key}`"))
+}
+
 fn duplicate(key: &str) -> Refused {
     Refused::new(format!("duplicate field `{key}`"))
 }
 
 /// A cell read as [`Body::Any`], read again now that its shape is known.
-impl<'de> Deserializer<'de> for Cell {
+impl<'de> Deserializer<'de> for Cell<'de> {
     type Error = Refused;
 
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Refused> {
@@ -556,8 +611,10 @@ impl<'de> Deserializer<'de> for Cell {
             Cell::Int(value) => visitor.visit_i64(value),
             Cell::Uint(value) => visitor.visit_u64(value),
             Cell::Float(value) => visitor.visit_f64(value),
-            Cell::Text(text) => visitor.visit_string(text),
-            Cell::Bytes(bytes) => visitor.visit_byte_buf(bytes),
+            Cell::Text(Cow::Borrowed(text)) => visitor.visit_borrowed_str(text),
+            Cell::Text(Cow::Owned(text)) => visitor.visit_string(text),
+            Cell::Bytes(Cow::Borrowed(bytes)) => visitor.visit_borrowed_bytes(bytes),
+            Cell::Bytes(Cow::Owned(bytes)) => visitor.visit_byte_buf(bytes),
             Cell::Json(value) => value.deserialize_any(visitor).map_err(Refused::custom),
             Cell::List(cells) | Cell::Record(cells) | Cell::Choice(_, cells) => visitor.visit_seq(SeqDeserializer::new(cells.into_iter())),
             Cell::Map(entries) => visitor.visit_map(MapDeserializer::new(entries.into_iter())),
@@ -577,9 +634,9 @@ impl<'de> Deserializer<'de> for Cell {
     }
 }
 
-impl IntoDeserializer<'_, Refused> for Cell {
-    type Deserializer = Cell;
-    fn into_deserializer(self) -> Cell {
+impl<'de> IntoDeserializer<'de, Refused> for Cell<'de> {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
         self
     }
 }
