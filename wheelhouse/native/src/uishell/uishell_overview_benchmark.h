@@ -20,12 +20,15 @@ struct UIShell_OverviewBenchmark
   F64 row_start[2];
   U64 start_us;
   U32 source_frame;
+#if WH_PRISM_PAGES
+  U64 bucket_frame[111];
+#endif
   U32 pending_since[111];
   RD_FrameMetrics shell_metrics;
   UIShell_TerminalMetrics terminal_metrics;
   CFG_ID owners[111], views[111];
   CFG_ID first_window, peer_window, peer_owners[111], peer_views[111];
-  Vec2F32 pointers[2];
+  Vec2F32 pointers[2], viewport_offsets[2];
   String8 directory;
   FILE *metrics;
 };

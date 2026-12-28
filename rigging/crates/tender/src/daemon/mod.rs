@@ -60,6 +60,7 @@ use crate::{
     },
     memory::MemoryTender,
     paths,
+    protection::Protection,
     runtime::Clock,
     ssh::{Identity, Server, check_route},
     until,
@@ -693,8 +694,9 @@ impl Carrier {
     /// From a client socket that names its caller for as long as it is open.
     /// A failed open marks the publication unavailable; maintenance publishes
     /// it again once it answers.
-    async fn carry(self, Incoming { caller, via, mut stream }: Incoming) {
-        let caller = Caller { instance: caller, via, publication: self.lease.id.clone() };
+    async fn carry(self, Incoming { caller, via, carried, mut stream }: Incoming) {
+        let protection = Some(Protection::arriving(&self.policy.host(), &caller, via.as_ref(), carried));
+        let caller = Caller { instance: caller, via, publication: self.lease.id.clone(), protection };
         match open(&self.callers, &self.endpoint, caller).await {
             Some((mut service, entry)) => {
                 let _ = copy_bidirectional(&mut stream, &mut service).await;

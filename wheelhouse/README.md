@@ -468,8 +468,7 @@ its described tables, which hold the whole fleet, over one connection to its soc
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
 `crates/wheelhouse-tables-http/src/route.rs`). A subscription to another host's
 flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, and is
-read at its Binding's Local Endpoint, a socket in Tender's runtime directory or a
-named pipe on Windows; Wheelhouse speaks no ssh. It follows Tender's change feed
+opened through this machine's Tender by `tender-client`; Wheelhouse speaks no ssh. It follows Tender's change feed
 (`/v1/events`), and while the Binding isn't following the sidebar's footer says how
 it stands: waiting (no Binding yet, no route to its host, its flotillad not answering
 Tender, or Tender not answering here) or failed (the publication withdrawn, or no

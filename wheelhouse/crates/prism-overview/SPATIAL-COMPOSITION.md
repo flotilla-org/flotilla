@@ -32,7 +32,7 @@ disconnection and release of a busy target.
 
 The five-camera comparison in [observers.rs](src/world/observers.rs)
 uses one posed hierarchy. That fixture exercises shared geometry.
-Two open native windows currently use independent workers and target pools.
+Native windows keep independent workers and target pools. With `WH_WORLD_SCENE=1`, compatible Scatter and Islands observers share CPU poses. Each window still uploads its own images.
 
 ## Globe in the Mac client
 
@@ -54,7 +54,7 @@ rim before deciding on a packing rule.
 
 ## Integration audit
 
-Compared with main at d6521cf6. The revisions below identify local
+Compared with main at 36629ea2. The revisions below identify local
 rehearsals for maintainers who have the experimental branches. No build
 depends on those branches.
 
@@ -62,8 +62,8 @@ depends on those branches.
 | --- | --- | --- |
 | Grouping and profiles | Wheelhouse resolves Binnacle paths before projection. Profile controls without Prism are a separate change in [#5606](https://github.com/flotilla-org/flotilla/pull/5606). | Keep exercising both builds with the same saved profile. |
 | Wrapped pages | This change extracts the retained surface, preview filtering, focus and hit testing from be393adc, 7fdb6962 and 747f088f. Wheelhouse draws the atlas mesh and globe in its native geometry pass. | Compare normal preview scheduling under load separately from the unbudgeted image check. |
-| Shared world depth | The native pass cannot resolve hits through arbitrary foreground Prism objects. The world page trial spans f7f360a1 through 2ddcac84. | Port atlas ownership and frame identity together. Repeat verify-page-pick.py and verify-live-pages.py with foreground occlusion, resize, late frames and source replacement. |
-| Shared scene preparation | The five-observer fixture above is separate from window integration. See 36d42666, 99cc3e97 and acded456 for the opt-in native worker trial. | Show one preparation per compatible revision, isolation across incompatible devices, independent navigation and safe window teardown. |
+| Shared world depth | The opt-in Mac Globe now lends the host atlas to Prism and picks the returned surface. See [foreground checks](../../tools/prism-overview/README.md#foreground-globe). | Additional objects need explicit interaction policy and visible coverage. The pin exercises solid and decorative behaviour. |
+| Shared scene preparation | [#5621](https://github.com/flotilla-org/flotilla/pull/5621) shares compatible CPU poses across native windows. | Measure the cost of separate uploads before considering sharing GPU resources. The Globe page worker remains per window. |
 | Passive instruments and retained scenery | The panel and backdrop bindings from aeea772f, eb2c0eb0 and 6311dd2e remain experimental. | Check that a light change leaves geometry alone and that hierarchy edits preserve unrelated scenery across windows. |
 
 The combined rehearsal 747f088f also contains unrelated scheduling and

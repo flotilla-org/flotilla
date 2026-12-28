@@ -23,13 +23,7 @@ pub(crate) enum Did {
 
 /// The C's per-tab decision. `view` is the View's spec as
 /// `uishell_store_spec_from_view` read it, `None` when it read none.
-pub(crate) fn sync_tab(
-    slot: Option<&SlotInfo>,
-    view: Option<&ViewSpec>,
-    docked: bool,
-    overridden: bool,
-    socket: &dyn Fn(&str, &str) -> String,
-) -> Did {
+pub(crate) fn sync_tab(slot: Option<&SlotInfo>, view: Option<&ViewSpec>, docked: bool, overridden: bool) -> Did {
     let Some(view) = view else { return Did::Skip };
     if let Some(slot) = slot {
         if matches!(slot.spec.content, Content::HostDocument { .. }) && !docked {
@@ -47,7 +41,7 @@ pub(crate) fn sync_tab(
         return Did::Follow;
     }
     if let Some(slot) = slot {
-        if flat(view, socket) == flat(&slot.spec, socket) {
+        if flat(view) == flat(&slot.spec) {
             return Did::Keep;
         }
     }
@@ -67,7 +61,7 @@ struct Flat {
     presentation: String,
 }
 
-fn flat(spec: &ViewSpec, socket: &dyn Fn(&str, &str) -> String) -> Flat {
+fn flat(spec: &ViewSpec) -> Flat {
     let (content, fields, has_cwd): (_, Vec<&str>, _) = match &spec.content {
         Content::ProviderFacet { entity, facet } => ("facet", vec![&entity.provider, &entity.kind, &entity.id, facet], false),
         Content::HostDocument { relative_to, key } => ("host-document", vec![relative_to, key], false),
@@ -89,21 +83,11 @@ fn flat(spec: &ViewSpec, socket: &dyn Fn(&str, &str) -> String) -> Flat {
         Content::Local(LocalRecipe::Url { url }) => ("url", vec![url], false),
         Content::Local(LocalRecipe::Jackstay { launcher, endpoint }) => ("jackstay", vec![launcher, endpoint], false),
         Content::Local(LocalRecipe::CleatBinding { scope, name, session }) => ("cleat", vec![scope, name, session], false),
-        Content::Local(LocalRecipe::AgentBinding { scope, name, thread }) => {
-            return Flat {
-                content: "agent",
-                fields: vec![String::new(), String::new(), socket(scope, name), thread.clone()],
-                has_cwd: false,
-                presentation: spec.presentation.clone().unwrap_or_default(),
-            };
-        }
+        // The C had these as sessions at a computed socket; its View now
+        // holds the publication.
+        Content::Local(LocalRecipe::AgentBinding { scope, name, thread }) => ("agent", vec!["tender", scope, name, thread], false),
         Content::Local(LocalRecipe::AgentBindingDocument { scope, name, thread, key }) => {
-            return Flat {
-                content: "agent-document",
-                fields: vec![String::new(), String::new(), socket(scope, name), thread.clone(), key.clone()],
-                has_cwd: false,
-                presentation: spec.presentation.clone().unwrap_or_default(),
-            };
+            ("agent-document", vec!["tender", scope, name, thread, key], false)
         }
         Content::Local(LocalRecipe::AgentSession { transport, host, endpoint, thread }) => {
             let transport = match transport {

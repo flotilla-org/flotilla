@@ -4,17 +4,19 @@
 
 use std::{
     collections::BTreeMap,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use flotilla_engine_store::store;
+use flotilla_provider_runtime::available_space::system_available_space_probe;
 use flotilla_provisioning::engine::decided::{open_ports, DecidedPorts};
 
 use super::{ComposedEngine, EngineIdentity, EngineOpener};
 
-/// The decided store's file in the daemon's state directory.
-pub const ENGINE_STORE: &str = "decided.sqlite";
+/// The decided store's file in the daemon's state directory, and the one earlier builds kept it in.
+pub use flotilla_engine_store::store::{EARLIER_FILE as EARLIER_ENGINE_STORE, FILE as ENGINE_STORE};
 
 /// The decided store's kinds ([`flotilla_provisioning::stored::decided_registry`]).
 pub fn registry() -> Result<flotilla_schema::KindRegistry, flotilla_schema::RegistryError> {
@@ -46,6 +48,7 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
     let registry = registry().map_err(|error| format!("decided store registry: {error:?}"))?;
     std::fs::create_dir_all(state_dir).map_err(|error| format!("create state directory {}: {error}", state_dir.display()))?;
     let path = state_dir.join(ENGINE_STORE);
+    settle(state_dir, &registry)?;
     let service = Arc::new(
         store::open(&path, &home, registry)
             .map_err(|error| format!("open decided store {}: {error}{}", path.display(), store::remedy(&error)))?,
@@ -88,28 +91,53 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
     })
 }
 
+/// Moves the store an earlier build kept in `state_dir` to the engine's log, on this build's first
+/// start here, and says what it did.
+fn settle(state_dir: &Path, registry: &flotilla_schema::KindRegistry) -> Result<(), String> {
+    let space = system_available_space_probe();
+    let available = |path: &Path| space.measure(path).ok_or_else(|| io::Error::other("the free space there cannot be measured"));
+    let (log, earlier) = (state_dir.join(ENGINE_STORE), state_dir.join(EARLIER_ENGINE_STORE));
+    // The log, where it is all there is to move.
+    let subject = if earlier.exists() { &earlier } else { &log };
+    let refused = |error: store::MoveError| {
+        let remedy = match &error {
+            store::MoveError::Store(error) => store::remedy(error),
+            _ => "",
+        };
+        format!("settle the engine store {}: {error}{remedy}", subject.display())
+    };
+    let Some(moved) = store::settle(state_dir, registry, &available).map_err(refused)? else { return Ok(()) };
+    for log in &moved.logs {
+        tracing::info!(log = %log.log, position = log.position, records = log.records, deleted = log.deleted, entries = log.entries, "moved a home's log");
+    }
+    let steps: Vec<String> = moved.steps.iter().map(|(step, took)| format!("{} in {took:.1?}", step.describe())).collect();
+    tracing::info!(before = moved.before, after = moved.after, steps = %steps.join(", "), "the engine store moved to its log");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Behaviour (cut-over B6): a decided store this build refuses for its shape names the file and
-    // never suggests deleting it; it says deleting it throws away every write since the roll.
+    // Behaviour (cut-over B6): a store this build refuses for its shape, its own or the one an
+    // earlier build left to be moved, names the file and never suggests deleting it; it says
+    // deleting it throws away every write it holds. The file is left as it was.
     #[test]
     fn a_refused_store_is_kept() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join(ENGINE_STORE);
-        let conn = rusqlite::Connection::open(&path).expect("connection");
-        conn.execute_batch("CREATE TABLE strings (id INTEGER PRIMARY KEY, s TEXT NOT NULL UNIQUE) STRICT;").expect("old dictionary");
-        drop(conn);
-        let identity = EngineIdentity {
-            node_id: flotilla_protocol::NodeId::new("node"),
-            host_id: flotilla_protocol::qualified_path::HostId::new("host"),
-            clock: Arc::new(flotilla_store_testkit::PausedClock::start()),
-        };
-        let Err(error) = open(dir.path(), identity) else { panic!("an old dictionary is refused") };
-        assert!(error.contains(&path.display().to_string()), "{error}");
-        assert!(error.contains("do not delete it"), "{error}");
-        assert!(error.contains("throws away every write since the roll"), "{error}");
+        let old_dictionary = "CREATE TABLE strings (id INTEGER PRIMARY KEY, s TEXT NOT NULL UNIQUE) STRICT;";
+        for (name, sql) in [(ENGINE_STORE, "PRAGMA user_version = 999;"), (EARLIER_ENGINE_STORE, old_dictionary)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join(name);
+            let conn = rusqlite::Connection::open(&path).expect("connection");
+            conn.execute_batch(sql).expect("another build's store");
+            drop(conn);
+            let before = std::fs::read(&path).expect("the file");
+            let Err(error) = open(dir.path(), identity("node")) else { panic!("{name} is refused") };
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(error.contains("do not delete it"), "{error}");
+            assert!(error.contains("throws away every write it holds"), "{error}");
+            assert_eq!(std::fs::read(&path).expect("the file"), before, "{name} is left as it was");
+        }
     }
 
     fn identity(node: &str) -> EngineIdentity {

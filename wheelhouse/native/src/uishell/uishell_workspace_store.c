@@ -762,13 +762,14 @@ uishell_store_unshown(Arena *arena, String8 key, UIShell_ViewSpec *spec)
     case WHEELHOUSE_SLOT_AGENT_SESSION:
     {
       // The Agent View client reaches a Local Endpoint here (a Unix socket,
-      // or a named pipe on Windows) or, on Unix, one forwarded over ssh; a
-      // transport Wheelhouse doesn't know is never guessed at.
-      B32 ssh = str8_match(spec->agent_transport, str8_lit("ssh"), 0);
-      if(spec->endpoint.size == 0) { return push_str8f(arena, "agent thread %S has no Tender Binding on this machine", spec->agent_thread); }
-      if(!ssh && spec->agent_transport.size)
+      // or a named pipe on Windows) or a Tender publication. One saved over
+      // ssh isn't read any more, and a transport Wheelhouse doesn't know is
+      // never guessed at.
+      if(spec->endpoint.size == 0) { return push_str8f(arena, "agent thread %S names no endpoint", spec->agent_thread); }
+      if(str8_match(spec->agent_transport, str8_lit("ssh"), 0))
+      { return push_str8f(arena, "agent thread %S on %S, over ssh and not through Tender", spec->agent_thread, spec->agent_host); }
+      if(spec->agent_transport.size && !str8_match(spec->agent_transport, str8_lit("tender"), 0))
       { return push_str8f(arena, "agent thread %S over transport \"%S\"", spec->agent_thread, spec->agent_transport); }
-      if(OS_WINDOWS && ssh) { return push_str8f(arena, "agent thread %S on %S", spec->agent_thread, spec->agent_host); }
       return str8_zero();
     }
     case WHEELHOUSE_SLOT_JACKSTAY:
@@ -1823,7 +1824,7 @@ uishell_store_recipe_text(Arena *arena, UIShell_ViewSpec *recipe)
     }
     case WHEELHOUSE_SLOT_AGENT_SESSION:
     {
-      if(recipe->agent_transport.size) { return push_str8f(arena, "agent thread %S on %S", recipe->agent_thread, recipe->agent_host); }
+      if(recipe->agent_host.size) { return push_str8f(arena, "agent thread %S on %S", recipe->agent_thread, recipe->agent_host); }
       return push_str8f(arena, "agent thread %S", recipe->agent_thread);
     }
     case WHEELHOUSE_SLOT_AGENT_DOCUMENT: return push_str8f(arena, "the %S of agent thread %S", recipe->document_key, recipe->agent_thread);
@@ -2827,8 +2828,8 @@ uishell_store_strip_shown(CFG_Node *workspace)
     CFG_Node *view = views.v[i].view;
     not_showing += view == &cfg_nil_node || !rd_view_is_selected(rd_view_address_from_cfg(view));
   }
-  U64 layouts = uishell_store_layouts(scratch.arena, workspace).count;
-  B32 shown = !!UIShell_StoreCall(state, wheelhouse_strip_shown(state->core, subject.kind.len ? &subject : 0, not_showing, layouts, 0));
+  UIShell_WorkspaceLayouts layouts = uishell_store_layouts(scratch.arena, workspace);
+  B32 shown = !!UIShell_StoreCall(state, wheelhouse_strip_shown(state->core, subject.kind.len ? &subject : 0, not_showing, layouts.count, layouts.adjusted, 0));
   scratch_end(scratch);
   return shown;
 }

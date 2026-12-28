@@ -592,7 +592,8 @@ impl SubjectVerb for Stalls {
     }
 }
 
-/// The convoy's shipped session logs, one per thread (#4960): only the threads of its sessions.
+/// The convoy's shipped session logs, one per thread (#4960): only the threads of its sessions,
+/// and its crews whose logs are not being saved (#5632).
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "convoy.session_logs", subject = "convoy", effect = "read", idempotent, crew(own))]
 struct SessionLogs {}
@@ -601,7 +602,7 @@ struct SessionLogs {}
 impl SubjectVerb for SessionLogs {
     async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let (_, name) = convoy(call)?;
-        host.session_logs(&name).await.map(|streams| CommandValue::SessionLogs { streams }).map_err(Failure::Refused)
+        host.session_logs(&name).await.map(|(streams, unsaved)| CommandValue::SessionLogs { streams, unsaved }).map_err(Failure::Refused)
     }
 }
 

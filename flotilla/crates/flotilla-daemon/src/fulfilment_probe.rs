@@ -61,6 +61,17 @@ fn harness_version(stdout: &str) -> String {
         .to_string()
 }
 
+/// The version the harness at `binary` reports where `runner` runs it.
+pub(crate) async fn reported_harness_version(runner: &dyn CommandRunner, binary: &str) -> Result<String, String> {
+    let asked = runner.run_output(binary, &["--version"], Path::new("/"), &ChannelLabel::Default);
+    let output = tokio::time::timeout(Duration::from_secs(15), asked).await.map_err(|_| format!("timed out running {binary}"))??;
+    let version = harness_version(&output.stdout);
+    if !output.success() || version.is_empty() {
+        return Err(format!("{binary} --version named none: {}{}", output.stdout.trim(), output.stderr.trim()));
+    }
+    Ok(version)
+}
+
 /// Source: the pin of a harness the target's crews are given, else the target
 /// provider's isolated harness --version output. No login or model request
 /// participates; an absent version leaves this harness unknown.
@@ -497,7 +508,8 @@ mod tests {
             &self,
             spec: &flotilla_resources::EnvironmentSpec,
             opts: &flotilla_environment::environment::PrepareOpts,
-        ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+        ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError>
+        {
             self.0.prepare(spec, opts).await
         }
         async fn provision(

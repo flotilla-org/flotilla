@@ -6,18 +6,43 @@ edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 
-# A service's client of its account's Tender: `tender-types` has the types and
-# paths, this the HTTP.
+# A program's client of its account's Tender: `tender-types` has the types and
+# paths, this the opener, and with `local` the sockets of the Tender beside it.
+[features]
+default = ["local"]
+local = [
+    "dep:http",
+    "dep:notify",
+    "dep:reqwest",
+    "dep:rigging-http-client",
+    "dep:rigging-process",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:tracing",
+]
+
 [dependencies]
-notify = {workspace = true, features = ["macos_kqueue"]}
-reqwest = {workspace = true}
-rigging-http-client = {workspace = true}
-rigging-process = {workspace = true}
-serde = {workspace = true, features = ["derive"]}
-serde_json = {workspace = true}
+async-trait = {workspace = true}
+http = {workspace = true, optional = true}
+notify = {workspace = true, features = ["macos_kqueue"], optional = true}
+reqwest = {workspace = true, optional = true}
+rigging-http-client = {workspace = true, optional = true}
+rigging-process = {workspace = true, optional = true}
+rigging-stream = {workspace = true}
+serde = {workspace = true, features = ["derive"], optional = true}
+serde_json = {workspace = true, optional = true}
 tender-types = {workspace = true}
-tokio = {workspace = true, features = ["sync"]}
-tracing = {workspace = true}
+tokio = {workspace = true, features = ["sync"], optional = true}
+tracing = {workspace = true, optional = true}
+
+[dev-dependencies]
+serde_json = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+
+[[example]]
+name = "open"
+required-features = ["local"]
 
 [lints.clippy]
 absolute_paths = "warn"

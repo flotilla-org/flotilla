@@ -16,8 +16,8 @@ use flotilla_schema::{Change, ColumnDef, Effect, Named, Row, Rows, Step, TableRo
 
 use crate::{
     error::{Malformed, StoreError},
+    record::TableHeader,
     sql::{KindSql, TableSql},
-    store::TableHeader,
 };
 
 /// One row operation, in a kind's own table and field numbering. Keys exclude the owner.

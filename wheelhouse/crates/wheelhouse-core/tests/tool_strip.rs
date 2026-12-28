@@ -123,11 +123,12 @@ fn a_strip_shows_when_its_kind_declares_one_or_it_holds_more_than_the_view_on_sc
     assert!(sidebar.strip_declared(&entity("convoy", "c")));
     assert!(sidebar.strip_declared(&entity("convoy", "not-yet-in-the-catalog")));
     assert!(!sidebar.strip_declared(&entity("project", "p")));
-    assert!(shown(true, 0, 1));
-    assert!(!shown(false, 0, 1));
-    assert!(!shown(false, 0, 0));
-    assert!(shown(false, 1, 1));
-    assert!(shown(false, 0, 2));
+    assert!(shown(true, 0, 1, false));
+    assert!(!shown(false, 0, 1, false));
+    assert!(!shown(false, 0, 0, false));
+    assert!(shown(false, 1, 1, false));
+    assert!(shown(false, 0, 2, false));
+    assert!(shown(false, 0, 1, true), "a rearranged layout is reset there");
 }
 
 #[test]

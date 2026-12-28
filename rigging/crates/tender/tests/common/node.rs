@@ -42,6 +42,16 @@ pub struct Node {
     pub control: Control,
 }
 
+fn spawn(root: &TempDir, env: &[(String, String)]) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_tender"))
+        .arg("serve")
+        .env("TENDER_ROOT", root.path())
+        .envs(env.iter().cloned())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("tender serve")
+}
+
 impl Node {
     pub async fn start(config: &str) -> Self {
         Self::start_with(config, Vec::new()).await
@@ -51,18 +61,31 @@ impl Node {
         let root = local::private_root("tb-");
         fs::create_dir(root.path().join("config")).expect("config directory");
         fs::write(root.path().join("config/config.toml"), config).expect("config");
-        let child = Command::new(env!("CARGO_BIN_EXE_tender"))
-            .arg("serve")
-            .env("TENDER_ROOT", root.path())
-            .envs(env.iter().cloned())
-            .kill_on_drop(true)
-            .spawn()
-            .expect("tender serve");
+        let child = spawn(&root, &env);
         let socket = paths::control_socket(&local::runtime(root.path()));
         eventually("daemon serves", || async { connect(&socket).await.is_ok() }).await;
         let control = Control::new(&socket);
         let instance = control.get(api::IDENTITY).await.expect("identity");
         Self { root, env, child, instance, control }
+    }
+
+    /// Ends the daemon, which keeps its key and its group for
+    /// [`Self::start_again`].
+    pub async fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            // SAFETY: the child has not been reaped, so its pid is still its own.
+            unsafe { kill(pid as i32, SIGTERM) };
+        }
+        #[cfg(windows)]
+        self.child.start_kill().expect("end the daemon");
+        timeout(Duration::from_secs(15), self.child.wait()).await.expect("the daemon ends in time").expect("the daemon's status");
+    }
+
+    pub async fn start_again(&mut self) {
+        self.child = spawn(&self.root, &self.env);
+        let socket = paths::control_socket(&self.runtime());
+        eventually("daemon serves again", || async { connect(&socket).await.is_ok() }).await;
     }
 
     pub fn runtime(&self) -> PathBuf {

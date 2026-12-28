@@ -38,7 +38,7 @@ Give the element a height: the conversation scrolls inside it. For a finished lo
 | Option or method | What it does |
 |---|---|
 | `log`, `thread`, `label` | a whole log; one thread of it alone, such as a subagent's; what a screen reader calls it |
-| `onAnswer(input)` | the user answered a question or an approval: post `input` to the conversation. The form takes no more input, and the answer shows once the stream carries it |
+| `onAnswer(input)` | the user answered a question or an approval: post `input` to the conversation. The form takes no more input, and the answer shows once the stream carries it. Without this, questions and approvals show with no way to answer them |
 | `onOpen(target, event)` | the user followed a link. The browser opens a URL unless you call `event.preventDefault()`. Files and threads are links only when this is given |
 | `onLoadEarlier(request)` | the user nears the start of what is loaded: get the page before the `seq` `request.before` |
 | `append(events)` | more of the log or the stream |

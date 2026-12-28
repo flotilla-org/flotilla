@@ -29,6 +29,15 @@ impl AgentLink for DrydockLink {
         let client = connect_current(transports(open), &platform_of(platform), executable, timeout).await?;
         Ok(Arc::new(DrydockClient(client)))
     }
+    async fn connect_running<'a>(
+        &self,
+        open: &mut Open<'a>,
+        platform: &flotilla::Platform,
+        timeout: Duration,
+    ) -> io::Result<Arc<dyn AgentClient>> {
+        let client = connect_until(transports(open), &platform_of(platform), None, timeout).await?;
+        Ok(Arc::new(DrydockClient(client)))
+    }
     fn tools_image(&self) -> Result<String, String> {
         let compiled = || drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string());
         match GuestTools::installed_tools_image() {
@@ -153,7 +162,7 @@ fn store_full(error: io::Error) -> io::Error {
 /// transports drydock needs: a transport is consumed by its hello and an
 /// upgrade restarts the agent, so none can be shared between attempts.
 pub async fn connect_current<F, Fut>(
-    mut open: F,
+    open: F,
     platform: &drydock_protocol::Platform,
     executable: &[u8],
     timeout: Duration,
@@ -165,6 +174,21 @@ where
     if executable.is_empty() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "current agent executable is empty"));
     }
+    connect_until(open, platform, Some(executable), timeout).await
+}
+
+/// [`connect_current`] to `executable`, or without one to the agent the vessel
+/// already runs.
+async fn connect_until<F, Fut>(
+    mut open: F,
+    platform: &drydock_protocol::Platform,
+    executable: Option<&[u8]>,
+    timeout: Duration,
+) -> io::Result<drydock_agent::Client>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = io::Result<drydock_transport::ByteStream>>,
+{
     let deadline = tokio::time::Instant::now() + timeout;
     let mut last: Option<io::Error> = None;
     let mut backoff = INITIAL_BACKOFF;
@@ -173,7 +197,14 @@ where
         if remaining.is_zero() {
             return Err(deadline_error(last));
         }
-        match drydock_agent::Client::connect_current(&mut open, platform, executable, remaining).await {
+        let attempt = match executable {
+            Some(executable) => drydock_agent::Client::connect_current(&mut open, platform, executable, remaining).await,
+            None => {
+                let running = async { drydock_agent::Client::connect_running(open().await?, platform).await };
+                tokio::time::timeout(remaining, running).await.unwrap_or_else(|elapsed| Err(elapsed.into()))
+            }
+        };
+        match attempt {
             Ok(client) => return Ok(client),
             Err(error) if !is_transient(&error) => return Err(error),
             Err(error) => {

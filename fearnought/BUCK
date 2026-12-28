@@ -787,6 +787,8 @@ rust_library(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-wire",
+        "//rigging:tender-client",
+        "//rigging:tender-types",
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
@@ -831,6 +833,8 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-wire",
+        "//rigging:tender-client",
+        "//rigging:tender-types",
         "//third-party:axum",
         "//third-party:futures-util",
         "//third-party:hegeltest",
@@ -886,6 +890,8 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-wire",
+        "//rigging:tender-client",
+        "//rigging:tender-types",
         "//third-party:axum",
         "//third-party:futures-util",
         "//third-party:hegeltest",
@@ -942,6 +948,8 @@ rust_test(
         "//rigging:flotilla-cbor",
         "//rigging:rigging-http-client",
         "//rigging:rigging-http-wire",
+        "//rigging:tender-client",
+        "//rigging:tender-types",
         "//third-party:axum",
         "//third-party:futures-util",
         "//third-party:hegeltest",
@@ -1385,6 +1393,12 @@ rustfmt_check(
         "2021": ["crates/surface/src/lib.rs"],
     },
     config = "rustfmt.toml",
+)
+
+filegroup(
+    name = "claude-code-recordings",
+    srcs = glob(["crates/conversation-events/fixtures/claude-code/**"]),
+    visibility = ["PUBLIC"],
 )
 
 filegroup(

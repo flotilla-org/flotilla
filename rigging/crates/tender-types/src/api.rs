@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId};
+use crate::{BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, protection::Protection};
 
 pub const IDENTITY: &str = "/v1/identity";
 pub const PUBLICATIONS: &str = "/v1/publications";
@@ -165,6 +165,10 @@ pub struct BindingEntry {
     pub display: String,
     pub local_endpoint: PathBuf,
     pub state: BindingState,
+    /// How a connection opened now is protected. `None` when it is not known:
+    /// no route leads there, or this Tender is older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<Protection>,
 }
 
 /// How this instance's following of one Trusted Group member stands.
@@ -223,6 +227,10 @@ pub struct Caller {
     pub via: Option<Fingerprint>,
     /// The publication the caller connected to.
     pub publication: PublicationId,
+    /// How the connection is protected, from this instance's end. `None` from
+    /// a Tender older than the field: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<Protection>,
 }
 
 /// The control API path that asks who is behind `socket`, the peer address of

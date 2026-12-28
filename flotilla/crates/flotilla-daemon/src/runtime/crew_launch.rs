@@ -12,12 +12,16 @@ use flotilla_resources::{vessel_records::VesselRecord, TerminalBrief};
 use tracing::warn;
 
 use super::{
+    access_layer::{delivered_executable, DeliveredHarness},
     credentials::RuntimeSessionCapabilities,
+    discovery::BagEnvVars,
     ssh_host_vessels::{apply_reach_environment, VesselAccess},
     state::ControllerRuntimeState,
+    terminal::placed_harness_version,
 };
 use crate::{
     blobs::{BlobDigest, BlobStore as _},
+    fulfilment_probe::reported_harness_version,
     kind_reads::card_records,
 };
 
@@ -131,6 +135,60 @@ pub(super) async fn place_adapter(
     };
     let Some(binary) = flotilla_agent::adapter::harness_binary(adapter) else { return Ok(None) };
     Ok(AgentAdapterRegistry::delivered(adapter, Path::new(binary), &[], runner))
+}
+
+/// The version of `harness` a launch aboard vessel `work` of `convoy` runs in `environment`: the pin
+/// the access layer `delivered`, else what the facts of its fulfilment kind report. A kind whose
+/// vessels carry harnesses no host can probe before they exist, as a drydock's do, has no such
+/// facts: the harness in the vessel is asked.
+pub(super) async fn launched_version(
+    state: &ControllerRuntimeState,
+    (convoy, work): (&str, &str),
+    environment: &str,
+    harness: &str,
+    delivered: Option<&DeliveredHarness>,
+) -> Option<String> {
+    if let Some(delivered) = delivered {
+        return Some(delivered.version.clone());
+    }
+    let (reads, lifecycles) = (state.daemon.resource_reads(), state.daemon.lifecycle_reads());
+    let placed = placed_harness_version(&reads, lifecycles.as_ref(), &state.namespace, convoy, Some(work), harness).await;
+    if placed.is_some() || environment == state.host_direct_environment_name || state.ssh_host.contains_key(environment) {
+        return placed;
+    }
+    match vessel_harness_version(state, environment, harness, None).await {
+        Ok(version) => Some(version),
+        Err(error) => {
+            warn!(%environment, %harness, %error, "the vessel's harness did not say its version as its crew launched");
+            None
+        }
+    }
+}
+
+/// The version the harness `harness` in vessel `environment` reports: the one its discovery found,
+/// else the pinned one the access layer left in `home`, the harness home a launch ran with, else the
+/// one on its path. No crew's
+/// harness updates itself, so it is the version a crew running there runs.
+pub(super) async fn vessel_harness_version(
+    state: &ControllerRuntimeState,
+    environment: &str,
+    harness: &str,
+    home: Option<&Path>,
+) -> Result<String, String> {
+    let vessel = state.daemon.resolve_environment_ref(environment).ok_or("its vessel is not taken up here yet")?;
+    let bag = state.daemon.environment_manager().environment_bag(&vessel.id).unwrap_or_default();
+    let harnesses = state.daemon.discovery_runtime().factories.harnesses(&BagEnvVars(&bag));
+    let name = harnesses.iter().find(|known| known.adapter == harness).ok_or("its harness is not known here")?.binary;
+    if let Some(found) = bag.find_binary(name) {
+        return reported_harness_version(&*vessel.runner, &found.as_path().display().to_string()).await;
+    }
+    if let Some(home) = home {
+        let delivered = delivered_executable(home, name).display().to_string();
+        if let Ok(version) = reported_harness_version(&*vessel.runner, &delivered).await {
+            return Ok(version);
+        }
+    }
+    reported_harness_version(&*vessel.runner, name).await
 }
 
 /// The crew a brief is completed for.

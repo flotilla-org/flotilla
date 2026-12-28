@@ -291,7 +291,8 @@ uishell_sidebar_name_field(UIShell_SidebarState *state, String8 key, U32 *outcom
   UI_Parent(box) UI_TextPadding(2.f)
   {
     String8 text = str8(state->rename_text, state->rename_size);
-    ui_set_next_pref_width(ui_px(fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), text).x+ui_top_font_size()*2, 1.f));
+    F32 text_px = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), text).x;
+    ui_set_next_pref_width(ui_px(text_px+ui_top_font_size()*2, 1.f));
     UI_Box *text_box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, "###rename_text");
     UI_LineEditDrawData *draw = push_array(ui_build_arena(), UI_LineEditDrawData, 1);
     draw->edited_string = push_str8_copy(ui_build_arena(), text);
@@ -300,6 +301,8 @@ uishell_sidebar_name_field(UIShell_SidebarState *state, String8 key, U32 *outcom
     draw->trail = 1;
     ui_box_equip_display_string(text_box, text);
     ui_box_equip_custom_draw(text_box, ui_line_edit_draw, draw);
+    F32 cursor_off = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), str8_prefix(text, state->rename_cursor.column-1)).x;
+    ui_line_edit_scroll_to_cursor(box, cursor_off, text_px, dim_2f32(box->rect).x - ui_top_font_size());
   }
   ui_pop_focus_active();
   ui_pop_focus_active();

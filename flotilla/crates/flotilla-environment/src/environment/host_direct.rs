@@ -50,7 +50,11 @@ impl EnvironmentProvider for HostDirectEnvironmentProvider {
         Some(self)
     }
 
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        _opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, super::EnvironmentProvisionError> {
         if Some(EnvironmentInput::of(spec)?) != self.legacy_input() {
             return Err("host-direct provider requires a host-direct spec".into());
         }
@@ -145,7 +149,7 @@ impl ProvisionedEnvironment for HostHandle {
     }
     async fn observe(&self) -> super::ProviderObservation {
         super::ProviderObservation::new(if self.detached.load(Ordering::Acquire) {
-            super::ObservationState::Gone { cause: super::GoneCause::DestroyedByRequest }
+            super::ObservationState::Gone { cause: Some(super::GoneCause::DestroyedByRequest) }
         } else {
             super::ObservationState::Running
         })

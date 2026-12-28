@@ -71,7 +71,7 @@ pub trait CheckoutProvider: Send + Sync + 'static {
     fn waits_for(&self, _environment: &str) -> Option<String> {
         None
     }
-    /// Whether `path` exists in `environment`; `None` when this host cannot say with authority.
+    /// Whether `path` exists in `environment`; `None` where it is not on this host, as in a vessel.
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String>;
     /// Makes a worktree of the clone at `clone_path` on `branch`, from `base` when the branch is
     /// new, at `target`, registered as `reason`. An existing target is a retry and is recovered.
@@ -819,7 +819,8 @@ where
                 Ok(Backing::Present { identity: request.path.to_string() })
             }
             Ok(Some(false)) => Ok(Backing::Absent { reason: None }),
-            Ok(None) => Err(Cause::new(CauseCategory::Transient, format!("{} cannot be observed from this host", request.path))),
+            // It goes with its vessel, whose environment is observed.
+            Ok(None) => Ok(Backing::Unseen),
             Err(error) => Err(Cause::new(CauseCategory::Transient, error)),
         }
     }

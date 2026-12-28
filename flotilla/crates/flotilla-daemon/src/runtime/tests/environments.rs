@@ -302,8 +302,8 @@ impl flotilla_environment::environment::EnvironmentProvider for ListingInterleav
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
-        Err("not used".to_string())
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
+        Err("not used".into())
     }
 
     async fn provision(
@@ -717,14 +717,38 @@ async fn a_feeder_of_any_harness_waits_for_its_vessel_to_be_taken_up() {
 }
 
 // #3765 S1/S6: cloud Unknown must not abort a sibling's loss detection.
+// #4353: an ending its provider states no cause for is a loss that says so, except that a vessel
+// recorded suspended, even during the look, is kept.
 // The in-memory provider represents the remote API boundary; durable status
 // transitions run through the real runtime and the engine's records.
 #[tokio::test(start_paused = true)]
 async fn cloud_unknown_does_not_abort_gone_sibling() {
     use flotilla_environment::environment::{GoneCause, ObservationState, ProviderObservation, UnknownReason};
+    const SUSPENDED_DURING_THE_LOOK: &str = "h-suspended-during-the-look";
+    /// What happens while the handle is observed.
+    type Look = Box<dyn Fn() + Send + Sync>;
     struct CloudHandle {
         id: EnvironmentId,
         state: ObservationState,
+        suspends: bool,
+        look: Look,
+    }
+    let suspended = || flotilla_resources::VesselPower {
+        state: flotilla_resources::VesselPowerState::Suspended,
+        since: flotilla_resources::clock::now(),
+    };
+    struct UnusedPower;
+    #[async_trait]
+    impl flotilla_environment::environment::power::VesselPower for UnusedPower {
+        async fn activity(&self) -> Result<flotilla_environment::environment::power::Activity, String> {
+            panic!("a look at a vessel asks for no activity")
+        }
+        async fn suspend(&self) -> Result<(), String> {
+            panic!("a look at a vessel suspends nothing")
+        }
+        async fn resume(&self) -> Result<(), String> {
+            panic!("a look at a vessel resumes nothing")
+        }
     }
     #[async_trait]
     impl ProvisionedEnvironment for CloudHandle {
@@ -743,7 +767,11 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
             Some("degraded: injected failure".into())
         }
         async fn observe(&self) -> ProviderObservation {
+            (self.look)();
             ProviderObservation::new(self.state.clone())
+        }
+        fn power(&self) -> Option<Arc<dyn flotilla_environment::environment::power::VesselPower>> {
+            self.suspends.then(|| Arc::new(UnusedPower) as _)
         }
         async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
             Ok(Default::default())
@@ -767,14 +795,26 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
     )
     .await;
     let address: flotilla_address::Address = "account:cloud/provider:cloud".parse().unwrap();
-    let handles: Vec<EnvironmentHandle> = vec![
-        Arc::new(CloudHandle {
-            id: EnvironmentId::new("a-unknown"),
-            state: ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive },
-        }),
-        Arc::new(CloudHandle { id: EnvironmentId::new("b-gone"), state: ObservationState::Gone { cause: GoneCause::LifetimeCapReached } }),
-        Arc::new(CloudHandle { id: EnvironmentId::new("c-stale"), state: ObservationState::Running }),
-    ];
+    let handles: Vec<EnvironmentHandle> = [
+        ("a-unknown", ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive }, false),
+        ("b-gone", ObservationState::Gone { cause: Some(GoneCause::LifetimeCapReached) }, false),
+        ("c-stale", ObservationState::Running, false),
+        ("d-gone-unexplained", ObservationState::Gone { cause: None }, true),
+        ("e-stopped-unexplained", ObservationState::Stopped { cause: None }, false),
+        ("f-suspended", ObservationState::Stopped { cause: None }, true),
+        ("g-halted-unexplained", ObservationState::Stopped { cause: None }, true),
+        (SUSPENDED_DURING_THE_LOOK, ObservationState::Stopped { cause: None }, true),
+    ]
+    .map(|(name, state, suspends)| {
+        let environments = (name == SUSPENDED_DURING_THE_LOOK).then(|| engine_environments(&daemon));
+        let look: Look = Box::new(move || {
+            if let Some(environments) = &environments {
+                environments.environments.record_power(name, &suspended()).unwrap();
+            }
+        });
+        Arc::new(CloudHandle { id: EnvironmentId::new(name), state, suspends, look }) as EnvironmentHandle
+    })
+    .into();
     engine_environments(&daemon);
     let mut state = ControllerRuntimeState::new(
         daemon.clone(),
@@ -800,17 +840,24 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
             .await
             .insert(handle.id().to_string(), ActiveProvisionedEnvironment { handle: handle.clone() });
     }
-    assert!(reconcile_provisioned_environments(&state, NAMESPACE).await.unwrap_err().contains("unknown"));
-    // Only the gone sandbox is reported absent to the Environment controller: the unknown one
-    // waits for a retry, and the degraded one is logged, never recorded.
+    environments.environments.record_power("f-suspended", &suspended()).unwrap();
+    let error = reconcile_provisioned_environments(&state, NAMESPACE).await.unwrap_err();
+    assert!(error.contains("unknown"), "{error}");
+    // Only the ended sandboxes are reported absent to the Environment controller: the unknown ones
+    // wait for a retry, and the degraded one is logged, never recorded.
+    let lost = |name: &str, reason: &str| BackingEvent { name: name.into(), observed: Backing::Absent { reason: Some(reason.into()) } };
+    let mut observed = observed_backings(&state);
+    observed.sort_by(|one, other| one.name.cmp(&other.name));
     assert_eq!(
-        observed_backings(&state),
-        [BackingEvent {
-            name: "b-gone".into(),
-            observed: Backing::Absent { reason: Some("cloud sandbox gone: LifetimeCapReached".into()) }
-        }]
+        observed,
+        [
+            lost("b-gone", "cloud sandbox gone: LifetimeCapReached"),
+            lost("d-gone-unexplained", "cloud sandbox gone: its provider stated no cause"),
+            lost("e-stopped-unexplained", "cloud sandbox stopped and resume is unavailable: its provider stated no cause"),
+            lost("g-halted-unexplained", "cloud sandbox stopped and resume is unavailable: its provider stated no cause"),
+        ]
     );
-    for name in ["a-unknown", "c-stale"] {
+    for name in ["a-unknown", "c-stale", "f-suspended", SUSPENDED_DURING_THE_LOOK] {
         assert!(environments.environments.find(name).unwrap().unwrap().reading.is_ready(), "{name} stays ready");
     }
 }

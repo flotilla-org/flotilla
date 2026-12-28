@@ -142,6 +142,9 @@ home's log, and `why`: who wrote that entry, when and from what. `log` prints ea
 by field. A record this build cannot decode prints too, with the values it does not know as they are
 stored; records of a kind this build does not have are left out.
 
+`flotillad store rehearse-move <from> <to>` runs a first start's move of an earlier build's store over
+a copy: see [the roll onto the engine's log](fleet-install.md#the-roll-onto-the-engines-log-5081).
+
 Pass `--state-dir` for a store elsewhere, such as a copy. To read a store with another build, run
 that build's `flotillad --state-dir <dir> store show`.
 
@@ -227,9 +230,13 @@ including quarantined records, prevent reclamation.
 Each environment provider is swept on its own: one that cannot list its
 environments stops no other's sweep. A drydockd also lists sandboxes the
 account's other clients made (a person's own `drydock` launches), under labels
-of their choosing, so on a drydock provider only an environment this home still
-records, ended, is reclaimed; any other label is left alone. Ended records stay
-for seven days.
+of their choosing. drydockd records them all as its local caller's, flotillad's
+included, so on a drydock provider only an environment this home recorded is
+reclaimed: one whose record has ended, or was since archived (seven days after
+it ended), which the home's log remembers for good. Any other label is left
+alone. A home whose store was lost, or restored from another home's snapshot,
+no longer knows what it archived before, and leaves those environments: remove
+them with `drydock`.
 
 Inventory failures appear every retry in the canonical structured log with
 `orphan environment sweep failed; will retry`, the host identity, and the error.

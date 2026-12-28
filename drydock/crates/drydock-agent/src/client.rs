@@ -408,14 +408,7 @@ impl Client {
         let result = tokio::time::timeout(timeout, async {
             let mut path = frozen::UpgradePath::connect(open().await?).await?;
             observed.hello(&path.hello);
-            if let Some(reported) = &path.hello.platform
-                && reported != platform
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!("vessel was prepared for {platform} but its agent reports {reported}"),
-                ));
-            }
+            path.check_platform(platform)?;
             let expected = format!("{:x}", Sha256::digest(executable));
             // Only the build this host wants is confirmed. Another candidate
             // on probation is replaced below by activating the wanted one,
@@ -464,8 +457,30 @@ impl Client {
         })?
     }
 
-    /// Low-level connection for explicit hello/upgrade tooling. Normal hosts
-    /// should use connect_current so an older tools pin upgrades automatically.
+    /// Connect to the agent a vessel already runs, whichever build it is, for
+    /// a host that leaves the choice of agent to another. It never uploads,
+    /// activates or confirms a build. An agent for another platform, or one
+    /// that speaks no version in [`VERSIONS`], fails with
+    /// [`io::ErrorKind::Unsupported`]. `stream` is a fresh connection to the
+    /// agent's socket.
+    pub async fn connect_running(stream: ByteStream, platform: &Platform) -> io::Result<Self> {
+        let path = frozen::UpgradePath::connect(stream).await?;
+        path.check_platform(platform)?;
+        let spoken = path.hello.spoken();
+        if !spoken.is_some_and(|theirs| VERSIONS.overlaps(theirs)) {
+            let theirs = spoken.map_or("states no version".into(), |theirs| format!("speaks versions {theirs}"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("vessel agent {} {theirs}, and this host speaks {VERSIONS}", path.hello.fingerprint),
+            ));
+        }
+        let running = path.hello.fingerprint.clone();
+        path.into_client(&running).await
+    }
+
+    /// Low-level connection for explicit hello/upgrade tooling. The host that
+    /// decides which agent a vessel runs should use connect_current, so an
+    /// older tools pin upgrades automatically; any other, connect_running.
     /// `stream` is a fresh connection to the agent's socket.
     pub async fn connect(stream: ByteStream, expected: impl Into<String>) -> io::Result<Self> {
         let (sender, driver) = link::connect::<RequestBody>(stream).await?;
@@ -477,7 +492,14 @@ impl Client {
         });
         let mut client = Self {
             link: Control { sender, compatible: false },
-            hello: Hello { fingerprint: String::new(), features: vec![], platform: None, boot_id: String::new(), probation: false },
+            hello: Hello {
+                fingerprint: String::new(),
+                features: vec![],
+                platform: None,
+                boot_id: String::new(),
+                probation: false,
+                versions: None,
+            },
             expected: String::new(),
             targets: Targets::new(),
             driver: abort,

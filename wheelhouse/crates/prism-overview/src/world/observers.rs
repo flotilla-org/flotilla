@@ -157,6 +157,18 @@ fn focus_keeps_the_visible_occurrence_in_frame_between_endpoints() {
 #[test]
 #[ignore = "compares rendered pixels, so it needs a graphics card and Metal, the only GPU backend built here"]
 fn five_observers_share_one_moving_hierarchy() {
+    compare_views(2, false);
+}
+
+#[test]
+#[ignore = "compares retained and inline imagery on Metal"]
+fn retained_scenery_across_cameras_and_providers() {
+    for mode in [1, 2] {
+        compare_views(mode, true);
+    }
+}
+
+fn compare_views(mode: u32, backdrop: bool) {
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
     let mut shared = Renderer::new(&d, TextureFormat::Rgba8UnormSrgb);
@@ -173,6 +185,11 @@ fn five_observers_share_one_moving_hierarchy() {
     let mut independent = Renderer::new(&d, TextureFormat::Rgba8UnormSrgb);
     let mut other = Stage::default();
     let mut other_mesh = Mesh::default();
+    scene.pose.mode = mode;
+    if backdrop {
+        stage.enable_resident_backdrop();
+        other.enable_resident_backdrop();
+    }
     for (tick, blend) in [0.1, 0.25, 0.5, 0.75, 1., 0.5, 0.1].into_iter().enumerate() {
         if matches!(tick, 0 | 2 | 5) {
             let provider = if tick == 2 { MotionProvider::Resident } else { MotionProvider::Cpu };
@@ -211,6 +228,9 @@ fn five_observers_share_one_moving_hierarchy() {
             single.pose.zoom = 1.;
             single.pose.focus = 0.35;
             let mut cpu = Stage::default();
+            if backdrop {
+                cpu.enable_models();
+            }
             cpu.enable_motion();
             let mut geometry = Mesh::default();
             let (check, _) = cpu.draw(&mut geometry, &single);

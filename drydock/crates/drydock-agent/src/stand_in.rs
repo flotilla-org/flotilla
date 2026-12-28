@@ -50,6 +50,7 @@ pub async fn serve(
         platform: Some(crate::Platform::current()),
         boot_id: "stand-in".into(),
         probation: false,
+        versions: Some(crate::VERSIONS),
     };
     let script = Arc::new(script);
     let router = Router::new()

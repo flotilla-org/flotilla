@@ -39,7 +39,7 @@ use flotilla_environment::environment::VesselAgent;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
 use flotilla_provider_runtime::execution_context::BoundLayer;
-use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
+use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient, StreamingBody};
 use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLaunched, FeederLiveness, FeederProvider},
     terminal_actuator::{AfterFailure, LaunchFailure},
@@ -54,6 +54,7 @@ use flotilla_resources::{
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
 use reqwest::{Method, Request, StatusCode};
+use rigging_http_wire::Encoding;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -61,10 +62,12 @@ use tokio::sync::Mutex;
 use tracing::{info, warn};
 
 use super::{
-    access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch},
+    access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch, DeliveredHarness},
     account_access::AccountLaunch,
     agent_exit::{exited_at_every_launch, gave_up},
-    crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew},
+    crew_launch::{
+        brief_body, build_environment, complete_brief, crew_environment, launched_version, place_adapter, place_environment, BriefedCrew,
+    },
     environment_waits::EnvironmentWaits,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
@@ -74,7 +77,7 @@ use super::{
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
     state::{ControllerRuntimeState, OnHost},
-    terminal::{declare_claude_shell, placed_harness_version, TerminalControllerRuntime, TerminalDeliveryOutcome},
+    terminal::{declare_claude_shell, TerminalControllerRuntime, TerminalDeliveryOutcome},
 };
 use crate::{blobs::BlobStore, kind_reads::card_records};
 
@@ -380,6 +383,15 @@ const REAP: &str = r#"reap() {
     done
 }"#;
 
+/// What a feeder's launch prepared for it.
+struct Prepared {
+    env: Vec<(String, String)>,
+    /// The adapter of the harness it runs.
+    adapter: Option<Arc<dyn AgentAdapter>>,
+    /// The pinned harness the access layer delivered, where its place carries none.
+    delivered: Option<DeliveredHarness>,
+}
+
 /// This host's vessels' Fearnought servers.
 pub(super) struct FearnoughtServers {
     state: Arc<ControllerRuntimeState>,
@@ -478,8 +490,7 @@ impl FearnoughtServers {
             .ok_or_else(|| format!("feeder {} names no role aboard its vessel", record.name))
     }
 
-    /// The feeder's environment, the role's agent material and the crew's identity, and the adapter
-    /// of the harness it runs.
+    /// What the feeder starts with: the role's agent material, the crew's identity and its harness.
     async fn environment(
         &self,
         record: &FeederRecord,
@@ -487,7 +498,7 @@ impl FearnoughtServers {
         convoy: &str,
         role: &str,
         place: &Place,
-    ) -> Result<(Vec<(String, String)>, Option<Arc<dyn AgentAdapter>>), String> {
+    ) -> Result<Prepared, String> {
         let namespace = self.state.namespace.clone();
         let mut env: Vec<(String, String)> = match &self.state.credential_store {
             Some(store) => {
@@ -537,8 +548,8 @@ impl FearnoughtServers {
         bound_material.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));
         bound_material.extend(delivered.environment.iter().cloned());
         // #3909: a harness the access layer delivered is the one this launch runs.
-        let adapter = match &delivered.executable {
-            Some(executable) => AgentAdapterRegistry::delivered(&record.harness, executable, &delivered.environment, place.runner()),
+        let adapter = match &delivered.harness {
+            Some(harness) => AgentAdapterRegistry::delivered(&record.harness, &harness.executable, &delivered.environment, place.runner()),
             None => place_adapter(&self.state, &record.environment, vessel_access.as_deref(), &record.harness).await?,
         };
         env.extend(delivered.environment);
@@ -552,7 +563,7 @@ impl FearnoughtServers {
             let bound = BoundLayer::delivered(&bound_material, &vessel_base(&profile, &access.paths)?)?;
             compose_session_environment(&mut env, &access.paths, &profile, bound)?;
         }
-        Ok((env, adapter))
+        Ok(Prepared { env, adapter, delivered: delivered.harness })
     }
 
     /// The access to the vessel `record`'s feeder is aboard, where it is on an SSH host.
@@ -633,17 +644,9 @@ impl FearnoughtServers {
         let held = lock.lock().await;
         let place = self.ensure(record).await?;
         let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
-        let (mut env, adapter) = self.environment(record, &requirement, &convoy, &role, &place).await?;
-        let reads = self.state.daemon.resource_reads();
-        let version = placed_harness_version(
-            &reads,
-            self.state.daemon.lifecycle_reads().as_ref(),
-            &self.state.namespace,
-            &convoy,
-            Some(vessel.work()),
-            &record.harness,
-        )
-        .await;
+        let Prepared { mut env, adapter, delivered } = self.environment(record, &requirement, &convoy, &role, &place).await?;
+        let version =
+            launched_version(&self.state, (&convoy, vessel.work()), &record.environment, &record.harness, delivered.as_ref()).await;
         let home = self.state.launched_home(&record.environment, &env, |environment| {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });
@@ -1153,8 +1156,37 @@ pub(super) async fn unshown(local: &Path, thread: &str) -> Result<Option<Unshown
 
 /// The page of `thread`'s events before number `before`.
 pub(super) async fn page(local: &Path, thread: &str, before: u64) -> Result<Page, String> {
-    let path = format!("/threads/{thread}/events?before={before}&limit=500");
+    page_of(local, thread, before, 500).await
+}
+
+/// [`page`], of at least `limit` items or all there are.
+pub(super) async fn page_of<T: serde::de::DeserializeOwned>(local: &Path, thread: &str, before: u64, limit: u32) -> Result<T, String> {
+    let path = format!("/threads/{thread}/events?before={before}&limit={limit}");
     read_json(&path, &request(local, Method::GET, &path, None).await?)
+}
+
+/// `thread`'s events as they come, and how they are written: after number `after` where the server can go on from it.
+pub(super) async fn watch(local: &Path, thread: &str, after: Option<u64>) -> Result<(StreamingBody, Encoding), String> {
+    let after = after.map(|after| format!("?after={after}")).unwrap_or_default();
+    let path = format!("/threads/{thread}/events{after}");
+    let client = ReqwestHttpClient::local(local)?;
+    let mut request = Request::new(Method::GET, format!("http://fearnought{path}").parse().map_err(|error| format!("{path}: {error}"))?);
+    let accept = reqwest::header::HeaderValue::from_static(Encoding::Cbor.sequence_type());
+    request.headers_mut().insert(reqwest::header::ACCEPT, accept);
+    let response = {
+        // The server is a real process: the runtime waits on it as its own work.
+        let _busy = rigging_process::busy::busy();
+        client.execute_streaming(request, &ChannelLabel::Default).await?
+    };
+    let kind = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok());
+    let encoding = kind.and_then(Encoding::of_sequence);
+    match response.status() {
+        status if status.is_success() => {
+            let encoding = encoding.ok_or_else(|| format!("{path}: no sequence this build reads"))?;
+            Ok((response.into_body(), encoding))
+        }
+        status => Err(refusal(&path, status, &response.into_body().whole().await?)),
+    }
 }
 
 /// Posts `text` to `thread` as a user message: a run, queued behind any the agent is in.

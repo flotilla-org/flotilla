@@ -36,10 +36,10 @@ mod conformance_adapter;
 /// The lab service's name inside the guest.
 const LAB_HOSTNAME: &str = "forgejo.lab.flotilla.work";
 
-/// The agent build the stand-in vessel runs, and drydock and the provider push.
+/// The agent build the stand-in vessel runs, and drydock pushes.
 const BUILD: &[u8] = b"flotilla drydock test agent";
 
-/// Drydock's agent build seam, given the provider's own build.
+/// Drydock's agent build seam.
 struct Build;
 #[async_trait]
 impl AgentBuilds for Build {
@@ -232,7 +232,6 @@ impl HostFixture {
     fn provider_and_api(&self) -> (DrydockEnvironmentProvider, Arc<conformance_adapter::Recording>) {
         let api = Arc::new(conformance_adapter::Recording::new(provider_api(self.daemon())));
         let provider = DrydockEnvironmentProvider::new(api.clone(), Arc::new(FixtureLink), "reference".into(), "reference".into())
-            .with_agent_build(BUILD.to_vec())
             .with_guest_agent_socket(self.root.join("vessel/agent.sock"))
             .with_agent_timeout(Duration::from_secs(5));
         (provider, api)
@@ -275,6 +274,14 @@ impl AgentLink for FixtureLink {
         timeout: Duration,
     ) -> std::io::Result<Arc<dyn AgentClient>> {
         DrydockLink.connect(open, platform, executable, timeout).await
+    }
+    async fn connect_running<'a>(
+        &self,
+        open: &mut Open<'a>,
+        platform: &Platform,
+        timeout: Duration,
+    ) -> std::io::Result<Arc<dyn AgentClient>> {
+        DrydockLink.connect_running(open, platform, timeout).await
     }
     fn tools_image(&self) -> Result<String, String> {
         Ok(DrydockLink.tools_image().unwrap_or_else(|_| "reference-fixture-tools".into()))
@@ -341,7 +348,7 @@ async fn reference_readiness_tracks_credential_delivery() {
     assert_eq!(provider.capabilities(), None, "nothing is declared before drydock is asked");
     assert!(matches!(provider.detect_readiness().await, ProviderReadiness::MissingCredential { .. }));
     let refusal = provider.prepare(&spec(), &Default::default()).await.err().expect("drydock refuses");
-    assert!(refusal.contains("missing credential: credential not delivered"), "drydock's own reason: {refusal}");
+    assert!(refusal.to_string().contains("missing credential: credential not delivered"), "drydock's own reason: {refusal}");
     host.ready().await;
     assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
     let capabilities = provider.capabilities().expect("drydock declared the instance");
@@ -787,16 +794,14 @@ fn a_failed_provision_keeps_what_it_left() {
     assert!(matches!(failure.error, flotilla_api::ApiError::Protocol { kind: ProtocolErrorKind::Refused, .. }), "{failure:?}");
 }
 
-/// An environment drydock created that flotilla cannot read is still left at
-/// the vendor: here, one stopped for no stated cause.
-#[test]
-fn an_unreadable_created_environment_is_left_made() {
-    let environment = wire::Environment {
+/// Drydock's `reference` environment `vendor-7`, in `state`.
+fn made(state: wire::Observation) -> wire::Environment {
+    wire::Environment {
         caller: None,
         id: "vendor-7".into(),
         label: Some("crew".into()),
         provider: "reference".into(),
-        state: wire::Observation::Stopped { cause: None, kept: None },
+        state,
         granted_size: None,
         egress: wire::Enforcement::Advisory,
         platform: None,
@@ -807,7 +812,26 @@ fn an_unreadable_created_environment_is_left_made() {
         mounts: None,
         resources: None,
         image_user: None,
-    };
-    let failure = created(&environment).expect_err("flotilla reads a stopped environment only with its cause");
+    }
+}
+
+/// Drydock may state no cause for an environment that stopped or went; flotilla reads it so.
+#[test]
+fn an_ending_with_no_stated_cause_is_read_without_one() {
+    use flotilla_api::Observation;
+    for (state, read) in [
+        (wire::Observation::Stopped { cause: None, kept: None }, Observation::Stopped { cause: None }),
+        (wire::Observation::Gone { cause: None }, Observation::Gone { cause: None }),
+    ] {
+        assert_eq!(created(&made(state)).expect("read").state, read);
+    }
+}
+
+/// An environment drydock created that flotilla cannot read is still left at
+/// the vendor: here, one stopped for a cause flotilla does not know.
+#[test]
+fn an_unreadable_created_environment_is_left_made() {
+    let failure = created(&made(wire::Observation::Stopped { cause: Some(wire::StopCause::PausedByRequest), kept: None }))
+        .expect_err("flotilla does not know the cause");
     assert_eq!(failure.left, flotilla_api::Left::Made { provider: "reference".into(), id: "vendor-7".into() });
 }

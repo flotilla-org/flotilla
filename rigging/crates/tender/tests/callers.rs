@@ -25,6 +25,7 @@ use tender::{
     api::{self, BindingEntry, Caller, PeerRoute, PublishEndpoint, TrustedInstance, caller_path},
     daemon::{Daemon, Paths},
     paths::{binding_path, callers_dir},
+    protection::{Carrier, Protection, Source},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -166,7 +167,10 @@ async fn a_service_asks_who_is_calling() {
     let client = a.connect(&id, Route { instance: b.fingerprint(), via: None }).await;
     let (service, socket) = accept(&listener).await;
     assert!(socket.starts_with(callers_dir(&b.paths.runtime)), "{}", socket.display());
-    assert_eq!(b.caller(&socket).await, Ok(Caller { instance: a.fingerprint(), via: None, publication: id.clone() }));
+    // A dialed B, so B sees only that the stream arrived at its peer socket.
+    let protection = Some(Protection::along(&b.fingerprint(), &[a.fingerprint()], None));
+    let expected = Caller { instance: a.fingerprint(), via: None, publication: id.clone(), protection };
+    assert_eq!(b.caller(&socket).await, Ok(expected));
 
     // A second connection has its own client socket and the same caller.
     let other = a.connect(&id, Route { instance: b.fingerprint(), via: None }).await;
@@ -215,8 +219,20 @@ async fn a_relayed_caller_is_named_with_its_relay() {
 
     let client = a.connect(&id, Route { instance: c.fingerprint(), via: Some(b.fingerprint()) }).await;
     let (service, socket) = accept(&listener).await;
-    let expected = Caller { instance: a.fingerprint(), via: Some(b.fingerprint()), publication: id.clone() };
-    assert_eq!(c.caller(&socket).await, Ok(expected));
+    let named = c.caller(&socket).await.expect("a caller");
+    assert_eq!((&named.instance, &named.via, &named.publication), (&a.fingerprint(), &Some(b.fingerprint()), &id));
+    // C dialed B, and opened this stream for it: it sees its own link, and
+    // nothing of the one beyond the relay, which can read what it carries.
+    let protection = named.protection.expect("protection");
+    let links = protection.path.expect("a path");
+    assert_eq!((&links[0].to, &links[0].source, &links[0].carrier), (&b.fingerprint(), &Source::Observed, &Some(Carrier::Local)));
+    assert_eq!(
+        (&links[1].to, &links[1].source, &links[1].carrier, &links[1].protection),
+        (&a.fingerprint(), &Source::NotKnown, &None, &None)
+    );
+    assert_eq!(protection.end_to_end, Some(false));
+    assert_eq!(protection.readers.known.iter().map(|reader| &reader.instance).collect::<Vec<_>>(), [&b.fingerprint()]);
+    assert_eq!(protection.readers.others, None);
     exchange_then_close(client, service).await;
     eventually("a closed relayed connection is unknown", || unknown(&c, &socket)).await;
 

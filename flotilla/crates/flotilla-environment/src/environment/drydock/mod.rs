@@ -22,7 +22,6 @@ use super::{
 };
 pub use api::ProviderApi;
 use api::{self as wire, ApiError};
-pub use connector::installed_agent_build;
 use flotilla_protocol::provider::AgentConnectionReport;
 use flotilla_resources::HostImageAction;
 use power::DrydockPower;
@@ -68,7 +67,6 @@ pub struct DrydockEnvironmentProvider {
     guest: GuestLayout,
     agent_timeout: Duration,
     owner: Arc<()>,
-    executable: Arc<tokio::sync::OnceCell<Vec<u8>>>,
     declared: RwLock<Option<Declared>>,
     provision_locks: std::sync::Mutex<HashMap<EnvironmentId, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     observations: std::sync::OnceLock<Arc<observations::Hub>>,
@@ -89,20 +87,12 @@ impl DrydockEnvironmentProvider {
             guest: GuestLayout::default(),
             agent_timeout: AGENT_CONNECT_TIMEOUT,
             owner: Arc::new(()),
-            executable: Default::default(),
             declared: RwLock::new(None),
             provision_locks: Default::default(),
             observations: Default::default(),
             active: Default::default(),
             resume_tokens: Default::default(),
         }
-    }
-    /// The agent build this instance's vessels run, instead of the installed
-    /// generation's companion: for hosts and tests without one. Drydock must be
-    /// given the same build.
-    pub fn with_agent_build(mut self, build: Vec<u8>) -> Self {
-        self.executable = Arc::new(tokio::sync::OnceCell::new_with(Some(build)));
-        self
     }
     /// Where the guest's agent listens, for a stand-in vessel that is not a
     /// drydock guest.
@@ -138,15 +128,15 @@ impl DrydockEnvironmentProvider {
     }
     /// The instance as drydock declares it. A daemon reports an instance its
     /// host cannot serve with the reason, and conservative capabilities.
-    async fn declaration(&self) -> Result<wire::ProviderDeclaration, String> {
-        let hello = self.api.hello().await.map_err(api_error)?;
+    async fn declaration(&self) -> Result<wire::ProviderDeclaration, ApiError> {
+        let hello = self.api.hello().await?;
         if !hello.compatible {
-            return Err("drydock protocol version mismatch".into());
+            return Err(ApiError::Other("drydock protocol version mismatch".into()));
         }
         let declaration = match self.api.provider(&self.instance).await {
             Ok(declaration) => declaration,
-            Err(error) if error.is_not_found() => return Err("instance absent from drydock".into()),
-            Err(error) => return Err(api_error(error)),
+            Err(error) if error.is_not_found() => return Err(ApiError::Other("instance absent from drydock".into())),
+            Err(error) => return Err(error),
         };
         let module_version = hello.loadable_modules.iter().find(|m| m.name == declaration.module).map(|m| m.version.clone());
         *self.declared.write().expect("declaration lock") =
@@ -177,7 +167,6 @@ impl DrydockEnvironmentProvider {
                 socket: self.guest.agent.clone(),
                 timeout: self.agent_timeout,
                 platform: platform.clone(),
-                executable: self.executable.clone(),
                 report: report.clone(),
                 relayed: Default::default(),
             };
@@ -240,7 +229,7 @@ impl DrydockEnvironmentProvider {
             {
                 Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")))
             }
-            Err(error) => Err(error.to_string().into()),
+            Err(error) => Err(provision_error(&error.error, error.to_string())),
         }
     }
 
@@ -253,18 +242,18 @@ impl DrydockEnvironmentProvider {
         agent: &AgentRunner,
         owner: Option<flotilla_resources::EnvironmentUser>,
         image_user: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), EnvironmentProvisionError> {
         if agent.user().is_some() {
             return Ok(());
         }
         let user = match owner {
             Some(owner) => owner,
-            None if handle.capabilities.host_filesystem => return crew_user::unprivileged_agent(agent, &self.instance).await,
+            None if handle.capabilities.host_filesystem => return Ok(crew_user::unprivileged_agent(agent, &self.instance).await?),
             None => {
                 let declared = match image_user {
                     Some(declared) => Some(declared),
                     // The row a provision found by its label may leave out what inspect reports.
-                    None => self.api.inspect(&self.instance, &handle.backing).await.map_err(api_error)?.image_user,
+                    None => self.api.inspect(&self.instance, &handle.backing).await?.image_user,
                 };
                 crew_user::declared(agent, handle.image.as_str(), &self.module, declared.as_deref()).await?
             }
@@ -274,7 +263,7 @@ impl DrydockEnvironmentProvider {
     }
 
     /// The lab service, reachable in the vessel where this instance reaches one.
-    async fn expose_lab(&self, handle: &DrydockEnvironment) -> Result<(), String> {
+    async fn expose_lab(&self, handle: &DrydockEnvironment) -> Result<(), EnvironmentProvisionError> {
         if let Some((hostname, port)) = &self.lab_reach {
             handle.exposures.outward("lab", lab_request(hostname, *port, self.guest.lab_port)?).await?;
         }
@@ -307,13 +296,13 @@ impl DrydockEnvironmentProvider {
         handle: &DrydockEnvironment,
         owner: Option<flotilla_resources::EnvironmentUser>,
         image_user: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<(), EnvironmentProvisionError> {
         let agent = handle.agent.as_ref().ok_or("inventory handle has no vessel agent")?;
         self.give_user(handle, agent, owner, image_user).await?;
         let environment = handle.env.read().expect("environment").clone();
         agent.configure_environment(environment).await?;
         self.expose_lab(handle).await?;
-        own_dir(agent, &handle.capabilities.workspace_root, handle.capabilities.host_filesystem).await
+        Ok(own_dir(agent, &handle.capabilities.workspace_root, handle.capabilities.host_filesystem).await?)
     }
 }
 
@@ -379,16 +368,20 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
             Ok(p) => readiness(p.readiness),
-            Err(reason) => ProviderReadiness::Unknown { reason },
+            Err(error) => ProviderReadiness::Unknown { reason: api_error(error) },
         }
     }
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, EnvironmentProvisionError> {
         if spec.docker.is_some() || spec.host_direct.is_some() {
             return Err("cloud sandbox must be the only environment input".into());
         }
         let platform = opts.platform.clone().unwrap_or_else(crate::guest_tools::linux_amd64);
         if platform != crate::guest_tools::linux_amd64() {
-            return Err(format!("unsupported guest platform {platform}"));
+            return Err(format!("unsupported guest platform {platform}").into());
         }
         let spec = spec.cloud_sandbox.as_ref().ok_or("missing cloud sandbox input")?;
         if spec.size.cpus == 0 || spec.size.memory_bytes == 0 || spec.size.disk_bytes == Some(0) {
@@ -423,14 +416,10 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                     size: size(&spec.size),
                 },
             )
-            .await
-            .map_err(api_error)?;
+            .await?;
         if prepared.platform != platform {
-            return Err(format!("unsupported guest platform {}", prepared.platform));
+            return Err(format!("unsupported guest platform {}", prepared.platform).into());
         }
-        // Fail now for a missing agent companion, rather than obscuring an
-        // installation error as guest boot latency.
-        connector::agent_build(&self.executable, &prepared.platform).await?;
         Ok(PreparedEnvironment::new(&self.owner, Prepared { prepared, spec: spec.clone() }))
     }
     async fn provision(
@@ -474,7 +463,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 request.mounts.clear();
                 // A vessel made earlier keeps its work, whatever it was given.
                 if created {
-                    self.api.destroy(&self.instance, &environment.id).await.map_err(api_error)?;
+                    self.api.destroy(&self.instance, &environment.id).await?;
                     (created, environment) = self.provision_backing(&id, &request).await?;
                 }
                 None
@@ -490,23 +479,19 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 handle.created_for_setup.store(false, std::sync::atomic::Ordering::Release);
                 // Re-adoption must apply rotated tokens.
                 *handle.env.write().expect("environment") = env;
-                self.set_up(&handle, owner, image_user).await.map_err(EnvironmentProvisionError::RetryAdoption)?;
+                self.set_up(&handle, owner, image_user).await.map_err(retained)?;
                 return Ok(handle);
             }
         }
         let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(mounted))?;
         handle.created_for_setup.store(created, std::sync::atomic::Ordering::Release);
-        let setup = async {
-            self.set_up(&handle, owner, image_user).await?;
-            Ok::<_, String>(())
-        }
-        .await;
-        if let Err(cause) = setup {
-            if !created {
-                return Err(EnvironmentProvisionError::RetryAdoption(cause));
+        if let Err(cause) = self.set_up(&handle, owner, image_user).await {
+            // Asked again, a vessel whose set-up got no answer is set up from where it was left.
+            if !created || matches!(cause, EnvironmentProvisionError::Unanswered(_)) {
+                return Err(retained(cause));
             }
             return match handle.destroy().await {
-                Ok(()) => Err(cause.into()),
+                Ok(()) => Err(cause),
                 Err(cleanup) => Err(format!("{cause}; destroy failed: {cleanup}").into()),
             };
         }
@@ -522,7 +507,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let lock = self.set_up_lock(id);
         let _guard = lock.lock().await;
         let spec = spec.cloud_sandbox.as_ref().ok_or("missing cloud sandbox input")?;
-        let remaps_users = self.declaration().await?.capabilities.remaps_users;
+        let remaps_users = self.declaration().await.map_err(api_error)?.capabilities.remaps_users;
         let listed = self.api.list(&self.instance).await.map_err(api_error)?;
         let environment =
             listed.into_iter().find(|listed| listed.label.as_deref() == Some(id.as_str())).ok_or("drydock holds no such environment")?;
@@ -535,15 +520,15 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let image = launched.image_ref.clone().unwrap_or_default();
         let handle = self.handle(environment, image, spec.env.clone(), Some(mounted))?;
         let agent = handle.agent.as_ref().ok_or("an adopted environment has a vessel agent")?;
-        self.give_user(&handle, agent, owner, image_user).await?;
+        self.give_user(&handle, agent, owner, image_user).await.map_err(|error| error.to_string())?;
         agent.restore_environment(spec.env.clone()).await?;
-        self.expose_lab(&handle).await?;
+        self.expose_lab(&handle).await.map_err(|error| error.to_string())?;
         self.hold(id.clone(), &handle).await;
         Ok(handle)
     }
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
         // Each handle carries drydock's declaration, read now rather than left empty.
-        self.declaration().await?;
+        self.declaration().await.map_err(api_error)?;
         let items = self.api.list(&self.instance).await.map_err(api_error)?;
         items
             .into_iter()
@@ -708,7 +693,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let cached = self.watch.state.read().expect("observation lock").clone();
         // A snapshot may have been collected before this handle was created.
         // Confirm snapshot-derived absence directly before declaring work lost.
-        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: GoneCause::MissingOnList }));
+        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }));
         let inspected = match cached.is_none() || self.states_resources.load(Ordering::Acquire) {
             true => Some(self.api.inspect(&self.instance, &self.backing).await),
             false => None,
@@ -724,7 +709,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let state = match (cached, inspected) {
             (Some(state), _) => state,
             (None, Some(Ok(environment))) => observation(environment.state),
-            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: GoneCause::MissingOnList },
+            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
             (None, Some(Err(error))) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
             (None, None) => unreachable!("an uncached state is inspected"),
         };
@@ -802,14 +787,14 @@ fn observation(o: wire::Observation) -> ObservationState {
     match o {
         wire::Observation::Running => ObservationState::Running,
         wire::Observation::Stopped { cause } => ObservationState::Stopped {
-            cause: match cause {
+            cause: cause.map(|cause| match cause {
                 wire::StopCause::SuspendedByRequest => StoppedCause::SuspendedByRequest,
                 wire::StopCause::PausedByProvider => StoppedCause::PausedByProvider,
                 wire::StopCause::GuestHalted => StoppedCause::GuestHalted,
-            },
+            }),
         },
         wire::Observation::Gone { cause } => ObservationState::Gone {
-            cause: match cause {
+            cause: cause.map(|cause| match cause {
                 wire::GoneCause::LifetimeCapReached => GoneCause::LifetimeCapReached,
                 wire::GoneCause::EvictedByProvider | wire::GoneCause::DestroyedAtProvider | wire::GoneCause::ParentGone { .. } => {
                     GoneCause::EvictedByProvider
@@ -819,7 +804,7 @@ fn observation(o: wire::Observation) -> ObservationState {
                 wire::GoneCause::GuestPoweredOff => GoneCause::GuestPoweredOff,
                 wire::GoneCause::MissingOnList => GoneCause::MissingOnList,
                 wire::GoneCause::DestroyedByRequest => GoneCause::DestroyedByRequest,
-            },
+            }),
         },
         wire::Observation::Transitioning { .. } => {
             ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: "provider transitioning".into() } }
@@ -859,6 +844,31 @@ impl CommandRunner for InventoryRunner {
     }
     async fn exists(&self, _: &str, _: &[&str]) -> bool {
         false
+    }
+}
+
+/// Whether a call that failed so may have been done all the same, or may be once it is asked again.
+fn unanswered(error: &ApiError) -> bool {
+    matches!(error, ApiError::Unanswered(_) | ApiError::Protocol { kind: wire::ProtocolErrorKind::Unavailable, .. })
+}
+/// `error`, described by `message`, as a step of a provision.
+fn provision_error(error: &ApiError, message: String) -> EnvironmentProvisionError {
+    match unanswered(error) {
+        true => EnvironmentProvisionError::Unanswered(message),
+        false => EnvironmentProvisionError::Failed(message),
+    }
+}
+/// `cause`, of a set-up that failed on a backing kept for the next try.
+fn retained(cause: EnvironmentProvisionError) -> EnvironmentProvisionError {
+    match cause {
+        EnvironmentProvisionError::Failed(cause) => EnvironmentProvisionError::RetryAdoption(cause),
+        cause => cause,
+    }
+}
+impl From<ApiError> for EnvironmentProvisionError {
+    fn from(error: ApiError) -> Self {
+        let message = api_error(error.clone());
+        provision_error(&error, message)
     }
 }
 

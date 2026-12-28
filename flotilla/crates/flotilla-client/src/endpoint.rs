@@ -1,8 +1,8 @@
 //! Where a client reaches its daemon.
 //!
 //! A local endpoint is this host's daemon socket. A Tender endpoint is a home's
-//! front door, reached at this machine's Binding of its publication, which
-//! speaks what the home's own socket does. An SSH endpoint reaches a daemon on
+//! front door, opened through this machine's Tender, which speaks what the
+//! home's own socket does. An SSH endpoint reaches a daemon on
 //! another host by running `flotilla daemon-bridge` there, which copies the
 //! session's bytes to and from that host's daemon socket. Reaching a daemon
 //! never starts one.
@@ -23,7 +23,7 @@ use flotilla_paths::path_policy::{daemon_socket_path, PathPolicy};
 use flotilla_protocol::arg::shell_quote;
 use flotilla_transport::message::{stream_message_session, MessageSession};
 use rigging_process::{EnvVars, ProcessEnvVars};
-use rigging_stream::{local, ByteStream};
+use rigging_stream::{local, ByteStream, Open};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, ReadBuf},
     process::{Child, ChildStderr, ChildStdout, Command},
@@ -38,7 +38,7 @@ const STDERR_TAIL_BYTES: usize = 4096;
 pub enum DaemonEndpoint {
     /// This host's daemon socket.
     Local(PathBuf),
-    /// A home's front door, at this machine's Binding of it.
+    /// A home's front door, through this machine's Tender.
     Tender(TenderEndpoint),
     /// A daemon on another host reached over SSH.
     Ssh(SshEndpoint),
@@ -70,12 +70,12 @@ impl DaemonEndpoint {
         ))
     }
 
-    /// The endpoint on this machine that speaks the daemon's protocols: its socket, or the
-    /// Binding of its front door. None over ssh, which has only a byte stream.
-    pub fn local_endpoint(&self) -> Option<&Path> {
+    /// Opens connections that speak the daemon's protocols, HTTP among them. None over ssh, which
+    /// has only a byte stream.
+    pub fn http(&self) -> Option<Arc<dyn Open>> {
         match self {
-            Self::Local(socket) => Some(socket),
-            Self::Tender(endpoint) => Some(endpoint.local_endpoint()),
+            Self::Local(socket) => Some(Arc::new(local::LocalEndpoint(socket.clone()))),
+            Self::Tender(endpoint) => Some(Arc::new(endpoint.clone())),
             Self::Ssh(_) => None,
         }
     }
@@ -464,15 +464,6 @@ exit 255
             };
             assert_eq!(selected.to_string(), expected, "{named:04b}");
         }
-    }
-
-    // A front door is reached at the Binding under the runtime directory of this machine's Tender.
-    #[test]
-    fn a_front_door_is_reached_at_this_machines_binding() {
-        let door = DaemonEndpoint::parse(DOOR, &tender_env()).expect("a front door");
-        let runtime = tender_types::paths::runtime_dir(&tender_env()).expect("the runtime directory");
-        let binding = tender_types::paths::binding_path(&runtime, &DOOR.parse().expect("a publication"));
-        assert_eq!(door.local_endpoint(), Some(binding.as_path()));
     }
 
     // Only a home's front door is a daemon: another publication of the same instance, or a bare

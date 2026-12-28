@@ -16,6 +16,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked},
     Command, CommandAction, CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, DispatchBoardResponse,
     DispatchQueueResponse, FleetListResponse, Message, NodeId, Request, Response, ResponseResult, SessionLogListing, SessionLogPage,
+    SessionLogUnsaved,
 };
 use flotilla_verbs::Failure;
 use futures::future::BoxFuture;
@@ -122,7 +123,7 @@ impl ConvoyCommands for RoutedCommands {
         self.daemon.projections_actions().await.crew_stalls(full).await
     }
 
-    async fn session_logs(&self, convoy: &str) -> Result<Vec<SessionLogListing>, String> {
+    async fn session_logs(&self, convoy: &str) -> Result<(Vec<SessionLogListing>, Vec<SessionLogUnsaved>), String> {
         self.daemon.session_logs()?.list(Some(convoy)).await
     }
 

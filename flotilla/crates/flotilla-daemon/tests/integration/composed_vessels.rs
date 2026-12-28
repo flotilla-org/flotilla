@@ -4,17 +4,22 @@
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_dummy_fleet::{catalog, DUMMY_AGENT_ADAPTER};
+use flotilla_dummy_fleet::{
+    catalog::{self, CrewMix},
+    DUMMY_AGENT_ADAPTER,
+};
 use flotilla_protocol::{CommandAction, CommandValue};
 use flotilla_resources::{
-    AtLimit, CredentialGrant, CredentialSpec, FleetDesignation, FulfilmentKind, FulfilmentRealisation, Host, HostSpec, ImageBuildCapacity,
-    ImageBuildReservation, ImageCacheBinding, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier, FLEET_DESIGNATION_NAME,
+    AtLimit, CredentialGrant, CredentialSpec, FleetDesignation, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host, HostSpec,
+    ImageBuildCapacity, ImageBuildReservation, ImageCacheBinding, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
+    FLEET_DESIGNATION_NAME,
 };
 use serde_json::json;
 
 use crate::{
     dummy_accounts::{fleet_merging, logged_in, rebind, start_on, used, weights},
     message_delivery::operator_message,
+    session_logs::shipped_log,
     text,
 };
 
@@ -49,9 +54,17 @@ pub(crate) async fn declare_layers(fleet: &TestDaemon, gives: &[&str]) {
     }
 }
 
+/// A drydock kind that names no image.
+fn composed_drydock() -> FulfilmentKindSpec {
+    let mut kind = catalog::cloud_fulfilment_kind();
+    let FulfilmentRealisation::Drydock { image, .. } = &mut kind.realisation else { panic!("a drydock kind") };
+    *image = None;
+    kind
+}
+
 /// Declares what a composed image needs, as an operator does: its layers, the fleet image cache
-/// with this host's credentials for it, this host as a builder, and a drydock kind that names no image.
-async fn declare_composed_kind(fleet: &TestDaemon) {
+/// with this host's credentials for it, this host as a builder, and `kind`, which names no image.
+async fn declare_composed_kind(fleet: &TestDaemon, kind: FulfilmentKindSpec) {
     declare_layers(fleet, &[]).await;
     for (name, action) in [(PULL, "image-pull"), (PUSH, "image-push")] {
         let secret = fleet.config_dir().join(format!("{name}.token"));
@@ -76,10 +89,27 @@ async fn declare_composed_kind(fleet: &TestDaemon) {
     designation.image_cache =
         Some(ImageCacheBinding { repository: IMAGE_CACHE.into(), pull_credential: PULL.into(), push_credential: PUSH.into() });
     fleet.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
-    let mut kind = catalog::cloud_fulfilment_kind();
-    let FulfilmentRealisation::Drydock { image, .. } = &mut kind.realisation else { panic!("a drydock kind") };
-    *image = None;
     fleet.apply::<FulfilmentKind>(COMPOSED, kind).await;
+}
+
+// A crew on a composed image ships its transcript, whichever provider makes its vessel (#5141): no
+// host can look into the image before the vessel runs it, so the launch asks the harness aboard.
+#[tokio::test(start_paused = true)]
+async fn a_crew_on_a_composed_image_ships_its_transcript() {
+    let docker = |host: &str| FulfilmentKindSpec {
+        realisation: FulfilmentRealisation::DockerPerVessel { image: None },
+        ..catalog::fulfilment_kind(host)
+    };
+    for on_docker in [true, false] {
+        let fleet = TestDaemon::builder().agent("stall_rate = 1.0").session_log_store(true).start().await;
+        let host = fleet.list::<Host>().await.into_iter().next().expect("this host").metadata.name;
+        declare_composed_kind(&fleet, if on_docker { docker(&host) } else { composed_drydock() }).await;
+        let convoy = fleet.dispatch(CrewMix::Coder, COMPOSED).await;
+        let identified = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
+        let session = fleet.wait_row("the crew's hooks name its thread", "agent_session", "", identified).await;
+        let log = shipped_log(&fleet, text(&session, "harness"), text(&session, "thread_id"), |_| true).await;
+        assert_eq!(log[0].launch, text(&session, "resource.name"), "on Docker: {on_docker}");
+    }
 }
 
 async fn send(fleet: &TestDaemon, convoy: &str, name: &str) {
@@ -97,7 +127,7 @@ async fn send(fleet: &TestDaemon, convoy: &str, name: &str) {
 async fn a_restarted_daemon_takes_back_a_crew_on_a_composed_image() {
     let agent = used("claude-a", 20.0) + &used("claude-b", 20.0);
     let fleet = fleet_merging(&agent, weights(AtLimit::Ask), "merge_after_ms = 86400000").await;
-    declare_composed_kind(&fleet).await;
+    declare_composed_kind(&fleet, composed_drydock()).await;
     let started = flotilla_resources::clock::now();
     let convoy = start_on(&fleet, "composed", Some("claude-a"), COMPOSED).await;
     logged_in(&fleet, "claude-a", 1, started).await;

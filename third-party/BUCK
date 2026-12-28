@@ -16249,44 +16249,25 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     features = [
+        "default",
+        "log",
         "net",
         "os-ext",
         "os-poll",
     ],
     platform = {
         "linux-x86_64": dict(
-            features = [
-                "default",
-                "log",
-            ],
-            deps = [
-                ":libc-0.2",
-                ":log-0.4",
-            ],
+            deps = [":libc-0.2"],
         ),
         "macos-arm64": dict(
-            features = [
-                "default",
-                "log",
-            ],
-            deps = [
-                ":libc-0.2",
-                ":log-0.4",
-            ],
+            deps = [":libc-0.2"],
         ),
-        "wasm32": dict(),
         "windows-msvc": dict(
-            features = [
-                "default",
-                "log",
-            ],
-            deps = [
-                ":log-0.4",
-                ":windows-sys-0.61",
-            ],
+            deps = [":windows-sys-0.61"],
         ),
     },
     visibility = [],
+    deps = [":log-0.4"],
 )
 
 http_archive(
@@ -27636,6 +27617,12 @@ third_party.rust_library(
     deps = [":lazy_static-1"],
 )
 
+alias(
+    name = "shlex",
+    actual = ":shlex-2",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "shlex-2.0.1.crate",
     sha256 = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
@@ -30251,21 +30238,9 @@ third_party.rust_library(
     features = [
         "bytes",
         "default",
-        "fs",
-        "full",
-        "io-std",
         "io-util",
-        "libc",
         "macros",
-        "mio",
-        "net",
-        "parking_lot",
-        "process",
         "rt",
-        "rt-multi-thread",
-        "signal",
-        "signal-hook-registry",
-        "socket2",
         "sync",
         "test-util",
         "time",
@@ -30274,23 +30249,71 @@ third_party.rust_library(
     ],
     platform = {
         "linux-x86_64": dict(
+            features = [
+                "fs",
+                "full",
+                "io-std",
+                "libc",
+                "mio",
+                "net",
+                "parking_lot",
+                "process",
+                "rt-multi-thread",
+                "signal",
+                "signal-hook-registry",
+                "socket2",
+            ],
             deps = [
                 ":libc-0.2",
+                ":mio-1",
+                ":parking_lot-0.12",
                 ":signal-hook-registry-1",
                 ":socket2-0.6",
             ],
         ),
         "macos-arm64": dict(
+            features = [
+                "fs",
+                "full",
+                "io-std",
+                "libc",
+                "mio",
+                "net",
+                "parking_lot",
+                "process",
+                "rt-multi-thread",
+                "signal",
+                "signal-hook-registry",
+                "socket2",
+            ],
             deps = [
                 ":libc-0.2",
+                ":mio-1",
+                ":parking_lot-0.12",
                 ":signal-hook-registry-1",
                 ":socket2-0.6",
             ],
         ),
         "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["windows-sys"],
+            features = [
+                "fs",
+                "full",
+                "io-std",
+                "libc",
+                "mio",
+                "net",
+                "parking_lot",
+                "process",
+                "rt-multi-thread",
+                "signal",
+                "signal-hook-registry",
+                "socket2",
+                "windows-sys",
+            ],
             deps = [
+                ":mio-1",
+                ":parking_lot-0.12",
                 ":socket2-0.6",
                 ":windows-sys-0.61",
             ],
@@ -30299,8 +30322,6 @@ third_party.rust_library(
     visibility = [],
     deps = [
         ":bytes-1",
-        ":mio-1",
-        ":parking_lot-0.12",
         ":pin-project-lite-0.2",
         ":tokio-macros-2",
     ],

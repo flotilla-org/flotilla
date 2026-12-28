@@ -639,6 +639,14 @@ impl Provider for Sprites {
             ..remote
         }
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![
+            TimeLimit::new("provision", self.settings.create_seconds),
+            TimeLimit::new("suspend", self.settings.lifecycle_seconds),
+            TimeLimit::new("resume", self.settings.lifecycle_seconds),
+            TimeLimit::new("files", self.settings.upload_seconds),
+        ]
+    }
     /// Sprites' changefeed: drydockd opens it, lists, and opens it again.
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Feed { heartbeat_ms: Some(HEARTBEAT_MS) }]

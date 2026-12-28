@@ -4,8 +4,8 @@ copy of its decided store.
 
 Run on a fleet host after a roll, from a checkout of the rolled build, against its own daemon:
 
-    sqlite3 STATE_DIR/decided.sqlite ".backup /tmp/decided-copy.sqlite"   # flotillad's --state-dir
-    scripts/capture-stored-corpus r1144 --store /tmp/decided-copy.sqlite
+    sqlite3 STATE_DIR/engine.sqlite ".backup /tmp/engine-copy.sqlite"   # flotillad's --state-dir
+    scripts/capture-stored-corpus r1144 --store /tmp/engine-copy.sqlite
 
 Outside a Git checkout (a source tree without `.git`), the build needs `FLOTILLA_TREE_COMMIT`
 set to the tree's commit.
@@ -799,7 +799,7 @@ def main():
     store.add_argument(
         "--store",
         type=pathlib.Path,
-        help="a copy of this host's decided store (sqlite3 decided.sqlite \".backup COPY\"), read by capture-store-feeds",
+        help="a copy of this host's engine store (sqlite3 engine.sqlite \".backup COPY\"), read by capture-store-feeds",
     )
     store.add_argument("--store-feeds", type=pathlib.Path, help="capture-store-feeds output already taken from such a copy")
     parser.add_argument(

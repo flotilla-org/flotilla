@@ -1,7 +1,7 @@
 # Compatibility shims
 
 A shim is code that reads a shape an older build wrote or sent: a serde `alias`, a decoder for a
-retired field or variant, a stored-table rebuild, or a fallback for a missing fact an older build
+retired field or variant, a store moved to a new form, or a fallback for a missing fact an older build
 never recorded. Each one is named in its comment (`Shim \`name\``) and listed here with what
 retires it.
 
@@ -26,8 +26,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `convoy-unstored-branches` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::branches`; `crates/flotilla-engine-convoys/src/admitting.rs`, the branch guard reading the admission document | A launch admitted before its held branches were stored | No open convoy lacks its branches |
 | `convoy-unstored-role` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoySpec::role`; `crates/flotilla-engine-convoys/src/convoy_records.rs`; `crates/flotilla-engine-convoys/src/admitting.rs`, the role rule reading the admission document | A launch admitted before its role was stored | No open convoy lacks a role |
 | `definition-legacy-field-dot` | `crates/flotilla-store/src/definition.rs`, `legacy_field` | Definition fields with no merge entry | Retires with the old-store import |
-| `drop-convoy-quota-table` | `crates/flotilla-engine-store/src/lib.rs`, `drop_retired_tables`; `crates/flotilla-engine-store/src/store.rs`, `open` | The retired Convoy quota table and view | No store holds the table |
-| `drop-account-binding-candidate-tables` | `crates/flotilla-engine-store/src/lib.rs`, `RETIRED_TABLES`, `drop_retired_tables`; `crates/flotilla-engine-store/src/store.rs`, `open` | The retired `account_binding_candidates` and `account_binding_exclusions` tables and views (#5047); an older entry's, bundle's or snapshot's rows for them are left out by the store's reader of a table this build does not declare | No store holds the tables, and no stored entry, archive bundle or snapshot carries their rows |
+| `engine-store-move` | `crates/flotilla-schema-sqlite/src/moving.rs`, and the reader of kind tables it uses (`table_store.rs`); `crates/flotilla-engine-store/src/store.rs`, `settle`; `crates/flotilla-daemon/src/store_inspection.rs` and `stopped_store.rs`, which read a store not yet moved | A host's store of one table per kind, `decided.sqlite`, moved to the engine's log on the first start (#5081) | Every host has started on the log. The state backend the shared tests run on keeps the kind tables |
 | `drop-misnamed-observations` | `crates/flotilla-provisioning/src/engine/observations.rs`, `drop_misnamed` | Observation records named by an encoding of their subject | No store holds a misnamed record |
 | `environment-host-ref` | `crates/flotilla-resources/src/environment.rs`, `HostDirectEnvironmentSpec::host_ref`, `DockerEnvironmentSpec::host_ref` | The old host placement, read and never written | No stored environment spec holds it |
 | `launch-session-fallback` | `crates/flotilla-provisioning/src/engine/terminals.rs`; `crates/flotilla-provisioning/src/stored/terminal_session.rs`, `agent_session` | An agent launch declaring no session, named as the launch | No stored launch lacks one |
@@ -43,6 +42,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `vanish-cause-bare-lost` | `crates/flotilla-state-machines/src/machines/lifecycle.rs`, `VanishCauseRecord` | A bare `Lost` vanish cause | No log holds one |
 | `vessel-unstored-realisation` | `crates/flotilla-state-machines/src/machines/vessel.rs`, `VesselSpec::realisation`; `crates/flotilla-resources/src/vessel_records.rs`, `VesselRecord::realisation` and `VesselRecords::realise`; `crates/flotilla-admission/src/reconcilers/vessel_requests.rs`, each pass storing a live lease's work's realisation where it stores none | A lease placed before its realisation was stored | No live lease lacks a realisation |
 | `whole-log-topic-default` | `crates/flotilla-schema/src/event.rs`, `whole_log_topic` | Log entries stored before topics | No stored log entry lacks a topic |
+| `turn-without-endings` | `crates/flotilla-messaging/src/framing.rs`, `read_turn` and `without_endings`; `crates/flotilla-daemon/src/runtime/{typed_prompt,given_turns,primitives}.rs`, which match a typed turn's text in either framing | A crew turn typed by a build that did not mark where each message ends, in a transcript or typed and not yet confirmed as the daemon is replaced | No saved transcript holds such a turn |
 
 ## Ops entries and project-map manifests
 
@@ -72,6 +72,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `cleat-numbered-daemons` | `crates/flotilla-terminal/src/cleat.rs`, `RECORDING_PRUNE_SCRIPT` and `recording_daemons` | A Cleat that gives each process a directory of its own, `<name>@N`, and retains recordings only in dead ones (flotilla-org/cleat#439) | No host or vessel has a `<name>@N` directory in a Cleat runtime root; Cleat's own import of them (`cleat/crates/cleat/src/numbered_layout.rs`) retires at the same time |
 | `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
 | `resource-validate-handoff` | `src/cli/resource.rs`, `run_validate`; `crates/flotilla-client/src/sibling.rs`, `hand_off_to_daemon_binary` | `flotilla resource validate`, which runs the `flotillad validate` beside it, for scripts from before that command | Every host's installed generation, and every release tool an operator keeps outside one, calls `flotillad validate` |
+| `agent-hello-without-versions` | `drydock/crates/drydock-agent/src/lib.rs` at the repository root, `Hello::spoken` | A vessel agent whose hello states no `versions`, from a release before they were stated: version 1 if it lists `activity`, refused otherwise | No `drydockd` that `flotillad` uses installs such an agent, and no vessel runs one |
 | `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
 
 ## Host-local config

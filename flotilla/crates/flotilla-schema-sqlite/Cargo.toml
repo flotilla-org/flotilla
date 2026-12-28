@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 serde = {workspace = true, features = ["derive", "rc"]}
 flotilla-cbor = {workspace = true}
 flotilla-schema = {workspace = true}
+imbl = {workspace = true}
 rigging-condition = {workspace = true}
 rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
 thiserror = {workspace = true}
@@ -41,6 +42,8 @@ flotilla-build-features-os = {workspace = true}
 flotilla-build-features-sqlite = {workspace = true}
 flotilla-build-features-tracing = {workspace = true}
 flotilla-build-features-types = {workspace = true}
+# imbl's maps take rand_core 0.9; the workspace builds it with these features elsewhere.
+rand_core = {version = "0.9", default-features = false, features = ["os_rng", "std"]}
 
 # Hegel reaches libc in tests; match the workspace test feature context.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

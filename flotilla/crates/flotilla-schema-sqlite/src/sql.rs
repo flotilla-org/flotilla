@@ -1,12 +1,10 @@
 //! Per-kind statements, rendered once from the descriptor when the store opens. Every statement
 //! addresses rows by primary key: the root by `id`, child rows by `owner` plus their key.
 
-use crate::IndexPredicateSql;
-
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use crate::quote_ident;
-use flotilla_schema::{Code, ColumnDef, ColumnType, FieldColumns, Index, Table, TableRole, TableSet};
+use flotilla_schema::{Code, ColumnDef, ColumnType, FieldColumns, Table, TableRole, TableSet};
 
 pub(crate) struct TableSql {
     pub name: String,
@@ -37,10 +35,6 @@ pub(crate) struct TableSql {
     pub fields: Vec<FieldSql>,
     /// Each label-plus-data state's label field and data fields, which one statement sets.
     pub groups: Vec<GroupSql>,
-    /// `records` and `history` tables: the last position under one parent row, by primary-key
-    /// range; no row when the parent row does not exist, a null when it has no rows yet.
-    /// Parameters: the owner, then the parent's key.
-    pub last_position: String,
 }
 
 /// One field an edge sets, and its statement. `columns` indexes the row's data values.
@@ -76,47 +70,12 @@ pub(crate) struct KindSql {
     pub root_update_version: String,
     pub root_delete: String,
     pub root_version: String,
-    /// Per root state field (by its label field's name): the version and the stored label, which
-    /// an edge reads inside its write to check the stamp and the event's `from`.
-    pub labels: BTreeMap<String, String>,
-    /// Declared indexes by declared name.
-    pub indexes: BTreeMap<String, IndexSql>,
-    /// The startup scan: this kind's resources homed at `?1`, by id, through
-    /// `resource_identity_by_home`. Identities without a root row (references to resources not
-    /// stored here, deleted resources) are skipped by the primary-key join.
-    pub scan: String,
     /// The kind's edge codes (`#[store(edges = E)]`): the only `edge` codes its entries carry.
     pub edges: Vec<Code>,
     /// The root state an edge moves, and its label codes: what an entry's `from` and `to` name.
     pub edge_state: Option<(String, Vec<Code>)>,
     /// A closed kind's marking of a record unread, and its read: see [`flotilla_schema::TableSet::closed`].
     pub unread: Option<(String, String)>,
-}
-
-/// One index's page queries. Each selects `id` then the order columns, filters by the index's own
-/// predicate (rendered as the DDL renders it, so SQLite can use the partial index), binds the `eq`
-/// values as `?1..`, and orders by `order..., id`: ascending, or descending for `last` and `before`.
-pub(crate) struct IndexSql {
-    /// The schema object name, `<table>_<name>`.
-    pub object: String,
-    pub order: usize,
-    pub eq_columns: Arc<[ColumnDef]>,
-    /// The first page: parameters are the eq values, then the limit.
-    pub first: String,
-    /// A later page: eq values, the cursor's order values and id, then the limit.
-    pub after: String,
-    /// The first page from the top, highest first: parameters as `first`.
-    pub last: String,
-    /// A later page from the top, below the cursor: parameters as `after`.
-    pub before: String,
-    /// Home-scoped keys after an exclusive integer order bound; only single integer orders.
-    pub integer_keys: Option<String>,
-    /// Home-scoped keys below an exclusive integer order bound, highest first; only single
-    /// integer orders.
-    pub integer_keys_before: Option<String>,
-    /// The index read by a leading part of its `eq` columns: entry `k - 1` takes the first `k`, its
-    /// remaining `eq` columns leading its order. Only on a root index of two or more `eq` columns.
-    pub prefixes: Vec<IndexSql>,
 }
 
 /// Interned columns read back as their strings through `strings`' primary key.
@@ -147,23 +106,6 @@ impl KindSql {
             root_update_version: format!("UPDATE {root} SET \"version\" = ?1 WHERE \"id\" = ?2 AND \"version\" = ?3"),
             root_delete: format!("DELETE FROM {root} WHERE \"id\" = ?1 AND \"version\" = ?2"),
             root_version: format!("SELECT \"version\" FROM {root} WHERE \"id\" = ?1"),
-            labels: set.tables[0]
-                .fields
-                .iter()
-                .filter(|field| field.is_label())
-                .map(|field| {
-                    let label = quote_ident(&set.tables[0].columns[field.columns.start].name);
-                    (field.name.clone(), format!("SELECT \"version\", {label} FROM {root} WHERE \"id\" = ?1"))
-                })
-                .collect(),
-            // Root indexes page resources. An unordered index on a nested table pages the
-            // resources owning a matching row, each once; an ordered one (an edge log's) serves
-            // history reads, which have no query API yet.
-            indexes: index_sql(set),
-            scan: format!(
-                "SELECT i.\"id\" FROM \"resource_identity\" AS i CROSS JOIN {root} AS r ON r.\"id\" = i.\"id\" \
-                 WHERE i.\"home\" = ?1 AND i.\"kind\" = ?2 AND i.\"id\" > ?3 ORDER BY i.\"id\" LIMIT ?4"
-            ),
             edges: set.edges.clone(),
             edge_state: set.edge_state().map(|(field, codes)| (field.name.clone(), codes)),
             unread: set.closed().then(|| {
@@ -172,198 +114,6 @@ impl KindSql {
                     format!("SELECT \"unread\" IS NOT NULL FROM {root} WHERE \"id\" = ?1"),
                 )
             }),
-        }
-    }
-
-    /// Every statement of this kind, labelled, for the query-plan tests.
-    pub(crate) fn statements(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for table in &self.tables {
-            for (what, sql) in [("insert", &table.insert), ("upsert", &table.upsert), ("delete", &table.delete), ("select", &table.select)]
-            {
-                if !sql.is_empty() {
-                    out.push((format!("{} {what}", table.name), sql.clone()));
-                }
-            }
-        }
-        for table in &self.tables {
-            for field in &table.fields {
-                out.push((format!("{} set {}", table.name, field.name), field.update.clone()));
-            }
-            for group in &table.groups {
-                out.push((format!("{} set state {}", table.name, table.fields[group.fields[0]].name), group.update.clone()));
-            }
-            if !table.last_position.is_empty() {
-                out.push((format!("{} last position", table.name), table.last_position.clone()));
-            }
-        }
-        let root = &self.tables[0].name;
-        out.push((format!("{root} update version"), self.root_update_version.clone()));
-        out.push((format!("{root} delete"), self.root_delete.clone()));
-        out.push((format!("{root} version"), self.root_version.clone()));
-        for (field, sql) in &self.labels {
-            out.push((format!("{root} label {field}"), sql.clone()));
-        }
-        if let Some((mark, read)) = &self.unread {
-            out.push((format!("{root} mark unread"), mark.clone()));
-            out.push((format!("{root} unread"), read.clone()));
-        }
-        for index in self.indexes.values() {
-            out.push((format!("index {} first", index.object), index.first.clone()));
-            out.push((format!("index {} after", index.object), index.after.clone()));
-            out.push((format!("index {} last", index.object), index.last.clone()));
-            out.push((format!("index {} before", index.object), index.before.clone()));
-            if let Some(sql) = &index.integer_keys {
-                out.push((format!("index {} integer keys", index.object), sql.clone()));
-            }
-            if let Some(sql) = &index.integer_keys_before {
-                out.push((format!("index {} integer keys before", index.object), sql.clone()));
-            }
-            for (k, prefix) in index.prefixes.iter().enumerate() {
-                for (page, sql) in [("first", &prefix.first), ("after", &prefix.after), ("last", &prefix.last), ("before", &prefix.before)]
-                {
-                    out.push((format!("index {} prefix {} {page}", index.object, k + 1), sql.clone()));
-                }
-            }
-        }
-        out.push((format!("{root} scan"), self.scan.clone()));
-        out
-    }
-}
-
-impl IndexSql {
-    fn render(root: &Table, index: &Index) -> IndexSql {
-        let mut sql = IndexSql::render_keys(root, "\"id\"", false, index, &index.eq, &index.order);
-        if index.eq.len() >= 2 {
-            sql.prefixes = (1..index.eq.len())
-                .map(|k| {
-                    let order: Vec<String> = index.eq[k..].iter().chain(&index.order).cloned().collect();
-                    IndexSql::render_keys(root, "\"id\"", false, index, &index.eq[..k], &order)
-                })
-                .collect();
-        }
-        sql
-    }
-
-    /// An unordered index on nested `table`: pages the resources owning a matching row, by
-    /// `owner`, their id in that table, each once.
-    fn render_owners(table: &Table, owner: &str, index: &Index) -> IndexSql {
-        IndexSql::render_keys(table, &quote_ident(owner), true, index, &index.eq, &[])
-    }
-
-    /// `index` read over `table` by its `eq` columns, ordered by `order`, then by `id`, the
-    /// resource's id there; `distinct` reads each resource once.
-    fn render_keys(table: &Table, id: &str, distinct: bool, index: &Index, eq: &[String], order: &[String]) -> IndexSql {
-        let name = quote_ident(&table.name);
-        let order_names = order;
-        let order: Vec<String> = order.iter().map(|name| quote_ident(name)).collect();
-        let mut terms: Vec<String> = index.predicate_sql().into_iter().collect();
-        terms.extend(eq.iter().enumerate().map(|(n, name)| format!("{} = ?{}", quote_ident(name), n + 1)));
-        let next = eq.len() + 1;
-        let mut first = terms.clone();
-        if eq.is_empty() {
-            // With no equality prefix, a bare ORDER BY would walk the index from its start, which
-            // SQLite plans as a SCAN. A lower bound below every value of the column's storage class
-            // makes it a range SEARCH of the same rows.
-            let column = table.columns.iter().find(|column| column.name == order_names[0]).expect("validated index column");
-            first.push(format!("{} >= {}", order[0], lowest(&column.ty)));
-        }
-        // Beyond a cursor on `order..., id`, so rows tied on the order continue by id.
-        let beyond = |bound: &str| {
-            let mut terms = terms.clone();
-            if order.is_empty() {
-                terms.push(format!("{id} {bound} ?{next}"));
-            } else {
-                let cursor = placeholders(next, order.len() + 1);
-                terms.push(format!("({}, {id}) {bound} ({cursor})", order.join(", ")));
-            }
-            terms
-        };
-        let (after, before) = (beyond(">"), beyond("<"));
-        let by = |direction: &str| {
-            let mut by: Vec<String> = order.iter().map(|column| format!("{column}{direction}")).collect();
-            by.push(format!("{id}{direction}"));
-            by.join(", ")
-        };
-        let limit = |params: usize| format!("ORDER BY {} LIMIT ?{params}", by(""));
-        let limit_down = |params: usize| format!("ORDER BY {} LIMIT ?{params}", by(" DESC"));
-        let select = format!("SELECT {}{id}{} FROM {name} WHERE", if distinct { "DISTINCT " } else { "" }, prefixed(&order));
-        let integer = !distinct
-            && eq.len() == index.eq.len()
-            && order_names.len() == 1
-            && table.columns.iter().any(|column| column.name == order_names[0] && column.ty == ColumnType::Integer);
-        // Keys of one home beyond an exclusive bound on the single integer order, walked in
-        // `direction` through the index itself, so the bound and the order are one range search.
-        let home_keys = |first: &[String], bound: &str, direction: &str| {
-            let mut bounds = first.to_vec();
-            bounds.push(format!("{} {bound} ?{next}", order[0]));
-            bounds.push(format!(
-                "EXISTS (SELECT 1 FROM \"resource_identity\" AS ri WHERE ri.\"id\" = {name}.\"id\" AND ri.\"home\" = ?{})",
-                next + 1
-            ));
-            let by = [order[0].as_str(), "\"id\""].map(|column| format!("{column}{direction}")).join(", ");
-            format!(
-                "SELECT \"id\", {} FROM {name} INDEXED BY {} WHERE {} ORDER BY {by} LIMIT ?{}",
-                order[0],
-                quote_ident(&index.object_name()),
-                bounds.join(" AND "),
-                next + 2
-            )
-        };
-        IndexSql {
-            eq_columns: eq
-                .iter()
-                .map(|name| table.columns.iter().find(|column| &column.name == name).expect("validated eq column").clone())
-                .collect(),
-            integer_keys: integer.then(|| home_keys(&first, ">", "")),
-            integer_keys_before: integer.then(|| home_keys(&first, "<", " DESC")),
-            object: index.object_name(),
-            order: order.len(),
-            first: format!("{select} {} {}", first.join(" AND "), limit(next)),
-            after: format!("{select} {} {}", after.join(" AND "), limit(next + order.len() + 1)),
-            last: format!("{select} {} {}", first.join(" AND "), limit_down(next)),
-            before: format!("{select} {} {}", before.join(" AND "), limit_down(next + order.len() + 1)),
-            prefixes: Vec::new(),
-        }
-    }
-
-    /// The statements reading this index by `eq` values: all its `eq` columns, or a leading part
-    /// of them. `None` for any other count.
-    pub(crate) fn by(&self, eq: usize) -> Option<&IndexSql> {
-        if eq == self.eq_columns.len() {
-            Some(self)
-        } else {
-            eq.checked_sub(1).and_then(|k| self.prefixes.get(k))
-        }
-    }
-}
-
-/// Each queryable index of `set` by its declared name: a root index, else an unordered nested
-/// one whose name no root index takes and that is not unique within its owner.
-fn index_sql(set: &TableSet) -> BTreeMap<String, IndexSql> {
-    let mut indexes: BTreeMap<String, IndexSql> = set
-        .indexes
-        .iter()
-        .filter(|index| index.table == set.tables[0].name)
-        .map(|index| (index.name.clone(), IndexSql::render(&set.tables[0], index)))
-        .collect();
-    for index in set.indexes.iter().filter(|index| index.table != set.tables[0].name && index.order.is_empty() && !index.unique) {
-        if let Some(table) = set.tables.iter().find(|table| table.name == index.table) {
-            indexes.entry(index.name.clone()).or_insert_with(|| IndexSql::render_owners(table, set.parent_key_column(), index));
-        }
-    }
-    indexes
-}
-
-/// A literal at or below every value a STRICT column of this type holds. Exhaustive, so a new
-/// column type (a REAL, say) must choose its own lower bound.
-fn lowest(ty: &ColumnType) -> &'static str {
-    match ty {
-        ColumnType::Text | ColumnType::Code(_) => "''",
-        ColumnType::Number => "-1e999",
-        ColumnType::Blob | ColumnType::Frozen | ColumnType::Cbor => "x''",
-        ColumnType::Integer | ColumnType::Bool | ColumnType::Timestamp | ColumnType::Interned(_) | ColumnType::Ref => {
-            "-9223372036854775808"
         }
     }
 }
@@ -430,10 +180,6 @@ impl TableSql {
                 fields[field].group = Some(index);
             }
         }
-        let last_position = match (table.role, table.parent) {
-            (TableRole::Records | TableRole::History, Some(parent)) => last_position(set, &set.tables[parent], table),
-            _ => String::new(),
-        };
         TableSql {
             name: table.name.clone(),
             role: table.role,
@@ -442,7 +188,6 @@ impl TableSql {
             state_columns,
             fields,
             groups,
-            last_position,
             key_len: table.key.len(),
             own_key: table.own_key,
             field_aliases: table.field_aliases.clone(),
@@ -524,28 +269,6 @@ impl GroupSql {
     }
 }
 
-/// The last position of `table` under one row of `parent`, read backwards through the primary
-/// key's range so it is one index probe however long the table is. The outer select by the
-/// parent's primary key returns no row when the parent row is missing.
-fn last_position(set: &TableSet, parent: &Table, table: &Table) -> String {
-    let owner = quote_ident(set.parent_key_column());
-    let inner_key: Vec<String> =
-        table.parent_key().iter().enumerate().map(|(n, key)| format!(" AND {} = ?{}", quote_ident(&key.name), n + 2)).collect();
-    let outer = if parent.parent.is_none() {
-        "\"id\" = ?1".to_owned()
-    } else {
-        let key: Vec<String> =
-            parent.key.iter().enumerate().map(|(n, key)| format!(" AND {} = ?{}", quote_ident(&key.name), n + 2)).collect();
-        format!("{owner} = ?1{}", key.concat())
-    };
-    format!(
-        "SELECT (SELECT \"pos\" FROM {} WHERE {owner} = ?1{} ORDER BY \"pos\" DESC LIMIT 1) FROM {} WHERE {outer}",
-        quote_ident(&table.name),
-        inner_key.concat(),
-        quote_ident(&parent.name)
-    )
-}
-
 fn prefixed(items: &[String]) -> String {
     items.iter().map(|item| format!(", {item}")).collect()
 }
@@ -622,10 +345,9 @@ mod tests {
     }
 
     // Glue: an edge's statements: a root field moves the version under the optimistic check and
-    // writes only its columns; a records field addresses one row by owner and key; the last
-    // position reads one parent row's range backwards, inside a select of the parent row.
+    // writes only its columns; a records field addresses one row by owner and key.
     #[test]
-    fn edge_statements_write_one_field_and_read_the_last_position() {
+    fn edge_statements_write_one_field() {
         let mut layout = Layout::root("Convoy", KindCode::new("k2"));
         layout.field("label", false, |layout| layout.column("label", ColumnType::Text, true));
         layout.field("state", true, |layout| {
@@ -652,16 +374,6 @@ mod tests {
             deliverables.fields[0].update,
             "UPDATE \"convoy_deliverables\" SET \"state\" = ?1 WHERE \"convoy\" = ?2 AND \"pos\" = ?3"
         );
-        assert_eq!(
-            deliverables.last_position,
-            "SELECT (SELECT \"pos\" FROM \"convoy_deliverables\" WHERE \"convoy\" = ?1 ORDER BY \"pos\" DESC LIMIT 1) \
-             FROM \"convoy\" WHERE \"id\" = ?1"
-        );
-        assert_eq!(
-            evidence.last_position,
-            "SELECT (SELECT \"pos\" FROM \"convoy_deliverables_evidence\" WHERE \"convoy\" = ?1 AND \"deliverables_pos\" = ?2 \
-             ORDER BY \"pos\" DESC LIMIT 1) FROM \"convoy_deliverables\" WHERE \"convoy\" = ?1 AND \"pos\" = ?2"
-        );
-        assert!(root.last_position.is_empty() && evidence.fields.is_empty());
+        assert!(evidence.fields.is_empty());
     }
 }

@@ -897,6 +897,9 @@ struct RD_WindowState
   // preview scale (sidebar rows, zoom view)
   RD_WorkspaceSurfaceEntry *workspace_surface_entries;
   U64 workspace_surface_entry_count;
+#if WH_PRISM_PAGES
+  U64 workspace_observe_tick, workspace_change_tick;
+#endif
   RD_WorkspaceSurfaceEntry *active_workspace_surface_entry; // entry being built right now; views declare versions into it
   // previews the scheduler admits first next frame, chosen when it admits this
   // frame's, so their views can build what will be drawn (rd_workspace_surface_admitted)
@@ -1534,6 +1537,8 @@ internal void rd_view_setting_clear(RD_ViewAddress view, String8 name);
 internal CFG_Node *rd_cfg_setting_child(CFG_Node *cfg, String8 name);
 internal CFG_Node *rd_cfg_setting_home(CFG_Node *cfg, String8 name);
 internal void rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value);
+// The nil state if nothing has asked for the View's yet: this makes none.
+internal RD_ViewState *rd_view_state_from_view__existing(RD_ViewAddress view);
 internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);
 // `vs`'s Renderer state, `size` bytes, allocated on first use and checked
 // against the size it was allocated with.

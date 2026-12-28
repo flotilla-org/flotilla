@@ -290,7 +290,8 @@ async fn get(endpoint: &Endpoint, path: &str, accept: &str) -> Result<(Response<
         Endpoint::Unix(socket) => send(UnixStream::connect(socket).await, request).await?,
         #[cfg(windows)]
         Endpoint::Pipe(pipe) => send(open_pipe(pipe).await, request).await?,
-        _ => return Err("reads only a Local Endpoint: a Unix socket, or a named pipe on Windows".to_owned().into()),
+        Endpoint::Open(opener) => send(opener.open().await.map_err(std::io::Error::other), request).await?,
+        _ => return Err("reads only a Local Endpoint or a publication".to_owned().into()),
     };
     match response.0.status() {
         status if status.is_success() => Ok(response),

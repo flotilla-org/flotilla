@@ -3,12 +3,8 @@ use hegel::TestCase;
 
 use super::reference::{self, Did};
 use super::*;
-use crate::suggested_layout::{posix_word, windows_word};
+use crate::suggested_layout::{posix_word, windows_word, CleatTransport};
 use crate::EntityRef;
-
-fn socket(scope: &str, name: &str) -> Option<String> {
-    Some(format!("/run/tender/{scope}/{name}"))
-}
 
 fn text(tc: &TestCase) -> String {
     tc.draw(gs::sampled_from(&["", "a", "a b", "it's", "x/y", "-n", "$HOME"])).to_string()
@@ -56,7 +52,7 @@ fn draw_slot(tc: &TestCase) -> SlotInfo {
 }
 
 /// A View's spec as the host reads it: often the slot's own as a View
-/// shows it (a command as its line, a binding as a session), else any.
+/// shows it (a command as its line), else any.
 /// Never a role, nor an empty presentation: the host sends neither.
 fn draw_view(tc: &TestCase, slot: &SlotInfo) -> ViewSpec {
     let presentation = tc.draw(gs::sampled_from(&[None, Some("terminal")])).map(str::to_owned);
@@ -67,12 +63,6 @@ fn draw_view(tc: &TestCase, slot: &SlotInfo) -> ViewSpec {
         Content::Local(LocalRecipe::Command { line: CommandLine::Argv(argv), cwd }) => {
             Content::Local(LocalRecipe::Command { line: CommandLine::Shell(reference::command_line(argv)), cwd: cwd.clone() })
         }
-        Content::Local(LocalRecipe::AgentBinding { scope, name, thread }) => Content::Local(LocalRecipe::AgentSession {
-            transport: CleatTransport::Local,
-            host: String::new(),
-            endpoint: socket(scope, name).unwrap(),
-            thread: thread.clone(),
-        }),
         content => content.clone(),
     };
     ViewSpec { content, presentation: slot.spec.presentation.clone().filter(|p| !p.is_empty()), role: None }
@@ -101,10 +91,10 @@ fn each_tab_does_what_the_store_did(tc: TestCase) {
     let shows = tc.draw(gs::booleans());
     let (docked, overridden) = (tc.draw(gs::booleans()), tc.draw(gs::booleans()));
     let tab = SyncTab { key: "k".into(), spec: shows.then(|| Ok(view.clone())), docked, overridden };
-    let expected = reference::sync_tab(slot.as_ref(), shows.then_some(&view), docked, overridden, &|s, n| socket(s, n).unwrap());
+    let expected = reference::sync_tab(slot.as_ref(), shows.then_some(&view), docked, overridden);
     let got = match &tab.spec {
         None => Did::Skip,
-        Some(spec) => did(edit(slot.as_ref(), &tab, spec, &socket), slot.as_ref()),
+        Some(spec) => did(edit(slot.as_ref(), &tab, spec), slot.as_ref()),
     };
     assert_eq!(got, expected);
 }

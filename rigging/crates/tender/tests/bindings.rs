@@ -5,6 +5,7 @@ mod control;
 #[allow(dead_code)]
 #[path = "common/local.rs"]
 mod local;
+#[allow(dead_code)]
 #[path = "common/node.rs"]
 mod node;
 #[cfg(unix)]

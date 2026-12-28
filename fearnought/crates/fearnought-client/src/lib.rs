@@ -1,8 +1,7 @@
 //! A client of the Agent View protocol, decided on flotilla-org/wheelhouse#691: HTTP on a
 //! Local Endpoint, one watch stream per thread, older pages on request.
-//! A producer on another host is reached over an ssh forward (flotilla-org/wheelhouse#737).
+//! A producer on any host is reached by the name it is published under, through Tender.
 mod completion;
-mod forward;
 mod output;
 mod search;
 mod standing;
@@ -25,12 +24,13 @@ use rigging_http_wire::{Encoding, Items, LIMITS};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tender_client::Tender;
+use tender_types::PublicationId;
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::{oneshot, Notify};
 use tokio::time::{sleep, timeout};
 
 pub use completion::{Completion, Edit, Key, Popup, Row, RowKind, FILE_LIMIT, VISIBLE_ROWS};
-use forward::Forward;
 pub use output::{Output, OutputRead, TAIL_EVERY};
 pub use search::{Search, SearchAnswer, SEARCH_DEBOUNCE};
 pub use standing::{Moment, Standing};
@@ -61,25 +61,23 @@ pub const MOST_PENDING: usize = 4096;
 /// A host taking events, if slower than they come, does so within this.
 const HOST_AWAY: Duration = Duration::from_secs(1);
 
-/// Where a producer's Local Endpoint is.
+/// Where a producer is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
+    /// Its Local Endpoint on this machine.
     Local(PathBuf),
-    /// A socket on an ssh destination, forwarded to one here.
-    Ssh {
-        host: String,
-        socket: String,
-    },
+    /// What it is published as, on whichever host, through the Tender here whose runtime
+    /// directory is `tender`.
+    Publication { tender: PathBuf, publication: PublicationId },
 }
 
-/// One Local Endpoint: its client, the ssh forward it goes through if any,
-/// and the thread its requests run on. Clones share them; the thread and
-/// the forward end with the last.
+/// One producer: its client, and the thread its requests run on. Clones share
+/// them; the thread ends with the last.
 #[derive(Clone)]
 pub struct Endpoint(Arc<Shared>);
 
 struct Shared {
-    link: Arc<Link>,
+    client: Arc<ReqwestHttpClient>,
     runtime: Handle,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -87,7 +85,7 @@ struct Shared {
 
 impl Drop for Shared {
     // Joins the endpoint's thread, so the last clone mustn't drop on it: tasks
-    // there hold the link, never an Endpoint.
+    // there hold the client, never an Endpoint.
     fn drop(&mut self) {
         self.stop.take();
         if let Some(thread) = self.thread.take() {
@@ -114,19 +112,16 @@ impl Endpoint {
         Ok(endpoint)
     }
 
-    /// An endpoint of its own, shared with nothing else. Over ssh, the
-    /// forward starts with the first request.
+    /// An endpoint of its own, shared with nothing else. Nothing is reached
+    /// before the first request.
     pub fn open(route: &Route) -> io::Result<Endpoint> {
-        let forward = match route {
-            Route::Local(_) => None,
-            Route::Ssh { host, socket } => Some(Forward::new(host, socket)?),
+        let client = match route {
+            Route::Local(path) => ReqwestHttpClient::local(path).map_err(io::Error::other)?,
+            Route::Publication { tender, publication } => {
+                let tender = Tender::at(tender).map_err(io::Error::other)?;
+                ReqwestHttpClient::over(Arc::new(tender.publication(publication.clone())))
+            }
         };
-        let path = match (route, &forward) {
-            (_, Some(forward)) => forward.local(),
-            (Route::Local(path), None) => path.as_path(),
-            (Route::Ssh { .. }, None) => unreachable!("an ssh route has its forward"),
-        };
-        let client = ReqwestHttpClient::local(path).map_err(io::Error::other)?;
         let runtime = Builder::new_current_thread().enable_all().build()?;
         let handle = runtime.handle().clone();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -135,8 +130,7 @@ impl Endpoint {
             // Not a plain drop, which would wait on a stream that never ends.
             runtime.shutdown_background();
         })?;
-        let link = Arc::new(Link { client, forward });
-        Ok(Endpoint(Arc::new(Shared { link, runtime: handle, stop: Some(stop), thread: Some(thread) })))
+        Ok(Endpoint(Arc::new(Shared { client: Arc::new(client), runtime: handle, stop: Some(stop), thread: Some(thread) })))
     }
 
     /// Follows `thread` from its newest page; `wake` is called whenever
@@ -155,7 +149,7 @@ impl Endpoint {
         let (sender, updates) = mpsc::channel();
         let sink = Sink { sender, woken: Arc::new(AtomicBool::new(false)), wake, pending: Arc::default(), taken: Arc::default() };
         let (stop, stopped) = oneshot::channel();
-        let follow = follow(self.0.link.clone(), thread.to_owned(), after, sink.clone());
+        let follow = follow(self.0.client.clone(), thread.to_owned(), after, sink.clone());
         self.0.runtime.spawn(async move {
             tokio::select! {
                 _ = stopped => {}
@@ -165,7 +159,7 @@ impl Endpoint {
         Watch { endpoint: self.clone(), thread: thread.to_owned(), updates, sink, _stop: stop }
     }
 
-    /// Whether both share one client, forward and thread.
+    /// Whether both share one client and thread.
     pub fn same(&self, other: &Endpoint) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -220,7 +214,7 @@ impl Endpoint {
     pub fn threads(&self) -> Result<Vec<Thread>, String> {
         let mut url = base();
         url.set_path("/threads");
-        self.blocking(|link| async move { decoded(&link, url).await })
+        self.blocking(|client| async move { decoded(&client, url).await })
     }
 
     /// Up to `limit` completed items of `thread` before `before`, or its
@@ -229,17 +223,17 @@ impl Endpoint {
     pub fn page(&self, thread: &str, before: Option<u64>, limit: u32) -> Result<Page, String> {
         // The largest `seq` JSON's numbers carry whole.
         let url = thread_url(thread, &format!("before={}&limit={limit}", before.unwrap_or((1 << 53) - 1)));
-        self.blocking(|link| async move { page(&link, url).await })
+        self.blocking(|client| async move { page(&client, url).await })
     }
 
     /// Runs `ask` on the endpoint's thread and waits for it here.
-    fn blocking<T, F>(&self, ask: impl FnOnce(Arc<Link>) -> F) -> Result<T, String>
+    fn blocking<T, F>(&self, ask: impl FnOnce(Arc<ReqwestHttpClient>) -> F) -> Result<T, String>
     where
         T: Send + 'static,
         F: Future<Output = Result<T, String>> + Send + 'static,
     {
         let (answer, answered) = mpsc::channel();
-        let asking = ask(self.0.link.clone());
+        let asking = ask(self.0.client.clone());
         self.0.runtime.spawn(async move {
             let _ = answer.send(asking.await);
         });
@@ -249,9 +243,9 @@ impl Endpoint {
     fn post_to(&self, url: Url, body: Vec<u8>) -> Post {
         let settled = Arc::new((Mutex::new(Settled { status: PostStatus::Sending, reply: None }), Condvar::new()));
         let settling = settled.clone();
-        let link = self.0.link.clone();
+        let client = self.0.client.clone();
         self.0.runtime.spawn(async move {
-            let outcome = post(&link, url, body).await;
+            let outcome = post(&client, url, body).await;
             *settling.0.lock().unwrap() = match outcome {
                 Ok(reply) => Settled { status: PostStatus::Accepted, reply: Some(reply) },
                 Err(why) => Settled { status: PostStatus::Failed(why), reply: None },
@@ -379,11 +373,11 @@ impl Watch {
     /// Asks, after `delay`, for up to `limit` completed items before `seq`;
     /// the answer comes as an [`Update::Page`].
     pub fn older(&self, before: u64, limit: u32, delay: Duration) {
-        let (link, sink) = (self.endpoint.0.link.clone(), self.sink.clone());
+        let (client, sink) = (self.endpoint.0.client.clone(), self.sink.clone());
         let url = thread_url(&self.thread, &format!("before={before}&limit={limit}"));
         self.endpoint.0.runtime.spawn(async move {
             sleep(delay).await;
-            sink.send(Update::Page(page(&link, url).await));
+            sink.send(Update::Page(page(&client, url).await));
         });
     }
 }
@@ -424,12 +418,12 @@ impl Sink {
 
 /// The stream, connected again after each drop: `?after=` the last `seq`
 /// read, so nothing repeats unless the producer re-snapshots.
-async fn follow(link: Arc<Link>, thread: String, after: Option<u64>, sink: Sink) {
+async fn follow(client: Arc<ReqwestHttpClient>, thread: String, after: Option<u64>, sink: Sink) {
     let mut last = after;
     let mut attempt = 0;
     loop {
         let mut opened = None;
-        let why = match stream(&link, &thread, &mut last, &mut opened, &sink).await {
+        let why = match stream(&client, &thread, &mut last, &mut opened, &sink).await {
             Ok(()) => "the stream ended".to_owned(),
             Err(Refusal::Retry(why)) => why,
             Err(Refusal::Behind) => {
@@ -460,16 +454,21 @@ enum Refusal {
     Behind,
 }
 
-async fn stream(link: &Link, thread: &str, last: &mut Option<u64>, opened: &mut Option<Instant>, sink: &Sink) -> Result<(), Refusal> {
+async fn stream(
+    client: &ReqwestHttpClient,
+    thread: &str,
+    last: &mut Option<u64>,
+    opened: &mut Option<Instant>,
+    sink: &Sink,
+) -> Result<(), Refusal> {
     let query = last.map(|seq| format!("after={seq}")).unwrap_or_default();
     let mut request = Request::new(Method::GET, thread_url(thread, &query));
     let accept = format!("{}, {};q=0.5", Encoding::Cbor.sequence_type(), Encoding::Json.sequence_type());
     request.headers_mut().insert(ACCEPT, accept.parse().unwrap());
     let label = http_channel_label("GET", request.url().as_str());
-    let heard = link.ready().await.map_err(Refusal::Retry)?;
-    let response = match link.client.execute_streaming(request, &label).await {
+    let response = match client.execute_streaming(request, &label).await {
         Ok(response) => response,
-        Err(error) => return Err(Refusal::Retry(link.why(heard, error).await)),
+        Err(error) => return Err(Refusal::Retry(error)),
     };
     let status = response.status();
     let encoding = response.headers().get(CONTENT_TYPE).and_then(|v| v.to_str().ok()).and_then(Encoding::of_sequence);
@@ -532,13 +531,13 @@ fn type_of(event: &Event) -> String {
     serde_json::to_value(event).ok().and_then(|v| v.get("type").and_then(Value::as_str).map(str::to_owned)).unwrap_or_default()
 }
 
-async fn page(link: &Link, url: Url) -> Result<Page, String> {
-    decoded(link, url).await
+async fn page(client: &ReqwestHttpClient, url: Url) -> Result<Page, String> {
+    decoded(client, url).await
 }
 
 /// GETs `url` and reads its CBOR or JSON body.
-async fn decoded<T: DeserializeOwned>(link: &Link, url: Url) -> Result<T, String> {
-    let body = get(link, url, "application/cbor, application/json;q=0.5").await.map_err(|(_, why)| why)?;
+async fn decoded<T: DeserializeOwned>(client: &ReqwestHttpClient, url: Url) -> Result<T, String> {
+    let body = get(client, url, "application/cbor, application/json;q=0.5").await.map_err(|(_, why)| why)?;
     if body.cbor {
         flotilla_cbor::from_slice(&body.bytes, &LIMITS).map_err(|error| error.to_string())
     } else {
@@ -548,15 +547,14 @@ async fn decoded<T: DeserializeOwned>(link: &Link, url: Url) -> Result<T, String
 
 /// GETs `url`; a failure says whether the producer refused it (Some
 /// status) or it never got an answer.
-async fn get(link: &Link, url: Url, accept: &'static str) -> Result<Body, (Option<StatusCode>, String)> {
+async fn get(client: &ReqwestHttpClient, url: Url, accept: &'static str) -> Result<Body, (Option<StatusCode>, String)> {
     let mut request = Request::new(Method::GET, url);
     request.headers_mut().insert(ACCEPT, accept.parse().unwrap());
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
     let label = http_channel_label("GET", request.url().as_str());
-    let heard = link.ready().await.map_err(|why| (None, why))?;
-    let response = match link.client.execute(request, &label).await {
+    let response = match client.execute(request, &label).await {
         Ok(response) => response,
-        Err(error) => return Err((None, link.why(heard, error).await)),
+        Err(error) => return Err((None, error)),
     };
     if !response.status().is_success() {
         return Err((Some(response.status()), failure(response.status(), response.body())));
@@ -570,44 +568,20 @@ struct Body {
     bytes: Vec<u8>,
 }
 
-async fn post(link: &Link, url: Url, body: Vec<u8>) -> Result<Vec<u8>, String> {
+async fn post(client: &ReqwestHttpClient, url: Url, body: Vec<u8>) -> Result<Vec<u8>, String> {
     let mut request = Request::new(Method::POST, url);
     request.headers_mut().insert(CONTENT_TYPE, "application/json".parse().unwrap());
     *request.timeout_mut() = Some(REQUEST_TIMEOUT);
     *request.body_mut() = Some(body.into());
     let label = http_channel_label("POST", request.url().as_str());
-    let heard = link.ready().await?;
-    let response = match link.client.execute(request, &label).await {
+    let response = match client.execute(request, &label).await {
         Ok(response) => response,
-        Err(error) => return Err(link.why(heard, error).await),
+        Err(error) => return Err(error),
     };
     if response.status().is_success() {
         Ok(response.into_body().to_vec())
     } else {
         Err(failure(response.status(), response.body()))
-    }
-}
-
-/// The client and the forward its requests go through, if any.
-struct Link {
-    client: ReqwestHttpClient,
-    forward: Option<Forward>,
-}
-
-impl Link {
-    /// The forward up, ready for a request; Ok has what [`Link::why`] needs.
-    async fn ready(&self) -> Result<u64, String> {
-        match &self.forward {
-            Some(forward) => forward.ready().await,
-            None => Ok(0),
-        }
-    }
-
-    async fn why(&self, heard: u64, error: String) -> String {
-        match &self.forward {
-            Some(forward) => forward.why(heard, error).await,
-            None => error,
-        }
     }
 }
 

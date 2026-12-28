@@ -8,13 +8,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(unix)]
+#[cfg(all(feature = "local", unix))]
 use libc::geteuid;
-#[cfg(any(unix, windows))]
+#[cfg(all(feature = "local", any(unix, windows)))]
 use rigging_paths::runtime_dir as user_runtime_dir;
-#[cfg(windows)]
+#[cfg(all(feature = "local", windows))]
 use rigging_process::current_user_sid;
-#[cfg(any(unix, windows))]
+#[cfg(all(feature = "local", any(unix, windows)))]
 use rigging_process::{EnvVars, ProcessEnvVars};
 use sha2::{Digest, Sha256};
 
@@ -36,7 +36,7 @@ pub const MAX_ENDPOINT: usize = MAX_PIPE_NAME;
 /// The account's runtime directory: `rigging-paths`' per-user one for
 /// `tender`, keyed on this process's effective uid, so the daemon, a cron job
 /// and a `sudo -u` shell all find the same one.
-#[cfg(unix)]
+#[cfg(all(feature = "local", unix))]
 pub fn runtime_dir(env: &dyn EnvVars) -> Result<PathBuf, String> {
     // SAFETY: geteuid has no preconditions.
     user_runtime_dir("tender", unsafe { geteuid() }, env)
@@ -45,14 +45,14 @@ pub fn runtime_dir(env: &dyn EnvVars) -> Result<PathBuf, String> {
 /// The account's pipe-name prefix: `rigging-paths`' one for `tender`, keyed
 /// on this process's user SID, so every process of the account finds the
 /// same one.
-#[cfg(windows)]
+#[cfg(all(feature = "local", windows))]
 pub fn runtime_dir(env: &dyn EnvVars) -> Result<PathBuf, String> {
     let sid = current_user_sid().map_err(|error| format!("this process's account: {error}"))?;
     user_runtime_dir("tender", &sid, env)
 }
 
 /// [`runtime_dir`] from this process's environment.
-#[cfg(any(unix, windows))]
+#[cfg(all(feature = "local", any(unix, windows)))]
 pub fn runtime_dir_from_env() -> Result<PathBuf, String> {
     runtime_dir(&ProcessEnvVars)
 }

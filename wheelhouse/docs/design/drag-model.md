@@ -173,7 +173,7 @@ A View ghost is a reference to one live pane inside a workspace. Example: a conv
 ### Lifecycle
 
 - **Nothing disappears on its own by default.**
-  - When a subject ends, its ghost shows the ended state: dimmed, marked ×.
+  - When a subject ends, its ghost shows the ended state: dimmed, marked ○.
   - When a subject vanishes, or a View's source closes, the ghost shows "unavailable" with its last known label or last frame, plus Remove and Reopen.
 - **A per-group setting can remove ended ghosts after a delay.** It is off by default, and #159's expiry policy plugs in here.
 - **A ghost's menu removes the ghost, never its source.** Its `⋯` (or a right-click) offers "Go to source", "Show as card" and "Remove pin". A ghost carries a subtle "lives elsewhere" marker, and its tooltip makes the difference from a homed row clear.

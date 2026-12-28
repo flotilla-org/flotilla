@@ -75,7 +75,7 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   String8 path = push_str8f(rd_state->arena, "%S/frames.csv", b->directory);
   b->metrics = fopen((char *)path.str, "w");
   if(b->metrics == 0) { fprintf(stderr, "cannot open benchmark metrics\n"); abort_self(2); }
-  fprintf(b->metrics, "frame,phase,frame_us,build_us,deferred,rebuilds,cells_built,terminal_visits,updates,surface_allocations,surface_pixels,zoom_t,width,height,surface_us,glyph_us,window_us,surface_admissions,surface_deferred,rect_instances,provider_starts,provider_start_us,background_starts,live_final_count,provider_resize_us,provider_update_us,empty_layout_resizes,event_wait_us,background_updates,snapshot_deferred,live_image_terminals,live_image_resources,live_image_seen,background_surface_redraws\n");
+  fprintf(b->metrics, "frame,phase,frame_us,build_us,deferred,rebuilds,cells_built,terminal_visits,updates,surface_allocations,surface_pixels,zoom_t,width,height,surface_us,glyph_us,window_us,surface_admissions,surface_deferred,rect_instances,provider_starts,provider_start_us,background_starts,live_final_count,provider_resize_us,provider_update_us,empty_layout_resizes,event_wait_us,background_updates,snapshot_deferred,live_image_terminals,live_image_resources,live_image_seen,background_surface_redraws,live_exited\n");
 }
 
 // The two windows may enter the overview at different times. Each advances
@@ -124,6 +124,15 @@ uishell_overview_benchmark_begin(void)
   MemoryZeroStruct(&b->terminal_metrics);
   b->shell_metrics.begin_us = now_time_us();
   b->source_frame = b->interactive ? (U32)((b->shell_metrics.begin_us-b->start_us)*60/1000000) : Min(b->frame, 7*b->phase_frames);
+  if(!b->interactive && !b->live && getenv("WH_BENCH_PANEL_DRAIN"))
+  {
+    // Stop new content for the end of each camera pose, leaving both admission queues running.
+    U32 within = b->frame % b->phase_frames;
+    if(within >= b->phase_frames-15)
+    {
+      b->source_frame = Min(b->source_frame, b->frame-within+b->phase_frames-16);
+    }
+  }
   if(!b->live) { rd_request_frame(); }
 }
 
@@ -193,7 +202,10 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     {
       unsigned frame; char kind; float x,y,dy;
       if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
-      if(b->frame==frame)
+      if(b->frame==frame && kind=='v') {b->viewport_offsets[peer]=v2f32(x,y);}
+      // Replay a UI build without replacing the displayed surface.
+      else if(b->frame==frame && kind=='u') {ws->render_ready=0;}
+      else if(b->frame==frame)
       {
         rd_state->frame_replay.mouse=b->pointers[peer]=v2f32(x,y);
         UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
@@ -398,6 +410,8 @@ uishell_overview_benchmark_end(void)
       if(j==b->count || !n->props || !n->props->has_workspace || !MemoryMatch(n->props->workspace,id.v,sizeof(id.v)) ||
          !(n->x1>n->x0 && n->y1>n->y0))
       {fprintf(stderr,"Invalid overview placement at %u\n",b->frame);abort_self(2);}
+      if(!b->interactive && !b->live && getenv("WH_BENCH_PANEL_AGE"))
+      { fprintf(stderr,"Visible frame=%u slot=%u\n", b->frame,j); }
       visible++;
       focused+=!!(n->state&WHEELHOUSE_PLACEMENT_FOCUSED);
       selected+=!!(n->state&WHEELHOUSE_PLACEMENT_SELECTED);
@@ -474,7 +488,7 @@ uishell_overview_benchmark_end(void)
       { instances += g->batches.byte_count/g->batches.bytes_per_inst; }
     }
   }
-  U64 live_final_count = 0, live_image_terminals = 0, live_image_resources = 0, live_image_seen = 0;
+  U64 live_exited = 0, live_final_count = 0, live_image_terminals = 0, live_image_resources = 0, live_image_seen = 0;
   if(b->live)
   {
     String8 marker = str8_lit("FINAL UPDATE");
@@ -484,6 +498,8 @@ uishell_overview_benchmark_end(void)
       UIShell_TerminalViewState *terminal = (UIShell_TerminalViewState *)view->user_data;
       if(terminal != 0)
       {
+        U32 program = uishell_terminal_program_state(terminal, 0);
+        live_exited += program == CLEAT_PROGRAM_EXITED || program == CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN;
         live_image_terminals += terminal->image_cache.placement_count != 0;
         b->live_image_seen[i] |= terminal->image_cache.placement_count != 0;
         live_image_seen += b->live_image_seen[i];
@@ -500,7 +516,15 @@ uishell_overview_benchmark_end(void)
           cleat_cell *cell = &cache->cells[row*cache->cols+col];
           matches = matches && cell->grapheme_count != 0 && cell->graphemes[0] == marker.str[col];
         }
-        if(matches) { live_final_count += 1; break; }
+        if(matches)
+        {
+          if(getenv("WH_BENCH_PANEL_AGE"))
+          {
+            fprintf(stderr,"Final frame=%u slot=%u generation=%llu\n", b->frame,i,(unsigned long long)cache->render_generation);
+          }
+          live_final_count += 1;
+          break;
+        }
       }
     }
   }
@@ -521,7 +545,7 @@ uishell_overview_benchmark_end(void)
   // camera overview leaves it alone and writes its open state back into
   // workspace_zoom_open each frame.
   F32 zoom_t=DEV_coverflow_overview ? ws->workspace_zoom_t : (F32)!!ws->workspace_zoom_open;
-  fprintf(b->metrics, "%u,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.6f,%.0f,%.0f,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+  fprintf(b->metrics, "%u,%u,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%.6f,%.0f,%.0f,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
     b->frame,phase,(unsigned long long)elapsed,(unsigned long long)b->shell_metrics.build_us,(unsigned long long)b->terminal_metrics.deferred,(unsigned long long)b->terminal_metrics.rebuilds,
     (unsigned long long)b->terminal_metrics.cells_built,(unsigned long long)b->terminal_metrics.terminal_visits,
     (unsigned long long)b->terminal_metrics.updates,(unsigned long long)b->shell_metrics.surface_allocations,
@@ -534,7 +558,7 @@ uishell_overview_benchmark_end(void)
     (unsigned long long)b->terminal_metrics.empty_layout_resizes,(unsigned long long)b->shell_metrics.event_wait_us,
     (unsigned long long)b->terminal_metrics.background_updates,(unsigned long long)b->terminal_metrics.snapshot_deferred,
     (unsigned long long)live_image_terminals,(unsigned long long)live_image_resources,(unsigned long long)live_image_seen,
-    (unsigned long long)b->shell_metrics.background_surface_redraws);
+    (unsigned long long)b->shell_metrics.background_surface_redraws, (unsigned long long)live_exited);
   fflush(b->metrics);
   if(b->interactive && (!b->live || !b->screenshots)) { b->frame += 1; return; }
   B32 phase_checkpoint = b->frame%b->phase_frames == b->phase_frames-1;
@@ -546,6 +570,13 @@ uishell_overview_benchmark_end(void)
     // A final update can leave the app idle before the capture gets a
     // drawable. Only the screenshot run requests extra presentation ticks.
     drained = drained && ws->render_ready;
+#if WH_PRISM_PAGES
+    if(drained && getenv("WH_BENCH_LIVE_PAGES"))
+    {
+      UIShell_SidebarState *s = uishell_sidebar_init(ws);
+      drained = s->page_draw_frame == b->frame && s->page_source >= s->page_dirty_frame;
+    }
+#endif
     U32 final_phase = b->resize_cycle ? 7 : 6;
     if(drained) { phase = final_phase; }
     else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<final_phase)) &&
@@ -583,6 +614,16 @@ uishell_overview_benchmark_end(void)
   if(!b->interactive && b->frame==8*b->phase_frames)
   {
     fclose(b->metrics); b->metrics=0;
+#if WH_PRISM_PAGES
+    // The last loan can still be crossing the GPU when the scripted
+    // interval ends. This wait is outside all frame measurements.
+    extern U32 wh_pages_finish_captures(void);
+    if(!wh_pages_finish_captures())
+    {
+      fprintf(stderr,"unwritten Prism capture at replay shutdown\n");
+      abort_self(2);
+    }
+#endif
     // All terminal data is in-process fixture storage; there are no child sessions.
     abort_self(0);
   }

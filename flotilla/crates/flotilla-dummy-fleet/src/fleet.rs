@@ -14,8 +14,8 @@ use flotilla_agent::account_access::AccountProvisioners;
 use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
-        DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyVendorJournal, DUMMY_CLOUD_ENVIRONMENT_INSTANCE,
-        DUMMY_ENVIRONMENT_INSTANCE,
+        DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyFileChange, DummyVendorChange, DummyVendorJournal,
+        DUMMY_CLOUD_ENVIRONMENT_INSTANCE, DUMMY_ENVIRONMENT_INSTANCE,
     },
     factories::dummy::DummyEnvironmentFactory,
 };
@@ -491,6 +491,18 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.vanish(environment))
     }
 
+    /// The cloud vendor makes a backing labelled `label` for another of its clients: this daemon is
+    /// told nothing of it.
+    pub fn make_untold(&self, label: &str) {
+        let [_, cloud] = &self.factories;
+        cloud.restore(DummyVendorChange::Provisioned {
+            id: label.to_owned(),
+            image: String::new(),
+            mounts: Default::default(),
+            environment: Default::default(),
+        });
+    }
+
     /// Stop `environment`'s backing. False when no vendor holds it running.
     pub fn stop(&self, environment: &str) -> bool {
         self.each().any(|vendor| vendor.stop(environment))
@@ -540,12 +552,20 @@ impl DummyVendor {
 
     /// A process inside `environment`'s backing appends `content` to the file at `path`. False
     /// when no vendor holds it.
-    pub(crate) fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
+    pub fn append(&self, environment: &str, path: &Path, content: &str) -> bool {
         self.each().any(|vendor| vendor.append(environment, path, content))
     }
 
+    /// The file called `name` in some backing: the backing's environment and the file's path.
+    pub fn find(&self, name: &str) -> Option<(String, PathBuf)> {
+        self.each().flat_map(DummyEnvironmentFactory::snapshot).find_map(|change| match change {
+            DummyVendorChange::Files { id, change: DummyFileChange::Wrote { path, .. } } => path.ends_with(name).then_some((id, path)),
+            _ => None,
+        })
+    }
+
     /// The commands and files inside `environment`'s backing.
-    pub(crate) fn runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
+    pub fn runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
         self.each().find_map(|vendor| vendor.runner(environment))
     }
 

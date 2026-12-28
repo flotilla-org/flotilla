@@ -78,7 +78,7 @@ impl Coast {
         self.mesh.clone()
     }
 
-    pub fn append(&mut self, out: &mut Mesh, anchors: &[Vec3]) -> bool {
+    pub fn update(&mut self, anchors: &[Vec3]) -> bool {
         let regenerate = self.mesh.vertices.is_empty() || self.anchors != anchors;
         if regenerate {
             self.anchors.clear();
@@ -92,6 +92,11 @@ impl Coast {
             mesh.indices.clear();
             build(mesh, anchors);
         }
+        regenerate
+    }
+
+    pub fn append(&mut self, out: &mut Mesh, anchors: &[Vec3]) -> bool {
+        let regenerate = self.update(anchors);
         let base = out.vertices.len() as u32;
         out.vertices.extend_from_slice(&self.mesh.vertices);
         out.indices.extend(self.mesh.indices.iter().map(|&i| base + i));

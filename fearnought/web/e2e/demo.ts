@@ -40,6 +40,12 @@ export const drawn = (page: Page) =>
     for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame);
   });
 
+/** Adds `events` to the conversation shown, and waits for them to be drawn. */
+export async function append(page: Page, events: object[]) {
+  await page.evaluate((events) => window.demo.widget()!.append(window.demo.jsonl(events as Parameters<typeof window.demo.jsonl>[0])), events);
+  await drawn(page);
+}
+
 export const scroller = (page: Page) => page.getByRole("region", { name: "Conversation" });
 
 export const top = async (locator: Locator) => (await locator.boundingBox())!.y;

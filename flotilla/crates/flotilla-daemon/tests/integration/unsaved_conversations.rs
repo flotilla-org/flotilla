@@ -1,0 +1,288 @@
+//! A person is told when crews' conversations are not being saved (#5632): in one message a
+//! host, a line a cause naming its crews, in the inbox, where `flotilla session-log list` says why for a convoy too. It
+//! is withdrawn when they are saved again.
+
+use std::{
+    ops::Range,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
+
+use bytes::Bytes;
+use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE, SESSION_LOG_STORE};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, PersonInboxItem, SessionLogListing, SessionLogUnsaved};
+use futures::stream::BoxStream;
+use object_store::{
+    memory::InMemory, path::Path, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
+    PutOptions, PutPayload, PutResult, Result,
+};
+
+use crate::{message_delivery::operator_message, person_push::person_inbox, text};
+
+/// The command that asks the dummy crew's harness its version.
+const ASKED: &str = "flotilla-dummy-crew --version";
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// What waits for a person about conversations that are not saved.
+async fn told(daemon: &TestDaemon) -> Vec<PersonInboxItem> {
+    person_inbox(daemon).await.into_iter().filter(|item| item.body.starts_with("Conversations aren't being saved on")).collect()
+}
+
+/// What a person is told once `settled` accepts it, waited for in virtual time.
+async fn told_once(daemon: &TestDaemon, what: &str, settled: impl Fn(&[PersonInboxItem]) -> bool) -> Vec<PersonInboxItem> {
+    for _ in 0..3600 {
+        let told = told(daemon).await;
+        if settled(&told) {
+            return told;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("{what}: a person is told {:?}", told(daemon).await);
+}
+
+/// What `flotilla session-log list --convoy` answers for `convoy`.
+async fn listed(daemon: &TestDaemon, convoy: &str) -> (Vec<SessionLogListing>, Vec<SessionLogUnsaved>) {
+    match daemon.execute(CommandAction::QuerySessionLogs { convoy: Some(convoy.to_owned()) }).await {
+        CommandValue::SessionLogs { streams, unsaved } => (streams, unsaved),
+        other => panic!("a listing: {other:?}"),
+    }
+}
+
+async fn environments(daemon: &TestDaemon) -> Vec<String> {
+    daemon.rows("environment", "").await.iter().map(|row| text(row, "resource.name").to_owned()).collect()
+}
+
+/// A coder on a cloud vessel, whose kind says nothing of its harness: its convoy and its vessel's
+/// environment, where the harness does not say its version either.
+async fn crew_of_no_known_version(daemon: &TestDaemon) -> (String, String) {
+    let before = environments(daemon).await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let made = |row: &Row| text(row, "state") == "Realised" && !before.contains(&text(row, "resource.name").to_owned());
+    let vessel = daemon.wait_row("the crew's vessel", "environment", "", made).await;
+    let vessel = text(&vessel, "resource.name").to_owned();
+    assert!(daemon.vendor().fail_commands(&vessel, ASKED, u64::MAX));
+    (convoy, vessel)
+}
+
+/// The thread `convoy`'s coder's hooks named.
+async fn thread_of(daemon: &TestDaemon, convoy: &str) -> String {
+    let identified = |row: &Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
+    text(&daemon.wait_row("the crew's hooks name its thread", "agent_session", "", identified).await, "thread_id").to_owned()
+}
+
+/// Each crew stalls at once and its change request is never merged, so it stays aboard.
+const STALLS: &str = "stall_rate = 1.0";
+const NEVER_MERGED: &str = "merge_after_ms = 86400000";
+
+// The case nobody was told of for a week (#5141): crews of a kind the shipper does not handle, as
+// one whose launch records no harness version and whose vessel does not say it. The first such
+// crew with a conversation reaches a person once, in words that name the host, the cause and the
+// crew, and `session-log list --convoy` names the reason where it listed nothing. A second crew
+// hit by the same cause adds no message. Once their vessels say the version and the logs ship,
+// the message is gone and the listing has the logs.
+#[tokio::test(start_paused = true)]
+async fn crews_of_no_known_harness_version_reach_a_person_once_until_their_logs_ship() {
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let (first, first_vessel) = crew_of_no_known_version(&daemon).await;
+    let thread = thread_of(&daemon, &first).await;
+
+    let once = told_once(&daemon, "the first crew's conversation is not saved", |told| !told.is_empty()).await;
+    let [message] = once.as_slice() else { panic!("told once: {once:?}") };
+    let host = daemon.home_named(&daemon.home()).await;
+    let crew = format!("{first}/coder");
+    assert!(message.body.starts_with(&format!("Conversations aren't being saved on {host}:\n")), "{}", message.body);
+    assert!(message.body.contains(&format!("- no harness version recorded (1 crew): {crew}\n")), "{}", message.body);
+    assert!(message.sender.ends_with("/role:vessels"), "{message:?}");
+
+    let (streams, unsaved) = listed(&daemon, &first).await;
+    assert_eq!(streams, [], "nothing of it is in the store");
+    let reason = "no harness version recorded".to_owned();
+    let not_saved = SessionLogUnsaved { convoy: first.clone(), role: "coder".into(), harness: "claude-code".into(), thread, reason };
+    assert_eq!(unsaved, [not_saved]);
+
+    let (second, second_vessel) = crew_of_no_known_version(&daemon).await;
+    thread_of(&daemon, &second).await;
+    for _ in 0..600 {
+        if !listed(&daemon, &second).await.1.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(listed(&daemon, &second).await.1.len(), 1, "the second crew is not saved either");
+    tokio::time::sleep(10 * MINUTE).await;
+    let both = told(&daemon).await;
+    let [message] = both.as_slice() else { panic!("one message for both crews: {both:?}") };
+    let mut named = [format!("{first}/coder"), format!("{second}/coder")];
+    named.sort();
+    let crews = format!("- no harness version recorded (2 crews): {}", named.join(", "));
+    assert_eq!(message.body.lines().nth(1), Some(crews.as_str()), "the one message counts and names both crews");
+
+    for vessel in [&first_vessel, &second_vessel] {
+        assert!(daemon.vendor().fail_commands(vessel, "", 0));
+    }
+    // Another crew's launch is another look at the running crews.
+    let third = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    told_once(&daemon, "their logs ship", |told| told.is_empty()).await;
+    for convoy in [&first, &second, &third] {
+        // The store has a log once its first lines are flushed.
+        for _ in 0..600 {
+            if !listed(&daemon, convoy).await.0.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let (streams, unsaved) = listed(&daemon, convoy).await;
+        assert_eq!(unsaved, [], "{convoy}");
+        assert!(matches!(streams.as_slice(), [stream] if stream.convoy.as_deref() == Some(convoy.as_str())), "{convoy}: {streams:?}");
+    }
+}
+
+// A crew that has had no conversation says nothing, whatever would refuse its log: here its harness
+// takes twenty minutes to start its session, on a vessel that does not say its version. A person hears
+// of it once its hooks name a thread, and still does from a daemon restarted since.
+#[tokio::test(start_paused = true)]
+async fn a_crew_with_no_conversation_yet_reaches_no_one() {
+    let slow = TestDaemon::builder().agent("stall_rate = 1.0\nsession_start_delay_ms = 1_200_000").change_request(NEVER_MERGED);
+    let mut daemon = slow.session_log_store(true).start().await;
+    let (convoy, _) = crew_of_no_known_version(&daemon).await;
+    tokio::time::sleep(15 * MINUTE).await;
+    assert_eq!(told(&daemon).await, [], "its session has named no thread");
+    assert_eq!(listed(&daemon, &convoy).await, (Vec::new(), Vec::new()));
+
+    thread_of(&daemon, &convoy).await;
+    let once = told_once(&daemon, "its conversation is not saved", |told| !told.is_empty()).await;
+    assert!(matches!(once.as_slice(), [one] if one.body.contains(&format!("{convoy}/coder"))), "{once:?}");
+
+    daemon = daemon.restart().await;
+    tokio::time::sleep(10 * MINUTE).await;
+    assert_eq!(told(&daemon).await, once, "still told, and not again");
+}
+
+/// The fleet's session-log store, which refuses every request while `refusing`.
+#[derive(Debug)]
+struct Store {
+    held: InMemory,
+    refusing: AtomicBool,
+}
+
+impl Store {
+    fn refused(&self) -> Result<()> {
+        match self.refusing.load(Ordering::SeqCst) {
+            true => Err(object_store::Error::PermissionDenied { path: "sessions".into(), source: "the token expired".into() }),
+            false => Ok(()),
+        }
+    }
+}
+
+impl std::fmt::Display for Store {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the fleet's session-log store")
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for Store {
+    async fn put_opts(&self, at: &Path, payload: PutPayload, options: PutOptions) -> Result<PutResult> {
+        self.refused()?;
+        self.held.put_opts(at, payload, options).await
+    }
+
+    async fn put_multipart_opts(&self, at: &Path, options: PutMultipartOptions) -> Result<Box<dyn MultipartUpload>> {
+        self.refused()?;
+        self.held.put_multipart_opts(at, options).await
+    }
+
+    async fn get_opts(&self, at: &Path, options: GetOptions) -> Result<GetResult> {
+        self.refused()?;
+        self.held.get_opts(at, options).await
+    }
+
+    async fn get_ranges(&self, at: &Path, ranges: &[Range<u64>]) -> Result<Vec<Bytes>> {
+        self.refused()?;
+        self.held.get_ranges(at, ranges).await
+    }
+
+    async fn delete(&self, at: &Path) -> Result<()> {
+        self.refused()?;
+        self.held.delete(at).await
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, Result<ObjectMeta>> {
+        match self.refused() {
+            Ok(()) => self.held.list(prefix),
+            Err(refused) => Box::pin(futures::stream::iter([Err(refused)])),
+        }
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> Result<ListResult> {
+        self.refused()?;
+        self.held.list_with_delimiter(prefix).await
+    }
+
+    async fn copy(&self, from: &Path, to: &Path) -> Result<()> {
+        self.refused()?;
+        self.held.copy(from, to).await
+    }
+
+    async fn copy_if_not_exists(&self, from: &Path, to: &Path) -> Result<()> {
+        self.refused()?;
+        self.held.copy_if_not_exists(from, to).await
+    }
+}
+
+/// Sends `convoy`'s coder a message, which its next turn takes up and its transcript records.
+async fn send(daemon: &TestDaemon, convoy: &str, name: &str) {
+    let project = flotilla_address::Address::project("fleet").expect("the fleet project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, convoy, "coder").expect("the coder's seat");
+    let document = operator_message(name, &inbox.to_string());
+    let applied = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
+}
+
+// A store that refuses the crews' logs reaches a person once for all of them: two crews whose logs
+// it will not open are one message, naming the store and what it said. Crews whose logs ship say
+// nothing. When the store takes logs again the message is withdrawn, and when it later refuses a
+// log already open, at the crew's next lines, a person is told again, until it takes those too.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_refuses_logs_reaches_a_person_once_for_all_its_crews_until_it_takes_them() {
+    let store = Arc::new(Store { held: InMemory::new(), refusing: AtomicBool::new(true) });
+    let logs = Arc::clone(&store) as Arc<dyn ObjectStore>;
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_logs_in(logs).start().await;
+    let first = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let once = told_once(&daemon, "the store refuses the first crew's log", |told| !told.is_empty()).await;
+    let [message] = once.as_slice() else { panic!("told once: {once:?}") };
+    let cause = format!("- the log could not be shipped to {SESSION_LOG_STORE} (1 crew): {first}/coder. It said: ");
+    assert!(message.body.contains(&cause) && message.body.contains("the token expired"), "{}", message.body);
+    // The listing cannot read the store either, and still says why.
+    let (streams, unsaved) = listed(&daemon, &first).await;
+    assert!(streams.is_empty() && matches!(unsaved.as_slice(), [crew] if crew.reason.contains("the token expired")), "{unsaved:?}");
+
+    let second = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    thread_of(&daemon, &second).await;
+    tokio::time::sleep(10 * MINUTE).await;
+    assert_eq!(listed(&daemon, &second).await.1.len(), 1, "the second crew is not saved either");
+    let both = told(&daemon).await;
+    let [message] = both.as_slice() else { panic!("one message for both crews: {both:?}") };
+    assert!(message.body.contains("(2 crews)"), "the one message counts both crews: {}", message.body);
+    assert!([&first, &second].iter().all(|convoy| message.body.contains(&format!("{convoy}/coder"))), "{}", message.body);
+
+    store.refusing.store(false, Ordering::SeqCst);
+    // Another crew's launch is another look at the running crews.
+    daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    told_once(&daemon, "the store takes their logs", |told| told.is_empty()).await;
+    assert_eq!(listed(&daemon, &first).await.1, [], "{first} is saved");
+    tokio::time::sleep(10 * MINUTE).await;
+    assert_eq!(told(&daemon).await, [], "crews whose logs ship say nothing");
+
+    store.refusing.store(true, Ordering::SeqCst);
+    send(&daemon, &first, "meanwhile").await;
+    let again = told_once(&daemon, "the store refuses the first crew's next lines", |told| !told.is_empty()).await;
+    assert!(matches!(again.as_slice(), [one] if one.body.contains(&format!("(1 crew): {first}/coder"))), "{again:?}");
+    assert_ne!(again, once, "a new episode is told anew");
+    store.refusing.store(false, Ordering::SeqCst);
+    told_once(&daemon, "the store takes its lines", |told| told.is_empty()).await;
+}

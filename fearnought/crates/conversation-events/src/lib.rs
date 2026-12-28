@@ -65,6 +65,54 @@ macro_rules! item_starts {
 }
 item_starts!(TextMessageStart, ToolCallStart, ReasoningMessageStart, Custom);
 
+/// `Event::seq` and `Event::seq_mut`, over the events that have one.
+macro_rules! numbered {
+    ($($kind:ident),* $(,)?) => {
+        impl Event {
+            /// 0 for a Hello or an unknown event.
+            pub fn seq(&self) -> u64 {
+                match self {
+                    Event::Hello(_) | Event::Unknown => 0,
+                    $(Event::$kind(e) => e.seq,)*
+                }
+            }
+
+            /// None for a Hello or an unknown event.
+            pub fn seq_mut(&mut self) -> Option<&mut u64> {
+                match self {
+                    Event::Hello(_) | Event::Unknown => None,
+                    $(Event::$kind(e) => Some(&mut e.seq),)*
+                }
+            }
+        }
+    };
+}
+numbered!(
+    RunStarted,
+    RunFinished,
+    RunError,
+    TextMessageStart,
+    TextMessageContent,
+    TextMessageEnd,
+    ToolCallStart,
+    ToolCallArgs,
+    ToolCallEnd,
+    ToolCallResult,
+    ToolCallOutput,
+    ReasoningStart,
+    ReasoningMessageStart,
+    ReasoningMessageContent,
+    ReasoningMessageEnd,
+    ReasoningEnd,
+    MessagesSnapshot,
+    StateSnapshot,
+    StateDelta,
+    ActivitySnapshot,
+    ActivityDelta,
+    Custom,
+    Raw,
+);
+
 impl Event {
     /// Empty for a Hello or an unknown event.
     pub fn thread_id(&self) -> &str {
@@ -93,36 +141,6 @@ impl Event {
             Event::ActivityDelta(e) => &e.thread_id,
             Event::Custom(e) => &e.thread_id,
             Event::Raw(e) => &e.thread_id,
-        }
-    }
-
-    /// 0 for a Hello or an unknown event.
-    pub fn seq(&self) -> u64 {
-        match self {
-            Event::Hello(_) | Event::Unknown => 0,
-            Event::RunStarted(e) => e.seq,
-            Event::RunFinished(e) => e.seq,
-            Event::RunError(e) => e.seq,
-            Event::TextMessageStart(e) => e.seq,
-            Event::TextMessageContent(e) => e.seq,
-            Event::TextMessageEnd(e) => e.seq,
-            Event::ToolCallStart(e) => e.seq,
-            Event::ToolCallArgs(e) => e.seq,
-            Event::ToolCallEnd(e) => e.seq,
-            Event::ToolCallResult(e) => e.seq,
-            Event::ToolCallOutput(e) => e.seq,
-            Event::ReasoningStart(e) => e.seq,
-            Event::ReasoningMessageStart(e) => e.seq,
-            Event::ReasoningMessageContent(e) => e.seq,
-            Event::ReasoningMessageEnd(e) => e.seq,
-            Event::ReasoningEnd(e) => e.seq,
-            Event::MessagesSnapshot(e) => e.seq,
-            Event::StateSnapshot(e) => e.seq,
-            Event::StateDelta(e) => e.seq,
-            Event::ActivitySnapshot(e) => e.seq,
-            Event::ActivityDelta(e) => e.seq,
-            Event::Custom(e) => e.seq,
-            Event::Raw(e) => e.seq,
         }
     }
 }

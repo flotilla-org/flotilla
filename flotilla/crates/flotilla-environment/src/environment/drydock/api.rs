@@ -56,7 +56,10 @@ pub enum ApiError {
     NotReady(String),
     /// The host did not become ready in time; drydock's last readiness.
     ReadinessTimeout(String),
-    /// The call failed before the host answered, or its answer was not the API's.
+    /// No answer came: the wait for it ended, or the connection did. What was asked may have
+    /// been done.
+    Unanswered(String),
+    /// The answer was not the API's, or the request could not be sent as asked.
     Other(String),
 }
 /// The protocol errors this adapter tells apart.
@@ -64,6 +67,8 @@ pub enum ApiError {
 pub enum ProtocolErrorKind {
     NotFound,
     Refused,
+    /// The host or its vendor cannot serve the request now, or did not finish it in its time.
+    Unavailable,
     Other,
 }
 impl ApiError {
@@ -85,6 +90,7 @@ impl std::fmt::Display for ApiError {
             Self::Protocol { description, .. } => write!(f, "drydock provider {description}"),
             Self::NotReady(reason) => write!(f, "drydock provider not ready: {reason}"),
             Self::ReadinessTimeout(reason) => write!(f, "drydock provider readiness timed out: {reason}"),
+            Self::Unanswered(reason) => write!(f, "drydock gave no answer: {reason}"),
             Self::Other(description) => f.write_str(description),
         }
     }
@@ -378,10 +384,19 @@ pub struct Mounted {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Observation {
     Running,
-    Stopped { cause: StopCause },
-    Gone { cause: GoneCause },
+    // Drydock states a cause only where its vendor does.
+    Stopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<StopCause>,
+    },
+    Gone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<GoneCause>,
+    },
     Transitioning {},
-    Unknown { reason: UnknownReason },
+    Unknown {
+        reason: UnknownReason,
+    },
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -444,11 +459,21 @@ pub struct Event {
 pub enum EventKind {
     Created,
     Running {},
-    Stopped { cause: StopCause },
-    Paused { cause: StopCause },
+    Stopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<StopCause>,
+    },
+    Paused {
+        cause: StopCause,
+    },
     Resumed,
-    Gone { cause: GoneCause },
-    Exposure { name: String },
+    Gone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<GoneCause>,
+    },
+    Exposure {
+        name: String,
+    },
 }
 
 /// The kind of a vessel's reach. Its endpoint and secret stay with drydock.

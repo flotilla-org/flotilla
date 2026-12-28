@@ -91,6 +91,9 @@ impl Provider for RemoteProvider {
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.declaration.rate_limits.clone()
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        self.declaration.time_limits.clone()
+    }
     fn readiness(&self, c: &Credentials) -> Readiness {
         let readiness = self.readiness.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         if !matches!(readiness, Readiness::Ready | Readiness::MissingCredential { .. }) {

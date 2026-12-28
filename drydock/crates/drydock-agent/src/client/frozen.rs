@@ -24,7 +24,14 @@ impl UpgradePath {
         let driver = tokio::spawn(async move {
             let _ = connection.with_upgrades().await;
         });
-        let hello = Hello { fingerprint: String::new(), features: vec![], platform: None, boot_id: String::new(), probation: false };
+        let hello = Hello {
+            fingerprint: String::new(),
+            features: vec![],
+            platform: None,
+            boot_id: String::new(),
+            probation: false,
+            versions: None,
+        };
         let mut path = Self { sender, driver, hello };
         path.hello = decode(path.send("GET", "/hello", &[], empty()).await?, "GET", "/hello").await?;
         Ok(path)
@@ -125,9 +132,21 @@ impl UpgradePath {
     pub(super) async fn confirm(&mut self) -> io::Result<()> {
         self.exchange("POST", "/upgrade/confirm", &[], empty()).await.map(drop)
     }
+    /// Fails unless the agent is for `platform`. Agents older than platform
+    /// reporting send none, and pass.
+    pub(super) fn check_platform(&self, platform: &Platform) -> io::Result<()> {
+        match &self.hello.platform {
+            Some(reported) if reported != platform => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("vessel was prepared for {platform} but its agent reports {reported}"),
+            )),
+            _ => Ok(()),
+        }
+    }
     /// Carry on over the current wire on this connection. Only an agent
-    /// whose hello matched `expected` is asked: the route belongs to this
-    /// build's wire, not to the frozen path.
+    /// whose hello matched `expected`, or which speaks a version this build
+    /// speaks, is asked: the route belongs to the current wire, not to the
+    /// frozen path.
     pub(super) async fn into_client(mut self, expected: &str) -> io::Result<Client> {
         let headers = [("connection", "upgrade".to_owned()), ("upgrade", crate::CONTROL.to_owned())];
         let mut response = self.request("GET", "/control", &headers, empty()).await?;

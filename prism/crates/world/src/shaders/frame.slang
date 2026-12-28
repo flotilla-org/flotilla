@@ -22,7 +22,7 @@ struct Frame {
     float4 rimLight;
 #ifndef PRISM_LENS_ONLY
     float4 patchControls; // beat, swell, glow, tension
-    float4 optics; // study (1 porcelain, 2 jewels), develop (0 film, 1 original, 2 display-linear), aspect, coverage alpha
+    float4 optics; // study (1 porcelain, 2 jewels), develop (0 film, 1 original, 2 display-linear, 3 ungraded displays), aspect, coverage alpha
     float4 shaft; // centre and radius of a sunlit scattering volume
     float4 crop; // scale and offset within this lens
     float4 aperture; // signed radius (+ incoming), star, centre in NDC

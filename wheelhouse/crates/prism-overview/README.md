@@ -106,3 +106,38 @@ against a signed Prism build. It moves two cameras in opposite directions,
 counts distinct poses consumed and uploads, and compares the primary
 window's captures against independent preparation. The layer tests also
 hold a displayed image across skipped versions and close a peer.
+
+## Optional scenery and passive activity instrument
+
+`WH_WORLD_BACKDROP=1` keeps the chart or island coast in a named assembly and
+enables platform models. One observer group shares the source. Each worker
+still owns its target, GPU cache and last uploaded revision. A worker that
+missed an edit rebuilds from the latest full mesh. With the switch unset
+the scenery remains inline.
+
+On macOS build from wheelhouse with `WHEELHOUSE_PRISM_BUILD=1` and
+`WHEELHOUSE_PRISM_CONTROLS=1` for the optional panel. This selects the
+`wheelhouse-ffi/prism-controls` feature, which brings in
+`prism-overview/control-study`. On that build `WH_CONTROL_STUDY=lights`
+mounts a passive panel in 3D Scatter. Six strips show the fraction working
+in the first six groups. Fifteen keys show current or failed, attention,
+working and idle activity by cluster. `WH_CONTROL_STUDY=1` also moves the
+keys. No option adds input bindings. Selecting Islands removes the panel.
+Both runtime options are off by default.
+
+From wheelhouse run the signed two-window replay with
+`python3 tools/prism-overview/verify-observers.py /tmp/overview-scenery --scenery`.
+It compares eight primary frames for each layout between inline independent
+and retained shared scenes, checks camera movement and source reuse in both
+windows and verifies the instrument visibly changes Scatter. Add `--audit` to
+recheck existing captures. Run the lighting and geometry reference comparisons
+with `WH_CONTROL_STUDY=lights cargo test -p prism-overview --features control-study --lib world::controls -- --ignored --test-threads 1 --nocapture`
+and repeat with `WH_CONTROL_STUDY=1`.
+
+For matched Metal images, run
+`cargo test --locked -p prism-overview --lib retained_scenery_across_cameras -- --ignored --nocapture`.
+Repeat with `--features control-study` before the test filter and each panel setting.
+The comparison covers both layouts, seven poses, five differently sized or oriented
+views, a held image, and CPU and GPU motion. It compares the shared retained
+scene against a full inline CPU preparation for each view. Those upload counts
+measure both sharing and retention together.

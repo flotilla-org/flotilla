@@ -3,7 +3,7 @@ use flotilla_schema::{EncodeError, Kind, Ref};
 use flotilla_schema_sqlite::StoreError;
 
 use crate::fixtures::{
-    agent_session, origin, store,
+    agent_session, kind_tables, origin, store,
     synthetic::{AgentName, Reference},
     AgentSession, Referral, Resource, LOCAL,
 };
@@ -51,36 +51,27 @@ fn timestamps_truncate_to_microseconds() {
     assert_eq!(early, Some(DateTime::from_timestamp(-1, 999_999_000).expect("in range")));
     drop(read);
 
-    let conn = store.into_connection();
-    let stored: i64 = conn.query_row("SELECT sent_at FROM referral ORDER BY id LIMIT 1", [], |row| row.get(0)).expect("raw");
+    let conn = kind_tables(&store);
+    let stored: i64 = conn.query_row("SELECT max(sent_at) FROM referral", [], |row| row.get(0)).expect("raw");
     assert_eq!(stored, 1_700_000_000_123_456);
 }
 
-// Behaviour (#3320 references): a reference may precede its target. Writing it creates the
-// target's identity row, and inserting the target later (here an engine kind, the session)
-// takes that same identity.
+// Behaviour (#3320 references): a reference may precede its target, which is held only from its own
+// create: the reference reads back as written before and after it.
 #[test]
-fn references_to_missing_targets_create_their_identity() {
+fn a_reference_may_precede_its_target() {
     let mut store = store();
     let mut write = store.write().expect("write");
     let value = Referral { session: Ref::new("later", LOCAL), in_reply_to: Some(Ref::new("gone", "elsewhere")), ..Referral::sample() };
     let stamp = write.insert("m", &value, &origin()).expect("insert");
-    let session =
-        write.resolve(Resource::<AgentSession>::CODE, "later", LOCAL).expect("resolve").expect("identity created by the reference");
-    let reply = write.resolve(Referral::CODE, "gone", "elsewhere").expect("resolve").expect("identity created by the reference");
-    assert_eq!(write.load::<Referral>(reply).expect("load"), None, "an identity is not a resource");
+    assert_eq!(write.resolve(Resource::<AgentSession>::CODE, "later", LOCAL).expect("resolve"), None);
+    assert_eq!(write.load::<Referral>(stamp.id).expect("load").expect("present").value, value);
     let target = write.insert("later", &agent_session::sample(), &origin()).expect("target inserted after the reference");
-    assert_eq!(target.id, session);
     write.commit().expect("commit");
 
     let mut read = store.read().expect("read");
+    assert_eq!(read.resolve(Resource::<AgentSession>::CODE, "later", LOCAL).expect("resolve"), Some(target.id));
     assert_eq!(read.load::<Referral>(stamp.id).expect("load").expect("present").value, value);
-    drop(read);
-    let conn = store.into_connection();
-    let stored: (i64, i64) = conn
-        .query_row("SELECT session, in_reply_to FROM referral WHERE id = ?1", [stamp.id.0], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("raw");
-    assert_eq!(stored, (session.0, reply.0));
 }
 
 // Behaviour (#3320 interning): equal interned strings share one row per domain across resources;
@@ -95,7 +86,7 @@ fn equal_interned_strings_share_one_row_per_domain() {
         write.insert(name, &value, &origin()).expect("insert");
     }
     write.commit().expect("commit");
-    let conn = store.into_connection();
+    let conn = kind_tables(&store);
     let rows: i64 = conn.query_row("SELECT count(*) FROM strings WHERE s = 'carol'", [], |row| row.get(0)).expect("count");
     assert_eq!(rows, 2);
     let distinct: i64 = conn

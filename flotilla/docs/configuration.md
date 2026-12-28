@@ -77,7 +77,7 @@ Commands that manage this machine's daemon (`flotilla daemon …`, `flotilla dae
 
 On a machine that uses another's daemon, paths mean different things by command:
 
-- `artifact get` writes the file on this machine.
+- `artifact get` prints the artifact here, and with `--output` writes the file on this machine.
 - `repo add`, `convoy … create --adopt-checkout` and other paths in a command name files on the home's machine.
 - `[convoy] auto_attach`, key bindings and open views are read from this machine's configuration.
 
@@ -1427,10 +1427,32 @@ named storage or on the host saves the write, and nothing depends on it.
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.
 
+When a running crew has a conversation that its host is not saving, a person is
+told in the inbox: one message for the host, from the fleet's `vessels` role,
+with a line for each cause that names the crews it hits. For example:
+
+```text
+Conversations aren't being saved on feta:
+- no harness version recorded (2 crews): work#3/coder, docs#1/writer
+```
+
+The causes are a launch that recorded no harness home or version (and whose
+vessel does not say the version), a harness version whose log layout Flotilla
+has not recorded, a vessel whose agent cannot follow files, and a store that
+does not open the log or refuses a write. A crew whose harness has not yet named
+its thread has no conversation and is not counted. The host has one
+message however many crews and causes there are: it is replaced as crews join
+and causes end, and a cause that is new on the host is told afresh, also to a
+person who acknowledged the earlier one. The
+message is withdrawn once every such crew's log ships. A host with no
+`[[blob_stores]]` ships nothing and tells no one.
+
 `flotilla session-log list [--convoy <c>]` lists the threads the stores hold.
 Each row shows the thread as `<harness>:<thread>`, the seat whose AgentSession
 ran it, its generations, when its first and last chunks were shipped, and
-whether its newest generation is closed. `flotilla session-log read
+whether its newest generation is closed. A running crew whose log the answering host
+is not saving is listed after them with `not saved:` and the reason; in `--json`
+it is an object with `convoy`, `role`, `harness`, `thread` and `reason`. `flotilla session-log read
 <harness>:<thread> [--from <cursor>]` prints the shipped transcript about 1 MiB
 at a time, checked as it was written (each generation's chunks in order, joined
 by their hash chain). It names the cursor (`<generation>.<seq>`) for the next

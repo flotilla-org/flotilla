@@ -866,6 +866,52 @@ async fn hello_without_platform_gets_the_prepared_platforms_build() {
     assert!(!versions.is_empty() && versions.iter().all(|v| *v == http::Version::HTTP_11), "{versions:?}");
 }
 
+// Two hosts share a vessel's agent: the one that chose its build, and one of
+// another release, which uses the agent as it is. The first keeps its
+// connection, and the agent process stays the same.
+#[tokio::test]
+async fn a_second_host_uses_the_agent_the_first_one_chose() {
+    let build = b"the deciding host's build";
+    // An upgrade needs an installed executable to back up; without one it is refused.
+    let h = harness_with(false, "", |guest, dir| Agent::new(guest, sha256(build), install(&dir.join("agent"), build))).await;
+    let platform = Platform::current();
+    let deciding = Client::connect_current(|| h.dial.connect(), &platform, build, Duration::from_secs(5)).await.unwrap();
+    let second = Client::connect_running(h.dial.connect().await.unwrap(), &platform).await.unwrap();
+    second.configure(Configuration::default()).await.unwrap();
+    assert_eq!(second.hello(), deciding.hello());
+    deciding.configuration().await.unwrap();
+    assert!(!h.agent.is_finished(), "the agent was never told to re-exec");
+}
+
+// A host that does not choose the agent refuses one it shares no version with,
+// or one from before versions whose wire is older than version 1, and pushes
+// nothing to either.
+#[tokio::test]
+async fn a_running_agent_with_no_common_version_is_refused_untouched() {
+    let next = drydock_agent::VERSIONS.current + 1;
+    for (hello, reason) in [
+        (
+            serde_json::json!({"fingerprint": "newer", "features": ["activity"], "versions": {"oldest": next, "current": next}}),
+            format!("agent newer speaks versions {next}-{next}"),
+        ),
+        (serde_json::json!({"fingerprint": "older", "features": ["services"]}), "agent older states no version".into()),
+    ] {
+        let (host, pushes, _) = hello_only_guest(hello).await;
+        let error = Client::connect_running(host, &Platform::current()).await.err().expect("no version in common");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains(&reason), "{error}");
+        assert!(pushes.lock().unwrap().is_empty());
+    }
+}
+
+// The last releases before versions speak version 1: they list "activity".
+#[test]
+fn an_agent_from_just_before_versions_speaks_version_1() {
+    let hello = serde_json::json!({"fingerprint": "released", "features": ["services", "activity"]});
+    let hello: drydock_agent::Hello = serde_json::from_value(hello).unwrap();
+    assert_eq!(hello.spoken(), Some(drydock_agent::VersionRange { oldest: 1, current: 1 }));
+}
+
 type EventLines =
     tokio::io::Lines<tokio_util::io::StreamReader<futures_util::stream::BoxStream<'static, std::io::Result<bytes::Bytes>>, bytes::Bytes>>;
 /// `/events` from the start, as lines, on the harness's raw connection.

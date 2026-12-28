@@ -334,7 +334,11 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
         Some(self)
     }
 
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, opts: &PrepareOpts) -> Result<super::PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        opts: &PrepareOpts,
+    ) -> Result<super::PreparedEnvironment, super::EnvironmentProvisionError> {
         #[cfg(all(unix, not(target_os = "linux")))]
         if self.inner.connector.is_none() {
             return Err("guest platform linux/amd64: Docker requires a Linux daemon-adjacent socket transport".into());
@@ -344,7 +348,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
             return Err(format!(
                 "unsupported guest platform {}; Docker admits linux/amd64",
                 opts.platform.as_ref().expect("requested platform")
-            ));
+            )
+            .into());
         }
         if Some(super::EnvironmentInput::of(spec)?) != self.legacy_input() {
             return Err("Docker provider requires a Docker environment spec".into());
@@ -970,7 +975,7 @@ fn classify_provider_state(status: &str, runtime: &flotilla_protocol::Environmen
     match status {
         "running" => ObservationState::Running,
         "created" | "restarting" => ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive },
-        "paused" => ObservationState::Stopped { cause: StoppedCause::PausedByProvider },
+        "paused" => ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) },
         "exited" | "dead" => {
             let cause = match runtime.termination.as_ref() {
                 Some(exit) => match exit.cause {
@@ -985,7 +990,7 @@ fn classify_provider_state(status: &str, runtime: &flotilla_protocol::Environmen
                     }
                 }
             };
-            ObservationState::Gone { cause }
+            ObservationState::Gone { cause: Some(cause) }
         }
         other => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: format!("Docker status {other}") } },
     }
@@ -1382,15 +1387,15 @@ mod seam_tests {
         match status {
             "running" => assert_eq!(actual, ObservationState::Running),
             "created" | "restarting" => assert_eq!(actual, ObservationState::Unknown { reason: UnknownReason::GuestUnresponsive }),
-            "paused" => assert_eq!(actual, ObservationState::Stopped { cause: StoppedCause::PausedByProvider }),
-            "exited" | "dead" => assert_eq!(actual, ObservationState::Gone { cause: expected.clone() }),
+            "paused" => assert_eq!(actual, ObservationState::Stopped { cause: Some(StoppedCause::PausedByProvider) }),
+            "exited" | "dead" => assert_eq!(actual, ObservationState::Gone { cause: Some(expected.clone()) }),
             _ => assert!(matches!(actual, ObservationState::Unknown { reason: UnknownReason::ProviderApiError { .. } })),
         }
     }
 }
 
 impl DockerEnvironmentProvider {
-    async fn prepare_agent_image(&self, original: ImageId) -> Result<super::PreparedEnvironment, String> {
+    async fn prepare_agent_image(&self, original: ImageId) -> Result<super::PreparedEnvironment, super::EnvironmentProvisionError> {
         #[cfg(not(unix))]
         {
             let _ = original;

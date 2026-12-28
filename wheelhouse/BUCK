@@ -33,7 +33,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(feature,values(\"control-study\",\"world-pages\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -79,7 +79,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(feature,values(\"control-study\",\"world-pages\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2021,7 +2021,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2076,7 +2076,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2143,7 +2143,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2211,7 +2211,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2279,7 +2279,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2347,7 +2347,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2415,7 +2415,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2483,7 +2483,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2551,7 +2551,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2619,7 +2619,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2687,7 +2687,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2755,7 +2755,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2823,7 +2823,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2891,7 +2891,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2959,7 +2959,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3027,7 +3027,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3095,7 +3095,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3163,7 +3163,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3231,7 +3231,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3299,7 +3299,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3367,7 +3367,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3435,7 +3435,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3502,7 +3502,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3563,7 +3563,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -4981,6 +4981,60 @@ rust_test(
 )
 
 rust_test(
+    name = "wheelhouse-tables-test-finished",
+    srcs = glob(["crates/wheelhouse-tables/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl"], exclude = ["crates/wheelhouse-tables/target/**", "crates/wheelhouse-tables/**/node_modules/**"]),
+    crate = "finished",
+    crate_root = "crates/wheelhouse-tables/tests/finished.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "finished",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "wheelhouse-tables",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//binnacle:binnacle-core",
+        "//binnacle:binnacle-described",
+        "//binnacle:binnacle-format",
+        "//binnacle:binnacle-group",
+        "//binnacle:binnacle-layout",
+        "//binnacle:binnacle-memory",
+        "//rigging:rigging-verbs",
+        "//rigging:tender-types",
+        "//third-party:hegeltest",
+        "//third-party:serde_json",
+        "//wheelhouse:wheelhouse-core",
+        ":wheelhouse-tables",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-tables",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
     name = "wheelhouse-tables-test-fixture",
     srcs = glob(["crates/wheelhouse-tables/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl"], exclude = ["crates/wheelhouse-tables/target/**", "crates/wheelhouse-tables/**/node_modules/**"]),
     crate = "fixture",
@@ -5578,7 +5632,7 @@ rustfmt_check(
     name = "wheelhouse-tables-rustfmt",
     srcs = glob(["crates/wheelhouse-tables/**", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl"], exclude = ["crates/wheelhouse-tables/target/**", "crates/wheelhouse-tables/**/node_modules/**"]),
     roots = {
-        "2021": ["crates/wheelhouse-tables/src/lib.rs", "crates/wheelhouse-tables/tests/copy.rs", "crates/wheelhouse-tables/tests/dismiss.rs", "crates/wheelhouse-tables/tests/filter.rs", "crates/wheelhouse-tables/tests/find.rs", "crates/wheelhouse-tables/tests/fixture.rs", "crates/wheelhouse-tables/tests/fleets.rs", "crates/wheelhouse-tables/tests/items.rs", "crates/wheelhouse-tables/tests/menu.rs", "crates/wheelhouse-tables/tests/opens.rs", "crates/wheelhouse-tables/tests/picker.rs", "crates/wheelhouse-tables/tests/picker_allocations.rs", "crates/wheelhouse-tables/tests/reads.rs", "crates/wheelhouse-tables/tests/subjects.rs", "crates/wheelhouse-tables/tests/tables.rs", "crates/wheelhouse-tables/tests/unlisted.rs"],
+        "2021": ["crates/wheelhouse-tables/src/lib.rs", "crates/wheelhouse-tables/tests/copy.rs", "crates/wheelhouse-tables/tests/dismiss.rs", "crates/wheelhouse-tables/tests/filter.rs", "crates/wheelhouse-tables/tests/find.rs", "crates/wheelhouse-tables/tests/finished.rs", "crates/wheelhouse-tables/tests/fixture.rs", "crates/wheelhouse-tables/tests/fleets.rs", "crates/wheelhouse-tables/tests/items.rs", "crates/wheelhouse-tables/tests/menu.rs", "crates/wheelhouse-tables/tests/opens.rs", "crates/wheelhouse-tables/tests/picker.rs", "crates/wheelhouse-tables/tests/picker_allocations.rs", "crates/wheelhouse-tables/tests/reads.rs", "crates/wheelhouse-tables/tests/subjects.rs", "crates/wheelhouse-tables/tests/tables.rs", "crates/wheelhouse-tables/tests/unlisted.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -5621,6 +5675,7 @@ rust_library(
         "//binnacle:binnacle-described",
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:http-body-util",
         "//third-party:hyper",
@@ -5669,6 +5724,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -5725,6 +5781,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -5782,6 +5839,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -5839,6 +5897,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -5896,6 +5955,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -5953,6 +6013,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -6010,6 +6071,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -6067,6 +6129,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -6124,6 +6187,7 @@ rust_test(
         "//binnacle:binnacle-described-http",
         "//binnacle:binnacle-format",
         "//binnacle:binnacle-testkit",
+        "//rigging:tender-client",
         "//rigging:tender-types",
         "//third-party:hegeltest",
         "//third-party:http-body-util",
@@ -7086,7 +7150,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7146,7 +7210,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7218,7 +7282,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7290,7 +7354,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -7356,7 +7420,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\",\"prism-controls\",\"world-pages\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",

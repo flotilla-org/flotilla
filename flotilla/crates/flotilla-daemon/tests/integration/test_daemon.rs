@@ -217,19 +217,43 @@ async fn a_crew_members_row_shows_its_agent_session_at_another_home() {
 #[tokio::test(start_paused = true)]
 async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_watch() {
     // Fleet hosts trust each other's Tender: either may observe a forge source the other asks about.
+    // A crew that finishes takes its rows with it at both homes; one that stalls keeps them.
     // a starts first, so its copy of the Fleet project is the earliest and a is the project's home.
-    let a = TestDaemon::builder().settings("host_name = \"tables-a\"\n").tender(true).start().await;
+    let a = TestDaemon::builder().agent("stall_rate = 1.0").settings("host_name = \"tables-a\"\n").tender(true).start().await;
     tokio::time::advance(std::time::Duration::from_secs(1)).await;
     let b = TestDaemon::builder().settings("host_name = \"tables-b\"\n").tender(true).start().await;
-    TestDaemon::trust(&a, &b).await;
-    // Read before the peering, while a holds only its own Host.
+    // Read before the two are joined, while a holds only its own Host: trust alone brings a b's.
     let a_home = home(&a).await;
+    TestDaemon::trust(&a, &b).await;
     let _peering = TestDaemon::link(&a, &b).await;
     let mut convoys = b.watch_table("convoys").await;
     let convoy = a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let session = b
-        .wait_row("a's crew session", "agent_session", "", |row| text(row, "convoy") == convoy && text(row, "resource.home") == a_home)
-        .await;
+    // The title of the convoy's next row to arrive as an upsert.
+    let mut upserted = async || {
+        let arrived = async {
+            loop {
+                match convoys.next().await {
+                    Message::Upsert { row, .. } if text(&row, "metadata.name") == convoy => break row,
+                    _ => {}
+                }
+            }
+        };
+        let row = tokio::time::timeout(std::time::Duration::from_secs(60 * 60), arrived).await.expect("a change at a reaches b's watch");
+        assert_eq!(text(&row, "home"), a_home, "a's row: {row:?}");
+        text(&row, "spec.title").to_owned()
+    };
+    // No deadline here runs on the time a's news takes to reach b: b is waited for until it holds what
+    // a had written. The later change is made once the creation has arrived, as changes that cross
+    // together arrive as one, and after a has the session, so that b, holding the change, holds the
+    // session.
+    b.at_least(&a.written()).await;
+    assert_eq!(upserted().await, "", "the convoy as it was created");
+    let ours = |row: &crate::Row| text(row, "convoy") == convoy && text(row, "resource.home") == a_home;
+    a.wait_row("its crew session", "agent_session", "", ours).await;
+    let renamed = a.execute(CommandAction::ConvoyRename { namespace: None, name: convoy.clone(), title: "Renamed at a".into() }).await;
+    assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
+    b.at_least(&a.written()).await;
+    let session = b.wait_row("a's crew session", "agent_session", "", ours).await;
     assert!(!text(&session, "address").is_empty(), "{session:?}");
     use flotilla_resources::Resource as _;
     // Both homes hold the Fleet project under one name; a table keyed by name shows one row of
@@ -247,20 +271,7 @@ async fn another_homes_convoy_and_session_are_rows_here_and_its_changes_reach_a_
     }
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(held[0]["metadata.annotations"].get(flotilla_resources::ORIGIN_ROOT_ANNOTATION).is_none(), "b's own copy: {held:?}");
-    // The convoy's creation at a, then a later change there, each arrive as an upsert.
-    let mut upserts = Vec::new();
-    let changed = tokio::time::timeout(std::time::Duration::from_secs(60 * 60), async {
-        while upserts.len() < 2 {
-            if let Message::Upsert { row, .. } = convoys.next().await {
-                if text(&row, "metadata.name") == convoy {
-                    assert_eq!(text(&row, "home"), a_home, "a's row: {row:?}");
-                    upserts.push(row);
-                }
-            }
-        }
-    })
-    .await;
-    assert!(changed.is_ok(), "the convoy's changes at a reach b's watch: {upserts:?}");
+    while upserted().await != "Renamed at a" {}
 }
 
 // Once the peering drops, another home's crew reading goes stale here at the moment it stops

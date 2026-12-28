@@ -167,6 +167,12 @@ internal UIShell_Overview
 uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B32 motion)
 {
   UIShell_Overview o = {0};
+  if(uishell_overview_benchmark.enabled)
+  {
+    UIShell_OverviewBenchmark *bench=&uishell_overview_benchmark;
+    U32 peer=bench->peer_window && ws->cfg_id==bench->peer_window;
+    region=shift_2f32(region,bench->viewport_offsets[peer]);
+  }
   o.region = region;
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
   if(state->core == 0) { return o; }
@@ -396,6 +402,9 @@ struct UIShell_OverviewMove
   B32 activates;
   U64 activate_item;
   CFG_ID keyboard_workspace;
+#if WH_PRISM_PAGES
+  CFG_ID pointer_workspace;
+#endif
   String8 requested_mark;
   B32 sets_view_mode;
   U32 view_mode;
@@ -785,10 +794,8 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
             wh_lens_reset(o->state,lens);
             o->state->nested_globe=fitted;
             o->state->lens_init=1;
-            if(lens==2 && fitted){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
           }
           spatial=lens!=0;
-          if(spatial){wh_lens_frame(o);}
         }
       }
       else {o->state->lens_mode=0;}
@@ -1247,6 +1254,14 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
               (int)(ok && ws->root_controlled_split_selected_workspace_id == move.keyboard_workspace),
               (unsigned long long)move.activate_item);
     }
+#if WH_PRISM_PAGES
+    if(o->state->prism_trace && move.pointer_workspace)
+    {
+      fprintf(stderr,"Overview pointer opened=%d item=%llu\n",
+              (int)(ok && ws->root_controlled_split_selected_workspace_id == move.pointer_workspace),
+              (unsigned long long)move.activate_item);
+    }
+#endif
     moved = moved || ok;
   }
 

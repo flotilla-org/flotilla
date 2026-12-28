@@ -5,11 +5,12 @@ use std::env::var_os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use fearnought_client::Route;
 use reqwest::header::ACCEPT;
 use reqwest::{Method, Request, Url};
 use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
 use serde_json::{from_slice, Map, Value};
-use tender_types::paths::{binding_path, runtime_dir_from_env};
+use tender_types::paths::runtime_dir_from_env;
 use tender_types::PublicationId;
 use tokio::runtime::Builder;
 
@@ -26,6 +27,8 @@ pub struct Crew {
     pub convoy: String,
     /// The convoy's record.
     pub record: String,
+    /// The name its convoy was started with, which `flotilla convoy` takes; empty if not known.
+    pub name: String,
     pub vessel: String,
     pub role: String,
     /// The home its session's own address begins at, and the session's name.
@@ -56,7 +59,13 @@ impl Crew {
             },
             thread: Some(text(process, "thread")).filter(|thread| !thread.is_empty()).map(str::to_owned),
             record,
+            name: String::new(),
         }
+    }
+
+    /// `NAME@PROJECT`, as `flotilla convoy` takes it.
+    pub fn convoy_name(&self) -> Option<String> {
+        (!self.name.is_empty() && !self.project.is_empty()).then(|| format!("{}@{}", self.name, self.project))
     }
 
     /// `project/convoy/vessel/role`, as its address book shows it.
@@ -70,10 +79,14 @@ impl Crew {
     }
 
     /// Whether `reference` names it, or something it is part of: an address
-    /// (`project:P/convoy:C/role:R`), `role@project` of a standing convoy, or
-    /// `[PROJECT/]CONVOY[/VESSEL][/ROLE]`.
+    /// (`project:P/convoy:C/role:R`), `CONVOY@PROJECT`, or
+    /// `[PROJECT/]CONVOY[/VESSEL][/ROLE]`. A convoy goes by the name it was
+    /// started with or its record's.
     pub fn is_named(&self, reference: &str) -> bool {
-        let convoy = |name: &str| [&self.convoy, &self.record].into_iter().any(|own| own == name || launch_of(own) == name);
+        let convoy = |name: &str| {
+            !name.is_empty()
+                && (self.name == name || [&self.convoy, &self.record].into_iter().any(|own| own == name || launch_of(own) == name))
+        };
         if reference.contains(':') {
             let named = segments(reference);
             return !named.is_empty()
@@ -87,8 +100,8 @@ impl Crew {
                     _ => false,
                 });
         }
-        if let Some((role, project)) = reference.split_once('@') {
-            return self.convoy == role && self.project == project;
+        if let Some((name, project)) = reference.split_once('@') {
+            return convoy(name) && self.project == project;
         }
         let (project, vessel, role) = (|p: &str| self.project == p, |v: &str| self.vessel == v, |r: &str| self.role == r);
         match reference.split('/').collect::<Vec<_>>()[..] {
@@ -100,12 +113,12 @@ impl Crew {
         }
     }
 
-    /// Where its vessel's server is reached from here: Tender's Binding of its
-    /// publication, whichever host the vessel is on.
-    pub fn socket(&self) -> Result<PathBuf, String> {
-        let publication = self.publication.as_ref().ok_or_else(|| format!("{} names no publication", self.address()))?;
-        let runtime = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
-        Ok(binding_path(&runtime, publication))
+    /// Its vessel's server, whichever host the vessel is on: the publication it is
+    /// served as.
+    pub fn route(&self) -> Result<Route, String> {
+        let publication = self.publication.clone().ok_or_else(|| format!("{} names no publication", self.address()))?;
+        let tender = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
+        Ok(Route::Publication { tender, publication })
     }
 }
 
@@ -157,7 +170,15 @@ pub fn running() -> Result<Vec<Crew>, String> {
     // A feeder's process is named and homed as its session.
     let sessions: HashMap<_, Row> =
         rows(&socket, "agent_session", "address,inbox", None)?.into_iter().map(|session| (key(&session), session)).collect();
-    Ok(processes.iter().filter_map(|process| Some(Crew::read(process, sessions.get(&key(process))?))).collect())
+    let names: HashMap<_, _> = rows(&socket, "convoys", "metadata.name,spec.project_ref,spec.role", None)?
+        .iter()
+        .map(|convoy| {
+            let column = |name| text(convoy, name).to_owned();
+            ((column("spec.project_ref"), column("metadata.name")), column("spec.role"))
+        })
+        .collect();
+    let named = |crew: Crew| Crew { name: names.get(&(crew.project.clone(), crew.record.clone())).cloned().unwrap_or_default(), ..crew };
+    Ok(processes.iter().filter_map(|process| Some(named(Crew::read(process, sessions.get(&key(process))?)))).collect())
 }
 
 /// As the `flotilla` command finds it.
@@ -263,6 +284,11 @@ mod tests {
         for name in others {
             assert!(!crew.is_named(name), "{name}");
         }
+        let started = Crew { name: "brief".into(), ..crew.clone() };
+        for name in ["brief", "brief@my app", "convoy-7#9@my app", "my app/brief/work/coder", "project:my%20app/convoy:brief/role:coder"] {
+            assert!(started.is_named(name) && started.convoy_name().as_deref() == Some("brief@my app"), "{name}");
+        }
+        assert!(!started.is_named("brief@other") && !started.is_named("@my app"));
         let standing = Crew { convoy: "governor".into(), ..crew };
         assert!(standing.is_named("governor@my app") && !standing.is_named("governor@other"));
     }

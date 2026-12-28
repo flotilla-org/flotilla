@@ -8,7 +8,7 @@ repository = "https://github.com/flotilla-org/rigging"
 
 [features]
 default = ["tls"]
-# HTTPS through rigging-tls; `local` needs neither.
+# HTTPS through rigging-tls; `over` and `local` need neither.
 tls = ["dep:rigging-tls", "reqwest/rustls-no-provider"]
 
 [dependencies]
@@ -18,6 +18,12 @@ tokio.features = ["full"]
 reqwest = {workspace = true, features = ["charset", "http2", "json", "system-proxy"]}
 http.workspace = true
 bytes.workspace = true
+http-body-util.workspace = true
+hyper = {workspace = true, features = ["client", "http1"]}
+# What reqwest is built on, for connections it cannot take (src/opened.rs).
+hyper-util = {workspace = true, features = ["client-legacy", "http1", "tokio"]}
+rigging-stream = {workspace = true}
+tower = {workspace = true}
 rigging-process = {workspace = true}
 rigging-tls = {workspace = true, optional = true}
 
@@ -25,5 +31,5 @@ rigging-tls = {workspace = true, optional = true}
 absolute_paths = "warn"
 
 [dev-dependencies]
-tokio = {workspace = true, features = ["full", "macros", "rt-multi-thread", "net", "io-util"]}
+tokio = {workspace = true, features = ["full", "macros", "rt-multi-thread", "net", "io-util", "test-util"]}
 tempfile.workspace = true

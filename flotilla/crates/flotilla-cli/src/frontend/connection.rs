@@ -1,11 +1,11 @@
 //! Connection-only CLI plumbing shared with the contained executable. That
 //! executable always requires the host daemon.
+#[cfg(unix)]
+use super::daemon_http::over_ssh;
 use crate::cli::args::{Cli, CliPaths};
 use color_eyre::Result;
 use flotilla_client::{DaemonEndpoint, SocketDaemon};
 use flotilla_daemon_api::daemon::DaemonHandle;
-#[cfg(unix)]
-use std::path::PathBuf;
 use std::{path::Path, sync::Arc};
 
 pub fn host_daemon_socket_required(marker: Option<&std::ffi::OsStr>) -> bool {
@@ -47,13 +47,15 @@ pub async fn connect_daemon(cli: &Cli) -> Result<Arc<dyn DaemonHandle>> {
     Ok(connect_socket(cli).await.map_err(color_eyre::eyre::Report::msg)?)
 }
 
-/// The endpoint on this machine where the daemon `cli` names serves HTTP, once it answers there.
+/// The daemon `cli` names, once it answers, where it serves HTTP.
 #[cfg(unix)]
-pub async fn answering(cli: &Cli) -> Result<PathBuf, String> {
+pub async fn answering(cli: &Cli) -> Result<DaemonEndpoint, String> {
     let endpoint = cli.daemon_endpoint()?;
-    let local = endpoint.local_endpoint().ok_or_else(|| format!("{endpoint} is reached over ssh, which serves no verbs or tables"))?;
+    if endpoint.http().is_none() {
+        return Err(over_ssh(&endpoint));
+    }
     drop(connect_socket(cli).await?);
-    Ok(local.to_owned())
+    Ok(endpoint)
 }
 
 #[cfg(test)]

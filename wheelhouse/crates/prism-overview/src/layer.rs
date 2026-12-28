@@ -7,7 +7,7 @@ use crate::{
     world::{self, LensState, Snapshot},
 };
 use glam::vec3 as v;
-use prism_world::{Mesh, Renderer, RendererOptions, Sun};
+use prism_world::{Mesh, Renderer, RendererOptions, SceneUpdate, Sun};
 use std::{
     error::Error,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
@@ -18,6 +18,9 @@ use std::{
     thread,
 };
 use wheelhouse_core::overview::{navigation::Departure, spatial::SpatialInputs};
+
+#[cfg(all(feature = "world-pages", target_os = "macos"))]
+mod pages;
 
 pub type Wake = extern "C" fn();
 
@@ -194,7 +197,9 @@ impl Preparation {
         if self.recipe != Some((models, s.provider)) {
             self.stage = world::Stage::default();
             self.mesh = Mesh::default();
-            if models {
+            if std::env::var("WH_WORLD_BACKDROP").as_deref() == Ok("1") {
+                self.stage.enable_resident_backdrop();
+            } else if models {
                 self.stage.enable_models();
             }
             self.stage.set_provider(s.provider);
@@ -282,15 +287,22 @@ fn worker<H: Host>(
             }
             if uploaded != Some(scene.version) {
                 let mesh = scene.stage.submission(&scene.mesh);
-                let patches = scene.stage.patches();
-                // A slow observer can miss arbitrarily many deltas.
-                let patched = uploaded == scene.version.checked_sub(1)
-                    && uploaded.is_some()
-                    && !patches.is_empty()
-                    && patches.iter().all(|range| renderer.refresh_vertices(&q, range.start, &mesh.vertices[range.clone()]));
-                if !patched {
-                    renderer.prepare(&d, &q, &mut e, mesh, sun);
+                // Each worker owns a different GPU cache. The shared edit is
+                // relative to exactly one revision, even for lamp-only changes.
+                let edit = if uploaded.is_some() && uploaded == scene.version.checked_sub(1) {
+                    scene.stage.update()
+                } else {
+                    SceneUpdate::Rebuild
+                };
+                if trace {
+                    let backdrop = mesh.assemblies.resolve("background").is_some();
+                    #[cfg(feature = "control-study")]
+                    let panel = scene.stage.panel_mounted();
+                    #[cfg(not(feature = "control-study"))]
+                    let panel = false;
+                    eprintln!("Prism scenery mode={} backdrop={backdrop} panel={panel}", s.pose.mode);
                 }
+                renderer.update(&d, &q, &mut e, mesh, sun, edit);
                 uploaded = Some(scene.version);
             }
             (frame.camera, Some(frame))

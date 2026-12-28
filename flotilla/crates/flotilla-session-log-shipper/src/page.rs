@@ -177,6 +177,8 @@ pub struct StreamSummary {
     /// When its first and its last chunk were written.
     pub first: DateTime<Utc>,
     pub last: DateTime<Utc>,
+    /// The launch (AgentSession) that wrote its newest generation.
+    pub launch: String,
     /// Its newest generation ends with a close marker.
     pub closed: bool,
 }
@@ -236,6 +238,7 @@ impl Chunks {
             first: self.first.expect("a stream with a chunk"),
             last: self.latest.expect("a stream with a chunk"),
             closed: header.close,
+            launch: header.launch,
         })
     }
 }
@@ -262,12 +265,12 @@ async fn chunks(store: &dyn ObjectStore, key: &StreamKey) -> Result<BTreeMap<Cur
     Ok(chunks)
 }
 
-async fn fetch(store: &dyn ObjectStore, location: &str) -> Result<(Header, Vec<u8>), ReadError> {
+pub(crate) async fn fetch(store: &dyn ObjectStore, location: &str) -> Result<(Header, Vec<u8>), ReadError> {
     let object = store.get(&path(location).map_err(|error| malformed(location, error.to_string()))?).await?.bytes().await?;
     let (header, body) = Header::decode(&object).map_err(|reason| malformed(location, reason))?;
     Ok((header, body.to_vec()))
 }
 
-fn malformed(key: &str, reason: String) -> ReadError {
+pub(crate) fn malformed(key: &str, reason: String) -> ReadError {
     ReadError::Malformed { key: key.to_owned(), reason }
 }

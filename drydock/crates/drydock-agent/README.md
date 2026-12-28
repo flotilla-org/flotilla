@@ -109,7 +109,7 @@ Every agent serves them exactly so, over plain HTTP/1.1 on its socket,
 whatever else changes:
 
 ```
-GET   /hello                        → 200 {"fingerprint", "features", "platform", "boot_id", "probation", …}
+GET   /hello                        → 200 {"fingerprint", "features", "platform", "boot_id", "probation", "versions", …}
 PUT   /blobs/{sha256}               → upload a blob (201, Location)
 HEAD  /uploads/{sha256}             → current length, to resume
 PATCH /uploads/{sha256}             → append
@@ -129,10 +129,11 @@ layer and cached under Cargo's target directory, or named by
 `DRYDOCK_PREVIOUS_AGENT` offline) and upgrades it with the current client,
 so a change that breaks the path fails CI.
 
-The host normally calls `Client::connect_current(open, platform, executable,
+One host decides which agent a vessel runs: the one that installs it, `drydockd`
+for the vessels it launches. That host calls `Client::connect_current(open, platform, executable,
 timeout)`, where `open` returns a fresh connection to the agent's socket,
 passing the platform recorded in the vessel's prepared form and the agent
-build for it. The host always upgrades the agent to its own build and
+build for it. It always upgrades the agent to its own build and
 activates only that build's digest: an agent already in the image is only a
 cache, saving the upload when it matches. Over HTTP/1.1 the handshake reads
 hello and compares the fingerprint; on a mismatch it uploads the build
@@ -145,6 +146,16 @@ drydock-control` (101) turns the same connection into the current wire,
 which the client speaks as HTTP/2; this route belongs to the current wire,
 so the client asks it only of an agent whose hello matched. Push
 configuration after this handshake.
+
+Any other host of the same vessel calls `Client::connect_running(stream,
+platform)`, which takes the agent as it is and never uploads, activates or
+confirms one, so two hosts on different releases do not replace each other's
+agent. Hello's `versions` (`{"oldest": 1, "current": 1}`) are the versions of
+the current wire the agent speaks; the client goes on when they overlap its own
+(`VERSIONS`), and fails with `Unsupported`, naming both, when they do not. A
+change the other side must know of raises `current`. An agent from before
+versions counts as version 1 if it lists the `activity` feature, the last change
+before them, and is refused otherwise.
 
 Hello's `platform` uses OCI names (`{"os": "linux", "architecture": "arm64"}`).
 The agent reports the platform its running executable was built for, not the
@@ -177,7 +188,7 @@ refused. Forward IDs are one percent-encoded route segment.
 
 | Method | Route | Body / result |
 | --- | --- | --- |
-| GET | `/hello` | `Hello { fingerprint, features, platform, boot_id, probation }`; changes nothing |
+| GET | `/hello` | `Hello { fingerprint, features, platform, boot_id, probation, versions }`; changes nothing |
 | GET | `/control` | HTTP/1.1 `Upgrade: drydock-control`: 101, then the connection serves every route, HTTP/1.1 or HTTP/2 |
 | GET | `/events?since=<cursor>` | NDJSON `{ cursor, event }` lines from after `since`, held open for new ones |
 | GET / PUT | `/configuration` | Read / replace `Configuration`, with an `ETag`; PUT honours `If-Match` |

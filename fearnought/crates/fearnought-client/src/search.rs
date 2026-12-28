@@ -54,14 +54,14 @@ impl Search {
         drop(answer);
         let mut url = self.url.clone();
         url.query_pairs_mut().append_pair("q", query).append_pair("limit", &limit.to_string());
-        let (link, shared, query) = (self.endpoint.0.link.clone(), self.shared.clone(), query.to_owned());
+        let (client, shared, query) = (self.endpoint.0.client.clone(), self.shared.clone(), query.to_owned());
         self.endpoint.0.runtime.spawn(async move {
             let latest = || shared.asked.load(Ordering::Acquire) == asked;
             sleep(SEARCH_DEBOUNCE).await;
             if !latest() {
                 return;
             }
-            let matches = decoded::<Vec<FileMatch>>(&link, url).await;
+            let matches = decoded::<Vec<FileMatch>>(&client, url).await;
             let mut answer = shared.answer.lock().unwrap();
             if latest() {
                 *answer = Some(SearchAnswer { query, matches });

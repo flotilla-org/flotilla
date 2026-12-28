@@ -23,6 +23,7 @@ use wheelhouse_core::MetadataPatch;
 
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
 use crate::runs::{Answer, Runs, Ticket};
+use crate::states::{StateRead, States};
 use crate::subjects::{Subject, Subjects, TableId, SOURCE};
 use crate::{Link, Random};
 
@@ -189,6 +190,7 @@ pub struct Provider {
     /// Why the first line of Tender's feed that couldn't be read was skipped.
     skipped: Option<String>,
     runs: Runs,
+    states: States,
     /// What it last said it lists whole.
     listed: Option<Listed>,
     /// Whether anything has come since that could change `listed`: a poll in
@@ -215,6 +217,7 @@ impl Provider {
             unread: None,
             skipped: None,
             runs: Runs::new(random),
+            states: States::default(),
             listed: None,
             moved: true,
         }
@@ -252,6 +255,10 @@ impl Provider {
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         while let Some((slot, came)) = self.port.take() {
             self.moved = true;
+            if States::holds(slot) {
+                self.states.came(slot, came, &mut self.port);
+                continue;
+            }
             if Runs::holds(slot) {
                 self.runs.came(slot, came, &mut self.port);
                 continue;
@@ -360,6 +367,18 @@ impl Provider {
     /// The runs that have ended since the last call.
     pub fn answers(&mut self) -> Vec<Answer> {
         self.runs.answers()
+    }
+
+    /// Reads the state of `subject` from its own row, by its address, which
+    /// finds one that has retired. What it says is one of
+    /// [`Provider::states`], under `ticket`.
+    pub fn read_state(&mut self, ticket: Ticket, subject: &Subject) {
+        self.states.start(ticket, self.subjects.stating(&subject.kind), &subject.address, &mut self.port);
+    }
+
+    /// The states read since the last call.
+    pub fn states(&mut self) -> Vec<StateRead> {
+        self.states.take()
     }
 
     /// Ends every run still waiting, as the provider is about to stop: what
@@ -506,6 +525,7 @@ mod tests {
             label: tender_types::Label("http".into()),
             display: String::new(),
             local_endpoint: PathBuf::new(),
+            protection: None,
             state,
         };
         let mut binding = following(None);

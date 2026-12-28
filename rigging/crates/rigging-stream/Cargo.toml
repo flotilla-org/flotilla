@@ -7,6 +7,12 @@ license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
 
 [dependencies]
+async-trait = {workspace = true}
+# The stream traits alone, which a browser and a phone have too; Local
+# Endpoints, which only a desktop has, need the rest.
+tokio = {workspace = true}
+
+[target.'cfg(any(all(unix, not(target_os = "ios")), windows))'.dependencies]
 tokio = {workspace = true, features = ["full"]}
 
 [target.'cfg(windows)'.dependencies]

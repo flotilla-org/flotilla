@@ -44,7 +44,7 @@ const CSS_TEXT = `
   .fearnought :is(button, input, textarea) { font: inherit; color: inherit; }
   .fearnought :focus-visible { outline: 2px solid var(--_accent); outline-offset: 2px; }
 
-  .fearnought .fn-scroller { flex: 1; min-height: 0; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; }
+  .fearnought .fn-scroller { position: absolute; inset: 0 0 auto; overflow: hidden auto; overflow-anchor: none; overscroll-behavior: contain; }
   .fearnought .fn-scroller:focus-visible { outline-offset: -2px; }
   .fearnought .fn-space { position: relative; min-height: 100%; }
   .fearnought .fn-content {
@@ -143,6 +143,7 @@ const CSS_TEXT = `
   .fearnought .fn-strong, .fearnought legend { font-weight: 600; }
   .fearnought .fn-detail { color: var(--_muted); font-size: 0.9em; }
   .fearnought .fn-choice { display: grid; grid-template-columns: auto 1fr; column-gap: 0.6em; padding: 0.45em 0.6em; border: 1px solid var(--_border); border-radius: 6px; cursor: pointer; }
+  .fearnought .fn-choice:not(:has(:enabled)) { cursor: default; }
   .fearnought .fn-choice:has(:checked) { border-color: var(--_accent); }
   .fearnought .fn-choice input { margin: 0.35em 0 0; accent-color: var(--_accent); }
   .fearnought .fn-choice .fn-detail { grid-column: 2; }
@@ -168,7 +169,7 @@ const CSS_TEXT = `
     position: absolute; inset-inline: 0; bottom: 1em; margin-inline: auto; width: fit-content; padding: 0.4em 1em;
     border: 1px solid var(--_border); border-radius: 99px; background: var(--_background); box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); font-size: 0.9em; cursor: pointer;
   }
-  .fearnought .fn-view { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .fearnought .fn-view { position: relative; flex: 1; min-height: 0; }
 }
 ::highlight(fearnought-find) { background-color: var(--fearnought-find, light-dark(#ffe58a, #6b5600)); color: light-dark(#1f2328, #ffffff); }
 ::highlight(fearnought-find-current) { background-color: var(--fearnought-find-current, light-dark(#ff9d2e, #c96f00)); color: light-dark(#1f2328, #ffffff); }

@@ -1,10 +1,12 @@
 //! Where a subscription's flotillad is read from on this machine: its own
-//! socket, or the Local Endpoint of a Tender Binding.
+//! socket, or what it publishes through Tender.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use binnacle_described_http::Endpoint;
+use binnacle_described_http::{Endpoint, Opener};
+use tender_client::Tender;
 use tender_types::{paths, PublicationId};
 
 /// What a subscription to a daemon reached over ssh shows: Wheelhouse no
@@ -65,10 +67,9 @@ fn local_daemon_socket(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf
     Some(config.join("run/flotilla.sock"))
 }
 
-/// A flotillad's HTTP front door as a Tender publication, and where this
-/// machine reaches it: its Binding's Local Endpoint, and Tender's control
-/// API, whose change feed says how the Binding stands. Both are Unix
-/// sockets, or named pipes on Windows.
+/// A flotillad's HTTP front door as a Tender publication: what opens
+/// connections to it, and Tender's control API, whose change feed says how
+/// this machine's Binding of it stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
     pub publication: PublicationId,
@@ -81,9 +82,10 @@ impl Binding {
     /// bindings` prints it (`tender/<fingerprint>:flotilla/http/<fleet>/<home>`), under
     /// Tender's runtime directory `runtime`.
     pub fn new(publication: &str, runtime: &Path) -> Result<Binding, String> {
-        let publication = publication.parse().map_err(|error| format!("failed: {error}"))?;
-        let bound = tender_types::Binding::new(publication, runtime);
-        Ok(Binding { publication: bound.publication, endpoint: local(bound.endpoint), control: control(runtime) })
+        let publication: PublicationId = publication.parse().map_err(|error| format!("failed: {error}"))?;
+        let tender = Tender::at(runtime).map_err(|error| format!("failed: {error}"))?;
+        let opener = Opener::new(publication.to_string(), Arc::new(tender.publication(publication.clone())));
+        Ok(Binding { publication, endpoint: Endpoint::Open(opener), control: control(runtime) })
     }
 }
 
@@ -136,7 +138,7 @@ mod tests {
         let route = route("", "tender/ab12:flotilla/http", env(&home), runtime).unwrap();
         let Route::Binding(binding) = route else { panic!("{route:?}") };
         assert_eq!(binding.publication, id);
-        assert_eq!(binding.endpoint, local(paths::binding_path(Path::new("/run/user/1000/tender"), &id)));
+        assert!(matches!(binding.endpoint, Endpoint::Open(_)), "{:?}", binding.endpoint);
         assert_eq!(binding.control, local("/run/user/1000/tender/control".into()));
         assert_eq!(super::route("ssh://feta", "", env(&home), unused), Err(OVER_SSH.to_owned()));
         let both = super::route("ssh://feta", "tender/ab12:flotilla/http", env(&home), runtime);

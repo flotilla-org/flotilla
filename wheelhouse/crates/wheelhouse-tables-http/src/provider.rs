@@ -26,7 +26,7 @@ impl ServedProvider {
         ServedProvider::serve(Provider::new(std_random), endpoint, None, wake)
     }
 
-    /// Reads the flotillad behind `binding`'s Local Endpoint, following
+    /// Reads the flotillad `binding` opens connections to, following
     /// Tender's change feed for how the Binding stands.
     pub fn through(binding: Binding, wake: Wake) -> std::io::Result<ServedProvider> {
         let arguments = vec!["--daemon".to_owned(), binding.publication.to_string()];
@@ -76,6 +76,12 @@ impl ServedProvider {
     /// As [`Provider::run`].
     pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
         self.provider.run(ticket, verb, subject, reason);
+        self.watcher.send(&mut self.provider);
+    }
+
+    /// As [`Provider::read_state`].
+    pub fn read_state(&mut self, ticket: Ticket, subject: &Subject) {
+        self.provider.read_state(ticket, subject);
         self.watcher.send(&mut self.provider);
     }
 

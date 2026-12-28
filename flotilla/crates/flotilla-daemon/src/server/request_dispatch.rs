@@ -58,6 +58,17 @@ fn absolute_crew_path(path: &Path, cwd: &str) -> std::path::PathBuf {
     }
 }
 
+/// What a caller is told when `request` outlives [`INTERACTIVE_REQUEST_DEADLINE`]: what was slow.
+fn deadline_exceeded(request: &Request) -> String {
+    match request {
+        Request::Execute { command, .. } if matches!(command.action, CommandAction::QueryDaemonLogs { .. }) => format!(
+            "reading the daemon's log took longer than {}s; a shorter --since reads less of it",
+            INTERACTIVE_REQUEST_DEADLINE.as_secs()
+        ),
+        _ => "resource store busy: interactive request deadline exceeded".to_owned(),
+    }
+}
+
 /// How a hook event's attachable identity is chosen.
 #[derive(Clone, Copy)]
 pub(super) enum HookIdentityPolicy {
@@ -147,12 +158,13 @@ impl<'a> RequestDispatcher<'a> {
             client_route(&request),
             self.written.collecting(async move {
                 if is_interactive_request(&request) {
+                    let exceeded = deadline_exceeded(&request);
                     // Attach queries resolve a plan; terminal creation happens after
                     // the client receives that plan, so cancellation cannot leave
                     // a half-created local terminal or session.
                     match tokio::time::timeout(INTERACTIVE_REQUEST_DEADLINE, self.dispatch_inner(id, request)).await {
                         Ok(response) => response,
-                        Err(_) => Message::error_response(id, "resource store busy: interactive request deadline exceeded"),
+                        Err(_) => Message::error_response(id, exceeded),
                     }
                 } else {
                     Box::pin(self.dispatch_inner(id, request)).await

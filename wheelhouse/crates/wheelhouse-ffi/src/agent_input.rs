@@ -17,7 +17,7 @@ pub const WHEELHOUSE_AGENT_INPUT_FAILED: u32 = 2;
 static TICKETS: Mutex<Option<HashMap<u64, Post>>> = Mutex::new(None);
 static NEXT_TICKET: AtomicU64 = AtomicU64::new(1);
 
-/// Posts `body` to `path` on the Local Endpoint whose socket is `endpoint`,
+/// Posts `body` to `path` on the producer at `endpoint`,
 /// reached as wheelhouse_agent_watch_open reaches it, and returns its
 /// ticket at once: 0 for an endpoint it can't reach. Ask after it with
 /// wheelhouse_agent_input_status and let it go with
@@ -197,7 +197,8 @@ mod tests {
         let ticket = post_to(socket.to_str().unwrap(), "{}");
         assert_eq!(settled(ticket).0, WHEELHOUSE_AGENT_INPUT_FAILED, "no producer listening");
         assert_eq!(post_over("mosh", "feta", "/run/p.sock", "{}"), 0, "an unknown transport");
-        assert_eq!(post_over("ssh", "-oProxyCommand=x", "/run/p.sock", "{}"), 0, "a host ssh would read as an option");
+        assert_eq!(post_over("ssh", "feta", "/run/p.sock", "{}"), 0, "an endpoint saved over ssh");
+        assert_eq!(post_over("tender", "", "/run/p.sock", "{}"), 0, "no publication");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -10,7 +10,7 @@ use crate::agent_input::ticket;
 use wheelhouse_core::suggested_layout::CleatTransport;
 
 use crate::agent_watch::route;
-use crate::slots::agent_transport;
+use crate::slots::{agent_endpoint, AgentEndpoint};
 
 fn waker(wake: Option<extern "C" fn()>) -> Wake {
     Arc::new(move || wake.map_or((), |wake| wake()))
@@ -22,7 +22,7 @@ unsafe fn endpoint(transport: Text, host: Text, endpoint: Text) -> Result<Endpoi
     Endpoint::shared(&route).map_err(|error| error.to_string())
 }
 
-/// Asks the producer at the Local Endpoint endpoint, reached as
+/// Asks the producer at endpoint, reached as
 /// wheelhouse_agent_watch_open reaches it, to stop task of thread. Returns a
 /// ticket to ask after with wheelhouse_agent_input_status and let go of with
 /// wheelhouse_agent_input_forget; 0 for an endpoint it can't reach.
@@ -52,10 +52,9 @@ impl Handle for WheelhouseAgentOutput {
 
 /// Reads a task's output, as its tasks entry names it, while it runs
 /// (running 1) or after: the file output_path directly when output_local is
-/// 1 and the producer is on this machine (transport "local" or empty), else
+/// 1 (but over ssh, where that is another machine's), else
 /// output_url on the endpoint (transport, host and endpoint as for
-/// wheelhouse_agent_watch_open). Over ssh a producer's "local" is its own
-/// machine's, so its file is never opened here. wake (if not NULL) is
+/// wheelhouse_agent_watch_open). wake (if not NULL) is
 /// called from another thread when text waits. Free it with
 /// wheelhouse_agent_output_free.
 #[allow(clippy::too_many_arguments)]
@@ -73,7 +72,7 @@ pub unsafe extern "C" fn wheelhouse_agent_output_open(
 ) -> *mut WheelhouseAgentOutput {
     pure(error_out, || {
         let text = |t: Text| -> Result<Option<String>, String> { Ok(Some(t.read()?).filter(|s| !s.is_empty())) };
-        let here = agent_transport(&transport.read()?)? == CleatTransport::Local;
+        let here = !matches!(agent_endpoint(&transport.read()?, endpoint_path.read()?)?, AgentEndpoint::At(CleatTransport::Ssh, _));
         let output = TaskOutput { path: text(output_path)?, local: here && output_local != 0, url: text(output_url)?, media_type: None };
         let read_here = output.local && output.path.is_some();
         let endpoint = match read_here || endpoint_path.read()?.is_empty() {

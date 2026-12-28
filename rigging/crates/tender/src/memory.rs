@@ -21,6 +21,7 @@ use tokio::{
 use crate::{
     Availability, Binding, BindingState, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId,
     PublishRequest, Published, Route, Scope, Session, Tender, UnavailableReason, Watch,
+    protection::Carried,
     runtime::{Clock, ClockReading, Store},
 };
 
@@ -308,6 +309,25 @@ impl MemoryTender {
             lingering.id == lease.id && lingering.publisher == lease.publisher && !admitted.contains(&lingering.stream.caller)
         });
         state.notify()
+    }
+
+    /// `connect` for a stream that `carried` brought here, which its publisher is told.
+    pub(crate) async fn connect_over(&self, session: &Session, id: &PublicationId, carried: Option<Carried>) -> Result<ByteStream, Error> {
+        let mut state = self.state()?;
+        let record = state.record_for_connect(session, id)?;
+        let sender = record.sender.as_ref().ok_or(Error::Unavailable)?;
+        // Two bounded channels and a cancellable relay model per-stream flow
+        // control without embedding a control frame in either raw pipe.
+        let (client, mut relay_client) = io::duplex(64);
+        let (service, mut relay_service) = io::duplex(64);
+        let incoming = Incoming { caller: session.caller.clone(), via: session.via.clone(), carried, stream: Box::new(service) };
+        sender.send(incoming).map_err(|_| Error::Unavailable)?;
+        record.streams.retain(|stream| !stream.task.is_finished());
+        let task = tokio::spawn(async move {
+            let _ = io::copy_bidirectional(&mut relay_client, &mut relay_service).await;
+        });
+        record.streams.push(OpenStream { caller: session.caller.clone(), task });
+        Ok(Box::new(client))
     }
 
     pub fn host(&self) -> Fingerprint {
@@ -896,21 +916,7 @@ impl Tender for MemoryTender {
     }
 
     async fn connect(&self, session: &Session, id: &PublicationId) -> Result<ByteStream, Error> {
-        let mut state = self.state()?;
-        let record = state.record_for_connect(session, id)?;
-        let sender = record.sender.as_ref().ok_or(Error::Unavailable)?;
-        // Two bounded channels and a cancellable relay model per-stream flow
-        // control without embedding a control frame in either raw pipe.
-        let (client, mut relay_client) = io::duplex(64);
-        let (service, mut relay_service) = io::duplex(64);
-        let incoming = Incoming { caller: session.caller.clone(), via: session.via.clone(), stream: Box::new(service) };
-        sender.send(incoming).map_err(|_| Error::Unavailable)?;
-        record.streams.retain(|stream| !stream.task.is_finished());
-        let task = tokio::spawn(async move {
-            let _ = io::copy_bidirectional(&mut relay_client, &mut relay_service).await;
-        });
-        record.streams.push(OpenStream { caller: session.caller.clone(), task });
-        Ok(Box::new(client))
+        self.connect_over(session, id, None).await
     }
 
     async fn bind(&self, session: &Session, id: &PublicationId) -> Result<Binding, Error> {

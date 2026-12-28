@@ -580,16 +580,23 @@ uishell_rt_diag_surface_item(UIShell_RichTextState *s, U32 kind, String8 text, U
   return 0;
 }
 
-// The centre of the box a surface Item built in its Block's box, by its
+// The box a surface Item built in its Block's box, and its centre, by its
 // key's `suffix`; only boxes that draw text keep their strings.
-internal Vec2F32
-uishell_rt_diag_surface_point(U64 key, U64 index, char *suffix)
+internal UI_Box *
+uishell_rt_diag_surface_box(U64 key, U64 index, char *suffix)
 {
   Temp scratch = scratch_begin(0, 0);
   UI_Box *block = uishell_rt_diag_drawn(uishell_rt_block_draw, key);
   String8 name = push_str8f(scratch.arena, "###rt_surface_%llx_%llu%s", (unsigned long long)key, (unsigned long long)index, suffix);
   UI_Box *b = ui_box_is_nil(block) ? &ui_nil_box : ui_box_from_key(ui_key_from_string(block->key, name));
   scratch_end(scratch);
+  return b;
+}
+
+internal Vec2F32
+uishell_rt_diag_surface_point(U64 key, U64 index, char *suffix)
+{
+  UI_Box *b = uishell_rt_diag_surface_box(key, index, suffix);
   return ui_box_is_nil(b) ? v2f32(-1, -1) : center_2f32(b->rect);
 }
 
@@ -1299,7 +1306,11 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
 
   //- The source toggle shows the file in the code/text view and back.
   {
+    uishell_rt_diag_edit(d, str8_lit("select_all"));
+    s = uishell_rt_diag_frame(d, 0);
+    RichCheck(d->ws->ui->edit_owner_user == s && uishell_edit_command_enabled(str8_lit("copy"), d->ws), "the Edit menu copies from the focused Rich Text");
     uishell_rt_toggle_source(d->address);
+    RichCheck(d->ws->ui->edit_owner_user == 0 && !uishell_edit_command_enabled(str8_lit("copy"), d->ws), "and has let go of it once its state is freed");
     RichCheck(str8_match(rd_cfg_from_view(d->address)->string, str8_lit("text"), 0), "the source toggle shows the source in the text view");
     uishell_rt_toggle_source(d->address);
     RichCheck(str8_match(rd_cfg_from_view(d->address)->string, str8_lit("rich_text"), 0), "and toggles back to Rich Text");
@@ -2157,6 +2168,20 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       B32 typed = question && note < question->surface_count && str8_match(question->surface[note].text, str8_lit("keep logs"), 0);
       RichCheck(typed && s->compose.size == compose, "typing goes to the field, not the composer");
       RichCheck(typed && question->surface[submit].enabled, "Submit is enabled once every field is answered");
+      // Text wider than the field scrolls to the cursor (wheelhouse#285).
+      UIShell_RtSurface *typing = uishell_rt_surface_of(s, key);
+      if(typing && typed)
+      {
+        U64 size = typing->edit_size;
+        TxtPt cursor = typing->cursor;
+        MemorySet(typing->edit_buffer + size, 'w', 500); typing->edit_size = size + 500;
+        typing->cursor = typing->mark = txt_pt(1, 1 + typing->edit_size);
+        s = uishell_rt_diag_frames(d, 2);
+        F32 off = uishell_rt_diag_surface_box(key, note, "")->view_off_target.x;
+        typing->edit_size = size; typing->cursor = typing->mark = cursor;
+        s = uishell_rt_diag_frames(d, 2);
+        RichCheck(off > 0 && uishell_rt_diag_surface_box(key, note, "")->view_off_target.x == 0, "text wider than its field scrolls to the cursor, and back once it fits");
+      }
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Esc});
       RichCheck(s->edit_surface == 0, "Esc stops typing in the field");
       // Tab to the other choice, and Enter chooses it.

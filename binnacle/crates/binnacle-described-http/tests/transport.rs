@@ -15,9 +15,11 @@ use binnacle_described::{
     Verbs, Wire,
 };
 use binnacle_described_http::{
-    Auth, Backoff, Blocking, Endpoint, Event, Follow, Options, Transport, Unserved, VERB_RETRIES,
+    Auth, Backoff, Blocking, Endpoint, Event, Follow, Opener, Options, Transport, Unserved,
+    VERB_RETRIES,
 };
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Running, Step};
+use rigging_stream::local::LocalEndpoint;
 
 fn crews() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -551,6 +553,32 @@ fn a_table_reads_over_a_unix_socket() {
     host(&transport, &mut source, synced);
     assert_eq!(source.row_count(), 6);
     assert_eq!(fake.requests()[0].header("host"), Some("localhost"));
+}
+
+// A host's opener is asked for each connection, and its reason is told.
+#[cfg(unix)]
+#[test]
+fn a_table_reads_over_a_hosts_opener() {
+    let dir = TempDir::new("described-opener");
+    let path = dir.0.join("tables.sock");
+    let fake = fake().unix(&path).start().unwrap();
+    let over =
+        |path: PathBuf| Endpoint::Open(Opener::new("the tables", Arc::new(LocalEndpoint(path))));
+    let transport = Blocking::new(Options::new(over(path))).unwrap();
+    let mut source = source();
+    host(&transport, &mut source, synced);
+    assert_eq!(source.row_count(), 6);
+    assert_eq!(fake.requests()[0].header("host"), Some("localhost"));
+
+    let transport = Blocking::new(Options::new(over(dir.0.join("nothing.sock")))).unwrap();
+    let events = host(&transport, &mut self::source(), |_, e| {
+        matches!(e, Event::Retrying { .. })
+    });
+    let Some(Event::Retrying { body, .. }) = events.last() else {
+        panic!("{events:?}")
+    };
+    let why = String::from_utf8_lossy(body);
+    assert!(why.contains("connecting to the tables: "), "{why}");
 }
 
 #[cfg(not(windows))]

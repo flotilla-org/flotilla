@@ -1,7 +1,7 @@
 //! What a vessel gets from its host, whichever provider makes it: flotilla's own Docker provider,
 //! or a drydockd (#5159). Each behaviour is written once and run over both.
 
-use crate::{message_delivery::operator_message, text};
+use crate::{message_delivery::operator_message, moved_crews::down_for_a_week, text};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
@@ -33,6 +33,7 @@ macro_rules! over_both_providers {
 over_both_providers!(
     a_leftover_environment_is_reclaimed_after_its_grace,
     a_restarted_daemon_adopts_its_running_vessels,
+    a_restarted_daemon_leaves_the_checkouts_in_its_vessels_to_them,
     a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing,
     a_crew_whose_vessel_cannot_be_looked_at_keeps_its_session_until_it_can,
     a_silent_agent_holds_up_no_other_crew_at_a_daemon_start,
@@ -67,6 +68,43 @@ async fn a_leftover_environment_is_reclaimed_after_its_grace(kind: &str) {
     assert_ne!(realised(&daemon).await, left);
 }
 
+// #5628: an environment whose record has been archived is still this home's to reclaim, and one the
+// drydockd made for another of its clients never is.
+#[tokio::test(start_paused = true)]
+async fn a_leftover_environment_is_reclaimed_after_its_record_is_archived() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000000").archive_store(true).start().await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let left = realised(&daemon).await;
+    daemon.vendor().make_untold("somebody-elses");
+    assert!(daemon.vendor().stop(&left));
+    daemon.wait_row("Lost", "environment", "", |row| text(row, "resource.name") == left && text(row, "ending") == "Lost").await;
+    let next = realised(&daemon).await;
+
+    let daemon = down_for_a_week(daemon).await;
+    let recorded = daemon.rows("environment", "").await;
+    assert!(recorded.iter().all(|row| text(row, "resource.name") != left), "its record is archived: {recorded:?}");
+    let held = [&left, &next, "somebody-elses"].map(|name| daemon.vendor().vanish(name));
+    assert_eq!(held, [false, true, true], "only the leftover is reclaimed");
+}
+
+// #5628: a drydockd lists an environment before it answers the provision that makes it. However
+// long that takes, the sweep leaves it alone.
+#[tokio::test(start_paused = true)]
+async fn an_environment_still_being_provisioned_is_not_reclaimed() {
+    let provisioning = format!("realise_delay_ms = {}", 60 * 60 * 1000);
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).start().await;
+    daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
+    let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
+    let name = text(&row, "resource.name");
+    tokio::time::sleep(Duration::from_secs(55 * 60)).await;
+    let counts = daemon.counts();
+    assert_eq!((counts.environments_destroyed, counts.live_environments), (0, 1), "the vendor holds it: {counts:?}");
+    let waiting = daemon.rows("environment", "").await;
+    assert!(waiting.iter().any(|row| requested(row) && text(row, "resource.name") == name), "still in flight: {waiting:?}");
+    assert_eq!(realised(&daemon).await, name);
+}
+
 async fn landed(daemon: &TestDaemon, convoy: &str) {
     let in_phase = |found: &ConvoyRead| found.launch.name == convoy && found.phase == ConvoyPhase::Landed;
     daemon.wait_convoy("Landed", in_phase).await;
@@ -97,6 +135,22 @@ async fn a_restarted_daemon_adopts_its_running_vessels(kind: &str) {
     assert_eq!(daemon.counts().environments_destroyed, 1);
 }
 
+// A crew's checkout is in its vessel, where its host cannot look: a restarted daemon keeps the
+// checkout as it is recorded, and reports no failure to look at it (#4735).
+async fn a_restarted_daemon_leaves_the_checkouts_in_its_vessels_to_them(kind: &str) {
+    let crew = WaitingCrew::aboard(kind).await;
+    let made = crew.daemon.wait_row("its checkout", "checkout", "", |row| text(row, "state") == "Realised").await;
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let daemon = crew.daemon.restart().await;
+    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    let rows = daemon.rows("checkout", "").await;
+    let kept = rows.iter().find(|row| text(row, "resource.name") == text(&made, "resource.name")).expect("its checkout");
+    assert_eq!(text(kept, "state"), "Realised", "{kept:?}");
+    let failed: Vec<_> = logs.lines().into_iter().filter(|line| line.contains("kind=\"Checkout\"")).collect();
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
 /// The command that reads a running vessel's variables.
 const VARIABLES: &str = "printf HOME";
 /// A command of each part of a look at a running vessel: reading its variables, and detecting its
@@ -106,7 +160,6 @@ const LOOKS: [&str; 2] = [VARIABLES, "git --version"];
 /// A crew aboard a vessel placed by `kind`, its first turn over and its session waiting.
 struct WaitingCrew {
     daemon: TestDaemon,
-    kind: String,
     convoy: String,
     environment: String,
     turns: u64,
@@ -124,7 +177,7 @@ impl WaitingCrew {
         daemon.wait_row("the crew's hooks report it idle", "agent_session", "", idle).await;
         let environment = realised(&daemon).await;
         let turns = daemon.counts().turns_received;
-        Self { daemon, kind: kind.to_owned(), convoy, environment, turns }
+        Self { daemon, convoy, environment, turns }
     }
 
     /// The daemon restarts, and `times` of its commands containing `naming` in the vessel fail.
@@ -174,10 +227,6 @@ impl WaitingCrew {
         let sessions = self.daemon.rows("agent_session", "").await;
         let session = sessions.iter().find(|row| text(row, "convoy") == self.convoy).expect("the crew's session");
         assert!(session.get("attachable").is_some_and(|attach| !attach.is_null()), "{case}: {session:?}");
-        // A dummy drydock's launch records no harness version, and without one no log ships.
-        if self.kind != DUMMY_FULFILMENT_KIND {
-            return;
-        }
         let log = self.daemon.session_log("claude-code", text(session, "thread_id")).await.expect("a shipped transcript");
         let shipped = String::from_utf8(log.last().expect("a generation").bytes.clone()).expect("a transcript is text");
         assert!(shipped.contains("Carry on."), "{case}: {shipped}");

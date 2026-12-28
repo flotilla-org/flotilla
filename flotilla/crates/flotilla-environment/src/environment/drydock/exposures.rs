@@ -46,23 +46,23 @@ impl Exposures {
 
     /// The endpoint `request.guest` in the vessel, reaching `request.destination`
     /// on this machine, under `name`; set again only when it does not stand ready.
-    pub async fn outward(&self, name: &str, request: OutwardRequest) -> Result<Outward, String> {
+    pub async fn outward(&self, name: &str, request: OutwardRequest) -> Result<Outward, EnvironmentProvisionError> {
         match self.api.outward(&self.instance, &self.backing, name).await {
             Ok(outward) if outward.ready && outward.guest == request.guest && outward.destination == request.destination => {
                 return Ok(outward);
             }
             Ok(_) => {}
             Err(error) if error.is_not_found() => {}
-            Err(error) => return Err(exposure_error("outward", name, error)),
+            Err(error) => return Err(provision_error(&error.clone(), exposure_error("outward", name, error))),
         }
         let outward = self
             .api
             .put_outward(&self.instance, &self.backing, name, &request)
             .await
-            .map_err(|error| exposure_error("outward", name, error))?;
+            .map_err(|error| provision_error(&error.clone(), exposure_error("outward", name, error)))?;
         match &outward.error {
             None => Ok(outward),
-            Some(error) => Err(format!("outward exposure {name} at {}: {:?}: {}", guest(&outward.guest), error.code, error.reason)),
+            Some(error) => Err(format!("outward exposure {name} at {}: {:?}: {}", guest(&outward.guest), error.code, error.reason).into()),
         }
     }
 }

@@ -56,9 +56,9 @@ predict.
   hovered, as the Claude app's groups do, and it opens the picker
   (new-picker/README.md) in a workspace living in the group or project.
   A header's menu is a right-click on it, or `⋯` in its
-  status slot, as a row's is. A project's menu is its project workspace's
-  (its close, its layouts) with Reset order and its level's view (Show
-  filters, sorts, Reset view; sidebar-rules.md, decision 10). Its `⋯`
+  status slot, as a row's is. A project's menu is its level's view (Sort by
+  name, My own order; sidebar-rules.md, decision 10), then its project
+  workspace's close. Its `⋯`
   always shows, and opens only if the menu has an item: whether it does is
   asked as it is clicked, not every frame. A section header's `+` offers New workspace (when its footer makes
   them: one group, or Workspaces) and New group (a section you made); with

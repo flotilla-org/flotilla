@@ -12,7 +12,8 @@ binnacle-format.workspace = true
 tokio = {workspace = true, features = ["rt", "net", "time", "sync"]}
 wheelhouse-core.workspace = true
 wheelhouse-tables.workspace = true
-# A Binding's Local Endpoint, and Tender's change feed.
+# What opens a publication, and Tender's change feed.
+tender-client.workspace = true
 tender-types.workspace = true
 serde_json.workspace = true
 # The listing and Tender's feed, which binnacle's transport doesn't ask for.

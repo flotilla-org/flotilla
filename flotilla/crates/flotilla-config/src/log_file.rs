@@ -1,12 +1,14 @@
 use std::{
+    borrow::Cow,
     fs::{self, File, OpenOptions},
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
 use chrono::{DateTime, Duration, Utc};
 use flotilla_protocol::commands::DaemonLogQuery;
+use serde::Deserialize;
 
 pub const DEFAULT_MAX_LOG_BYTES: u64 = 50 * 1024 * 1024;
 pub const DEFAULT_MAX_LOG_ARCHIVES: usize = 9;
@@ -24,7 +26,8 @@ pub fn rotating_log_writer(directory: &Path, file_name: &str, max_bytes: u64, ge
 }
 
 /// Read retained daemon JSON-lines in chronological file order and apply
-/// filters without copying them into any replicated store.
+/// filters without copying them into any replicated store. With a `since`, a
+/// file last written before it is not opened, and another is read from there.
 pub fn read_daemon_logs(state_dir: &Path, generations: usize, query: &DaemonLogQuery) -> Result<Vec<String>, String> {
     read_daemon_logs_at(state_dir, generations, query, Utc::now())
 }
@@ -47,37 +50,108 @@ fn read_daemon_logs_at(state_dir: &Path, generations: usize, query: &DaemonLogQu
 
     let mut matches = Vec::new();
     for path in paths {
-        let contents = match fs::read_to_string(&path) {
-            Ok(contents) => contents,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("read daemon log {}: {error}", path.display())),
-        };
-        for line in contents.lines() {
-            if log_line_matches(line, since, minimum_level, query.target.as_deref()) {
-                matches.push(line.to_string());
-            }
+        match read_matching(&path, since, minimum_level, query.target.as_deref(), &mut matches) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(format!("read daemon log {}: {error}", path.display())),
+            _ => {}
         }
     }
     Ok(matches)
 }
 
-fn log_line_matches(line: &str, since: Option<DateTime<Utc>>, minimum_level: Option<u8>, target: Option<&str>) -> bool {
-    let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-        return false;
-    };
+fn read_matching(
+    path: &Path,
+    since: Option<DateTime<Utc>>,
+    minimum_level: Option<u8>,
+    target: Option<&str>,
+    matches: &mut Vec<String>,
+) -> io::Result<()> {
     if let Some(since) = since {
-        let Some(timestamp) = record.get("timestamp").and_then(serde_json::Value::as_str) else {
-            return false;
-        };
-        let Ok(timestamp) = DateTime::parse_from_rfc3339(timestamp) else {
-            return false;
-        };
-        if timestamp.with_timezone(&Utc) < since {
-            return false;
+        if DateTime::<Utc>::from(fs::metadata(path)?.modified()?) < since {
+            return Ok(());
         }
     }
+    let mut log = BufReader::new(File::open(path)?);
+    if let Some(since) = since {
+        seek_before(&mut log, since)?;
+    }
+    let mut line = Vec::new();
+    while log.read_until(b'\n', &mut line)? > 0 {
+        let text = line.trim_ascii_end();
+        if log_line_matches(text, since, minimum_level, target) {
+            matches.push(String::from_utf8_lossy(text).into_owned());
+        }
+        line.clear();
+    }
+    Ok(())
+}
+
+/// Threads stamp a line before they take their turn to write it, so lines are
+/// out of order by as long as one can wait for that turn.
+const MOST_OUT_OF_ORDER: Duration = Duration::minutes(1);
+
+/// The span worth reading through rather than halving again.
+const SEARCH_SPAN: u64 = 64 * 1024;
+
+/// Leaves `log` at the start of a line that every line since `since` is at or after.
+fn seek_before(log: &mut (impl BufRead + Seek), since: DateTime<Utc>) -> io::Result<()> {
+    let since = since.checked_sub_signed(MOST_OUT_OF_ORDER).unwrap_or(since);
+    let mut line = Vec::new();
+    // `early` is the start of a line, and any line starting at or after `late` is late enough.
+    let (mut early, mut late) = (0, log.seek(SeekFrom::End(0))?);
+    while late - early > SEARCH_SPAN {
+        let middle = early + (late - early) / 2;
+        log.seek(SeekFrom::Start(middle))?;
+        log.skip_until(b'\n')?;
+        // The first line from here that says when it was written; one that does not is passed over.
+        let found = loop {
+            let start = log.stream_position()?;
+            line.clear();
+            if start >= late || log.read_until(b'\n', &mut line)? == 0 {
+                break None;
+            }
+            if let Some(at) = LogLine::parse(&line).and_then(|line| line.at()) {
+                break Some((start, at));
+            }
+        };
+        match found {
+            Some((start, at)) if at < since => early = start,
+            _ => late = middle,
+        }
+    }
+    log.seek(SeekFrom::Start(early))?;
+    Ok(())
+}
+
+/// What the filters read of a line.
+#[derive(Deserialize)]
+struct LogLine<'a> {
+    #[serde(borrow)]
+    timestamp: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    level: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    target: Option<Cow<'a, str>>,
+}
+
+impl<'a> LogLine<'a> {
+    fn parse(line: &'a [u8]) -> Option<Self> {
+        serde_json::from_slice(line).ok()
+    }
+
+    fn at(&self) -> Option<DateTime<Utc>> {
+        Some(DateTime::parse_from_rfc3339(self.timestamp.as_deref()?).ok()?.with_timezone(&Utc))
+    }
+}
+
+fn log_line_matches(line: &[u8], since: Option<DateTime<Utc>>, minimum_level: Option<u8>, target: Option<&str>) -> bool {
+    let Some(record) = LogLine::parse(line) else {
+        return false;
+    };
+    if since.is_some_and(|since| record.at().is_none_or(|at| at < since)) {
+        return false;
+    }
     if let Some(minimum_level) = minimum_level {
-        let Some(level) = record.get("level").and_then(serde_json::Value::as_str).and_then(level_rank) else {
+        let Some(level) = record.level.as_deref().and_then(level_rank) else {
             return false;
         };
         if level < minimum_level {
@@ -85,7 +159,7 @@ fn log_line_matches(line: &str, since: Option<DateTime<Utc>>, minimum_level: Opt
         }
     }
     if let Some(target) = target {
-        let Some(record_target) = record.get("target").and_then(serde_json::Value::as_str) else {
+        let Some(record_target) = record.target.as_deref() else {
             return false;
         };
         if record_target != target && !record_target.strip_prefix(target).is_some_and(|suffix| suffix.starts_with("::")) {
@@ -232,10 +306,14 @@ impl Write for SizeRotatingFile {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, io::Write};
+    use std::{
+        fs,
+        io::{Cursor, Write},
+    };
 
     use chrono::{Duration, Utc};
     use flotilla_protocol::commands::DaemonLogQuery;
+    use hegel::generators as gs;
     use tempfile::tempdir;
 
     use super::{read_daemon_logs, read_daemon_logs_at, SizeRotatingFile, DAEMON_LOG_DIRECTORY, DAEMON_LOG_FILE};
@@ -329,6 +407,42 @@ mod tests {
 
         assert_eq!(lines.len(), 1);
         assert!(lines[0].contains("\"message\":\"peer\""));
+    }
+
+    // Behaviour: a read with `since` finds the lines that filtering the whole log does, though it
+    // starts part way in, whatever of the log says no time and though lines are a little out of order.
+    #[hegel::test(test_cases = 200)]
+    fn a_read_since_finds_what_the_whole_log_holds(tc: hegel::TestCase) {
+        let start = "2026-07-22T12:00:00Z".parse::<chrono::DateTime<Utc>>().expect("timestamp");
+        let lines = tc.draw(gs::integers::<i64>().min_value(0).max_value(3_000));
+        let odd = tc.draw(gs::integers::<i64>().min_value(2).max_value(50));
+        let written = |line: i64| start + Duration::seconds(10 * line - (line * 37 % 45));
+        let log: Vec<String> = (0..lines)
+            .map(|line| match line % odd {
+                0 => format!("line {line} says no time {}", "x".repeat(200)),
+                _ => format!(r#"{{"timestamp":"{}","level":"INFO","fields":{{"message":"{line}"}}}}"#, written(line).to_rfc3339()),
+            })
+            .collect();
+        let since = written(tc.draw(gs::integers::<i64>().min_value(-5).max_value(lines + 5)));
+        let whole: Vec<&String> = log.iter().filter(|line| super::log_line_matches(line.as_bytes(), Some(since), None, None)).collect();
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join(DAEMON_LOG_FILE);
+        fs::write(&path, log.join("\n")).expect("log");
+        let mut found = Vec::new();
+        super::read_matching(&path, Some(since), None, None, &mut found).expect("read");
+        assert_eq!(found.iter().collect::<Vec<_>>(), whole);
+    }
+
+    // Behaviour: a read with `since` reads little of the log before it.
+    #[test]
+    fn a_read_since_starts_near_it() {
+        let start = "2026-07-22T12:00:00Z".parse::<chrono::DateTime<Utc>>().expect("timestamp");
+        let line = |second: i64| format!("{{\"timestamp\":\"{}\",\"level\":\"INFO\"}}\n", (start + Duration::seconds(second)).to_rfc3339());
+        let log: String = (0..100_000).map(line).collect();
+        let mut log = Cursor::new(log.into_bytes());
+        super::seek_before(&mut log, start + Duration::seconds(90_000)).expect("seek");
+        let (at, all) = (log.position(), log.get_ref().len() as u64);
+        assert!(at > all * 85 / 100 && at < all * 90 / 100, "at {at} of {all}");
     }
 
     #[test]

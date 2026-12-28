@@ -1604,7 +1604,8 @@ impl Aggregator {
             .map(|at| (at - now).to_std().unwrap_or_default())
     }
 
-    /// The record salience joins an attention onto: its convoy or vessel, else its project.
+    /// The record salience joins an attention onto: its convoy or vessel, else its project,
+    /// checkout or host.
     fn attention_target(&self, subject: &AttentionSubject) -> ResourceRef {
         match subject {
             AttentionSubject::Convoy { convoy } | AttentionSubject::ConvoyRole { convoy, .. } => {
@@ -1621,6 +1622,12 @@ impl Aggregator {
                 flotilla_resources::Checkout::API_PATHS.kind,
                 &self.attention_namespace,
                 checkout,
+            ),
+            AttentionSubject::Host { host } => ResourceRef::new(
+                api_version(flotilla_resources::Host::API_PATHS),
+                flotilla_resources::Host::API_PATHS.kind,
+                &self.attention_namespace,
+                host,
             ),
         }
     }

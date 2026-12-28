@@ -52,6 +52,8 @@ mod testing;
 mod tiles;
 mod view;
 mod world;
+#[cfg(all(feature = "world-pages", any(target_os = "macos", test)))]
+pub mod world_pages;
 pub use host::Host;
 pub use layer::{Layer, LayerOptions, Lease, ObserverGroup, Step, Wake};
 pub use picks::Mark;

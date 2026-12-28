@@ -89,6 +89,28 @@ pub fn fingerprint() -> io::Result<String> {
 /// The `Upgrade` token of `GET /control`, which turns an HTTP/1.1
 /// connection of the frozen upgrade path into the current wire.
 pub const CONTROL: &str = "drydock-control";
+/// The versions of the current wire one side speaks, `oldest` to `current`
+/// inclusive.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VersionRange {
+    pub oldest: u32,
+    pub current: u32,
+}
+/// The versions this build speaks, as agent and as client. Raise `current`
+/// with any change the other side must know of, including a request field an
+/// older agent would ignore; raise `oldest` to stop speaking a version.
+pub const VERSIONS: VersionRange = VersionRange { oldest: 1, current: 1 };
+impl VersionRange {
+    /// Whether some version is in both ranges.
+    pub fn overlaps(self, other: Self) -> bool {
+        self.oldest.max(other.oldest) <= self.current.min(other.current)
+    }
+}
+impl std::fmt::Display for VersionRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}-{}", self.oldest, self.current)
+    }
+}
 /// The reply to `GET /hello`. It belongs to the frozen upgrade path: every
 /// agent generation sends it over plain HTTP/1.1, and these fields keep their
 /// names and meanings. Fields can be added; none is removed or redefined, and
@@ -111,6 +133,22 @@ pub struct Hello {
     /// ordinary start rolls back to the previous executable.
     #[serde(default)]
     pub probation: bool,
+    /// The versions of the current wire this agent speaks. Absent from agents
+    /// that predate it; [`Hello::spoken`] reads those.
+    #[serde(default)]
+    pub versions: Option<VersionRange>,
+}
+impl Hello {
+    /// The versions this agent speaks, if that is known.
+    ///
+    /// Shim `agent-hello-without-versions`: "activity" was the last change to
+    /// the wire before agents stated versions, so a silent agent that lists it
+    /// speaks version 1. An older one could ignore the user a process is to
+    /// run as.
+    pub fn spoken(&self) -> Option<VersionRange> {
+        let silent = || self.features.iter().any(|feature| feature == "activity").then_some(VersionRange { oldest: 1, current: 1 });
+        self.versions.or_else(silent)
+    }
 }
 /// The optional JSON body of `POST /upgrade?sha256=`. Part of the frozen
 /// upgrade path: fields can be added, none removed or redefined, and the

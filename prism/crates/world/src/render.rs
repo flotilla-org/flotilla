@@ -631,6 +631,7 @@ pub struct Renderer {
     map: TextureView,
     views: Views,
     pub study_coverage_alpha: bool,
+    display_linear_output: bool,
     srgb: bool,
 }
 
@@ -980,6 +981,17 @@ impl Renderer {
             ..Default::default()
         }
         .build_with_display(device, format, view)
+    }
+
+    /// Use for display-referred linear colours, such as UI atlases.
+    /// This bypasses film tonemapping for the entire view and atmospheric
+    /// tint on directly visible display surfaces. A final custom
+    /// resolve still declares its own output colour space.
+    pub fn set_display_linear_output(&mut self, enabled: bool) {
+        if self.display_linear_output != enabled {
+            self.display_linear_output = enabled;
+            self.invalidate_resolves();
+        }
     }
 
     /// Call once after a surface upload (including revocation), before the
@@ -1353,6 +1365,7 @@ impl Renderer {
             ),
             indices: buffer(device, 4, BufferUsages::INDEX),
             study_coverage_alpha: false,
+            display_linear_output: false,
             srgb: format.has_srgb_suffix(),
         }
     }
@@ -2166,7 +2179,7 @@ impl Renderer {
         let mut retain = SampleInputs::default();
         let mut axial = false;
         let mut resolving = 0;
-        let mut display_linear = false;
+        let mut display_linear = self.display_linear_output;
         for layer in layers.iter().filter(|l| l.resolves()) {
             resolving += 1;
             display_linear = layer.display_linear_output();
@@ -2179,7 +2192,11 @@ impl Renderer {
         }
         if display_linear {
             // Part of the lens cache key, including deferred and masked views.
-            uniform.optics[1] = 2.;
+            uniform.optics[1] = if self.display_linear_output && resolving == 0 {
+                3.
+            } else {
+                2.
+            };
         }
         let attachment_usage = |store| {
             if store {

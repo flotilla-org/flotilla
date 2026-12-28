@@ -223,8 +223,10 @@ pub async fn main() -> Result<(), String> {
             show(json, &entries, || {
                 entries
                     .iter()
-                    .map(|entry| {
-                        format!("{}\t{}\t{}\t{}", entry.publication, entry.label.0, describe(&entry.state), entry.local_endpoint.display())
+                    .map(|BindingEntry { publication, label, state, local_endpoint, protection, .. }| {
+                        // A Binding no route leads to has no path to describe.
+                        let protection = protection.clone().unwrap_or_default();
+                        format!("{publication}\t{}\t{}\t{}\t{protection}", label.0, describe(state), local_endpoint.display())
                     })
                     .collect::<Vec<_>>()
                     .join("\n")

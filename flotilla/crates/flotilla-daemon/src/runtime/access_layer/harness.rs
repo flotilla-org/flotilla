@@ -27,10 +27,17 @@ const DOWNLOAD_LIMIT: u64 = 2 << 30;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The executable `binary` of a harness that landed in the crew's `home`. Both shapes put it at
+/// `bin/<binary>`, as the image layers do.
+pub(in crate::runtime) fn delivered_executable(home: &Path, binary: &str) -> PathBuf {
+    home.join(HARNESS_PATH).join("bin").join(binary)
+}
+
 /// One adapter's pinned harness for one architecture.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PinnedHarness {
     binary: &'static str,
+    pub(super) version: String,
     pub(super) sha256: String,
     url: String,
     unpack: PinUnpack,
@@ -60,7 +67,13 @@ impl PinnedHarness {
         };
         let artifact =
             pin.artifact(architecture).ok_or_else(|| format!("harness pin `{name}` has no artifact for architecture `{architecture}`"))?;
-        Ok(Some(Self { binary, sha256: artifact.sha256.clone(), url: artifact.url.clone(), unpack: artifact.unpack }))
+        Ok(Some(Self {
+            binary,
+            version: pin.version.clone(),
+            sha256: artifact.sha256.clone(),
+            url: artifact.url.clone(),
+            unpack: artifact.unpack,
+        }))
     }
 
     /// The pin's digest names public upstream bytes, which the controller can always fetch.
@@ -68,10 +81,9 @@ impl PinnedHarness {
         TreeSources { controller: true, digest: Some(Visibility::Public), ..TreeSources::default() }
     }
 
-    /// The executable once the harness has landed at `place`. Both shapes put it at
-    /// `bin/<binary>`, as the image layers do.
-    pub(super) fn executable(&self, place: &Path) -> PathBuf {
-        place.join("bin").join(self.binary)
+    /// The executable once the harness has landed in the crew's `home`.
+    pub(super) fn executable(&self, home: &Path) -> PathBuf {
+        delivered_executable(home, self.binary)
     }
 }
 
@@ -252,15 +264,15 @@ mod tests {
             (PinUnpack::TarGz, fetch, format!("fetched {sha256} from {url}"), "/home/.flotilla/harness"),
             (PinUnpack::TarGz, Mechanism::AgentPush, format!("pushed {sha256} (14 bytes)"), "/home/.flotilla/harness"),
         ] {
-            let harness = PinnedHarness { binary: "claude", sha256: sha256.clone(), url: url.clone(), unpack };
+            let harness = PinnedHarness { binary: "claude", version: "1".into(), sha256: sha256.clone(), url: url.clone(), unpack };
             let store = Store::default();
             let entry = harness.store(mechanism, place, &store).await.expect("stored");
             assert_eq!(*store.0.lock().expect("store"), [arrived], "{unpack:?} by {mechanism}");
             assert_eq!(entry.sha256.as_str(), sha256);
             assert_eq!(entry.link.map_or_else(|| place.to_path_buf(), |entry| entry.under(place)), Path::new(link), "{unpack:?}");
-            assert_eq!(harness.executable(place), Path::new("/home/.flotilla/harness/bin/claude"));
+            assert_eq!(harness.executable(Path::new("/home")), Path::new("/home/.flotilla/harness/bin/claude"));
         }
-        let refused = PinnedHarness { binary: "claude", sha256, url, unpack: PinUnpack::File };
+        let refused = PinnedHarness { binary: "claude", version: "1".into(), sha256, url, unpack: PinUnpack::File };
         let error = refused.store(Mechanism::AgentFetch { by: FetchBy::Url }, place, &Store::default()).await.unwrap_err();
         assert!(error.error.contains("cannot be delivered by agent-fetch(url)"), "{error:?}");
     }

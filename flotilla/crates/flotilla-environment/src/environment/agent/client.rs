@@ -194,6 +194,11 @@ pub trait AgentLink: Send + Sync {
         executable: &[u8],
         timeout: Duration,
     ) -> io::Result<Arc<dyn AgentClient>>;
+    /// A client of the agent `open` reaches, whichever build it runs, for a
+    /// vessel whose agent another host chooses: nothing is uploaded, and an
+    /// agent that speaks no version this build speaks is refused. Transient
+    /// failures are retried until `timeout`.
+    async fn connect_running<'a>(&self, open: &mut Open<'a>, platform: &Platform, timeout: Duration) -> io::Result<Arc<dyn AgentClient>>;
     /// The tools image, pinned by digest, that vessel agents are installed from.
     fn tools_image(&self) -> Result<String, String>;
 }

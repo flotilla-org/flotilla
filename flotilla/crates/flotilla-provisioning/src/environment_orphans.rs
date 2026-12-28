@@ -8,8 +8,9 @@
 //! The Docker endpoint must have one authoritative Flotilla daemon: legacy
 //! environment labels do not identify a config directory or daemon owner.
 //! A provider whose inventory is shared with other clients (a drydockd's, which also makes a
-//! person's own sandboxes) proves no more by a label, so there only a backing whose environment
-//! this home still records, ended, is reclaimed: the record is written before the backing is made.
+//! person's own sandboxes) proves no more by a label, nor by its caller, which every process of the
+//! account shares. There only a backing whose environment this home recorded, ended or since
+//! archived, is reclaimed: the record is written before the backing is made.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,6 +38,10 @@ pub struct EnvironmentOrphanSweep {
     readiness: StoreReadiness,
     absent_since: BTreeMap<EnvironmentBacking, Instant>,
     pending_cleanup: BTreeSet<EnvironmentBacking>,
+    /// Whether this home archived the environment of each backing in a shared inventory it holds no
+    /// record for. The answer cannot change while there is none, and finding it reads every
+    /// tombstone in the home's log.
+    archived: BTreeMap<EnvironmentBacking, bool>,
 }
 
 /// The environments this home holds live: their backings are the controller's.
@@ -47,6 +52,33 @@ fn protected_environments(environments: &dyn EnvironmentRecords) -> Result<BTree
 impl EnvironmentOrphanSweep {
     pub fn mark_ready(&mut self) {
         self.readiness = StoreReadiness::Ready;
+    }
+
+    /// Those of a shared inventory's `backings` whose environments this home made.
+    fn made_here(
+        &mut self,
+        environments: &dyn EnvironmentRecords,
+        backings: BTreeSet<EnvironmentBacking>,
+    ) -> Result<BTreeSet<EnvironmentBacking>, String> {
+        self.archived.retain(|backing, _| backings.contains(backing));
+        let mut ours = BTreeSet::new();
+        for backing in backings {
+            let environment = backing.environment_id.as_str();
+            let made_here = if environments.get(environment, None)?.is_some() {
+                self.archived.remove(&backing);
+                true
+            } else if let Some(archived) = self.archived.get(&backing) {
+                *archived
+            } else {
+                let archived = environments.archived(environment)?;
+                self.archived.insert(backing.clone(), archived);
+                archived
+            };
+            if made_here {
+                ours.insert(backing);
+            }
+        }
+        Ok(ours)
     }
 
     pub async fn sweep(
@@ -74,13 +106,7 @@ impl EnvironmentOrphanSweep {
             let protected = protected_environments(environments)?;
             let mut backings = provider.list_backings().await?.into_iter().collect::<BTreeSet<_>>();
             if provider.inventory_is_shared() {
-                let mut ours = BTreeSet::new();
-                for backing in backings {
-                    if environments.get(backing.environment_id.as_str(), None)?.is_some() {
-                        ours.insert(backing);
-                    }
-                }
-                backings = ours;
+                backings = self.made_here(environments, backings)?;
             }
             Ok::<_, String>((protected, backings))
         }
@@ -183,17 +209,28 @@ mod tests {
 
     use super::*;
 
-    /// This home's environments, by name, and whether each is live: the sweep's whole authority.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Held {
+        Live,
+        Ended,
+        Archived,
+    }
+
+    /// This home's environments, by name: the sweep's whole authority.
     #[derive(Default)]
-    struct Authority(Mutex<BTreeMap<String, bool>>);
+    struct Authority(Mutex<BTreeMap<String, Held>>);
 
     impl Authority {
         fn create(&self, name: &str) {
-            self.0.lock().expect("authority").insert(name.to_owned(), true);
+            self.0.lock().expect("authority").insert(name.to_owned(), Held::Live);
         }
 
         fn end(&self, name: &str) {
-            self.0.lock().expect("authority").insert(name.to_owned(), false);
+            self.0.lock().expect("authority").insert(name.to_owned(), Held::Ended);
+        }
+
+        fn archive(&self, name: &str) {
+            self.0.lock().expect("authority").insert(name.to_owned(), Held::Archived);
         }
 
         fn record(name: &str) -> EnvironmentRecord {
@@ -217,7 +254,12 @@ mod tests {
 
         fn get(&self, name: &str, home: Option<&str>) -> Result<Option<EnvironmentRecord>, String> {
             assert_eq!(home, None, "only this home's record shows a backing is its own");
-            Ok(self.0.lock().expect("authority").contains_key(name).then(|| Self::record(name)))
+            let held = self.0.lock().expect("authority").get(name).copied();
+            Ok(held.filter(|held| *held != Held::Archived).map(|_| Self::record(name)))
+        }
+
+        fn archived(&self, name: &str) -> Result<bool, String> {
+            Ok(self.0.lock().expect("authority").get(name) == Some(&Held::Archived))
         }
 
         fn find(&self, _: &str) -> Result<Option<EnvironmentRecord>, String> {
@@ -233,7 +275,14 @@ mod tests {
         }
 
         fn live(&self) -> Result<Vec<EnvironmentRecord>, String> {
-            Ok(self.0.lock().expect("authority").iter().filter(|(_, live)| **live).map(|(name, _)| Self::record(name)).collect())
+            Ok(self
+                .0
+                .lock()
+                .expect("authority")
+                .iter()
+                .filter(|(_, held)| **held == Held::Live)
+                .map(|(name, _)| Self::record(name))
+                .collect())
         }
 
         fn held(&self, _: &str) -> Result<Vec<EnvironmentRecord>, String> {
@@ -264,7 +313,8 @@ mod tests {
             &self,
             _spec: &flotilla_resources::EnvironmentSpec,
             _opts: &flotilla_environment::environment::PrepareOpts,
-        ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+        ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError>
+        {
             Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
         }
 
@@ -427,12 +477,12 @@ mod tests {
     // and time advances crossing the grace boundary. No unsafe observation may
     // count toward uninterrupted absence; invariants are checked after each step.
     // In an inventory shared with other clients (#5159) a backing is reclaimed on
-    // the same terms, but only once this home has recorded its environment: until
-    // then the label may be a stranger's.
+    // the same terms, but only once this home has recorded its environment, which
+    // may since have been archived: until then the label may be a stranger's.
     #[hegel::test]
     fn orphan_sweep_requires_uninterrupted_authoritative_absence(tc: hegel::TestCase) {
         let operations: Vec<_> = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(20)))
-            .map(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(6)))
+            .map(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(7)))
             .collect();
         let shared = tc.draw(gs::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
@@ -458,6 +508,7 @@ mod tests {
                         backend.end("env");
                         exists = false;
                     }
+                    7 if recorded && !exists => backend.archive("env"),
                     2 => readiness = StoreReadiness::Restoring,
                     3 => *docker.fail_listing.lock().expect("listing") = true,
                     4 => {

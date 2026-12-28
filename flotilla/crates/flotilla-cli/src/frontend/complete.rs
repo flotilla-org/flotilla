@@ -51,9 +51,8 @@ async fn daemon_values(cli: &Cli, position: &ValuePosition) -> Option<Vec<Comple
 #[cfg(unix)]
 async fn projects(cli: &Cli) -> Option<Vec<CompletionItem>> {
     let endpoint = cli.daemon_endpoint().ok()?;
-    let socket = endpoint.local_endpoint()?;
     let method = super::daemon_http::Method::GET;
-    let messages = super::daemon_http::request_lines(socket, method, "/tables/projects/rows", "projects").await.ok()?;
+    let messages = super::daemon_http::request_lines(&endpoint, method, "/tables/projects/rows", "projects").await.ok()?;
     let rows: Vec<&Value> = messages.iter().filter_map(|message| message.get("rows")?.as_array()).flatten().collect();
     Some(
         rows.into_iter()
@@ -92,9 +91,8 @@ async fn preview(cli: &Cli, position: &ValuePosition) -> Option<ConvoyPreview> {
         Some(_) => super::verbs::crew_invoke(cli, call.verb, &invocation).await.ok()?,
         None => {
             let endpoint = cli.daemon_endpoint().ok()?;
-            let socket = endpoint.local_endpoint()?;
             let body = serde_json::to_value(&invocation).ok()?;
-            let answer = super::daemon_http::post_json(socket, "/verbs/convoy.preview", &body, "convoy.preview").await.ok()?;
+            let answer = super::daemon_http::post_json(&endpoint, "/verbs/convoy.preview", &body, "convoy.preview").await.ok()?;
             serde_json::from_value(answer).ok()?
         }
     };

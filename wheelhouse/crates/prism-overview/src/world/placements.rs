@@ -132,3 +132,45 @@ fn regrouping_matches_fresh_poses_and_keeps_only_surviving_platforms() {
         }
     }
 }
+
+#[test]
+fn backdrop_matches_inline_geometry_and_retains_the_source_over_edits() {
+    for mode in [1, 2] {
+        let mut scene = Scene::new();
+        scene.pose.mode = mode;
+        scene.update(&[Tile { group: 1, cluster: 1, item: 8, ..Default::default() }], 1200, 900, &mut []);
+        scene.branches = Arc::from([Branch { group: 1, id: 1, parent: 0, layout: 0 }]);
+        let mut stage = Stage::default();
+        stage.enable_resident_backdrop();
+        let mut mesh = Mesh::default();
+        let frame = stage.draw(&mut mesh, &scene).0;
+        let id = mesh.assemblies.resolve("background").unwrap();
+        let bg = mesh.assemblies.get(id).unwrap().source.clone();
+        let mut inline = Mesh::default();
+        let mut ordinary = Stage::default();
+        ordinary.enable_models();
+        let expected = ordinary.draw(&mut inline, &scene).0;
+        assert_eq!(frame.boxes, expected.boxes);
+        let panel = Mesh::default();
+        #[cfg(feature = "control-study")]
+        let panel = if controls::enabled(mode) {
+            let mut panel = panel;
+            controls::mount(&mut panel, controls::sample(scene.spatial()));
+            panel
+        } else {
+            panel
+        };
+        let offset = mesh.vertices.len() - panel.vertices.len();
+        assert_eq!(inline.vertices[offset..offset + bg.vertices.len()], bg.vertices);
+        let start = mesh.indices.len() - panel.indices.len();
+        assert!(inline.indices[start..start + bg.indices.len()].iter().copied().eq(bg.indices.iter().map(|i| i + offset as u32)));
+        drop(frame);
+        scene.spatial_mut()[0].item = 9;
+        assert!(stage.draw(&mut mesh, &scene).1);
+        ALLOCS.set(0);
+        assert!(!stage.draw(&mut mesh, &scene).1);
+        assert_eq!(ALLOCS.get(), 0);
+        assert!(Arc::ptr_eq(&mesh.assemblies.get(id).unwrap().source, &bg));
+        assert_eq!(stage.terrain_builds, u64::from(mode == 2));
+    }
+}

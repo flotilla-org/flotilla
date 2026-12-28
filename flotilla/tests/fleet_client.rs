@@ -18,10 +18,14 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     DUMMY_AGENT_ADAPTER, SCRIPT_LINE_PREFIX,
 };
-use flotilla_protocol::{result_set::front_door_publication_name, table::Row, CommandAction, CommandValue, PrincipalRef};
+use flotilla_protocol::{
+    result_set::{front_door_publication_name, Timestamp},
+    table::Row,
+    CommandAction, CommandValue, PrincipalRef,
+};
 use flotilla_resources::{
-    convoy_reads::ConvoyRead, ConvoyPhase, FleetDesignation, FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation,
-    Project, ProjectSpec, FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
+    convoy_reads::ConvoyRead, dispatch_weights::FLEET_WEIGHTS, ConvoyPhase, DispatchWeights, DispatchWeightsSpec, FleetDesignation,
+    FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation, Project, ProjectSpec, FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
 };
 use serde_json::Value;
 use tender_types::api::Instance;
@@ -53,13 +57,36 @@ impl Machine {
     /// build writes its profile: unset, that is the working directory, this home. The daemon
     /// answers while the blocking pool runs it.
     async fn run(&self, args: &[&str]) -> Output {
+        let mut command = self.command(args);
+        tokio::task::spawn_blocking(move || command.output().expect("flotilla runs")).await.expect("the CLI")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
         let home = self.home.path();
         let mut command = Command::new(env!("CARGO_BIN_EXE_flotilla"));
-        command.env_clear().env("HOME", home).env("TENDER_ROOT", home.join("t")).env("TMPDIR", home.join("t"));
+        command.env_clear().env("HOME", home).env("TENDER_ROOT", home.join("t"));
+        command.envs(self.tender.iter().map(|_| ("TMPDIR", home.join("t"))));
         command.envs(std::env::var_os("LLVM_PROFILE_FILE").map(|profile| ("LLVM_PROFILE_FILE", profile)));
         command.env("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()));
         command.current_dir(home).args(args).envs(self.daemon.iter().map(|daemon| ("FLOTILLA_DAEMON", daemon)));
-        tokio::task::spawn_blocking(move || command.output().expect("flotilla runs")).await.expect("the CLI")
+        command
+    }
+
+    /// The host `daemon` runs on, whose commands reach it at its own socket. A test daemon serves
+    /// one when it runs Tender.
+    fn host_of(daemon: &TestDaemon) -> Self {
+        let machine = Self::new();
+        let run = machine.home.path().join(".config/flotilla/run");
+        std::fs::create_dir_all(&run).expect("run directory");
+        std::os::unix::fs::symlink(daemon.main_socket(), run.join("flotilla.sock")).expect("its socket");
+        machine
+    }
+
+    /// What `flotilla` prints for `args`, which must succeed.
+    async fn text(&self, args: &[&str]) -> String {
+        let output = self.run(args).await;
+        assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).expect("text")
     }
 
     /// What `flotilla --json` answers `args`, which must succeed.
@@ -202,6 +229,13 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
     machine.json(&["artifact", "get", artifact, "--output", "report.md"]).await;
     assert_eq!(std::fs::read_to_string(machine.home.path().join("report.md")).expect("the report, here"), text);
     assert_eq!(machine.files(), files(["report.md"]));
+    // With no path to write, the body is what is printed, from another machine or the home's own.
+    assert_eq!(machine.text(&["artifact", "get", artifact]).await, text);
+    assert_eq!(machine.files(), files(["report.md"]));
+    let host = Machine::host_of(&daemon);
+    let before = host.files();
+    assert_eq!(host.text(&["artifact", "get", artifact]).await, text);
+    assert_eq!(host.files(), before);
 }
 
 // Behaviour: on the same machine, `flotilla attach` opens a convoy's session on this machine's own
@@ -398,12 +432,12 @@ async fn each_reason_a_front_door_cannot_be_used_is_told_apart() {
     machine.daemon = Some(door.clone());
     let this = machine.tender().identity().await;
     let refused = machine.refusal(&["convoy", "list"]).await;
-    assert!(refused.contains("has no Binding of") && refused.contains("tender trust pair"), "{refused}");
+    assert!(refused.contains("is not paired with") && refused.contains("tender trust pair"), "{refused}");
 
     let mut unreachable = home.clone();
     unreachable.peer_socket = machine.home.path().join("nothing-listens");
     machine.tender().trust(&unreachable, "lab").await;
-    refused_with(&machine, &["convoy", "list"], "no route to the home").await;
+    refused_with(&machine, &["convoy", "list"], "cannot reach lab").await;
 
     daemon.account_tender().trust(&this, "studio").await;
     machine.tender().trust(&home, "lab").await;
@@ -433,4 +467,110 @@ async fn a_client_alone_starts_no_daemon_and_says_what_to_do() {
         assert_eq!(machine.files(), files([]), "after {args:?}");
         assert_eq!(std::fs::read_dir(machine.home.path()).expect("home").count(), 0, "after {args:?}");
     }
+}
+
+// Behaviour: a short `--since` answers from the end of the log. A file last written before then is
+// not read, however many there are, and of the others only what is recent enough is printed.
+#[tokio::test(start_paused = true)]
+async fn recent_logs_are_read_without_the_older_files() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let host = Machine::host_of(&daemon);
+    let log = daemon.config_dir().join("log");
+    std::fs::create_dir_all(&log).expect("log directory");
+    // The log is written, and `--since` counted back, by the wall clock.
+    let now = std::time::SystemTime::now();
+    let line = |minutes: u64, level: &str, message: &str| {
+        let at = Timestamp::from(now - Duration::from_secs(60 * minutes)).to_rfc3339();
+        format!(
+            "{{\"timestamp\":\"{at}\",\"level\":\"{level}\",\"fields\":{{\"message\":\"{message}\"}},\"target\":\"flotilla_daemon\"}}\n"
+        )
+    };
+    let current = [line(4, "INFO", "quiet"), line(3, "WARN", "newest")].concat();
+    std::fs::write(log.join("flotillad.jsonl"), current).expect("current log");
+    let rotated = [line(90, "WARN", "old").repeat(5_000), line(5, "WARN", "rotated")].concat();
+    std::fs::write(log.join("flotillad.jsonl.1"), rotated).expect("rotated log");
+    // Reading any of these fails the command.
+    for archive in 2..=9 {
+        let path = log.join(format!("flotillad.jsonl.{archive}"));
+        std::fs::create_dir(&path).expect("archive");
+        let written = now - Duration::from_secs(3600 * archive);
+        std::fs::File::open(&path).and_then(|file| file.set_modified(written)).expect("an old archive");
+    }
+    let printed = host.text(&["logs", "--since", "10m", "--level", "warn", "--json"]).await;
+    let messages: Vec<Value> = printed.lines().map(|line| serde_json::from_str(line).expect("a log line")).collect();
+    let messages: Vec<&str> = messages.iter().filter_map(|line| line["fields"]["message"].as_str()).collect();
+    assert_eq!(messages, ["rotated", "newest"]);
+
+    // Without `--since` every file is read, and a failure names the one that failed.
+    let refused = host.refusal(&["logs"]).await;
+    assert!(refused.contains("read daemon log") && refused.contains("flotillad.jsonl.9"), "{refused}");
+}
+
+// Behaviour: a log read that runs out of time says that it did, and does not blame the resource store.
+#[tokio::test(start_paused = true)]
+async fn a_log_read_out_of_time_says_so() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let host = Machine::host_of(&daemon);
+    let log = daemon.config_dir().join("log");
+    std::fs::create_dir_all(&log).expect("log directory");
+    // A log whose end never comes while it can still be written.
+    let path = log.join("flotillad.jsonl");
+    assert!(Command::new("mkfifo").arg(&path).status().expect("mkfifo runs").success());
+    let writer = std::fs::OpenOptions::new().read(true).write(true).open(path).expect("the writer");
+    let mut logs = host.command(&["logs"]);
+    let asked = tokio::task::spawn_blocking(move || logs.output().expect("flotilla runs"));
+    for _ in 0..600 {
+        if asked.is_finished() {
+            break;
+        }
+        // The read holds paused time still.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+    }
+    drop(writer);
+    let output = asked.await.expect("the CLI");
+    let refused = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && refused.contains("reading the daemon's log took longer than 5s"), "{refused}");
+    assert!(!refused.contains("resource store"), "{refused}");
+}
+
+// Behaviour: `verb run` sends each value as the type the verb declares, and one that does not fit is
+// refused by its parameter's name. A text parameter given a number stays text.
+#[tokio::test(start_paused = true)]
+async fn a_verb_is_given_each_value_as_the_type_it_declares() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let host = Machine::host_of(&daemon);
+    daemon.apply::<DispatchWeights>(FLEET_WEIGHTS, DispatchWeightsSpec::builtin()).await;
+    let subject = format!("fleet:{NAMESPACE}");
+    let weigh = |rest: &[&str]| -> Vec<String> {
+        [&["verb", "run", "fleet.weigh", "--subject", &subject][..], rest].concat().into_iter().map(str::to_owned).collect()
+    };
+    let cell = ["--table", "models", "--row", "code", "--model", "claude-sonnet"];
+    let args = weigh(&[&cell[..], &["--weight", "0.375"]].concat());
+    host.text(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let args = weigh(&["--table", "features", "--row", "tidy", "--applies-when", "1"]);
+    host.text(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let weights = daemon.get::<DispatchWeights>(FLEET_WEIGHTS).await.expect("the weights").spec;
+    let weights = serde_json::to_value(weights).expect("weights");
+    assert_eq!(weights["models"]["code"]["claude-sonnet"], 0.375, "{weights}");
+    assert_eq!(weights["features"]["tidy"]["applies_when"], "1", "{weights}");
+
+    let args = weigh(&[&cell[..], &["--weight", "abc"]].concat());
+    let refused = host.refusal(&args.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    assert!(refused.contains("`--weight`") && refused.contains("abc") && refused.contains("number"), "{refused}");
+}
+
+// Behaviour: `convoy explain` says that the slots its candidates had are admission's, and gives the
+// chosen host's as they are now.
+#[tokio::test(start_paused = true)]
+async fn an_explained_placement_tells_admissions_slots_from_the_hosts_now() {
+    let daemon = TestDaemon::builder().tender(true).settings("max_vessels = 3\n").agent("turn_delay_ms = 600000").start().await;
+    let host = Machine::host_of(&daemon);
+    let name = start(&host, &daemon, "placed", DUMMY_FULFILMENT_KIND, "reporter ask=Where?").await.launch.name;
+    daemon.wait_row("its vessel", "vessel", "", |row| row.get("state").and_then(Value::as_str) == Some("Realised")).await;
+    let explained = host.text(&["convoy", "explain", &name]).await;
+    let line = |text: &str| explained.lines().position(|line| line.contains(text)).unwrap_or_else(|| panic!("{text}: {explained}"));
+    let (heading, admitted, now) = (line("Candidates at admission:"), line("free slots 3 of 3"), line("free slots 2 of 3"));
+    assert!(heading < admitted && admitted < now, "{explained}");
+    assert!(explained.lines().nth(now).is_some_and(|line| line.trim_start().starts_with("Now: ")), "{explained}");
 }

@@ -1,182 +1,142 @@
-//! A home's front door as a client's daemon: the publication flotillad makes of it, reached at this
-//! machine's Binding. When the Binding cannot be used, this account's Tender says why.
+//! A home's front door as a client's daemon: the publication flotillad makes of it, opened through
+//! this account's Tender. The library says why it does not open; this adds what only flotilla knows.
 
-use std::{fmt, path::Path};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
 
+use async_trait::async_trait;
 use flotilla_protocol::result_set::front_door;
-use rigging_stream::{local, ByteStream};
-use tender_client::TenderControl;
+use rigging_stream::{ByteStream, Open};
+use tender_client::{Published, Tender};
 use tender_types::{
-    api::{BindingEntry, Diagnostics, PeerState},
-    paths::control_socket,
-    Binding, BindingState, Fingerprint, PublicationId, UnavailableReason,
+    reason::{CannotOpen, Reason, Refusal},
+    PublicationId,
 };
 
 /// The front door of a home of a fleet, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TenderEndpoint(Binding);
+pub struct TenderEndpoint {
+    door: PublicationId,
+    /// The runtime directory of the Tender it is reached through.
+    runtime: PathBuf,
+}
 
 impl fmt::Display for TenderEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0.publication)
+        write!(f, "{}", self.door)
     }
 }
 
 impl TenderEndpoint {
-    /// Parse a front door's publication, bound by the Tender whose runtime directory is `runtime`.
+    /// Parse a front door's publication, reached through the Tender whose runtime directory is
+    /// `runtime`.
     pub fn parse(spec: &str, runtime: &Path) -> Result<Self, String> {
         match spec.parse::<PublicationId>() {
-            Ok(id) if id.scope.owner().is_some() && front_door(&id.name).is_some() => Ok(Self(Binding::new(id, runtime))),
+            Ok(id) if id.scope.owner().is_some() && front_door(&id.name).is_some() => Ok(Self { door: id, runtime: runtime.to_owned() }),
             _ => Err(format!("{spec:?} is not a daemon's front door: expected tender/<fingerprint>:flotilla/http/<fleet>/<home>")),
         }
     }
 
-    /// The Binding's Local Endpoint, which speaks what the home's own socket does.
-    pub fn local_endpoint(&self) -> &Path {
-        &self.0.endpoint
-    }
-
     /// A stream to the front door, or why this machine has none and what to do about it.
     pub async fn open(&self) -> Result<ByteStream, String> {
-        if let Some(refusal) = self.refusal().await {
-            return Err(refusal);
-        }
-        local::connect(self.local_endpoint()).await.map_err(|error| format!("cannot reach {self}: {error}"))
-    }
-
-    /// Why the Binding cannot be used now; `None` when it can.
-    async fn refusal(&self) -> Option<String> {
-        let socket = control_socket(&self.0.runtime);
-        if let Err(error) = local::connect(&socket).await {
-            return Some(format!(
-                "no Tender runs on this machine, and {self} is reached only through this account's own ({}: {error}). Start it with \
-                 `tender serve`, or its service, and pair it with the home's",
-                socket.display()
-            ));
-        }
-        let asked = async {
-            let control = TenderControl::open(&self.0.runtime)?;
-            // The Bindings last: a home already followed by then has its Binding.
-            let diagnostics = control.diagnostics().await.map_err(|error| error.to_string())?;
-            let bindings = control.bindings().await.map_err(|error| error.to_string())?;
-            Ok::<_, String>((diagnostics, bindings))
-        };
-        match asked.await {
-            Ok((diagnostics, bindings)) => standing(&self.0.publication, &diagnostics, &bindings),
-            Err(error) => Some(format!("this machine's Tender did not say how {self} stands: {error}")),
-        }
-    }
-}
-
-/// Why `door` cannot be used, as this machine's Tender reports it; `None` while it is available.
-fn standing(door: &PublicationId, tender: &Diagnostics, bindings: &[BindingEntry]) -> Option<String> {
-    let owner = door.scope.owner()?;
-    let peer = tender.peers.iter().find(|peer| peer.fingerprint == owner);
-    let home = match peer {
-        Some(peer) if !peer.name.is_empty() => format!("{} ({})", peer.name, owner.0),
-        _ => owner.0.clone(),
-    };
-    let no_route = || {
-        let why = match peer.map(|peer| &peer.state) {
-            Some(PeerState::Unreachable { reason }) => format!(": {reason}"),
-            _ => String::new(),
-        };
-        format!("no route to the home of {door}: this machine's Tender cannot reach {home}{why}. `tender diagnostics` shows its peers")
-    };
-    match bindings.iter().find(|binding| binding.publication == *door).map(|binding| &binding.state) {
-        Some(BindingState::Available { .. }) => None,
-        Some(BindingState::Unavailable { reason: UnavailableReason::RouteUnavailable, .. }) => Some(no_route()),
-        Some(BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable | UnavailableReason::Withdrawn, .. }) => {
-            Some(format!("the home of {door} has closed it: its Tender, {home}, is reached, but its flotillad is not serving. Try again once it runs"))
-        }
-        Some(BindingState::Revoked) => Some(not_listed(door, &home, &tender.instance.fingerprint, bindings)),
-        None if owner == tender.instance.fingerprint => {
-            Some(format!("this machine's Tender has no Binding of {door} yet: it is this machine's own, and no flotillad here publishes it"))
-        }
-        None => match peer.map(|peer| &peer.state) {
-            None => Some(format!(
-                "this machine's Tender has no Binding of {door} yet: it is not paired with the home's, {home}. Pair them with `tender trust pair`"
-            )),
-            Some(PeerState::Connecting) => {
-                Some(format!("this machine's Tender has no Binding of {door} yet: it is still connecting to {home}. Try again shortly"))
+        let tender = Tender::at(&self.runtime)?;
+        match tender.publication(self.door.clone()).connect().await {
+            Ok(connection) => Ok(connection.stream),
+            Err(cannot) => {
+                // What else its home offers matters only when it doesn't offer this one.
+                let published = match cannot.reason {
+                    Reason::NotPublished | Reason::Refused { by: Refusal::Audience } => tender.list().await.unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                Err(explained(&cannot, &published))
             }
-            Some(PeerState::NoRoute | PeerState::Unreachable { .. }) => Some(no_route()),
-            Some(PeerState::Following { .. }) => Some(not_listed(door, &home, &tender.instance.fingerprint, bindings)),
-        },
+        }
     }
 }
 
-fn not_listed(door: &PublicationId, home: &str, this_machine: &Fingerprint, bindings: &[BindingEntry]) -> String {
-    let fleet = front_door(&door.name).map_or("its fleet", |(fleet, _)| fleet);
-    let offered = |entry: &&BindingEntry| {
-        let other = &entry.publication;
-        other.scope == door.scope && front_door(&other.name).is_some() && entry.state != BindingState::Revoked
-    };
-    let other = bindings.iter().find(offered).map(|entry| &entry.publication);
-    match other {
-        Some(other) => format!("{home} offers this machine no {door}, but does offer {other}: check the name"),
-        None => format!(
-            "this machine is not listed in the fleet {fleet}: {home} is reached, and offers it no {door}. Ask for this machine's \
-             fingerprint, {}, to be added to a person's instances in the fleet's designation; if it is there, the home's flotillad is \
-             not running",
-            this_machine.0
-        ),
+#[async_trait]
+impl Open for TenderEndpoint {
+    async fn open(&self) -> io::Result<ByteStream> {
+        TenderEndpoint::open(self).await.map_err(io::Error::other)
+    }
+}
+
+/// Why a front door cannot be opened, for whoever named it: `published` is what this machine is
+/// offered.
+fn explained(cannot: &CannotOpen, published: &[Published]) -> String {
+    let door = &cannot.publication;
+    let home = cannot.publisher.as_ref().map_or_else(|| "its home".to_owned(), ToString::to_string);
+    let publisher = cannot.publisher.as_ref().map(|publisher| &publisher.fingerprint);
+    match &cannot.reason {
+        Reason::Unavailable { .. } => {
+            format!("the home of {door} has closed it: its Tender, {home}, is reached, but its flotillad is not serving. Try again once it runs")
+        }
+        Reason::NotPublished if publisher == cannot.instance.as_ref() => {
+            format!("{door} is this machine's own, and no flotillad here publishes it")
+        }
+        Reason::NotPublished | Reason::Refused { by: Refusal::Audience } => {
+            let offered = |entry: &&Published| {
+                let other = &entry.publication;
+                let revoked = matches!(&entry.standing, Err(cannot) if matches!(cannot.reason, Reason::Refused { .. }));
+                other != door && other.scope == door.scope && front_door(&other.name).is_some() && !revoked
+            };
+            if let Some(other) = published.iter().find(offered) {
+                return format!("{home} offers this machine no {door}, but does offer {}: check the name", other.publication);
+            }
+            let fleet = front_door(&door.name).map_or("its fleet", |(fleet, _)| fleet);
+            let own = cannot.instance.as_ref().map_or_else(String::new, |own| format!(", {},", own.0));
+            format!(
+                "this machine is not listed in the fleet {fleet}: {home} is reached, and offers it no {door}. Ask for this machine's \
+                 fingerprint{own} to be added to a person's instances in the fleet's designation; if it is there, the home's flotillad is \
+                 not running"
+            )
+        }
+        _ => cannot.to_string(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use tender_client::Protection;
+    use tender_types::{
+        reason::{NoRoute, Publisher},
+        Fingerprint, Label, UnavailableReason,
+    };
 
     use super::*;
 
     const DOOR: &str = "tender/ab12:flotilla/http/lab/home-1";
 
-    /// What a Tender whose fingerprint is `ff00` makes of `door`, with its peer `ab12` in state
-    /// `peer`, if it has that peer, and its Bindings each a publication and a state.
-    fn standing_of(door: &str, peer: Option<serde_json::Value>, bindings: &[(&str, serde_json::Value)]) -> Option<String> {
-        let peers: Vec<_> = peer.into_iter().map(|state| json!({ "name": "kiwi", "fingerprint": "ab12", "state": state })).collect();
-        let instance = json!({ "key": "", "fingerprint": "ff00", "peer_socket": "/t/peer" });
-        let tender = json!({ "instance": instance, "publications": 0, "trusted": 1, "bindings": bindings.len(), "peers": peers });
-        let binding = |(publication, state): &(&str, serde_json::Value)| {
-            let publication = publication.parse::<PublicationId>().expect("a publication");
-            json!({ "publication": publication, "label": "", "display": "", "local_endpoint": "/t/b", "state": state })
-        };
-        let bindings = json!(bindings.iter().map(binding).collect::<Vec<_>>());
-        standing(
-            &door.parse().expect("a publication"),
-            &serde_json::from_value(tender).expect("diagnostics"),
-            &serde_json::from_value::<Vec<BindingEntry>>(bindings).expect("bindings"),
-        )
+    fn cannot(door: &str, reason: Reason) -> CannotOpen {
+        let publication: PublicationId = door.parse().expect("a publication");
+        let publisher = publication.scope.owner().map(|fingerprint| Box::new(Publisher { fingerprint, name: "kiwi".into() }));
+        CannotOpen { publication, reason, publisher, instance: Some(Fingerprint("ff00".into())) }
     }
 
-    // Behaviour: each way a Binding can stand has its own message, saying what to do next.
+    // What flotilla knows of a front door is said where it says what to do next; anything else is the library's to say.
     #[test]
-    fn a_door_is_refused_for_the_reason_tender_gives() {
-        let following = || Some(json!({ "state": "following", "publications": 1 }));
-        let unavailable = |reason: &str| json!({ "state": "unavailable", "reason": reason, "route": null });
-        let revoked = json!({ "state": "revoked" });
-        for (what, peer, bindings, says) in [
-            ("unpaired", None, vec![], "`tender trust pair`"),
-            ("connecting", Some(json!({ "state": "connecting" })), vec![], "still connecting to kiwi (ab12)"),
-            ("no route", Some(json!({ "state": "no_route" })), vec![], "no route to the home"),
-            ("unreachable", Some(json!({ "state": "unreachable", "reason": "refused" })), vec![], "kiwi (ab12): refused"),
-            ("route lost", following(), vec![(DOOR, unavailable("route_unavailable"))], "no route to the home"),
-            ("publisher gone", following(), vec![(DOOR, unavailable("publisher_unavailable"))], "its flotillad is not serving"),
-            ("withdrawn", following(), vec![(DOOR, unavailable("withdrawn"))], "its flotillad is not serving"),
-            ("not listed", following(), vec![], "fingerprint, ff00,"),
-            ("revoked", following(), vec![(DOOR, revoked)], "fingerprint, ff00,"),
+    fn a_door_that_does_not_open_says_what_to_do() {
+        for (reason, says) in [
+            (Reason::Unavailable { cause: UnavailableReason::PublisherUnavailable }, "its flotillad is not serving"),
+            (Reason::Unavailable { cause: UnavailableReason::Withdrawn }, "its flotillad is not serving"),
+            (Reason::NotPublished, "fingerprint, ff00,"),
+            (Reason::Refused { by: Refusal::Audience }, "fingerprint, ff00,"),
+            (Reason::Refused { by: Refusal::Publisher }, "does not trust this machine's Tender"),
+            (Reason::NoRoute { cause: NoRoute::NotPaired }, "`tender trust pair`"),
         ] {
-            let refused = standing_of(DOOR, peer, &bindings).unwrap_or_else(|| panic!("{what} is refused"));
-            assert!(refused.contains(says), "{what}: {refused}");
+            let said = explained(&cannot(DOOR, reason.clone()), &[]);
+            assert!(said.contains(says), "{reason:?}: {said}");
         }
-        let available = json!({ "state": "available", "route": { "instance": "ab12", "via": null } });
-        assert_eq!(standing_of(DOOR, following(), &[(DOOR, available.clone())]), None);
-        let own = standing_of("tender/ff00:flotilla/http/lab/home-0", None, &[]).expect("refused");
-        assert!(own.contains("this machine's own") && !own.contains("tender trust pair"), "{own}");
+        let own = explained(&cannot("tender/ff00:flotilla/http/lab/home-0", Reason::NotPublished), &[]);
+        assert!(own.contains("this machine's own"), "{own}");
         // A home that offers another door was misnamed, not closed to this machine.
-        let other = "tender/ab12:flotilla/http/lab/home-2";
-        let refused = standing_of(DOOR, following(), &[(other, available)]).expect("refused");
-        assert!(refused.contains(other) && !refused.contains("not listed"), "{refused}");
+        let other: PublicationId = "tender/ab12:flotilla/http/lab/home-2".parse().expect("a publication");
+        let offered = |standing| [Published { publication: other.clone(), label: Label(String::new()), display: String::new(), standing }];
+        let said = explained(&cannot(DOOR, Reason::NotPublished), &offered(Ok(Protection::default())));
+        assert!(said.contains(&other.to_string()) && !said.contains("not listed"), "{said}");
+        let revoked = cannot(&other.to_string(), Reason::Refused { by: Refusal::Audience });
+        assert!(explained(&cannot(DOOR, Reason::NotPublished), &offered(Err(revoked))).contains("not listed"));
     }
 }

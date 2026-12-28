@@ -161,7 +161,9 @@ the caller sent.
   `[A-Za-z0-9._~/-]` written `%XX`.
 - The answer is an `api::Caller`: `instance`, the calling instance's
   fingerprint, authenticated end to end; `via`, the relay that delivered it,
-  if any; and `publication`, the identity it connected to.
+  if any; `publication`, the identity it connected to; and `protection`, how
+  the connection is protected from this instance's end (see
+  [How a connection is protected](#how-a-connection-is-protected)).
 - It answers only while the connection is open. A closed connection, or a
   path that was never one, is 404 `unknown_caller`, never a guess. The
   daemon's own probes of the endpoint come from no named socket.
@@ -174,6 +176,37 @@ the caller sent.
   process (`GetNamedPipeClientProcessId`), and that is the daemon for every
   connection; a pipe client has no name of its own to look up. The route is
   there and answers 404.
+
+### How a connection is protected
+
+A `BindingEntry` that is available, a `Caller` and each connection that
+`tender-client` opens carry a `protection::Protection`. It gives
+facts, never a score:
+
+- **`path`**: the links between the two instances, nearest first, each with
+  its `carrier` (`local`, a socket on this machine; `ssh`; others later) and
+  its `protection`: whether the carrier encrypts it, and what it accepted the
+  far machine by (the route's `pinned` host key, or this account's
+  `ssh_config`). An empty path is this instance's own publication.
+- **`source`** on each link: `observed`, a link of this instance's own;
+  `told`, `by` the relay whose routes named it; or `not_known`.
+- **`end_to_end`**: whether the two ends encrypt the stream themselves. Today
+  always `false`.
+- **`readers`**: the relays between them, which can read the stream, and
+  whether there are `others`.
+
+What is absent is not known, and is neither safe nor unsafe:
+
+- An instance sees its own links alone, so every link past the first has no
+  carrier and no protection.
+- It sees what carries a link only where it dialed it. A link the other end
+  dialed arrives at the peer socket, whether a local client or SSH's `tender
+  bridge` connected there.
+- A `Caller` through a relay has a second link that is `not_known`: the relay
+  does not say how the caller reached it.
+- A Tender older than the field sends none.
+
+`tender bindings` prints the same facts as each Binding's last column.
 
 ### Events
 

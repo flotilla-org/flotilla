@@ -32,7 +32,7 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
 struct Wait {
     /// The messages of earlier waits you have read, as a list of the `message` addresses they gave.
     /// A message not named here, answered or acknowledged is given again.
-    // JSON text too, as the CLI sends every parameter.
+    // JSON text too, as an older CLI sends every parameter.
     received: Option<Value>,
     /// How long to wait at most: a duration such as `90s`, `2m` or `1m 30s`, or a plain number of
     /// seconds; 50 seconds unless given. One wait is never longer than 180 seconds: a longer

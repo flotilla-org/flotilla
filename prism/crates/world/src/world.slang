@@ -726,6 +726,11 @@ float4 shade(Surface s):SV_Target {
         // Positive inverse W enables the course shutter. Stationary solids
         // carry negative inverse W only for the contour experiment.
         let depth=abs(s.point.w-MatTrackside)<.5 ? s.clip.w : (publishesDepth() ? -s.clip.w : 0.);
+#if PRISM_DISPLAY
+        // An ungraded foreground display retains the source UI colours.
+        if(frame.optics.y>2.5 && abs(s.point.w-MatDisplay)<.5)
+            return float4(solid(s,frame.eye.xyz),depth);
+#endif
         return float4(aerial(mist(solid(s,frame.eye.xyz),delta),p),depth);
     }
     return shadeWater(s,frame.waterPlane.z>0.);
@@ -1020,5 +1025,9 @@ float4 shadeDry(Surface s):SV_Target {
     if(dot(s.normal.xyz,s.normal.xyz)<1e-12) discard;
     let p=s.point.xyz;
     let eye=frame.eye.xyz;
+#if PRISM_DISPLAY
+    if(frame.optics.y>2.5 && abs(s.point.w-MatDisplay)<.5)
+        return float4(solid(s,eye),publishesDepth() ? -s.clip.w : 0.);
+#endif
     return float4(aerial(mist(solid(s,eye),eye-p),p),abs(s.point.w-MatTrackside)<.5?s.clip.w:(publishesDepth() ? -s.clip.w : 0.));
 }

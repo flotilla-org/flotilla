@@ -167,6 +167,12 @@ pub trait Provider: Send + Sync {
     fn rate_limits(&self) -> Vec<RateLimit> {
         vec![]
     }
+    /// How long the module's settings let an operation's own long step take: a
+    /// pull, a build, a create. The server allows for the short calls around
+    /// it, and at least [`LONG_OPERATION_SECONDS`]. Fixed once configured.
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![]
+    }
     /// On [`BootstrapRoute::Bake`], append this build's tools image under
     /// /opt/drydock, preserving the base's entrypoint, command and init; on
     /// Upload, make the base image alone available. Record the provider's

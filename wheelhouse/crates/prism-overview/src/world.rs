@@ -5,7 +5,9 @@ use crate::{
     slab, terrain, view,
 };
 use glam::{vec3 as v, Vec3};
-use prism_world::{Camera, Mesh};
+use prism_world::{Camera, Mesh, SceneUpdate};
+#[cfg(feature = "control-study")]
+mod controls;
 use std::sync::Arc;
 use wheelhouse_core::overview::navigation::Departure;
 use wheelhouse_core::overview::spatial::{Branch, Tile};
@@ -59,6 +61,12 @@ pub(super) struct Stage {
     order: Vec<usize>,
     beacons: Vec<cast::Beacon>,
     platforms: Vec<cast::Platform>,
+    fixed_layout: bool,
+    resident_backdrop: bool,
+    #[cfg(feature = "control-study")]
+    deck_start: prism_world::contact::GeometryMark,
+    #[cfg(feature = "control-study")]
+    panel: Option<prism_panels::Retained>,
     patches: Vec<std::ops::Range<usize>>,
     rails: u64,
     patch: Box<Mesh>,
@@ -85,9 +93,18 @@ impl Stage {
         }
     }
 
+    #[cfg(feature = "control-study")]
+    pub fn panel_mounted(&self) -> bool {
+        self.panel.is_some()
+    }
+
     pub fn enable_models(&mut self) {
         self.scratch.models = Some(Default::default());
         self.reset();
+    }
+    pub fn enable_resident_backdrop(&mut self) {
+        self.enable_models();
+        self.resident_backdrop = true;
     }
     pub fn enable_motion(&mut self) {
         self.scratch.motion = Some(Default::default());
@@ -103,11 +120,19 @@ impl Stage {
         }
         self.scratch.motion.as_ref().and_then(|m| m.submission()).unwrap_or(mesh)
     }
-    // Ranges are valid only until the next draw. Empty means full preparation.
+    pub fn update(&self) -> SceneUpdate<'_> {
+        if self.fixed_layout {
+            SceneUpdate::Fixed(&self.patches)
+        } else {
+            SceneUpdate::Rebuild
+        }
+    }
+    #[cfg(test)]
     pub fn patches(&self) -> &[std::ops::Range<usize>] {
         &self.patches
     }
     pub fn reset(&mut self) {
+        self.fixed_layout = false;
         self.mode = 0;
     }
     #[cfg(test)]
@@ -137,6 +162,7 @@ impl Stage {
     }
 
     fn advance(&mut self, mesh: &mut Mesh, s: &Scene) -> PosedFrame {
+        self.fixed_layout = false;
         self.patches.clear();
         let pose = s.pose;
         let tiles = s.spatial();
@@ -153,6 +179,7 @@ impl Stage {
                 *old == Tile { status: old.status, attention: old.attention, current: old.current, ..*new }
             });
         if appearance_only {
+            self.fixed_layout = true;
             for (sorted, &i) in self.sorted.iter_mut().zip(&self.order) {
                 *sorted = tiles[i];
             }
@@ -188,6 +215,7 @@ impl Stage {
             }
             // Status also changes height and shadow bounds.
             if moved {
+                self.fixed_layout = false;
                 self.patches.clear();
             }
             self.tiles.copy_from_slice(tiles);
@@ -213,6 +241,11 @@ impl Stage {
             self.groups.clear();
             mesh.vertices.clear();
             mesh.indices.clear();
+            #[cfg(feature = "control-study")]
+            {
+                mesh.clear_contact_surfaces();
+                self.panel = None;
+            }
             let mut boxes = Vec::with_capacity(tiles.len() * 3);
             let maxima = tiles.iter().fold(Vec3::splat(1.), |acc, t| acc.max(Vec3::from_array(t.axes)));
             for group in self.sorted.chunk_by(|a, b| a.group == b.group) {
@@ -239,13 +272,23 @@ impl Stage {
                 }
                 base += group.len();
             }
-            if let Some(models) = &mut self.scratch.models {
-                models.finish(&mut mesh.assemblies);
-            }
             if let Some(m) = &mut self.scratch.motion {
                 m.background(mesh);
             }
-            if pose.mode == 2 {
+            if self.resident_backdrop {
+                let source = if pose.mode == 2 {
+                    self.terrain_builds += u64::from(self.coast.update(&self.anchors));
+                    self.coast.source()
+                } else {
+                    static CHART: std::sync::LazyLock<Arc<Mesh>> = std::sync::LazyLock::new(|| {
+                        let mut mesh = Mesh::default();
+                        chart(&mut mesh);
+                        Arc::new(mesh)
+                    });
+                    CHART.clone()
+                };
+                self.scratch.models.as_mut().unwrap().backdrop(&mut mesh.assemblies, source);
+            } else if pose.mode == 2 {
                 self.terrain_builds += u64::from(self.coast.append(mesh, &self.anchors));
                 if let Some(m) = &mut self.scratch.motion {
                     m.retain_coast(self.coast.source());
@@ -253,7 +296,23 @@ impl Stage {
             } else {
                 chart(mesh);
             }
+            if let Some(models) = &mut self.scratch.models {
+                models.finish(&mut mesh.assemblies);
+            }
             self.boxes = boxes.into();
+        }
+        #[cfg(feature = "control-study")]
+        if changed && controls::enabled(pose.mode) {
+            let frame = controls::sample(&self.sorted);
+            if !appearance_only {
+                self.deck_start = mesh.geometry_mark();
+                self.panel = Some(controls::mount(mesh, frame));
+            } else if !self.panel.as_mut().is_some_and(|panel| panel.refresh(mesh, &frame)) {
+                mesh.rewind_geometry(self.deck_start);
+                self.fixed_layout = false;
+                self.patches.clear();
+                self.panel = Some(controls::mount(mesh, frame));
+            }
         }
         let was_resident = self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some());
         let (boxes, moved) = if let Some(m) = &mut self.scratch.motion {
@@ -262,6 +321,7 @@ impl Stage {
             (self.boxes.clone(), false)
         };
         if moved || was_resident || self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some()) {
+            self.fixed_layout = false;
             self.patches.clear();
         }
         let target = self.groups.iter().position(|&g| g == pose.target).map(|i| self.anchors[i] + Vec3::Y * 0.45);
@@ -365,6 +425,10 @@ impl PosedFrame {
             }
             camera.eye = from.eye.lerp(camera.eye, pose.blend);
             camera.target = from.target.lerp(camera.target, pose.blend);
+        }
+        #[cfg(feature = "control-study")]
+        if controls::enabled(pose.mode) {
+            controls::frame(&mut camera, if target.is_some() { focus } else { 0. });
         }
         Snapshot {
             generation: self.generation,

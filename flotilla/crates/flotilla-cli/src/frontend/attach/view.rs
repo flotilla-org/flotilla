@@ -577,7 +577,9 @@ mod tests {
     fn binding(state: BindingState) -> Event {
         let publication = PublicationId::new("vessel/v", "cleat/default");
         let label = Label("cleat".into());
-        Event::Binding { binding: BindingEntry { publication, label, display: String::new(), local_endpoint: "/here".into(), state } }
+        Event::Binding {
+            binding: BindingEntry { publication, label, display: String::new(), local_endpoint: "/here".into(), protection: None, state },
+        }
     }
 
     fn available() -> Event {

@@ -554,14 +554,7 @@ uishell_terminal_runtime_release(void *data)
   UIShell_TerminalViewState *tv = data;
   if(tv == 0) { return; }
   uishell_terminal_clipboard_unregister(tv);
-  for(RD_WindowState *ws = rd_state ? rd_state->first_window_state : &rd_nil_window_state;
-      ws && ws != &rd_nil_window_state; ws = ws->order_next)
-  {
-    if(ws->ui && ws->ui->edit_owner_user == tv)
-    {
-      ui_clear_edit_owner(ws->ui);
-    }
-  }
+  uishell_edit_owner_forget(tv);
   uishell_terminal_preview_dequeue(&uishell_terminal_preview_starts, &tv->preview_start);
   uishell_terminal_preview_dequeue(&uishell_terminal_preview_updates, &tv->preview_update);
   B32 owns_provider = !tv->daemon_backend;
@@ -3268,6 +3261,20 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
           tv->retained_bucket_style_key = style_key;
           tv->retained_bucket_has_images = tv->image_cache.placement_count != 0;
           tv->retained_bucket_frame = rd_state->frame_index;
+          if(uishell_overview_benchmark.enabled && getenv("WH_BENCH_PANEL_AGE"))
+          {
+            UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
+            for(U32 j = 0; j < b->count; j++)
+            {
+              if(b->views[j] != view_cfg->id) {continue;}
+#if WH_PRISM_PAGES
+              b->bucket_frame[j]=rd_state->frame_index;
+#endif
+              fprintf(stderr,"Bucket shell=%llu slot=%u generation=%llu\n",
+                      (unsigned long long)rd_state->frame_index,j,(unsigned long long)tv->cell_cache.render_generation);
+              break;
+            }
+          }
           if(metrics != 0)
           { metrics->glyph_us += now_time_us()-glyph_begin_us; }
         }

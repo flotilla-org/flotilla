@@ -487,8 +487,10 @@ pub enum ArtifactSubCommand {
         summary: Vec<(String, serde_json::Value)>,
         file: PathBuf,
     },
+    /// Print an artifact's body, or write it to a file
     Get {
         reference: String,
+        /// Write the body to this file, and print the file's path and the artifact's address instead
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
     },
@@ -696,7 +698,8 @@ pub enum VerbSubCommand {
         /// The invocation id; a fresh one without it. A repeat with the same id is the same invocation
         #[arg(long)]
         invocation: Option<String>,
-        /// The verb's parameters, each `--name value` or `--name=value`; each value is sent as text
+        /// The verb's parameters, each `--name value` or `--name=value`; each value is sent as the type the verb
+        /// declares (`verb list --json` shows it)
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, value_name = "--PARAM VALUE")]
         params: Vec<String>,
     },

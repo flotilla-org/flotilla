@@ -281,7 +281,8 @@ impl Home<'_> {
         if !self.in_place {
             let harness = self.harness;
             // What the stores hold is whole as far as it goes, but not the conversation.
-            if let (Some(why), false) = (last.and_then(|last| last.unshipped), self.stores.is_empty()) {
+            let unshipped = last.and_then(|last| last.unshipped).filter(|_| !self.stores.is_empty());
+            if let (Some(why), false) = (unshipped, self.shipped_by(&earlier.last_run_by, &thread).await) {
                 return Err(format!("{harness}:{thread} could not be restored: its last launch's log was not shipped, as {why}"));
             }
             project = self.restore_thread(&thread).await.map_err(|reason| format!("{harness}:{thread} could not be restored: {reason}"))?;
@@ -367,6 +368,18 @@ impl Home<'_> {
     async fn closed(&self, store: &dyn ObjectStore, thread: &ThreadId) -> bool {
         let Ok(key) = StreamKey::new(self.harness, thread.clone()) else { return false };
         matches!(summary(store, &key).await, Ok(Some(summary)) if summary.closed)
+    }
+
+    /// Whether a store's newest part of `thread`'s log is `launch`'s: the shipper may have learnt from
+    /// its vessel what its record lacks.
+    async fn shipped_by(&self, launch: &str, thread: &ThreadId) -> bool {
+        let Ok(key) = StreamKey::new(self.harness, thread.clone()) else { return false };
+        for (_, store) in self.stores {
+            if matches!(summary(store.as_ref(), &key).await, Ok(Some(summary)) if summary.launch == launch) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether the file at `path` reads back as one `wanted` accepts.

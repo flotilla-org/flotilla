@@ -583,6 +583,11 @@ entry_point(CmdLine *cmd_line)
       // Every way out of the loop (Exit, the last window closed, Quit on
       // macOS, a quit signal) comes here: connectors stop before Wheelhouse
       // exits. Should it end otherwise, they end with it (connector.rs).
+#if R_BACKEND == R_BACKEND_METAL
+      U64 ended = r_mtl_finish_retired_reads();
+      if(uishell_overview_benchmark.live && getenv("WH_BENCH_PANEL_AGE"))
+      { fprintf(stderr,"Quit retired reads=%llu\n",(unsigned long long)ended); }
+#endif
       uishell_subscriptions_close();
       uishell_suite_stop();
       wheelhouse_ingress_stop(uishell_ingress);

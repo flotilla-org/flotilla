@@ -66,6 +66,50 @@ projected update including sidebar setup, then zero over 1,000 idle updates.
 It checks that activating the second tile focuses the second workspace.
 Build without WHEELHOUSE_PRISM_BUILD to return to the ordinary client.
 
+### Live preview freshness
+
+Run these separately from other signed-client replays. Each run opens
+only synthetic workspaces and writes to its own temporary profile.
+
+```sh
+out=$(mktemp -d)
+python3 -B tools/prism-overview/verify-live-pages.py "$out/quiet"
+python3 -B tools/prism-overview/verify-live-pages.py "$out/resize" --transitions --screenshots
+python3 -B tools/prism-overview/verify-live-pages.py "$out/pool" --projects 2 --screenshots --pool
+python3 -B tools/prism-overview/verify-preview-demand.py "$out/ages" --drain
+python3 -B tools/prism-overview/verify-globe-regroup.py "$out/camera"
+```
+
+The first three use the native curved Globe and 16 real Cleat producers.
+After three seconds the driver merges six project groups (or two) into one
+page. Without camera input the lone page must face the viewer. The old
+camera retained the first group's latitude and reduced some live tiles to
+a sliver. A user-directed camera keeps its pose until reset.
+
+Each producer waits until the driver observes two seconds without a new
+frame. All then write their own colour and final marker. The driver waits
+for another quiet interval before letting the programs exit, checks that
+all exits reach Wheelhouse, then requests Quit for that PID. The terminal
+buffer is expected to survive program exit. The first run avoids readbacks. The driver compares the terminal generations
+with those sampled by the atlas before and after producer exit.
+The pooled run also checks that Quit returns the last retired Metal
+wrapper's read when there is no next frame to drain the retirement ring.
+Metal submissions own separate references until their completion handlers
+run. The check observes host ownership only.
+Screenshot runs check all 16 colours in the final composed image as well as
+the terminal caches. Keep the existing 50 ms active-frame check separate
+from the evidence for final delivery in `native/summary.json`.
+
+The fourth command pairs full and filtered preview requests on Wall and
+Globe. It joins visible placements to sampled surface and synthetic
+terminal revisions, with normal admission limits. The last 15 frames
+of a 90-frame pose hold the source still, leaving a quarter second at
+the replay's 60 Hz for the queues to drain before image comparison. A
+missing or stale visible revision at a projected checkpoint fails.
+This replay measures age in synthetic source frames. The final command
+repeats the same merge with and without an explicit drag to check that
+only the automatic camera reframes the remaining page.
+
 ### First use
 
 Without a saved document or an injected book, Wheelhouse starts with
@@ -168,3 +212,42 @@ python3 -B tools/prism-overview/verify-mount.py "$(mktemp -d)"
 
 The [integration checklist](../../docs/design/overview-acceptance.md#from-experiment-to-integrated-feature)
 tracks what still needs to reach the ordinary client and be rechecked after merge.
+
+## Foreground Globe
+
+The Mac build can send the same live atlas through Prism's depth pass.
+From the Wheelhouse directory build with both switches. For normal use
+enable the world pages at launch, select a Globe profile and enter Overview.
+
+```sh
+WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_PRISM_PAGES=1 bash native/build.sh wheelhouse release
+WHEELHOUSE_PRISM=1 WHEELHOUSE_PRISM_WORLD_PAGES=1 WH_GLOBE_FOCUS=solid build/wheelhouse
+```
+
+The focus marker consumes covered clicks with `solid`. Use `1` for a
+decorative marker or omit it for no marker. The standard Globe remains
+available with `WHEELHOUSE_PRISM_WORLD_PAGES` unset. A late or incompatible
+image falls back to native drawing. Input follows the last drawn rectangle
+and triangle map. An intervening UI update without a drawable must leave
+both intact. A different workspace moving under a press cannot take it over.
+
+Run the signed app with synthetic workspace names and local test terminals.
+
+```sh
+out=$(mktemp -d)
+python3 -B tools/prism-overview/verify-page-trial.py "$out/atlas"
+python3 -B tools/prism-overview/verify-page-pick.py "$out/input" --translate --occlusion --skipped
+python3 -B tools/prism-overview/verify-live-pages.py "$out/live" --world --screenshots --pool --transitions
+```
+
+The worker waits for GPU completion before publishing a borrowed image.
+It has its own target pool and camera. This path does not share GPU
+resources across windows. Keep the colour check separate from delivery
+counts. World lighting and grading can change a terminal even when its
+generation is correct.
+
+
+The atlas check runs native, settled readback, moving readback and
+foreground views. Settled captures wait for the last glyph builds to
+reach their wrappers. The moving case keeps publishing new glyphs during
+camera movement. Neither capture policy gates ordinary interactive use.

@@ -2,7 +2,7 @@
 
 Convoy subjects are inline chips, in PR/issue numeric order. Workspace actions
 share their area and one `+N` menu. Attention retains standalone PR rows, and
-Issues, Show finished and Role attempts retain their existing visibility rules.
+Issues and Role attempts retain their existing visibility rules.
 
 At width pressure, the name uses the producer's medium and short labels, then
 elides to about ten characters. The [owner ruling](design/sidebar-cards-and-docking.md#unopened-action-folding)
@@ -22,7 +22,7 @@ is used to guess an icon. Open workspaces have a stronger fill and left edge,
 selected workspaces have the selection fill, and pending actions show an
 ellipsis without changing width. Every action retains its full label in the
 hover card.
-Retained ended workspaces keep the core's × marker and Ended workspace hover
+Retained ended workspaces keep the ○ marker and Ended workspace hover
 text. That terminal state wins over pending or stale activity presentation.
 Subject references and overflow labels retain their text beside the marker.
 
@@ -60,7 +60,7 @@ Reproduce with disposable settings:
   by its readiness.
 - Click a change request or issue to inspect it; right-click for Copy reference.
   Subjects have no URL since the fixture is flotillad's tables' (#810).
-- Toggle Issues and Show finished to check existing placements.
+- Toggle Issues to check existing placements.
 
 ## Verification
 

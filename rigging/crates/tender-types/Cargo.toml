@@ -8,16 +8,21 @@ publish = false
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/flotilla-org/rigging"
+# `local`: where this account's Tender lives, which a browser or a phone has none of.
+[features]
+default = ["local"]
+local = ["dep:libc", "dep:rigging-paths", "dep:rigging-process"]
+
 [dependencies]
 serde = {workspace = true, features = ["derive"]}
 sha2 = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
-libc = {workspace = true}
+libc = {workspace = true, optional = true}
 
 [target.'cfg(any(unix, windows))'.dependencies]
-rigging-paths = {workspace = true}
-rigging-process = {workspace = true}
+rigging-paths = {workspace = true, optional = true}
+rigging-process = {workspace = true, optional = true}
 
 [dev-dependencies]
 hegeltest.workspace = true

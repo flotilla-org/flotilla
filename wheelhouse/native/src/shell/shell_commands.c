@@ -51,6 +51,16 @@ uishell_edit_command_enabled(String8 name, RD_WindowState *ws)
   return (str8_match(name, str8_lit("copy"), 0) || str8_match(name, str8_lit("cut"), 0)) && state->edit_owner_selection;
 }
 
+internal void
+uishell_edit_owner_forget(void *user)
+{
+  for(RD_WindowState *ws = rd_state ? rd_state->first_window_state : &rd_nil_window_state;
+      ws && ws != &rd_nil_window_state; ws = ws->order_next)
+  {
+    if(ws->ui && ws->ui->edit_owner_user == user) { ui_clear_edit_owner(ws->ui); }
+  }
+}
+
 internal RD_AppMenuSpecList
 uishell_shell_window_menu_specs(void)
 {

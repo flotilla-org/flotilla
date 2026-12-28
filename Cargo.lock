@@ -692,6 +692,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-stream",
  "serde_json",
  "tokio",
 ]
@@ -2442,6 +2443,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tender-client",
+ "tender-types",
  "tokio",
 ]
 
@@ -2705,6 +2708,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "conversation-events",
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
@@ -3132,9 +3136,9 @@ dependencies = [
  "insta",
  "libc",
  "reqwest 0.13.5",
+ "rigging-http-client",
  "rigging-process",
  "rigging-stream",
- "rigging-tls",
  "serde",
  "serde_json",
  "serde_yml",
@@ -3268,11 +3272,13 @@ name = "flotilla-connector-claude-code"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "conversation-events",
  "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
  "flotilla-session-log-testkit",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -3281,12 +3287,16 @@ dependencies = [
 name = "flotilla-connector-codex"
 version = "0.1.0"
 dependencies = [
+ "conversation-events",
  "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-base",
  "flotilla-build-features-types",
  "flotilla-session-log-testkit",
+ "percent-encoding",
+ "serde",
  "serde_json",
+ "shlex",
  "tokio",
 ]
 
@@ -3310,6 +3320,7 @@ dependencies = [
  "bon",
  "bytes",
  "chrono",
+ "conversation-events",
  "ed25519-dalek",
  "flotilla-address",
  "flotilla-admission",
@@ -4042,6 +4053,7 @@ dependencies = [
  "flotilla-quint-testkit",
  "flotilla-schema",
  "flotilla-schema-sqlite",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "futures",
  "hegeltest 0.49.2",
@@ -4341,7 +4353,6 @@ dependencies = [
  "flotilla-tracing",
  "futures",
  "hegeltest 0.49.2",
- "rusqlite",
  "tempfile",
  "tokio",
  "tracing",
@@ -4811,6 +4822,7 @@ dependencies = [
  "flotilla-resources",
  "flotilla-schema",
  "flotilla-schema-sqlite",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -4854,7 +4866,6 @@ dependencies = [
  "futures",
  "hex",
  "reqwest 0.13.5",
- "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -5065,7 +5076,9 @@ dependencies = [
  "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "hegeltest 0.49.2",
+ "imbl",
  "libc",
+ "rand_core 0.9.5",
  "rigging-condition",
  "rusqlite",
  "serde",
@@ -8638,6 +8651,7 @@ dependencies = [
  "glam",
  "pollster",
  "prism-core",
+ "prism-panels",
  "prism-world",
  "wgpu",
  "wheelhouse-core",
@@ -9369,11 +9383,16 @@ dependencies = [
  "async-trait",
  "bytes",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest 0.13.5",
  "rigging-process",
+ "rigging-stream",
  "rigging-tls",
  "tempfile",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -9479,6 +9498,7 @@ dependencies = [
 name = "rigging-stream"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "rigging-process",
  "tempfile",
  "tokio",
@@ -10445,6 +10465,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tender-client",
  "tender-types",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -10456,10 +10477,13 @@ dependencies = [
 name = "tender-client"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "http",
  "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
+ "rigging-stream",
  "serde",
  "serde_json",
  "tender-types",
@@ -12016,6 +12040,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
+ "tender-client",
  "tender-types",
  "tokio",
  "wheelhouse-core",

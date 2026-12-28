@@ -317,6 +317,10 @@ impl EnvironmentRecords for LiveEnvironments {
         unreachable!("the sweep reads live environments only")
     }
 
+    fn archived(&self, _: &str) -> Result<bool, String> {
+        unreachable!("the sweep reads live environments only")
+    }
+
     fn find(&self, _: &str) -> Result<Option<EnvironmentRecord>, String> {
         unreachable!("the sweep reads live environments only")
     }

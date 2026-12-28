@@ -1,6 +1,6 @@
 //! `flotilla-table`: a described table rendered through binnacle (#4106), the first sibling binary
 //! (#4249); `flotilla table` hands off to it. The rows come from the daemon's `/tables/<name>/rows`
-//! over this host's socket or this machine's Binding of a home's front door, presented with the table's built-in view file when it has one
+//! over this host's socket or a home's front door, presented with the table's built-in view file when it has one
 //! (`views/<kind>.<name>.json`) and binnacle's default view otherwise. Piped, the table prints as
 //! aligned text, TSV or JSON; in a terminal it opens inline, live. With no name, the daemon's
 //! described tables are listed the same way.
@@ -9,7 +9,7 @@ use std::{
     cell::RefCell,
     collections::BTreeMap,
     io::{self, Write},
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::{Duration, Instant, SystemTime},
 };
 
@@ -18,7 +18,7 @@ use binnacle_core::{Axis, ChangeNotice};
 use binnacle_described::{
     DescribedSource, Field, FieldType, HostRequest, Message, Received, Row, RowsMessage, Schema, Scope, TableMessage, Wire,
 };
-use binnacle_described_http::{Blocking, Endpoint, Event, Options};
+use binnacle_described_http::{Blocking, Endpoint, Event, Opener, Options};
 use binnacle_format::Timestamp;
 use binnacle_layout::{IdMap, JsonId, Layout};
 use binnacle_ratatui::cli::{run_inline, InlineOptions, Live};
@@ -123,11 +123,10 @@ pub async fn run(args: Args) -> Result<Exit> {
     // Asked here once, the daemon's endpoint says why it cannot be reached; the reads after it
     // would only say that nothing answers.
     drop(daemon.open().await.map_err(|error| eyre!(error))?);
-    let socket = daemon.local_endpoint().ok_or_else(|| eyre!("{daemon} has no endpoint on this machine"))?.to_path_buf();
     let interactive = flags.interactive.now();
     match args.name {
         None => {
-            let listing = listing(&socket).await?;
+            let listing = listing(&daemon).await?;
             tokio::task::spawn_blocking(move || {
                 let mut source = listing_source(&listing)?;
                 show(&mut source, "", &flags, interactive, None)
@@ -136,7 +135,7 @@ pub async fn run(args: Args) -> Result<Exit> {
         }
         Some(name) => {
             let namespace = args.namespace;
-            tokio::task::spawn_blocking(move || show_live(&socket, &name, &namespace, &flags, interactive)).await?
+            tokio::task::spawn_blocking(move || show_live(&daemon, &name, &namespace, &flags, interactive)).await?
         }
     }
 }
@@ -150,14 +149,15 @@ const BUDGET: Duration = Duration::from_millis(30);
 /// How long the first read waits for each next event before checking its deadline.
 const FIRST_WAIT: Duration = Duration::from_millis(100);
 
-/// Watches `table` over `socket` until its rows have come, then shows it.
-fn show_live(socket: &Path, table: &str, namespace: &str, flags: &Flags, interactive: bool) -> Result<Exit> {
+/// Watches `table` from `daemon` until its rows have come, then shows it.
+fn show_live(daemon: &DaemonEndpoint, table: &str, namespace: &str, flags: &Flags, interactive: bool) -> Result<Exit> {
     if namespace.is_empty() {
         return Err(eyre!("--namespace can't be empty"));
     }
     // A print gives up after a few failed attempts on a daemon that is down; a terminal retries,
     // saying so, until it has rows. Both stop at [`FIRST_READ`] if no rows come.
-    let options = Options::new(Endpoint::Unix(socket.to_path_buf()));
+    let open = daemon.http().ok_or_else(|| eyre!("{daemon} serves no tables"))?;
+    let options = Options::new(Endpoint::Open(Opener::new(daemon.to_string(), open)));
     let options = if interactive { options } else { options.retries(Some(PRINT_RETRIES)) };
     let transport = Blocking::new(options)?;
     let mut source = DescribedSource::new(table, Scope::new(namespace));
@@ -180,7 +180,7 @@ fn show_live(socket: &Path, table: &str, namespace: &str, flags: &Flags, interac
             eprintln!("flotilla-table: {}", reconnecting.as_deref().unwrap_or_default());
         }
         if Instant::now() > deadline {
-            return Err(eyre!("table {table}: no rows within {} s from {}", FIRST_READ.as_secs(), socket.display()));
+            return Err(eyre!("table {table}: no rows within {} s from {}", FIRST_READ.as_secs(), daemon));
         }
     }
     let failed = RefCell::new(None);
@@ -310,15 +310,15 @@ fn now() -> Timestamp {
 /// What flotilla-table says on a platform that hosts no local daemon socket.
 const NO_UNIX_SOCKET: &str = "flotilla-table reads this host's daemon over its Unix socket, which this platform does not host";
 
-/// `GET /tables` over the daemon's socket.
+/// `GET /tables` on the daemon.
 #[cfg(unix)]
-async fn listing(socket: &Path) -> Result<Json> {
+async fn listing(daemon: &DaemonEndpoint) -> Result<Json> {
     use flotilla_cli::frontend::daemon_http::{request_json, Method};
-    request_json(socket, Method::GET, "/tables", "the table listing").await.map_err(|error| eyre!(error))
+    request_json(daemon, Method::GET, "/tables", "the table listing").await.map_err(|error| eyre!(error))
 }
 
 #[cfg(not(unix))]
-async fn listing(_socket: &Path) -> Result<Json> {
+async fn listing(_daemon: &DaemonEndpoint) -> Result<Json> {
     Err(eyre!(NO_UNIX_SOCKET))
 }
 

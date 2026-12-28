@@ -161,6 +161,7 @@ impl Agent {
                 platform: Some(Platform::current()),
                 boot_id,
                 probation: false,
+                versions: Some(crate::VERSIONS),
             },
             egress_system: crate::egress::System::default(),
             outward: Arc::new(crate::streams::Outward::new(events.clone(), crate::CLAIM_DEADLINE)),

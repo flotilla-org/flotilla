@@ -12,6 +12,7 @@ bytes = {workspace = true}
 http-body-util = {workspace = true}
 hyper = {workspace = true, features = ["client", "http1"]}
 hyper-util = {workspace = true, features = ["tokio"]}
+rigging-stream.workspace = true
 tokio = {workspace = true, features = ["rt", "net", "time", "sync", "io-util"]}
 
 [dev-dependencies]

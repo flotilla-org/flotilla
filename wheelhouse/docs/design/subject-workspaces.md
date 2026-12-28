@@ -230,7 +230,7 @@ Settled for #122 on 2026-10-23 (`native/src/uishell/uishell_tool_strip.c`):
   until its convoy's PRs and issues reach it: they aren't its own facts, and a
   strip loop can't follow the convoy to them. A project links none yet. Each
   item is drawn as its entity's sidebar chip, whether or not the sidebar shows
-  one: the chip's icon, or a workspace's mark (`…`, `×`) while it is opening or
+  one: the chip's icon, or a workspace's mark (`…`, `○`) while it is opening or
   ended, in the chip's colour, so a subject is coloured by its status (#447).
   A project's item is its icon, not its chip's overview glyph, since it opens
   the project. A workspace not open yet is drawn weak. A click runs the item's primary

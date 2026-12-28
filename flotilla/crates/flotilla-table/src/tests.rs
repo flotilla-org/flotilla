@@ -113,7 +113,10 @@ fn flags_patch_the_view() {
     // An unknown format is refused while parsing, naming the formats.
     let refused = Args::try_parse_from(["flotilla-table", "convoys", "--format", "csv"]).expect_err("csv refused").to_string();
     assert!(refused.contains("aligned") && refused.contains("jsonl"), "{refused}");
-    assert!(show_live(Path::new("/nonexistent"), "convoys", "", &flags, false).unwrap_err().to_string().contains("--namespace"));
+    assert!(show_live(&DaemonEndpoint::Local("/nonexistent".into()), "convoys", "", &flags, false)
+        .unwrap_err()
+        .to_string()
+        .contains("--namespace"));
 }
 
 #[test]

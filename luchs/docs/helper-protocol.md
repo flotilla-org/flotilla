@@ -145,7 +145,8 @@ process can finish afterward.
 Pointer coordinates stay in logical viewport units regardless of capture scale;
 the helper converts to window points without integer rounding. Buttons are
 primary 1, secondary 2, auxiliary 3, back 4 and forward 5; native button numbers
-are 0 through 4. Double-click count uses the native interval, button and distance.
+are 0 through 4. A secondary press reaches the page, `contextmenu` event included,
+but WebKit's own menu is suppressed: the helper's window is invisible. Double-click count uses the native interval, button and distance.
 Motion coalescing belongs to Jackstay. Holds retain their destination view, so
 cleanup still releases a press if the active popup changes.
 
