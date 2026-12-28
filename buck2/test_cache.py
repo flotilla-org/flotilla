@@ -70,14 +70,20 @@ def free_ports(count):
 class Salt(unittest.TestCase):
     # Outputs name the checkout and hold the toolchain's work, so a salt that lost either
     # would hand one build another's: each must change it, whatever the host prints first.
+    # This `ldd` always has more to say once its first line is read.
     def test_the_checkout_the_pin_and_the_text_each_change_the_salt(self):
         with tempfile.TemporaryDirectory() as directory:
+            ldd = Path(directory) / "ldd"
+            ldd.write_text("#!/bin/sh\nseq 100000\n")
+            ldd.chmod(0o755)
+            env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}"}
+
             def salt(checkout, *options, pin="1.0"):
                 tree = Path(directory) / checkout
                 (tree / "buck2").mkdir(parents=True, exist_ok=True)
                 shutil.copy(BUCK2 / "cache.sh", tree / "buck2")
                 (tree / "rust-toolchain.toml").write_text(pin)
-                return subprocess.run([tree / "buck2/cache.sh", "salt", *options], check=True, capture_output=True, text=True).stdout
+                return subprocess.run([tree / "buck2/cache.sh", "salt", *options], env=env, check=True, capture_output=True, text=True).stdout
             salts = [salt("a"), salt("b"), salt("a", "--salt", "x"), salt("a", "--host"), salt("a", "--host", pin="2.0")]
             self.assertEqual(len(set(salts)), len(salts), salts)
             self.assertEqual(salt("a", "--host"), salts[3])

@@ -1,0 +1,77 @@
+# Small Hours
+
+Somebody small is trying to stay awake. Yawns are catching.
+
+![Small Hours, in time order](../../footage/small-hours.jpg)
+
+## Play
+
+Run on macOS with Metal from the repository root. This host has its own
+lockfile, so winit stays out of the main workspace.
+
+```sh
+CARGO_TARGET_DIR="$PWD/target" cargo run --locked --release --manifest-path prism/tools/small-hours/Cargo.toml
+```
+
+Append `-- 16.17 paused pen=hull` to inspect the alternative ink around
+the back teeth. Replay with `pen=normal` for the original. Both pens are
+also available as `pen=...` on the film and benchmark commands below.
+See the [comparison and limits](../../docs/small-hours.md#outline-study).
+
+The film lasts 27.5 seconds and loops without a seam. Append `-- 10.4 paused`
+to open on the first dawn, or `-- 0 preview fps` for one pass that prints
+frame counts and closes. The first number is the start time in seconds.
+
+| Keys | Action |
+| --- | --- |
+| Space | Pause or resume |
+| Left / Right | Scrub at 8× in either direction, even when paused |
+| Comma / Period | Pause and step backward or forward by 1/60 s |
+| R | Replay from zero |
+| Drag, WASD, Q / E | Leave the seat, look, travel, descend or rise |
+| F | Return to the seat |
+| Esc | Close |
+
+The film is drawn for one seat. Leaving it shows how the worlds nest, along
+with everything the seat was hiding.
+
+## Capture and check
+
+```sh
+export CARGO_TARGET_DIR="$PWD/target"
+manifest=prism/tools/small-hours/Cargo.toml
+cargo build --locked --release --manifest-path "$manifest" --example hours-film
+film=target/release/examples/hours-film
+"$film" target/small-hours/small-hours.mp4 size=1920x1080 fps=60 crf=16
+"$film" target/small-hours/stills at=0,5.2,9.6,10.4,12.9,16.17,21.1,24.4 size=1920x1080
+"$film" target/small-hours/bench at=0,16.2,21.1,24 bench=300 size=1920x1080
+cargo test --locked --release --manifest-path "$manifest" -- --include-ignored
+cargo test --locked --release --manifest-path "$manifest" -p prism-shot-viewer
+```
+
+Only MP4 needs ffmpeg with libx264. The film and the viewer both call
+`Hours::render` once per instant. There is no added motion blur.
+
+Every frame depends only on the clock, so frames can be drawn in any order.
+The Metal test draws six moments, moves the camera away and back, seeks,
+plays one loop later and starts again on a fresh device. Each must match to
+the byte. The other tests check that the loop closes, that no closed mouth
+is in the way when the picture passes through it, that the shader agrees with
+Rust on the shared constants, and that the viewer's keys do what the table
+says.
+
+## Where things are
+
+| File | Holds |
+| --- | --- |
+| [act.rs](src/act.rs) | Who yawns when, how a yawn is performed, and the scale of the picture |
+| [hours.slang](src/hours.slang) | Every shape, the light from the next mouth, the pen and the press |
+| [palette.slang](src/palette.slang) | Four performers, each with night and day inks |
+| [lib.rs](src/lib.rs) | The Prism layer and the one camera |
+
+After editing Slang, run
+`SLANGC="$HOME/.local/bin/slangc" bash prism/tools/small-hours/compile.sh`
+with Slang 2026.24, and commit the source and the WGSL together.
+`prism/tools/check-shaders.sh` checks that they match.
+
+[What changed between takes, measurements and engine notes](../../docs/small-hours.md)

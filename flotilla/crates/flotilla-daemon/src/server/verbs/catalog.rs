@@ -82,7 +82,7 @@ impl Catalog {
     /// [`Catalog::new`], and the presentation entries naming no registered verb, which are
     /// logged and otherwise set aside.
     pub(crate) fn checked(registry: VerbRegistry, subjects: &dyn Subjects) -> (Self, Vec<String>) {
-        let Verbs { verbs, unmatched } = registry.into_verbs();
+        let Verbs { verbs, unmatched, listings } = registry.into_verbs();
         let mut entries = BTreeMap::new();
         // Each kind's default is the first of its defaults by name; any other is broken.
         let mut first_defaults: BTreeMap<Kind, &'static str> = BTreeMap::new();
@@ -106,7 +106,12 @@ impl Catalog {
                     for condition in when.iter().filter(|condition| !columns.contains(condition.column.as_str())) {
                         problems.push(format!("`{}` is not a column of `{}`", condition.column, table.name));
                     }
-                    for column in presentation.confirm_columns().into_iter().filter(|column| !columns.contains(column)) {
+                    let of_kind =
+                        |listing: &&Table| listing.subject.as_ref().is_some_and(|subject| subject.kind == Some(declaration.subject));
+                    let listed =
+                        |name: &str| listings.iter().filter(of_kind).flat_map(|listing| &listing.columns).any(|column| column.name == name);
+                    let unknown = |column: &&str| !columns.contains(column) && !listed(column);
+                    for column in presentation.confirm_columns().into_iter().filter(unknown) {
                         problems.push(format!("confirm names `{column}`, which is not a column of `{}`", table.name));
                     }
                 }

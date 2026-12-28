@@ -30,6 +30,7 @@ pkg-config = {workspace = true, optional = true}
 cc = {workspace = true}
 
 [dependencies]
+jackstay-frame = {workspace = true}
 libc = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}

@@ -46,10 +46,10 @@ PLATFORMS = {
     "macos": {
         "clippy": [
             "cleat--no-vt", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
-            "jackstay", "jackstay-net--vp9", "jackstay-producer", "luchs",
+            "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
-        "build": ["//cleat:protocol-ios"],
+        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -58,7 +58,7 @@ PLATFORMS = {
             ("//binnacle:binnacle-ffi-test-c_smoke", []),
             "fearnought", "fearnought-client", "drydock-agent",
             # jackstay with its macOS backend; Linux tests it without one.
-            "jackstay", "jackstay-net--vp9", "jackstay-producer", "luchs",
+            "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
             # wheelhouse: AppKit accessibility, the C layers built as
             # Objective-C, sockets, file watching and Core Text's shaping.
