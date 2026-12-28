@@ -1,5 +1,5 @@
-//! A person is told when crews' conversations are not being saved (#5632): once a host and cause,
-//! naming the crews, in the inbox, where `flotilla session-log list` says why for a convoy too. It
+//! A person is told when crews' conversations are not being saved (#5632): in one message a
+//! host, a line a cause naming its crews, in the inbox, where `flotilla session-log list` says why for a convoy too. It
 //! is withdrawn when they are saved again.
 
 use std::{
@@ -114,7 +114,12 @@ async fn crews_of_no_known_harness_version_reach_a_person_once_until_their_logs_
     }
     assert_eq!(listed(&daemon, &second).await.1.len(), 1, "the second crew is not saved either");
     tokio::time::sleep(10 * MINUTE).await;
-    assert_eq!(told(&daemon).await, once, "the same cause on the same host is told once");
+    let both = told(&daemon).await;
+    let [message] = both.as_slice() else { panic!("one message for both crews: {both:?}") };
+    let mut named = [format!("{first}/coder"), format!("{second}/coder")];
+    named.sort();
+    let crews = format!("- no harness version recorded (2 crews): {}", named.join(", "));
+    assert_eq!(message.body.lines().nth(1), Some(crews.as_str()), "the one message counts and names both crews");
 
     for vessel in [&first_vessel, &second_vessel] {
         assert!(daemon.vendor().fail_commands(vessel, "", 0));
@@ -260,7 +265,10 @@ async fn a_store_that_refuses_logs_reaches_a_person_once_for_all_its_crews_until
     thread_of(&daemon, &second).await;
     tokio::time::sleep(10 * MINUTE).await;
     assert_eq!(listed(&daemon, &second).await.1.len(), 1, "the second crew is not saved either");
-    assert_eq!(told(&daemon).await, once, "one cause on one host is one message");
+    let both = told(&daemon).await;
+    let [message] = both.as_slice() else { panic!("one message for both crews: {both:?}") };
+    assert!(message.body.contains("(2 crews)"), "the one message counts both crews: {}", message.body);
+    assert!([&first, &second].iter().all(|convoy| message.body.contains(&format!("{convoy}/coder"))), "{}", message.body);
 
     store.refusing.store(false, Ordering::SeqCst);
     // Another crew's launch is another look at the running crews.

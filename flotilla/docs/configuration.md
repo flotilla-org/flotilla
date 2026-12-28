@@ -1440,8 +1440,10 @@ The causes are a launch that recorded no harness home or version (and whose
 vessel does not say the version), a harness version whose log layout Flotilla
 has not recorded, a vessel whose agent cannot follow files, and a store that
 does not open the log or refuses a write. A crew whose harness has not yet named
-its thread has no conversation and is not counted. A cause is told once however
-many crews it hits, and a cause that is new on the host is told again. The
+its thread has no conversation and is not counted. The host has one
+message however many crews and causes there are: it is replaced as crews join
+and causes end, and a cause that is new on the host is told afresh, also to a
+person who acknowledged the earlier one. The
 message is withdrawn once every such crew's log ships. A host with no
 `[[blob_stores]]` ships nothing and tells no one.
 

@@ -556,8 +556,12 @@ enum Told {
     /// Nothing since this daemon started: one before it may have told them.
     Unknown,
     Nothing,
-    /// These causes, each told once.
-    Causes(BTreeSet<String>),
+    /// These causes, in these words, of trouble that began at `began_at`.
+    Causes {
+        names: BTreeSet<String>,
+        reason: String,
+        began_at: chrono::DateTime<chrono::Utc>,
+    },
 }
 
 /// What a running launch's vessel said of the harness version it runs.
@@ -751,9 +755,9 @@ impl Shippers {
         self.tell().await;
     }
 
-    /// Tells a person of the crews here whose conversations are not being saved, once for each
-    /// cause, and withdraws it once none is left and none is undecided. A cause already told is
-    /// not told again as it hits more crews.
+    /// Tells a person of the crews here whose conversations are not being saved, in one message
+    /// that says each cause and its crews as they are now, and withdraws it once none is left and
+    /// none is undecided.
     async fn tell(&mut self) {
         let causes = self.shipments.unsaved.causes();
         let names: BTreeSet<String> = causes.keys().cloned().collect();
@@ -765,7 +769,7 @@ impl Shippers {
             }
             match attentions.clear(&self.state.namespace, Sender::Vessels, &Subject::Host { host: home }).await {
                 Ok(()) => {
-                    if matches!(self.told, Told::Causes(_)) {
+                    if matches!(self.told, Told::Causes { .. }) {
                         info!("session logs: every running crew's conversation is saved again");
                     }
                     self.told = Told::Nothing;
@@ -774,19 +778,23 @@ impl Shippers {
             }
             return;
         }
-        if let Told::Causes(told) = &self.told {
-            if names.is_subset(told) {
-                // A cause that ends and comes back is told again.
-                self.told = Told::Causes(names);
-                return;
-            }
-        }
         let reason = unsaved::reason(&self.state.daemon.home_named(&home).await, &causes);
-        let attention = Attention::new(Fact::ConversationsUnsaved { host: home }, reason, flotilla_resources::clock::now());
+        // The same trouble while no new cause appears: its message is reworded as crews join and
+        // causes end, and one a person acknowledged stays quiet. A new cause is told afresh.
+        let began_at = match &self.told {
+            Told::Causes { names: told, reason: said, began_at } if names.is_subset(told) => {
+                if *said == reason {
+                    return;
+                }
+                *began_at
+            }
+            _ => flotilla_resources::clock::now(),
+        };
+        let attention = Attention::new(Fact::ConversationsUnsaved { host: home }, reason.clone(), began_at);
         match attentions.raise(&self.state.namespace, &attention).await {
             Ok(()) => {
                 warn!(causes = %names.iter().cloned().collect::<Vec<_>>().join("; "), "session logs: conversations are not being saved; a person is told");
-                self.told = Told::Causes(names);
+                self.told = Told::Causes { names, reason, began_at };
             }
             Err(error) => {
                 warn!(%error, "session logs: conversations are not being saved, and a person could not be told; tried again at the next change")
@@ -845,16 +853,11 @@ impl Shippers {
             self.undecided.remove(&launch.name);
             return;
         }
-        let source = match shipped_source(&self.state, &launch).await {
-            Ok(Shippable::Files(source)) => source,
-            Ok(Shippable::Never) => {
+        let source = match transcript_source(&self.state, &launch).await {
+            Ok(Some(source)) => source,
+            Ok(None) => {
                 self.undecided.remove(&launch.name);
                 self.shipments.unsaved.not_saved(&launch.name, crew.not_saved(), By::Launch, Cause::of(CANNOT_FOLLOW));
-                return;
-            }
-            // Its vessel's agent is not live yet: shipping looks again as environments register.
-            Ok(Shippable::NotYet) => {
-                self.undecided.insert(launch.name.clone());
                 return;
             }
             Err(error) => {
@@ -862,8 +865,8 @@ impl Shippers {
                 for (store, _) in &missing {
                     self.table.failed(&crew, store, error.clone());
                 }
-                // A vessel taken up after its crews started has no agent yet. One whose agent stays
-                // away is told of by the watch on its link.
+                // A vessel taken up after its crews started has no agent yet, or one that does not
+                // say yet what it can do. One whose agent stays away is told of by the watch on its link.
                 self.undecided.insert(launch.name.clone());
                 self.unopened.insert(launch.name.clone(), (crew.session, launch));
                 return;
@@ -1038,31 +1041,6 @@ impl Shippers {
 /// A crew's thread's stream in `store`.
 fn by(store: &str, crew: &Crew) -> By {
     By::Stream { store: store.to_owned(), thread: crew.thread.to_string() }
-}
-
-/// Where a crew's transcript is shipped from, as its vessel's agent stands.
-enum Shippable {
-    Files(Source),
-    /// Its agent does not say yet whether it follows files.
-    NotYet,
-    /// An agent of its kind never follows a file.
-    Never,
-}
-
-/// Where `launch`'s transcript is shipped from.
-async fn shipped_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Shippable, String> {
-    let agent = crew_agent(state, launch).await?;
-    Ok(match agent.follows_files() {
-        Ok(true) => Shippable::Files(Source::of(launch, agent)),
-        Ok(false) => {
-            debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
-            Shippable::Never
-        }
-        Err(error) => {
-            debug!(launch = %launch.name, %error, "session log: the vessel's agent does not say yet whether it follows files");
-            Shippable::NotYet
-        }
-    })
 }
 
 /// Where `launch`'s transcript is shipped from, or none while its vessel's agent does not follow
@@ -1371,7 +1349,7 @@ impl SessionLogReader {
 impl SessionLogReads for SessionLogReader {
     async fn list(&self, convoy: Option<&str>) -> Result<(Vec<SessionLogListing>, Vec<SessionLogUnsaved>), String> {
         self.no_store()?;
-        let unsaved = self.state()?.session_logs.get().map(|logs| logs.unsaved.listed(convoy)).unwrap_or_default();
+        let unsaved = self.state()?.session_logs.get().map(|logs| logs.unsaved.shown(convoy)).unwrap_or_default();
         match self.streams(convoy).await {
             Ok(streams) => Ok((streams, unsaved)),
             // A store that cannot be read is often why they are not saved: the reasons are the answer.

@@ -112,7 +112,7 @@ impl Unsaved {
     }
 
     /// The crews not saved, those of `convoy` alone when given, as a listing shows them.
-    pub(super) fn listed(&self, convoy: Option<&str>) -> Vec<SessionLogUnsaved> {
+    pub(super) fn shown(&self, convoy: Option<&str>) -> Vec<SessionLogUnsaved> {
         let crews = self.crews();
         let mut listed: Vec<_> =
             crews.values().filter(|crew| convoy.is_none_or(|convoy| crew.convoy == convoy)).map(NotSaved::listed).collect();
@@ -155,17 +155,12 @@ pub(super) struct Hit {
     detail: Option<String>,
 }
 
-/// How many crews a line names before it counts the rest.
-const NAMED: usize = 12;
-
 /// What a person reads: the host, then a line a cause with how many crews it hits and which.
 pub(super) fn reason(host: &str, causes: &BTreeMap<String, Hit>) -> String {
     let mut lines = vec![format!("Conversations aren't being saved on {host}:")];
     for (why, hit) in causes {
         let count = hit.crews.len();
-        let mut named: Vec<&str> = hit.crews.iter().take(NAMED).map(String::as_str).collect();
-        let more = (count > NAMED).then(|| format!("and {} more", count - NAMED));
-        named.extend(more.as_deref());
+        let named: Vec<&str> = hit.crews.iter().map(String::as_str).collect();
         let crews = if count == 1 { "1 crew".to_owned() } else { format!("{count} crews") };
         let said = hit.detail.as_ref().map(|detail| format!(". It said: {detail}")).unwrap_or_default();
         lines.push(format!("- {why} ({crews}): {}{said}", named.join(", ")));
