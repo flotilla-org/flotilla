@@ -178,6 +178,7 @@ fn docker() -> EnvironmentSpec {
             pull_policy: Default::default(),
             mounts: vec![],
             env: Default::default(),
+            devices: Vec::new(),
         }),
         ..EnvironmentSpec::default()
     }

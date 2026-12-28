@@ -24,9 +24,8 @@ const IMAGE_CACHE: &str = "registry.invalid/fleet/crew-images";
 const PULL: &str = "crew-image-registry-pull";
 const PUSH: &str = "crew-image-registry-push";
 
-/// Declares what a composed image needs, as an operator does: its layers, the fleet image cache
-/// with this host's credentials for it, this host as a builder, and a drydock kind that names no image.
-async fn declare_composed_kind(fleet: &TestDaemon) {
+/// Declares the layers a dummy crew's image is composed from, and one that gives each of `gives`.
+pub(crate) async fn declare_layers(fleet: &TestDaemon, gives: &[&str]) {
     let layer = |name: String, tier, provides: String| {
         ImageLayerSpec::builder()
             .name(name)
@@ -39,13 +38,21 @@ async fn declare_composed_kind(fleet: &TestDaemon) {
             .probe("true".into())
             .build()
     };
-    for layer in [
+    let crew = [
         layer("base-ubuntu-24.04".into(), ImageLayerTier::Base, "os:ubuntu".into()),
         layer("crew-utilities".into(), ImageLayerTier::AgentRuntime, "crew:utilities".into()),
         layer(format!("harness-{DUMMY_AGENT_ADAPTER}"), ImageLayerTier::AgentRuntime, format!("harness:{DUMMY_AGENT_ADAPTER}")),
-    ] {
+    ];
+    let given = gives.iter().map(|given| layer(given.replace(':', "-"), ImageLayerTier::Shared, given.to_string()));
+    for layer in crew.into_iter().chain(given) {
         fleet.apply::<ImageLayer>(&layer.resource_name(), layer).await;
     }
+}
+
+/// Declares what a composed image needs, as an operator does: its layers, the fleet image cache
+/// with this host's credentials for it, this host as a builder, and a drydock kind that names no image.
+async fn declare_composed_kind(fleet: &TestDaemon) {
+    declare_layers(fleet, &[]).await;
     for (name, action) in [(PULL, "image-pull"), (PUSH, "image-push")] {
         let secret = fleet.config_dir().join(format!("{name}.token"));
         std::fs::write(&secret, "placeholder\n").expect("placeholder registry credential");

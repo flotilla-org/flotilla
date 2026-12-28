@@ -70,7 +70,7 @@ async fn verb_target(fleet: &TestDaemon, table: &str, row: &Row, verb: &str) -> 
 }
 
 /// The verbs catalogue's rows, as a client reads them.
-async fn verbs(fleet: &TestDaemon) -> Vec<Row> {
+pub(crate) async fn verbs(fleet: &TestDaemon) -> Vec<Row> {
     let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = fleet.serve_socket(&socket);
@@ -79,6 +79,17 @@ async fn verbs(fleet: &TestDaemon) -> Vec<Row> {
     let messages = body.lines().map(|line| serde_json::from_str::<Value>(line).expect("a table message"));
     let rows = messages.flat_map(|message| message["rows"].as_array().cloned().unwrap_or_default());
     rows.map(|row| serde_json::from_value(row).expect("a row")).collect()
+}
+
+/// The message verbs a surface offers a person on `row` of the inbox, read from the catalogue.
+pub(crate) async fn offered(fleet: &TestDaemon, row: &Row) -> Vec<String> {
+    let mut catalogue = rigging_verbs::Catalogue::new();
+    for verb in verbs(fleet).await {
+        catalogue.upsert_verb(verb.into_iter().collect()).expect("a verb");
+    }
+    let row = row.clone().into_iter().collect();
+    let theirs = catalogue.verbs_for("message").filter(|verb| rigging_verbs::for_person(verb, &row));
+    theirs.map(|verb| verb.name.clone()).collect()
 }
 
 /// The next count of `watch`: the rows that match, and those in its scope.
@@ -257,20 +268,37 @@ async fn a_question_waits_until_it_is_answered() {
     let theirs: Vec<_> = fleet.rows("inbox", &theirs).await.iter().map(|row| text(row, "address").to_owned()).collect();
     assert_eq!(theirs, [asked.as_str()], "delivered to the agent, its question still waits on it");
 
-    let mut catalogue = rigging_verbs::Catalogue::new();
-    for verb in verbs(&fleet).await {
-        catalogue.upsert_verb(verb.into_iter().collect()).expect("a verb");
+    assert_eq!(offered(&fleet, &row(&question).await).await, ["message.acknowledge", "message.answer"]);
+    assert_eq!(offered(&fleet, &row(&asked).await).await, [""; 0], "only the agent can take what is sent to it");
+}
+
+// Behaviour: an answer is offered where someone reads it: on a crew's message though it expects none,
+// and on what the stall judge says of a stopped crew, whose crew hears it. On what a fleet role says
+// for itself, and on what was withdrawn, there is nothing to type.
+#[tokio::test(start_paused = true)]
+async fn an_answer_is_offered_only_where_someone_reads_it() {
+    let fleet = fleet().await;
+    let convoy = start(&fleet, "says", "reporter ask=Which?").await;
+    let stopped = fleet.wait_row("the stop", "inbox", WAITING, |row| text(row, "kind") == "stopped").await;
+    assert!(text(&stopped, "sender").ends_with("/role:stall-judge"), "{stopped:?}");
+    assert_eq!(offered(&fleet, &stopped).await, ["message.acknowledge", "message.answer"], "the stopped crew hears it");
+
+    let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
+    let seat = flotilla_resources::convoy::engine::seat_address(&project, &convoy, "worker").expect("the seat").to_string();
+    let me = "fleet:lab/role:operator";
+    for (name, sender, body, verbs) in [
+        ("note", seat.as_str(), "The tests take an hour.", &["message.acknowledge", "message.answer"][..]),
+        ("fault", "fleet:lab/role:capabilities", "A token stopped refreshing.", &["message.acknowledge"][..]),
+    ] {
+        let sent = send(&fleet, name, (sender, me), body, "nothing").await;
+        let row = fleet.wait_row(name, "inbox", WAITING, |row| text(row, "address") == sent).await;
+        assert_eq!((text(&row, "expects"), offered(&fleet, &row).await), ("nothing", verbs.iter().map(|verb| verb.to_string()).collect()));
     }
-    let offered = |row: Row| {
-        let row = row.into_iter().collect();
-        catalogue
-            .verbs_for("message")
-            .filter(|verb| rigging_verbs::for_person(verb, &row))
-            .map(|verb| verb.name.clone())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(offered(row(&question).await), ["message.acknowledge", "message.answer"]);
-    assert_eq!(offered(row(&asked).await), [""; 0], "only the agent can take what is sent to it");
+
+    resume(&fleet, &convoy).await;
+    let its = format!("address == {}", stopped["address"]);
+    let over = fleet.wait_row("the stop over", "inbox", &its, |row| text(row, "state") == "over").await;
+    assert_eq!(offered(&fleet, &over).await, ["message.acknowledge"], "withdrawn, it is no question any more: {over:?}");
 }
 
 // Behaviour: the verbs that act as the crew calling them, or as the session calling them (#5459), are

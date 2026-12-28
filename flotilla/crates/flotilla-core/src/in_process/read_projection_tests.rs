@@ -579,7 +579,10 @@ mod tests {
         }
 
         fn projections(&self) -> ReadProjections<'_> {
+            static UNDECLARED: std::sync::LazyLock<flotilla_resources::capabilities::CapabilityDeclarations> =
+                std::sync::LazyLock::new(Default::default);
             ReadProjections {
+                capabilities: &UNDECLARED,
                 message_receivers: &self.receivers,
                 reads: ProjectionReads::live(&self.resources),
                 config: &self.config,

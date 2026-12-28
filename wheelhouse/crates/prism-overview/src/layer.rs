@@ -13,7 +13,7 @@ use std::{
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, Weak,
+        Arc, Mutex, Weak,
     },
     thread,
 };
@@ -171,41 +171,70 @@ pub(crate) fn overview_renderer(device: &wgpu::Device, format: wgpu::TextureForm
     Renderer::with_options(device, format, RendererOptions { defer_effects: true, ..Default::default() })
 }
 
-fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, options: LayerOptions) -> Result<(), Box<dyn Error>> {
+/// CPU geometry for observers of one presentation. A group has one cached
+/// pose. Keep unrelated performances in separate groups. No device, image,
+/// window callback or lease is shared.
+#[derive(Default)]
+pub struct ObserverGroup {
+    prepared: Mutex<Preparation>,
+}
+
+#[derive(Default)]
+struct Preparation {
+    stage: world::Stage,
+    mesh: Mesh,
+    pose: world::SharedPose,
+    recipe: Option<(bool, MotionProvider)>,
+    recipe_id: u64,
+    version: u64,
+}
+
+impl Preparation {
+    fn project(&mut self, s: &Scene, models: bool) -> Snapshot {
+        if self.recipe != Some((models, s.provider)) {
+            self.stage = world::Stage::default();
+            self.mesh = Mesh::default();
+            if models {
+                self.stage.enable_models();
+            }
+            self.stage.set_provider(s.provider);
+            self.recipe = Some((models, s.provider));
+            self.recipe_id = next_generation();
+            self.pose = world::SharedPose::default();
+        }
+        let (snapshot, changed) = self.pose.draw(&mut self.stage, &mut self.mesh, s);
+        if changed {
+            self.version += 1;
+        }
+        snapshot
+    }
+}
+
+fn worker<H: Host>(
+    mut host: H,
+    jobs: Receiver<Scene>,
+    out: Output<H::Target>,
+    options: LayerOptions,
+    group: Option<Arc<ObserverGroup>>,
+) -> Result<(), Box<dyn Error>> {
     let (d, q) = host.open()?;
     let format = host.format();
     let device = d.clone();
     let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || overview_renderer(&device, format))?;
-    let mut first = true;
-    let mut mesh = Mesh::default();
+    let trace = std::env::var_os("WHEELHOUSE_PRISM_TRACE").is_some();
+    let group = group.unwrap_or_default();
+    let mut uploaded = None;
+    let mut flat_mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
-    let mut stage = world::Stage::default();
-    if options.models {
-        stage.enable_models();
-    }
-    let mut active = MotionProvider::Static;
     // Three host retirement slots plus displayed, awaiting collection and drawing.
     let mut targets = Targets::<H::Target, 6>::default();
-    let mut project = |stage: &mut world::Stage, mesh: &mut Mesh, s: &Scene| {
-        if s.provider != active {
-            stage.set_provider(s.provider);
-            active = s.provider;
-        }
-        if s.pose.mode == 0 {
-            stage.reset();
-            (flat(mesh, s), None, true)
-        } else {
-            let (frame, changed) = stage.draw(mesh, s);
-            (frame.camera, Some(frame), changed)
-        }
-    };
     // Geometry and label placement are CPU work. Keep one stage through
     // pipeline compilation and the first upload.
     // Keep the first job while pipelines compile. A label snapshot is an
     // intermediate result, never an instruction to resubmit that revision.
     let first_job = jobs.recv().ok();
     if let Some(s) = first_job.as_ref().filter(|s| s.pose.mode != 0 && !compiling.is_finished()) {
-        let (_, Some(snapshot), _) = project(&mut stage, &mut mesh, s) else { unreachable!() };
+        let snapshot = group.prepared.lock().map_err(|_| "pose worker failed")?.project(s, options.models);
         let _ = out.send(Delivery::Labels(s.rev, snapshot));
     }
     let mut renderer = compiling.join().map_err(|_| "pipeline worker failed")?;
@@ -228,25 +257,49 @@ fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, o
         } else {
             Arc::new(host.target(&d, size)?)
         };
-        let (cam, snapshot, changed) = project(&mut stage, &mut mesh, &s);
         let mut e = d.create_command_encoder(&Default::default());
-        if first || changed {
-            let mesh = stage.submission(&mesh);
-            let patches = stage.patches();
-            let patched = !first
-                && s.pose.mode != 0
-                && !patches.is_empty()
-                && patches.iter().all(|range| renderer.refresh_vertices(&q, range.start, &mesh.vertices[range.clone()]));
-            if !patched {
-                renderer.prepare(&d, &q, &mut e, mesh, sun);
+        let (cam, snapshot) = if s.pose.mode == 0 {
+            let camera = flat(&mut flat_mesh, &s);
+            renderer.prepare(&d, &q, &mut e, &flat_mesh, sun);
+            uploaded = None;
+            (camera, None)
+        } else {
+            // Serialize CPU edits and recording the upload only. Never wait
+            // for another observer's drawable, submission or GPU completion.
+            let mut scene = group.prepared.lock().map_err(|_| "pose worker failed")?;
+            let frame = scene.project(&s, options.models);
+            if trace {
+                eprintln!(
+                    "Prism pose worker={:?} recipe={} pose={} version={} revision={} yaw={} upload={}",
+                    thread::current().id(),
+                    scene.recipe_id,
+                    scene.pose.advances,
+                    scene.version,
+                    s.rev,
+                    s.pose.yaw,
+                    uploaded != Some(scene.version)
+                );
             }
-        }
+            if uploaded != Some(scene.version) {
+                let mesh = scene.stage.submission(&scene.mesh);
+                let patches = scene.stage.patches();
+                // A slow observer can miss arbitrarily many deltas.
+                let patched = uploaded == scene.version.checked_sub(1)
+                    && uploaded.is_some()
+                    && !patches.is_empty()
+                    && patches.iter().all(|range| renderer.refresh_vertices(&q, range.start, &mesh.vertices[range.clone()]));
+                if !patched {
+                    renderer.prepare(&d, &q, &mut e, mesh, sun);
+                }
+                uploaded = Some(scene.version);
+            }
+            (frame.camera, Some(frame))
+        };
         if !renderer.redraw(&d, &q, &mut e, &host.view(&target), size, cam, false) {
             break;
         }
         // Publish only an immutable, finished image. The UI never waits for the GPU.
         host.finish(&d, &q, e, &target)?;
-        first = false;
         let lease = Arc::new(Lease { image: target, _release: Release(Arc::downgrade(&out.signal)) });
         if out.send(Delivery::Frame(s.rev, lease, snapshot)).is_err() {
             break;
@@ -266,6 +319,15 @@ impl<H: Host> Layer<H> {
     /// Start an independent worker. It calls `wake`, from any thread, whenever
     /// submitting again may have a new result.
     pub fn open(host: H, options: LayerOptions, wake: Option<Wake>) -> Option<Self> {
+        Self::start(host, options, wake, None)
+    }
+
+    /// Share CPU preparation with other observers of the same source.
+    pub fn observe(host: H, options: LayerOptions, wake: Option<Wake>, group: Arc<ObserverGroup>) -> Option<Self> {
+        Self::start(host, options, wake, Some(group))
+    }
+
+    fn start(host: H, options: LayerOptions, wake: Option<Wake>, group: Option<Arc<ObserverGroup>>) -> Option<Self> {
         let (jobs, rx) = sync_channel(1);
         // An idle observer may hold both the initial labels and the final image.
         let (tx, results) = sync_channel(2);
@@ -287,7 +349,7 @@ impl<H: Host> Layer<H> {
                 }
                 // The worker drops its reply sender before this guard wakes the host.
                 let _exit = Exit(tx.signal.clone());
-                if let Err(e) = worker(host, rx, tx, options) {
+                if let Err(e) = worker(host, rx, tx, options, group) {
                     eprintln!("Prism unavailable: {e}")
                 }
             })
@@ -448,6 +510,56 @@ mod tests {
     use super::*;
     use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
     use wheelhouse_core::overview::spatial::{Branch, Tile};
+    on_each_host!(observers_share_only_the_pose_and_keep_independent_images);
+    fn observers_share_only_the_pose_and_keep_independent_images<H: TestHost>() {
+        use std::time::{Duration, Instant};
+        let group = Arc::new(ObserverGroup::default());
+        let open = || {
+            let mut layer = Layer::observe(H::host(), LayerOptions { pooled: true, models: false }, None, group.clone()).unwrap();
+            layer.scene.branches = Arc::from([Branch { group: 1, id: 1, parent: 0, layout: 0 }]);
+            layer
+        };
+        let mut a = open();
+        let mut b = open();
+        let show = |layer: &mut Layer<H>, yaw, width, item| {
+            let tile = Tile { group: 1, cluster: 1, item, ..Default::default() };
+            let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
+            let start = Instant::now();
+            let mut window = H::window();
+            loop {
+                match layer.step(Batch::Spatial(&[tile]), width, 128, &mut window, pose) {
+                    Step::Waiting if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(2)),
+                    Step::Current => break,
+                    other => panic!("observer failed {other:?}"),
+                }
+            }
+            assert_ne!(window, H::window());
+            let frame = layer.displayed.as_ref().unwrap();
+            assert!(frame.compatible(&layer.scene));
+            assert!(frame.boxes.iter().any(|b| b.item == item));
+            (window, frame.camera.eye, frame.boxes.clone())
+        };
+        let first = show(&mut a, 0., 160, 3);
+        let second = show(&mut b, 0.5, 192, 3);
+        assert_ne!(first.0, second.0);
+        assert_ne!(first.1, second.1);
+        assert!(Arc::ptr_eq(&first.2, &second.2));
+        assert_eq!(group.prepared.lock().unwrap().version, 1);
+        // One prepared mesh, two window-local revisions. Skip two versions.
+        show(&mut a, 0., 160, 4);
+        show(&mut a, 0., 160, 5);
+        assert!(Arc::ptr_eq(&second.2, &b.displayed.as_ref().unwrap().boxes));
+        drop(a);
+        show(&mut b, 0.6, 192, 5);
+        assert_eq!(group.prepared.lock().unwrap().version, 3);
+        ALLOCS.set(0);
+        let tile = Tile { group: 1, cluster: 1, item: 5, ..Default::default() };
+        let pose = b.scene.pose;
+        let idle = b.step(Batch::Spatial(&[tile]), 192, 128, &mut H::window(), pose);
+        assert_eq!(idle, Step::Idle);
+        assert_eq!(ALLOCS.get(), 0);
+    }
+
     on_each_host!(a_coalesced_wake_cannot_strand_the_final_image);
     fn a_coalesced_wake_cannot_strand_the_final_image<H: TestHost>() {
         use std::sync::Mutex;

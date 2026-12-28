@@ -1432,7 +1432,7 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         let Opening::Endpoint(endpoint) = cleat(row).opening else { panic!("an endpoint") };
         endpoint.into_iter().map(|(field, value)| (field.to_owned(), value.clone())).collect::<BTreeMap<_, _>>()
     };
-    let host_paths = [("session", "cleat-7"), ("host", "home"), ("runtime_root", "/run/cleat"), ("daemon", "default@3")]
+    let host_paths = [("session", "cleat-7"), ("host", "home"), ("runtime_root", "/run/cleat"), ("daemon", "default")]
         .map(|(f, v)| (f.to_owned(), text(v)));
     let publication = terminals.record(&running).cleat_endpoint().expect("a cleat endpoint").publication("v1");
     let published = [("scope", publication.scope), ("name", publication.name), ("label", publication.label)];

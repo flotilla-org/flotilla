@@ -1,5 +1,5 @@
-//! The message verbs (#5002): `message.send`, `message.acknowledge` and `message.answer`, called
-//! as the caller. A person sends from the role they hold and takes a message as the person
+//! The message verbs (#5002): `message.send`, `message.acknowledge`, `message.answer` and
+//! `message.relaunch`, called as the caller. A person sends from the role they hold and takes a message as the person
 //! consumer, as `flotilla message acknowledge` and `answer` do; a crew sends from its own seat and
 //! takes a message as its own session, so the record names it, never the operator.
 //!
@@ -28,6 +28,9 @@ pub enum MessageCall {
     /// The caller's receipt of `message`, then `text` as its one reply. Answers
     /// `{"reply": <address>}`.
     Answer { message: Address, text: String },
+    /// Relaunches the standing role `message` says runs with old settings. Answers
+    /// `{"relaunched": <what was done>}`.
+    Relaunch { message: Address },
 }
 
 /// A message to send: `text` to the crew member of `convoy` (a record name in `namespace`) that
@@ -46,7 +49,8 @@ pub struct MessageSend {
 pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyCommands>) -> Result<(), Duplicate> {
     registry.register(SendMessage { commands: Arc::clone(&commands) })?;
     registry.register(AcknowledgeMessage { commands: Arc::clone(&commands) })?;
-    registry.register(AnswerMessage { commands })
+    registry.register(AnswerMessage { commands: Arc::clone(&commands) })?;
+    registry.register(RelaunchRole { commands })
 }
 
 /// Sends the convoy's crew member a message, as the caller: a crew from its own seat, a person
@@ -83,6 +87,13 @@ struct Answer {
     text: String,
 }
 
+/// Relaunches the standing role a message says is running with old settings, in the convoy it has,
+/// with the settings it is declared with now, as `flotilla ensure roll` does. The message is
+/// withdrawn once the role runs with them. One already running with them is left as it is.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "message.relaunch", subject = "message", effect = "write", idempotent)]
+struct Relaunch {}
+
 struct SendMessage {
     commands: Arc<dyn ConvoyCommands>,
 }
@@ -92,6 +103,10 @@ struct AcknowledgeMessage {
 }
 
 struct AnswerMessage {
+    commands: Arc<dyn ConvoyCommands>,
+}
+
+struct RelaunchRole {
     commands: Arc<dyn ConvoyCommands>,
 }
 
@@ -140,6 +155,21 @@ impl NativeVerb for AnswerMessage {
         let answer = MessageCall::Answer { message, text: params.text.clone() };
         self.commands.message(call.caller, answer).await.map(Some).map_err(Failure::Refused)
     }
+}
+
+#[async_trait]
+impl NativeVerb for RelaunchRole {
+    type Params = Relaunch;
+
+    async fn run(&self, call: Call<'_>, _: &Relaunch) -> Result<Option<Value>, Failure> {
+        let message = message(&call)?;
+        self.commands.message(call.caller, MessageCall::Relaunch { message }).await.map(Some).map_err(Failure::Refused)
+    }
+}
+
+/// The answer a relaunch gives: what was done.
+pub fn relaunched(done: &str) -> Value {
+    json!({ "relaunched": done })
 }
 
 /// The answer a send gives: the message's address.

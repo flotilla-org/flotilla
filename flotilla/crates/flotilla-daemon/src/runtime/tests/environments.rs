@@ -1020,6 +1020,7 @@ async fn cloud_backing_without_a_descriptor_is_discarded() {
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: Default::default(),
+        devices: Vec::new(),
     };
     for docker in [None, Some(docker)] {
         let spec = flotilla_resources::EnvironmentSpec {

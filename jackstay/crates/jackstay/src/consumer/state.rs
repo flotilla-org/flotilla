@@ -77,6 +77,8 @@ pub enum Path {
     Import = 2,
     /// GPU frames read back to the CPU.
     Readback = 3,
+    /// A source linked into this program: textures on the viewer's device.
+    Linked = 4,
 }
 
 #[derive(Clone, Copy, Default)]

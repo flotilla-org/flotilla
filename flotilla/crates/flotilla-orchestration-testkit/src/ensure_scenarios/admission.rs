@@ -20,7 +20,10 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     // The governor's work runs in its first launch, which a host reboot loses with its container.
     let requests = |daemon: &InProcessDaemon| {
         VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(daemon.lifecycle_reads())),
+            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+                daemon.lifecycle_reads(),
+                Default::default(),
+            )),
             daemon.lifecycle_reads(),
             // The host the governor's work is placed on: the standing agent's.
             flotilla_protocol::CanonicalHostId::resolved("standing-agent-host"),
@@ -114,7 +117,7 @@ pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_
     let drift = drifted.last_failure.expect("drift is shown");
     assert!(drift.starts_with("ConfigDrift: ") && drift.contains("presentation"), "{drift}");
     let fleet = daemon.fleet_list_internal().await.expect("public fleet listing");
-    assert!(fleet.declaration_attention.iter().any(|row| row.message.contains("presentation")));
+    assert!(fleet.declaration_attention.iter().any(|row| row.message.contains("Presentation")));
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("drift attention persists across refreshes");
     let fleet = daemon.fleet_list_internal().await.expect("public fleet listing");
     assert_eq!(fleet.declaration_attention.len(), 1, "one drift attention, not raised again");
@@ -194,7 +197,7 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("report drift while keeping running work");
     let changes = quartermaster(&daemon).await.last_failure.expect("drift");
     assert!(changes.starts_with("ConfigDrift: "), "{changes}");
-    for expected in ["repository added", "workflow", "placement", "agents"] {
+    for expected in ["repository added", "workflow", "placement", "agent for governor"] {
         assert!(changes.contains(expected), "missing {expected} in {changes:?}");
     }
     assert!(daemon.roll_convoy_ensure("flotilla", "quartermaster").await.is_err());

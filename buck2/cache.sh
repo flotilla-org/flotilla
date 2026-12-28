@@ -72,10 +72,11 @@ while (($#)); do
 done
 
 salt() {
+  # `sed -n 1p` reads to the end: `head` could end ldd, and with it the salt, by SIGPIPE.
   {
     uname -sm
-    if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | head -n 1; fi
-    if command -v ldd >/dev/null; then ldd --version 2>&1 | head -n 1; fi
+    if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | sed -n 1p; fi
+    if command -v ldd >/dev/null; then ldd --version 2>&1 | sed -n 1p; fi
     echo "$root"
     for item in ${salts[@]+"${salts[@]}"}; do
       case "$item" in

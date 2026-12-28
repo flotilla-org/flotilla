@@ -70,6 +70,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state: Arc::clone(&state) }
@@ -176,6 +177,7 @@ async fn docker_provisioning_fails_loudly_without_interior_cleat_assets() {
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state }
@@ -265,6 +267,7 @@ async fn registry_admission_delivers_opaque_auth_without_runtime_preflight_and_r
                 CREDENTIAL_REFS_ENV.to_string(),
                 serde_json::to_string(&BTreeSet::from(["private-registry".to_string()])).expect("encode credential refs"),
             )]),
+            devices: Vec::new(),
         };
 
         let error = DockerControllerRuntime { state }
@@ -436,6 +439,7 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
             pull_policy: if case == "local" { flotilla_resources::DockerImagePullPolicy::Never } else { Default::default() },
             mounts: Vec::new(),
             env: BTreeMap::new(),
+            devices: Vec::new(),
         };
         let error =
             DockerControllerRuntime { state }.provision_docker("composed-environment", &spec).await.expect_err("capture stops provision");
@@ -667,6 +671,7 @@ async fn docker_provisioning_reports_unavailable_flotilla_cli() {
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
 
     let error =
@@ -719,6 +724,7 @@ async fn docker_provisioning_rejects_mounts_targeting_reserved_tool_assets() {
             mode: flotilla_resources::EnvironmentMountMode::Ro,
         }],
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state: Arc::clone(&state) }
@@ -813,6 +819,7 @@ async fn provisioned_environment_discovers_and_registers_interior_agent_adapters
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
     let error = verify_declared_agent_adapters(&spec, &registry).expect_err("missing declared adapter should fail");
     assert_eq!(error, "image `contained-image` declares agent adapter `missing-adapter`, but interior discovery did not find it");
@@ -863,6 +870,7 @@ async fn provisioned_environment_is_destroyed_when_declared_adapter_is_missing()
         pull_policy: Default::default(),
         mounts: Vec::new(),
         env: BTreeMap::new(),
+        devices: Vec::new(),
     };
 
     let error = DockerControllerRuntime { state }

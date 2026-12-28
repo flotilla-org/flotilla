@@ -10,7 +10,7 @@ use flotilla_state_machines::{
 use hegel::generators as gs;
 
 fn units(pairs: &[(u32, u32)]) -> Units {
-    pairs.iter().map(|(dimension, n)| (Dimension(*dimension), *n)).collect()
+    pairs.iter().map(|(dimension, n)| (Dimension::new(dimension.to_string()), *n)).collect()
 }
 
 fn convoy(n: u32) -> ConvoyId {
@@ -32,7 +32,10 @@ fn evidence(available: &[(u32, u32)], waiting: Vec<Request>) -> Evidence {
 // Generator: shapes and capacities over dimensions 0..=2 with 0..=3 units, so
 // a dimension may be missing on either side and units collide at the boundary.
 fn draw_units(tc: &hegel::TestCase) -> Units {
-    (0..3).filter(|_| tc.draw(gs::booleans())).map(|d| (Dimension(d), tc.draw(gs::integers::<u32>().min_value(0).max_value(3)))).collect()
+    (0..3)
+        .filter(|_| tc.draw(gs::booleans()))
+        .map(|d| (Dimension::new(d.to_string()), tc.draw(gs::integers::<u32>().min_value(0).max_value(3))))
+        .collect()
 }
 
 fn draw_request(tc: &hegel::TestCase) -> Request {
@@ -50,7 +53,8 @@ fn draw_request(tc: &hegel::TestCase) -> Request {
 fn fit_is_monotone_and_reflexive(tc: hegel::TestCase) {
     let r = Request { shape: draw_units(&tc), ..request(1, 0, &[], 0) };
     let available = draw_units(&tc);
-    let more: Units = (0..3).map(|d| (Dimension(d), available.get(&Dimension(d)).copied().unwrap_or(0) + 1)).collect();
+    let more: Units =
+        (0..3).map(|d| (Dimension::new(d.to_string()), available.get(&Dimension::new(d.to_string())).copied().unwrap_or(0) + 1)).collect();
     if fits(&r, &available) {
         assert!(fits(&r, &more));
     }

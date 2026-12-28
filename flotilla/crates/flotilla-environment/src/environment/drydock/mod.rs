@@ -448,6 +448,9 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         if !opts.tools.is_empty() {
             return Err("cloud sandbox tools are delivered by the vessel layer, through the agent".into());
         }
+        if !opts.devices.is_empty() {
+            return Err("this drydock's vessels are given no device of a host".into());
+        }
         // The handle carries drydock's declaration (its capabilities and versions): read it for
         // this vessel rather than lean on an earlier readiness read.
         let remaps_users = self.declaration().await?.capabilities.remaps_users;

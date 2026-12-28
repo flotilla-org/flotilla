@@ -171,6 +171,7 @@ mod tests {
             since: at(requested + 1),
             reading,
             realisation: None,
+            units: Default::default(),
         }
     }
 

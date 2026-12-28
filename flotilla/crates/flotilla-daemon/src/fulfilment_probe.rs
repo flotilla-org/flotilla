@@ -4,9 +4,11 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use flotilla_agent::adapter::Harness;
 use flotilla_environment::environment::EnvironmentProvider;
-use flotilla_provider_runtime::{execution_context::ObservationContext, CommandRunner, EnvVars};
+use flotilla_provider_runtime::{execution_context::ObservationContext, ChannelLabel, CommandOutput, CommandRunner, EnvVars};
 use flotilla_resources::{
-    FulfilmentFacts, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, ModelProbeState, Platform,
+    capabilities::{CapabilityDeclarations, SoughtCapability},
+    CapabilityFinding, ConditionValue, FulfilmentFacts, FulfilmentGrant, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts,
+    ModelProbeState, Platform,
 };
 
 const TOOLCHAINS: &[&str] = &["rustc", "cargo", "node", "python3"];
@@ -24,10 +26,13 @@ pub(crate) struct DetectionTarget<'a> {
     /// Adapter → version of the pinned harnesses this target's crews are given (#4093): an
     /// SSH host's crews run the delivered pin, never what the host has installed.
     pub(crate) pinned_harnesses: &'a BTreeMap<String, String>,
+    /// The capabilities to look for, each by the probe it declares.
+    pub(crate) capabilities: &'a CapabilityDeclarations,
 }
 
 async fn run_in_realisation(
     target: &DetectionTarget<'_>,
+    devices: &[String],
     binary: &str,
     args: &[&str],
     scratch: &Path,
@@ -36,6 +41,7 @@ async fn run_in_realisation(
         Duration::from_secs(15),
         target.provider.detection().ok_or("environment provider has no tool detection capability")?.detect(
             target.image,
+            devices,
             target.context,
             binary,
             args,
@@ -67,7 +73,8 @@ async fn harness_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap
         .collect::<BTreeMap<_, _>>();
     let probed = target.harnesses.iter().filter(|harness| !facts.contains_key(harness.adapter)).collect::<Vec<_>>();
     let outputs =
-        futures::future::join_all(probed.iter().map(|harness| run_in_realisation(target, harness.binary, &["--version"], scratch))).await;
+        futures::future::join_all(probed.iter().map(|harness| run_in_realisation(target, &[], harness.binary, &["--version"], scratch)))
+            .await;
     for (Harness { adapter: harness, .. }, output) in probed.into_iter().zip(outputs) {
         if let Ok(output) = output {
             let version = harness_version(&output.stdout);
@@ -82,7 +89,8 @@ async fn harness_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap
 /// Source: the target provider's isolated toolchain --version output.
 async fn toolchain_facts(target: &DetectionTarget<'_>, scratch: &Path) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
-    let outputs = futures::future::join_all(TOOLCHAINS.iter().map(|tool| run_in_realisation(target, tool, &["--version"], scratch))).await;
+    let outputs =
+        futures::future::join_all(TOOLCHAINS.iter().map(|tool| run_in_realisation(target, &[], tool, &["--version"], scratch))).await;
     for (tool, output) in TOOLCHAINS.iter().zip(outputs) {
         if let Ok(output) = output {
             let version = output.stdout.lines().next().or_else(|| output.stderr.lines().next()).unwrap_or_default().trim();
@@ -109,16 +117,78 @@ async fn gui_fact(spec: &FulfilmentKindSpec, target: &DetectionTarget<'_>, env: 
         return true;
     }
     if spec.grants.contains(&FulfilmentGrant::platform(Platform::Macos.to_string())) {
-        if let Ok(output) = run_in_realisation(target, "id", &["-u"], scratch).await {
+        if let Ok(output) = run_in_realisation(target, &[], "id", &["-u"], scratch).await {
             let uid = output.stdout.trim();
             if output.success() && uid.parse::<u32>().is_ok() {
-                return run_in_realisation(target, "launchctl", &["print", &format!("gui/{uid}")], scratch)
+                return run_in_realisation(target, &[], "launchctl", &["print", &format!("gui/{uid}")], scratch)
                     .await
                     .is_ok_and(|session| session.success());
             }
         }
     }
     false
+}
+
+/// A finding's text in one line a refusal can quote: it takes no backticks, which mark a refusal's
+/// needs, and no more than a person reads there.
+fn told(text: &str) -> String {
+    const LONGEST: usize = 200;
+    text.trim().replace('`', "'").chars().take(LONGEST).collect()
+}
+
+pub(crate) fn not_observed(reason: &str, message: &str) -> CapabilityFinding {
+    CapabilityFinding { value: ConditionValue::Unknown, reason: reason.into(), message: told(message) }
+}
+
+/// What a declared command that ran and failed says is not there: its last line.
+fn not_found(program: &str, output: &CommandOutput) -> CapabilityFinding {
+    let said = [&output.stderr, &output.stdout].into_iter().find_map(|text| text.trim().lines().last());
+    let said = said.map_or_else(|| format!("{program} failed and said nothing"), str::to_owned);
+    CapabilityFinding { value: ConditionValue::False, reason: "NotFound".into(), message: told(&said) }
+}
+
+/// Source: the capability's declared look, run on the host itself. Where it fails, nothing is
+/// there for the probe to find, and its image is not worth building.
+pub(crate) async fn look(sought: &SoughtCapability<'_>, runner: &dyn CommandRunner, scratch: &Path) -> Result<(), CapabilityFinding> {
+    let Some((program, args)) = sought.look.split_first() else { return Ok(()) };
+    let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+    match tokio::time::timeout(Duration::from_secs(15), runner.run_output(program, &args, scratch, &ChannelLabel::Default)).await {
+        Ok(Ok(output)) if output.success() => Ok(()),
+        Ok(Ok(output)) => Err(not_found(program, &output)),
+        Ok(Err(error)) => Err(not_observed("NotObserved", &error)),
+        Err(_) => Err(not_observed("NotObserved", &format!("timed out running {program}"))),
+    }
+}
+
+/// Source: the capability's declared probe, run where the target's crews would be. It prints what
+/// it found, or fails with its last line saying why; one that could not run finds nothing out.
+pub(crate) async fn capability_finding(target: &DetectionTarget<'_>, sought: &SoughtCapability<'_>, scratch: &Path) -> CapabilityFinding {
+    let args = sought.arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    match run_in_realisation(target, sought.devices, sought.program, &args, scratch).await {
+        Ok(output) if output.success() => CapabilityFinding {
+            value: ConditionValue::True,
+            reason: "Found".into(),
+            message: told(output.stdout.trim().lines().next().unwrap_or_default()),
+        },
+        Ok(output) => not_found(sought.program, &output),
+        Err(error) => not_observed("NotObserved", &error),
+    }
+}
+
+/// What is found of each capability with a probe, in the target's environment.
+async fn capability_findings(
+    target: &DetectionTarget<'_>,
+    runner: &dyn CommandRunner,
+    scratch: &Path,
+) -> BTreeMap<String, CapabilityFinding> {
+    let looked = target.capabilities.probed().map(|sought| async move {
+        let finding = match look(&sought, runner, scratch).await {
+            Ok(()) => capability_finding(target, &sought, scratch).await,
+            Err(unmet) => unmet,
+        };
+        (sought.name.to_owned(), finding)
+    });
+    target.capabilities.with_units(futures::future::join_all(looked).await.into_iter().collect())
 }
 
 /// Source: discovered terminal pool availability. None means unbounded.
@@ -130,7 +200,7 @@ pub(crate) async fn probe_kind(
     spec: &FulfilmentKindSpec,
     target: DetectionTarget<'_>,
     pool_available: bool,
-    _runner: &dyn CommandRunner,
+    runner: &dyn CommandRunner,
     env: &dyn EnvVars,
     scratch: &Path,
     model_probes: &mut ModelProbeState,
@@ -157,8 +227,13 @@ pub(crate) async fn probe_kind(
             return Ok(facts);
         }
     }
-    let (harnesses, toolchains, gui) =
-        tokio::join!(harness_facts(&target, scratch), toolchain_facts(&target, scratch), gui_fact(spec, &target, env, scratch));
+    let (harnesses, toolchains, gui, capabilities) = tokio::join!(
+        harness_facts(&target, scratch),
+        toolchain_facts(&target, scratch),
+        gui_fact(spec, &target, env, scratch),
+        capability_findings(&target, runner, scratch)
+    );
+    facts.capabilities = capabilities;
     facts.harnesses = harnesses;
     facts.toolchains = toolchains;
     facts.gui_session_logged_in = gui;
@@ -171,7 +246,6 @@ mod tests {
     use flotilla_agent::adapter::built_in_harnesses;
     use flotilla_discovery_testkit::{DiscoveryMockRunner, TestEnvVars};
     use flotilla_environment::environment::{command_provider, EnvironmentInput, EnvironmentProvisionError};
-    use flotilla_provider_runtime::{ChannelLabel, CommandOutput};
     use std::sync::{Arc, Mutex};
 
     /// The command the isolation shell runs: after its root, the counted
@@ -263,6 +337,7 @@ mod tests {
                 context: &Default::default(),
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &BTreeMap::new(),
+                capabilities: &Default::default(),
             },
             false,
             runner.as_ref(),
@@ -303,6 +378,7 @@ mod tests {
                 context: &Default::default(),
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &pinned,
+                capabilities: &Default::default(),
             },
             true,
             runner.as_ref(),
@@ -344,6 +420,7 @@ mod tests {
                     context: &Default::default(),
                     harnesses: &harnesses,
                     pinned_harnesses: &BTreeMap::new(),
+                    capabilities: &Default::default(),
                 },
                 true,
                 runner.as_ref(),
@@ -383,6 +460,7 @@ mod tests {
                     context: &Default::default(),
                     harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                     pinned_harnesses: &BTreeMap::new(),
+                    capabilities: &Default::default(),
                 },
                 true,
                 runner.as_ref(),
@@ -464,6 +542,7 @@ mod tests {
                 context: &Default::default(),
                 harnesses: &built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &BTreeMap::new(),
+                capabilities: &Default::default(),
             },
             true,
             runner.as_ref(),

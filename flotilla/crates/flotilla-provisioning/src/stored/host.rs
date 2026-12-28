@@ -49,6 +49,9 @@ pub struct HostRecord {
     pub image_builds: Option<ImageBuilds>,
     pub max_vessels: Option<u32>,
     pub single_tenant: bool,
+    /// Units its leases may hold together, by capability.
+    #[store(child)]
+    pub units: BTreeMap<Text, u32>,
 }
 
 impl HostRecord {
@@ -70,6 +73,7 @@ impl HostRecord {
             }),
             max_vessels: spec.max_vessels,
             single_tenant: spec.single_tenant,
+            units: spec.units.iter().map(|(unit, allowed)| (unit.into(), *allowed)).collect(),
         }
     }
 
@@ -91,6 +95,7 @@ impl HostRecord {
                 },
             }),
             max_vessels: self.max_vessels,
+            units: self.units.iter().map(|(unit, allowed)| (unit.to_string(), *allowed)).collect(),
             single_tenant: self.single_tenant,
             ..HostSpec::default()
         }
@@ -262,6 +267,14 @@ pub struct ProviderImages {
     pub images: BTreeSet<Text>,
 }
 
+/// What the probe found of one capability in one kind's crew environment.
+#[derive(Clone, Debug, PartialEq, Eq, Stored)]
+pub struct Finding {
+    pub value: Value,
+    pub reason: Text,
+    pub message: Text,
+}
+
 /// What the probe found for one FulfilmentKind here. Its age and free slots are judgements.
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct Facts {
@@ -276,6 +289,9 @@ pub struct Facts {
     /// Version by toolchain.
     #[store(child)]
     pub toolchains: BTreeMap<Text, Text>,
+    /// What was found of each capability looked for, by its name.
+    #[store(child)]
+    pub capabilities: BTreeMap<Text, Finding>,
 }
 
 impl Facts {
@@ -285,6 +301,14 @@ impl Facts {
             gui_session_logged_in: facts.gui_session_logged_in,
             harnesses: facts.harnesses.iter().map(|(harness, facts)| (harness.into(), facts.version.as_str().into())).collect(),
             toolchains: facts.toolchains.iter().map(|(name, version)| (name.into(), version.into())).collect(),
+            capabilities: facts
+                .capabilities
+                .iter()
+                .map(|(name, finding)| {
+                    let (reason, message) = (finding.reason.as_str().into(), finding.message.as_str().into());
+                    (name.into(), Finding { value: finding.value.into(), reason, message })
+                })
+                .collect(),
         }
     }
 }

@@ -17,7 +17,11 @@
 #include "base/base_inc.c"
 #include "window_manager/window_manager_inc.c"
 #include "render/render_inc.c"
+// Count only the provider's CoreText creations in this test translation unit.
+static U32 ct_creations;
+#define CTFontCreateWithGraphicsFont(...) (++ct_creations, CTFontCreateWithGraphicsFont(__VA_ARGS__))
 #include "font_provider/font_provider_inc.c"
+#undef CTFontCreateWithGraphicsFont
 #include "font_cache/font_cache.c"
 #include "draw/draw.c"
 
@@ -164,7 +168,29 @@ entry_point(CmdLine *cmdline)
   fp_font_close(icon_handle);
   printf("Workspace icon bounds: %u cases, %u failures\n", icon_cases, icon_failures);
   dr_set_raster_scale(1.f);
-  arena_release(arena);
   printf("Raster baselines: %u cases, %u failures\n", cases, failures);
+  // Repeated coverage checks and equal-sized raster calls should be warm.
+  // Change size, restore it, then repeat after the face slot is recycled.
+  for(U32 i = 0; i < 2; ++i)
+  {
+    FP_Handle face = fp_font_open(fonts[i]);
+    ct_creations = 0;
+    B32 pass = fp_font_has_codepoint(face, 'A') && fp_font_has_codepoint(face, 'B');
+    FP_RasterResult first = fp_raster(arena, face, 17, 0, str8_lit("H"));
+    fp_raster(arena, face, 17, FP_RasterFlag_Smooth, str8_lit("M"));
+    pass = pass && ct_creations == 2;
+    FP_RasterResult large = fp_raster(arena, face, 34, 0, str8_lit("H"));
+    FP_RasterResult back = fp_raster(arena, face, 17, 0, str8_lit("H"));
+    pass = pass && large.advance > first.advance && first.advance == back.advance &&
+           first.atlas && back.atlas && first.atlas_dim.x == back.atlas_dim.x && first.atlas_dim.y == back.atlas_dim.y &&
+           MemoryMatch(first.atlas, back.atlas, 4*first.atlas_dim.x*first.atlas_dim.y);
+    fp_font_close(face);
+    if(!pass)
+    {
+      fprintf(stderr, "FAIL CoreText reuse on face %u (%u creations)\n", i, ct_creations);
+      failures += 1;
+    }
+  }
+  arena_release(arena);
   exit(position_failures != 0 || failures != 0 || icon_failures != 0);
 }

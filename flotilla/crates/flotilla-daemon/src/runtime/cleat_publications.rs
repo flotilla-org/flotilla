@@ -48,8 +48,7 @@ use super::{
 };
 use crate::fleet_members::FleetMembers;
 
-/// One endpoint a launch here runs: a Cleat daemon, and the generation that holds its sessions,
-/// or a vessel's Fearnought server.
+/// One endpoint a launch here runs: a Cleat daemon, or a vessel's Fearnought server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CarriedDaemon {
     /// The Vessel resource it runs for; none for sessions in no vessel, which this instance
@@ -98,15 +97,14 @@ pub(super) fn carried_servers(records: impl IntoIterator<Item = FeederRecord>) -
 }
 
 /// The daemons the running launches at `home` in `records` name, one per vessel (or none) and
-/// logical daemon: the newest launch's generation, which is the one a handover moved its
-/// sessions to.
+/// daemon, in the newest launch's environment.
 pub(super) fn carried(records: impl IntoIterator<Item = TerminalRecord>, home: &str) -> Vec<CarriedDaemon> {
     let mut newest = BTreeMap::<(Option<String>, String), (u64, CarriedDaemon)>::new();
     for record in records {
         let Some(endpoint) = record.cleat_endpoint() else { continue };
         let (name, display) = match &record.vessel {
-            Some(vessel) => (endpoint.publication(vessel).name, format!("Cleat daemon {} of vessel {vessel}", endpoint.logical_daemon())),
-            None => (endpoint.home_publication_name(home), format!("Cleat daemon {} of {home}'s sessions", endpoint.logical_daemon())),
+            Some(vessel) => (endpoint.publication(vessel).name, format!("Cleat daemon {} of vessel {vessel}", endpoint.daemon)),
+            None => (endpoint.home_publication_name(home), format!("Cleat daemon {} of {home}'s sessions", endpoint.daemon)),
         };
         let key = (record.vessel.clone(), name.clone());
         let launch = record.launch_number();
@@ -153,7 +151,7 @@ impl CleatSockets for Arc<ControllerRuntimeState> {
             (None, _) => None,
         };
         let agent = self.vessel_agent(&daemon.environment, access.as_deref()).await?;
-        agent.cleat_socket(endpoint.logical_daemon(), &guest).await
+        agent.cleat_socket(&endpoint.daemon, &guest).await
     }
 }
 

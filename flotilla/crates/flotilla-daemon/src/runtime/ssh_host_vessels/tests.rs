@@ -300,7 +300,7 @@ fn host(runner: Arc<dyn CommandRunner>) -> Host {
             available_agent_adapters: Default::default(),
             docker_available: false,
             fearnought: false,
-            max_vessels: None,
+            limits: Default::default(),
             takes_crews: true,
         },
         environment_id: EnvironmentId::new(ENVIRONMENT),

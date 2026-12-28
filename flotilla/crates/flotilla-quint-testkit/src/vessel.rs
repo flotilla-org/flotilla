@@ -63,7 +63,7 @@ fn count(v: &Value) -> u32 {
 }
 
 fn units(v: &Value) -> Units {
-    pairs(v).iter().map(|p| (Dimension(count(&p[0])), count(&p[1]))).collect()
+    pairs(v).iter().map(|p| (Dimension::new(count(&p[0]).to_string()), count(&p[1]))).collect()
 }
 
 fn request_of(v: &Value) -> Request {
@@ -76,7 +76,7 @@ fn request_of(v: &Value) -> Request {
 }
 
 fn units_value(units: &Units) -> Value {
-    map_of(units.iter().map(|(d, n)| (int(d.0.into()), int((*n).into()))))
+    map_of(units.iter().map(|(d, n)| (int(d.0.parse().expect("model dimension")), int((*n).into()))))
 }
 
 fn request_value(r: &Request) -> Value {

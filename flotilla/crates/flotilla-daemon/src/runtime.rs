@@ -5,6 +5,7 @@ mod account_access;
 mod agent_exit;
 pub(crate) mod archive;
 mod branch_discovery;
+mod capability_images;
 mod checkouts;
 mod cleat_publications;
 mod convoy_controller;
@@ -61,7 +62,7 @@ use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_provisioning::checkout_runtime::ChangeRequestObservations;
-use flotilla_provisioning::engine::ProvisioningLifecycles;
+use flotilla_provisioning::engine::{reads::StoreReads, reclaims::withdraw_ended, ProvisioningLifecycles};
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
@@ -322,7 +323,7 @@ impl DaemonRuntime {
         let (local_registry, drydock_conditions) =
             result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydock)).await?;
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
-        profile.max_vessels = daemon_config.max_vessels;
+        profile.limits = seed::HostLimits { max_vessels: daemon_config.max_vessels, units: daemon_config.units.clone() };
         profile.takes_crews = daemon_config.takes_crews;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
         // Shim `checkout-archive-folder-sweep` (#5094): where older builds archived checkout work.
@@ -507,6 +508,7 @@ impl DaemonRuntime {
                 options.namespace.clone(),
                 local_host_reads.clone(),
                 host_images.as_ref().map(|images| Arc::clone(&images.cache)),
+                Some(Arc::clone(&credential_store)),
                 config.state_dir().as_path().join("probe-cwd"),
                 runtime_health.host_observations.clone(),
                 options.fulfilment_probe_interval,
@@ -1013,6 +1015,17 @@ fn forge_default_branches(state: &ControllerRuntimeState) -> Arc<dyn ForgeDefaul
     Arc::new(ChainedForgeDefaultBranchResolver(resolvers))
 }
 
+/// Withdraws, once, what a person was told could not be removed and has gone since, whoever found
+/// it gone: a controller looks only at what is still here.
+async fn withdraw_ended_reclaims(state: Arc<ControllerRuntimeState>) {
+    let service = state.daemon.decided_store();
+    let reads = StoreReads::new(service.store());
+    let attentions = state.daemon.attentions();
+    if let Err(error) = withdraw_ended(&*attentions, &state.namespace, &reads, service.home()).await {
+        warn!(%error, "what a person was told of a removal could not be looked at; the next start does");
+    }
+}
+
 fn spawn_controller_loops(
     state: Arc<ControllerRuntimeState>,
     provisioning: &ProvisioningLifecycles,
@@ -1029,6 +1042,7 @@ fn spawn_controller_loops(
             flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
                 std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
                     state.daemon.lifecycle_reads(),
+                    Arc::clone(&state.daemon.discovery_runtime().capabilities),
                 )),
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
@@ -1058,6 +1072,7 @@ fn spawn_controller_loops(
             branch_discovery::discover_branches(Arc::clone(&state.daemon), namespace_string.clone()),
         )),
     ];
+    controllers.push(tokio::spawn(attributed(caller("ended reclaims"), withdraw_ended_reclaims(Arc::clone(&state)))));
     controllers.extend(spawn_environment_controller(&state, provisioning));
     controllers.extend(spawn_clone_controller(&state, provisioning));
     let checkout = spawn_checkout_controller(&state, provisioning, &mut controllers);
@@ -1270,7 +1285,10 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         StoreReads::new(service.store()),
         home,
         engine.environment_facts.clone(),
-        Arc::new(VesselLaunchEnvironment { lifecycles: state.daemon.lifecycle_reads() }),
+        Arc::new(VesselLaunchEnvironment {
+            lifecycles: state.daemon.lifecycle_reads(),
+            capabilities: Arc::clone(&state.daemon.discovery_runtime().capabilities),
+        }),
     );
     match Controller::start(
         Arc::clone(&engine.environments),
@@ -1770,15 +1788,22 @@ fn spawn_access_delivery_controller(state: &Arc<ControllerRuntimeState>) -> Opti
 }
 
 /// The env each vessel's environment is launched with beyond its stored recipe: its crews' skills
-/// and credential grants, from its convoy's frozen requirement.
+/// and credential grants, from its convoy's frozen requirement, and the devices of the units its
+/// lease holds.
 struct VesselLaunchEnvironment {
     lifecycles: Arc<dyn LifecycleReads>,
+    capabilities: Arc<flotilla_resources::capabilities::CapabilityDeclarations>,
 }
 
 #[async_trait::async_trait]
 impl flotilla_provisioning::engine::environment_actuator::LaunchEnvironment for VesselLaunchEnvironment {
     async fn launch_env(&self, vessel: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
         flotilla_crew::reconcilers::vessel::vessel_launch_env(self.lifecycles.as_ref(), vessel)
+    }
+
+    async fn launch_devices(&self, vessel: &str) -> Result<Vec<String>, String> {
+        let lease = self.lifecycles.vessels()?.get(vessel, None)?.ok_or_else(|| format!("vessel {vessel} is not known here"))?;
+        Ok(self.capabilities.devices(lease.units.keys()))
     }
 }
 

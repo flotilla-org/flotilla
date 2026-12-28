@@ -97,8 +97,9 @@ pub struct VesselSpec {
     /// The convoy the lease serves, at its own home.
     pub convoy: ConvoyId,
     pub class: VesselClass,
+    /// Units held of its host, by capability: what the work asked for of what the host has few of.
     #[store(child)]
-    pub shape: BTreeMap<Dimension, u32>,
+    pub units: BTreeMap<Dimension, u32>,
     pub priority: Priority,
     /// The placement host: the host's id as the fleet names it, interned
     /// text (`hs`). It is not a stored resource, so a plain column rather
@@ -141,7 +142,7 @@ impl VesselSpec {
     /// The lease the vessel was created with.
     pub fn lease(&self) -> Lease {
         let request =
-            Request { convoy: self.convoy.clone(), class: self.class.clone(), shape: self.shape.clone(), priority: self.priority };
+            Request { convoy: self.convoy.clone(), class: self.class.clone(), shape: self.units.clone(), priority: self.priority };
         Lease { request, host: self.host.clone() }
     }
 }
@@ -150,7 +151,7 @@ impl VesselSpec {
     /// The spec of a launch of `launch_of` granted `lease`, numbered when its create is logged.
     pub fn of(launch_of: impl Into<Text>, lease: Lease) -> VesselSpec {
         let Lease { request: Request { convoy, class, shape, priority }, host } = lease;
-        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, shape, priority, host, realisation: None }
+        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, units: shape, priority, host, realisation: None }
     }
 }
 
