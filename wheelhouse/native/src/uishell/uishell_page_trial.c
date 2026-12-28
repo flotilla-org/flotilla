@@ -50,7 +50,7 @@ wh_page_trial(RD_WindowState *ws, UIShell_Overview *o, WH_Spatial *d, Vec2S32 si
     s->page_loan=r_handle_zero();
   }
   U32 frame=wh_page_frame();
-  B32 waiting=0;
+  B32 waiting=0,prepare_only=0;
   B32 interactive=!uishell_overview_benchmark.enabled || uishell_overview_benchmark.interactive;
   B32 foreground=interactive || getenv("WH_BENCH_PAGE_PRESENT")!=0;
   WH_PageView view=wh_page_view(o,d);
@@ -115,11 +115,32 @@ wh_page_trial(RD_WindowState *ws, UIShell_Overview *o, WH_Spatial *d, Vec2S32 si
     }
   }
   else if(frame%90<72) {return;}
+  else if(getenv("WH_BENCH_PANEL_DRAIN") && getenv("WH_BENCH_PANEL_AGE"))
+  {
+    // A settled snapshot needs the last visible glyph builds in the actual
+    // wrappers. A free GPU ticket says nothing about host render admission.
+    UIShell_OverviewBenchmark *b=&uishell_overview_benchmark;
+    prepare_only=b->source_frame==frame;
+    for(U64 i=0;!prepare_only && i<d->used;i++)
+    {
+      WH_Cell *cell=d->cells+i;
+      // Probe slots also include culled cells. Their wrappers may
+      // intentionally never be built, even in a fully settled view.
+      if(!cell->placed || !cell->probe_slot) {continue;}
+      U32 slot=cell->probe_slot-1;
+      if(!cell->wrapper || !cell->preview ||
+         cell->preview->last_render_frame_index<b->bucket_frame[slot])
+      {
+        fprintf(stderr,"World page awaiting wrapper frame=%u slot=%u\n",frame,slot);
+        prepare_only=1;
+      }
+    }
+  }
   F32 (*pages)[4]=(F32 (*)[4])push_array_no_zero(ui_build_arena(),F32,4*d->count);
   for(U64 i=0;i<d->count;i++) {MemoryCopy(pages[i],d->patches[i].bounds,sizeof(pages[i]));}
   WH_PageCapture c={{size.x,size.y},frame,view,
                     {o->panel_aspect,o->panel_yaw,o->panel_pitch,o->panel_zoom},
-                    {d->bounds.x0,d->bounds.y0,d->bounds.x1,d->bounds.y1},d->count,pages,wh_pin_vertices,wh_pin_indices,foreground,
+                    {d->bounds.x0,d->bounds.y0,d->bounds.x1,d->bounds.y1},d->count,prepare_only ? 0 : pages,wh_pin_vertices,wh_pin_indices,foreground,
                     interactive ? wm_send_wakeup_event : 0,(U32)waiting};
   const void *raw=0;
   const void *ticket=wh_pages_take(&s->page_trial,&c,&raw);

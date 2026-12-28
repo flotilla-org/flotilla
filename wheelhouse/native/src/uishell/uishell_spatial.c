@@ -13,6 +13,9 @@ typedef struct
   RD_SurfaceCacheNode *preview;
   B32 wrapper, current, attention;
   U32 probe_slot;
+#if WH_PRISM_PAGES
+  B32 placed;
+#endif
 } WH_Cell;
 
 typedef struct
@@ -612,6 +615,9 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
     CFG_ID id=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(t->workspace_id));
     if(uishell_placement_annotating && id && targets && targets[i].x1>targets[i].x0 && targets[i].y1>targets[i].y0)
     {
+#if WH_PRISM_PAGES
+      cell->placed=1;
+#endif
       WheelhouseOverviewRect a=targets[i];
       ui_set_next_rect(r2f32p(a.x0*dim.x,a.y0*dim.y,a.x1*dim.x,a.y1*dim.y));
       UI_Box *tile=ui_build_box_from_key(0,ui_key_zero());

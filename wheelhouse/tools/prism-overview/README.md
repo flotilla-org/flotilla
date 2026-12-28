@@ -235,6 +235,7 @@ Run the signed app with synthetic workspace names and local test terminals.
 
 ```sh
 out=$(mktemp -d)
+python3 -B tools/prism-overview/verify-page-trial.py "$out/atlas"
 python3 -B tools/prism-overview/verify-page-pick.py "$out/input" --translate --occlusion --skipped
 python3 -B tools/prism-overview/verify-live-pages.py "$out/live" --world --screenshots --pool --transitions
 ```
@@ -244,3 +245,9 @@ It has its own target pool and camera. This path does not share GPU
 resources across windows. Keep the colour check separate from delivery
 counts. World lighting and grading can change a terminal even when its
 generation is correct.
+
+
+The atlas check runs native, settled readback, moving readback and
+foreground views. Settled captures wait for the last glyph builds to
+reach their wrappers. The moving case keeps publishing new glyphs during
+camera movement. Neither capture policy gates ordinary interactive use.

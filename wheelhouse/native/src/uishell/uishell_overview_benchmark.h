@@ -20,6 +20,9 @@ struct UIShell_OverviewBenchmark
   F64 row_start[2];
   U64 start_us;
   U32 source_frame;
+#if WH_PRISM_PAGES
+  U64 bucket_frame[111];
+#endif
   U32 pending_since[111];
   RD_FrameMetrics shell_metrics;
   UIShell_TerminalMetrics terminal_metrics;
