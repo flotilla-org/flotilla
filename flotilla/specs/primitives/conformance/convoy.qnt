@@ -26,7 +26,10 @@
 // retiring, a child before its parent, a name twice) and in every convoy
 // against the seats (unknown, named twice, retiring) and the configuration
 // (retiring an unknown seat, a new seat under an unknown one or already
-// used). Subject "cr" is linked from each source, unlinked and linked again
+// used). A convoy admitted without a crew starts with "a", "b" and the
+// lifetime duty, which is the convoy a request with that duty admits; its
+// refusals (no lifetime duty, a child before its parent, an owner that is no
+// seat) are probed there, and Start's own in every convoy. Subject "cr" is linked from each source, unlinked and linked again
 // in "y", which bounds its link rows at two, and its refusals
 // are probed in every convoy. A link from another source than Claim, or a
 // second row, is probed only for unlinking. An Abandon's cause is not
@@ -57,6 +60,7 @@ module convoy_conformance {
   pure def request(promises: C::PromiseId -> C::AdmittedPromise, duties: C::DutyId -> C::Duty, known: bool): C::ConvoyRequest =
     { project: "project", projectKnown: known, promises: promises, duties: duties, seats: seats, priority: 1 }
   pure val requests = Set(
+    { ...request(Map(), Map(), true), seats: Map() }, { ...request(Map(), Map(), false), seats: Map() },
     request(Map(), Map(), true), request(Map(), whileOpen, true), request(Map(), lifetime, true), request(Map(), lifetime, false),
     request(admitted(C::Template), Map(), true), request(admitted(C::Template), Map(), false), request(admitted(C::Dispatch), Map(), true),
     request(admitted(C::Template), lifetime, true), request(admitted(C::Template), whileOpen, true),
@@ -75,6 +79,8 @@ module convoy_conformance {
   pure def relaunch(seats: List[C::Seat], c: C::Reconfiguration): C::Event = C::Relaunch({ seats: seats, configuration: c })
   pure def configure(seats: List[C::NewSeat], retire: List[C::Seat]): C::Reconfiguration = C::Configured({ seats: seats, retire: retire })
   pure def newSeat(seat: C::Seat, parent: C::Parent): C::NewSeat = { seat: seat, parent: parent, supervisedBy: "a" }
+  pure val crew = [{ ...newSeat("a", C::Root), supervisedBy: "op" }, newSeat("b", C::Under("a"))]
+  pure def start(seats: List[C::NewSeat], duties: C::DutyId -> C::Duty): C::Event = C::Start({ seats: seats, duties: duties })
   // Each relaunched seat is below two replacements.
   def relaunchable(seats: List[C::Seat]): bool = seats.foldl(true, (ok, s) => ok and C::seatRecord(id, s).replacements < 2)
   pure val authorities = Set(C::Operator, C::ConvoySupervisor, C::Dispatcher, C::Owner, C::OwnerSupervisor)
@@ -134,6 +140,9 @@ module convoy_conformance {
         relaunch([], configure([newSeat("c", C::Under("b"))], ["b"])),
         relaunch([], configure([newSeat("d", C::Under("c")), newSeat("c", C::Under("a"))], ["b"])),
         relaunch([], configure([newSeat("c", C::Root), newSeat("c", C::Root)], ["b"])))) else Set())
+    .union(Set(start(crew, lifetime)))
+    .union(if (C::started(id)) Set() else Set(start(crew, whileOpen), start([newSeat("b", C::Under("a")), newSeat("a", C::Root)], lifetime),
+      start([newSeat("b", C::Root)], lifetime)))
     .union(Set(C::Link({ subject: "cr", source: C::Claim, authorised: false }), C::Unlink({ subject: "other", authorised: true })))
     .union(if (seatProbe) linkSources.map(src => C::Link({ subject: "cr", source: src, authorised: true }))
       .union(Set(C::Unlink({ subject: "cr", authorised: true }), C::Unlink({ subject: "cr", authorised: false }))) else Set())

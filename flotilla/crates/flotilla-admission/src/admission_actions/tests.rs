@@ -89,14 +89,17 @@ async fn direct_admission_contract_success_and_duplicate() {
     assert_eq!(events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message.contains("already exists"))).count(), 1);
     let convoys = engine.convoys.listed();
     assert_eq!(convoys.len(), 1);
-    assert_eq!(Some(convoys[0].launch.admission.dispatching_principal_ref.clone()), principal);
-    assert_eq!(convoys[0].launch.admission.inputs["task"], flotilla_resources::InputValue::String("preserve me".into()));
+    assert_eq!(Some(convoys[0].launch.admission.as_ref().expect("started").dispatching_principal_ref.clone()), principal);
+    assert_eq!(
+        convoys[0].launch.admission.as_ref().expect("started").inputs["task"],
+        flotilla_resources::InputValue::String("preserve me".into())
+    );
     assert_eq!(convoys[0].role(), "contract");
     // The adopted checkout is recorded on the one convoy for its vessel to request (#3108).
     let adopted = flotilla_resources::convoy::adopted_checkout(&convoys[0]).expect("adopted checkout recorded");
     let flotilla_resources::CheckoutSpec::Observed(adopted) = adopted else { panic!("adopted checkout is observed") };
     assert_eq!(adopted.r#ref, "feature/contract");
-    assert_eq!(convoys[0].launch.admission.adopted_checkout_refs.len(), 1);
+    assert_eq!(convoys[0].launch.admission.as_ref().expect("started").adopted_checkout_refs.len(), 1);
 }
 
 // #3108: a convoy names its project. Admission infers none and writes nothing.

@@ -1327,7 +1327,11 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
         // from its replica of that home's engine.
         let mut convoy =
             flotilla_engine_convoys_testkit::convoy("remote-work", convoy_spec("scratch", "remote-work"), single_agent("coder"));
-        Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
+        convoy
+            .admission_mut()
+            .expect("started")
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
         let launch = admit_convoy(&topology.follower, convoy).await;
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk reads the remote launch", || async {
             convoy_seen(&topology.leader, &launch).is_some()
@@ -1460,7 +1464,7 @@ async fn convoy_creation_attribution_scenario() {
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
     let convoy = convoy_seen(&leader, &launch).expect("created convoy");
-    assert_eq!(convoy.launch.admission.dispatching_principal_ref, principal_ref);
+    assert_eq!(convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref, principal_ref);
 }
 
 /// A frozen workflow of one work, `implement`, crewed by an agent seat for `coder`.
@@ -2726,7 +2730,8 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     assert_eq!(convoys.len(), 1, "one Convoy is homed on feta");
     let convoy = &convoys[0];
     assert_eq!(
-        convoy.launch.admission.dispatching_principal_ref, expected_principal,
+        convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
+        expected_principal,
         "crew caller reaches admission across the front door"
     );
 
@@ -3158,7 +3163,9 @@ async fn seed_supervision_crew(daemon: &InProcessDaemon, name: &str, vessel: &st
     let mut convoy = flotilla_engine_convoys_testkit::convoy(if role == "governor" { &standing } else { name }, spec, snapshot);
     if role == "governor" {
         // The governor is the current generation of the standing role `seed_governor_subscription` declares.
-        Arc::make_mut(&mut convoy.admission)
+        convoy
+            .admission_mut()
+            .expect("started")
             .provenance
             .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
     }
@@ -3745,7 +3752,9 @@ async fn run_message_role_waiting_home_case(remote: bool, admitted: bool) {
             ConvoySpec::builder().workflow_ref("standing".into()).project_ref("flotilla".into()).role("governor".into()).build(),
             single_agent("coder"),
         );
-        Arc::make_mut(&mut standing.admission)
+        standing
+            .admission_mut()
+            .expect("started")
             .provenance
             .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
         admit_convoy(home, standing).await;

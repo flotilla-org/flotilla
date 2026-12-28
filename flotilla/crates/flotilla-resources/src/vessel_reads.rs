@@ -89,7 +89,7 @@ impl VesselRead {
     /// The checkouts its convoy adopted of its repositories.
     pub fn adopted_checkouts(&self) -> impl Iterator<Item = (&RepositoryKey, &String)> {
         let scope = self.requirement().map(|requirement| requirement.repository_refs.as_ref());
-        let adopted = self.convoy.iter().flat_map(|convoy| &convoy.admission.adopted_checkout_refs);
+        let adopted = self.convoy.iter().flat_map(|convoy| convoy.adopted_checkouts());
         adopted.filter(move |(repository, _)| scope.is_some_and(|scope| scope.is_none_or(|scope| scope.contains(repository))))
     }
 
@@ -100,7 +100,7 @@ impl VesselRead {
 }
 
 fn requirement_of<'a>(convoy: &'a ConvoyRecord, work: &str) -> Option<&'a VesselRequirement> {
-    convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == work)
+    convoy.workflow().vessels.iter().find(|requirement| requirement.name == work)
 }
 
 /// Launch `name` at this home, else at whichever home holds it, ended or not.
@@ -128,9 +128,7 @@ pub fn listed(reads: &dyn LifecycleReads) -> Result<Vec<VesselRead>, String> {
 
 /// Those [`listed`] lists of the convoys named in `convoys`: only theirs are joined.
 pub fn listed_of(reads: &dyn LifecycleReads, convoys: &HashSet<String>) -> Result<Vec<VesselRead>, String> {
-    let mut launches = reads.vessels()?.every()?;
-    launches.retain(|launch| convoys.contains(&launch.convoy));
-    listed_among(reads, launches)
+    listed_among(reads, reads.vessels()?.every_of(convoys)?)
 }
 
 /// The launches [`listed`] lists, without what they are joined with.
@@ -141,8 +139,9 @@ pub fn listed_launches(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, 
 
 /// The launches [`listed`] lists that this home holds, without what they are joined with.
 pub fn listed_launches_here(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, String> {
-    let home = reads.home()?;
-    Ok(listed_launches(reads)?.into_iter().filter(|launch| launch.home == home).collect())
+    // A work's newest launch is judged at each home apart, so no other home's launches are needed.
+    let launches = reads.vessels()?.readable_at(reads.home()?)?;
+    Convoys::new(reads).listed(launches)
 }
 
 /// The vessels listed of convoy `convoy`'s works, at every home.
@@ -282,7 +281,7 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
     let made = requirement.map(|(convoy, _, requirement)| {
         let repositories: BTreeSet<RepositoryKey> = match &requirement.repository_refs {
             Some(repositories) => repositories.iter().cloned().collect(),
-            None => convoy.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect(),
+            None => convoy.repositories().iter().map(|repository| repository.repo_ref.clone()).collect(),
         };
         // A convoy's checkouts are held for its own launch.
         let holder = CheckoutHolder::Convoy(convoy.name.clone());

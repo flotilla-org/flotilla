@@ -717,6 +717,7 @@ fn convoy_value(resource: &Resource<Convoy>) -> Value {
             let cause = match cause {
                 convoy::AbandonCause::Failed => "WorkFailed",
                 convoy::AbandonCause::Operator => "OperatorDecision",
+                convoy::AbandonCause::NotDeclared => "NoLongerDeclared",
             };
             variant("Abandoned", json!({ "cause": constant(cause), "reason": reason }))
         }

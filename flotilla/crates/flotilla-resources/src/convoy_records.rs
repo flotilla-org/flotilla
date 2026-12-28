@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, OnceLock, PoisonError,
     },
 };
 
@@ -26,9 +26,11 @@ use crate::convoy::{
     engine::split_launch,
     promises,
     view::{self, ConvoyFacts, CrewReading, Ended, VesselReading},
-    ConvoyAttention, ConvoySpec, CrewWorkPhase, CrewWorkState, DiscoveredSubject, NudgeObligation, StalledCondition, TurnDeliveryStatus,
-    WorkCompletionAuthority, WorkPhase, WorkState,
+    BoundChangeRequest, ConvoyAttention, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, CrewWorkPhase, CrewWorkState, DeclaredSubject,
+    DiscoveredSubject, NudgeObligation, StalledCondition, TurnDeliveryStatus, WorkCompletionAuthority, WorkPhase, WorkState,
+    WorkflowSnapshot,
 };
+use flotilla_protocol::{PlacementDecision, PrincipalRef};
 
 /// How a launch ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,9 +108,15 @@ pub struct ConvoyRecord {
     pub launch: u64,
     /// The project it belongs to, by name.
     pub project: String,
-    pub workflow_ref: String,
-    /// What admission froze, shared with the engine record it was read from.
-    pub admission: Arc<AdmissionDocument>,
+    /// The workflow its crew runs; none while its crew has not started.
+    pub workflow_ref: Option<String>,
+    /// What admission froze, shared with the engine record it was read from. None for a standing
+    /// role's convoy whose crew has not started (#5633): it has no vessel, seat, repository or
+    /// subject yet, which [`Self::workflow`] and the accessors beside it say.
+    pub admission: Option<Arc<AdmissionDocument>>,
+    /// The role stored with it; none for a launch admitted before its role was stored, whose
+    /// admission names it ([`Self::role`]).
+    pub stored_role: Option<String>,
     /// When it was admitted: its creation's log time.
     pub admitted_at: DateTime<Utc>,
     /// That it ended, and how and when where held here; none while it is open.
@@ -145,7 +153,7 @@ pub struct UnreadableLaunch {
     pub project: String,
     /// The role it holds, where its admission reads.
     pub role: Option<String>,
-    pub workflow_ref: String,
+    pub workflow_ref: Option<String>,
     /// When it was created: its record's creation time.
     pub created_at: DateTime<Utc>,
     /// Whether it retired, where that reads: no listing holds one that did.
@@ -274,9 +282,10 @@ impl ConvoyRecord {
             launch_of: of.to_owned(),
             launch,
             project: spec.project_ref,
-            workflow_ref: spec.workflow_ref,
+            workflow_ref: Some(spec.workflow_ref),
+            stored_role: None,
             promises: promises::admitted_promises(&admission.workflow_snapshot, &spec.promises, ensured),
-            admission: Arc::new(admission),
+            admission: Some(Arc::new(admission)),
             admitted_at: at,
             ended: None,
             retired: false,
@@ -291,7 +300,82 @@ impl ConvoyRecord {
 
     /// The ensure it was admitted or adopted under, by name.
     pub fn ensured_from(&self) -> Option<&str> {
-        self.admission.provenance.get(crate::ENSURED_FROM_ANNOTATION).map(String::as_str)
+        self.provenance(crate::ENSURED_FROM_ANNOTATION)
+    }
+
+    /// What admission recorded with it under annotation `key`.
+    pub fn provenance(&self, key: &str) -> Option<&str> {
+        self.admission.as_deref()?.provenance.get(key).map(String::as_str)
+    }
+
+    /// Whether its crew has started: a standing role's convoy opens before its crew can be worked
+    /// out (#5633).
+    pub fn started(&self) -> bool {
+        self.admission.is_some()
+    }
+
+    /// The workflow admission froze for it: an empty one while its crew has not started.
+    pub fn workflow(&self) -> &WorkflowSnapshot {
+        static NOT_STARTED: OnceLock<WorkflowSnapshot> = OnceLock::new();
+        self.admission
+            .as_deref()
+            .map_or_else(|| NOT_STARTED.get_or_init(WorkflowSnapshot::default), |admission| &admission.workflow_snapshot)
+    }
+
+    /// The repositories admission resolved for it.
+    pub fn repositories(&self) -> &[ConvoyRepositorySpec] {
+        self.admission.as_deref().map_or(&[], |admission| &admission.repositories)
+    }
+
+    /// The subjects its admission declared, carried issues and a bound change request among them.
+    pub fn declared_subjects(&self) -> &[DeclaredSubject] {
+        self.admission.as_deref().map_or(&[], |admission| &admission.subjects)
+    }
+
+    /// The issues admission carried.
+    pub fn issues(&self) -> impl Iterator<Item = &ConvoyIssue> {
+        self.admission.as_deref().into_iter().flat_map(AdmissionDocument::issues)
+    }
+
+    /// The change request admission bound.
+    pub fn change_request(&self) -> Option<&BoundChangeRequest> {
+        self.admission.as_deref()?.change_request()
+    }
+
+    /// The branch its crew works on, as its admission names it.
+    pub fn branch(&self) -> Option<&str> {
+        self.admission.as_deref()?.r#ref.as_deref()
+    }
+
+    /// Where admission placed its vessels, when it pinned them.
+    pub fn placement(&self) -> Option<&PlacementDecision> {
+        self.admission.as_deref()?.placement_decision.as_ref()
+    }
+
+    /// The checkouts its admission adopted, by repository.
+    pub fn adopted_checkouts(&self) -> &BTreeMap<crate::RepositoryKey, String> {
+        static NONE: BTreeMap<crate::RepositoryKey, String> = BTreeMap::new();
+        self.admission.as_deref().map_or(&NONE, |admission| &admission.adopted_checkout_refs)
+    }
+
+    /// The project and role it stands for; none for a finite convoy.
+    pub fn standing_role(&self) -> Option<(&str, &str)> {
+        match self.admission.as_deref() {
+            Some(admission) => admission.ensure_admission.as_ref().map(|ensure| (ensure.project_ref.as_str(), ensure.role.as_str())),
+            None => Some((&self.project, self.role())),
+        }
+    }
+
+    /// Who asked for it, in `namespace`: what admission recorded, else the namespace's own
+    /// principal, whom a standing role's convoy is admitted for.
+    pub fn dispatching_principal(&self, namespace: &str) -> PrincipalRef {
+        let admitted = self.admission.as_deref().map(|admission| admission.dispatching_principal_ref.clone());
+        admitted.unwrap_or_else(|| PrincipalRef::implicit_for_namespace(namespace))
+    }
+
+    /// The document its crew was admitted with, to change before it is written.
+    pub fn admission_mut(&mut self) -> Option<&mut AdmissionDocument> {
+        self.admission.as_mut().map(Arc::make_mut)
     }
 
     /// What people call it: its title, else its name.
@@ -299,9 +383,9 @@ impl ConvoyRecord {
         self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
     }
 
-    /// Whether this is a standing role's convoy.
+    /// Whether this is a standing role's convoy: only one opens before its crew starts.
     pub fn standing(&self) -> bool {
-        self.admission.ensure_admission.is_some()
+        self.admission.as_ref().is_none_or(|admission| admission.ensure_admission.is_some())
     }
 
     /// The relaunches counted for work `work`: the most any of its seats counts (#4957).
@@ -337,7 +421,10 @@ impl ConvoyRecord {
 
     /// The role it was admitted for.
     pub fn role(&self) -> &str {
-        self.admission.ensure_admission.as_ref().map_or(self.admission.role.as_str(), |ensure| ensure.role.as_str())
+        match &self.admission {
+            Some(admission) => admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()),
+            None => self.stored_role.as_deref().unwrap_or_default(),
+        }
     }
 
     /// The seats `(work, role)` at work: each whose session is `live` and that is wanted running.
@@ -349,8 +436,7 @@ impl ConvoyRecord {
     /// once its task is delivered (`notes`, at the launch's home).
     pub fn wanted_running(&self, work: &str, role: &str, notes: Option<&ConvoyNotes>) -> bool {
         let eager = self
-            .admission
-            .workflow_snapshot
+            .workflow()
             .vessels
             .iter()
             .find(|vessel| vessel.name == work)
@@ -362,7 +448,7 @@ impl ConvoyRecord {
     /// [`Self::derive`] derives it. Its home's notes and its live sessions are left out: they
     /// never make a phase terminal.
     pub fn is_terminal(&self, launches: &[crate::vessel_records::VesselRecord]) -> bool {
-        let snapshot = &self.admission.workflow_snapshot;
+        let snapshot = self.workflow();
         let vessels = snapshot
             .vessels
             .iter()
@@ -382,6 +468,9 @@ impl ConvoyRecord {
 
     /// A view's message for a launch that ended where how it ended is not held here.
     pub const END_NOT_HELD: &'static str = "retired; the log entry of how it ended is not held here";
+
+    /// A view's message for an open convoy whose crew has not started (#5633).
+    pub const NOT_STARTED: &'static str = "not started";
 
     fn end(&self) -> Option<Ended> {
         self.ended.as_ref().map(|ending| match ending {
@@ -448,7 +537,7 @@ impl ConvoyRecord {
     pub fn derive(&self, joins: &ConvoyJoins<'_>) -> view::ConvoyReading {
         let vessels = joins.works.iter().map(|(work, facts)| (work.clone(), facts.reading)).collect();
         let crew = self.crew_readings(joins.working, joins.notes);
-        let snapshot = &self.admission.workflow_snapshot;
+        let snapshot = self.workflow();
         view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &crew, standing: self.standing() })
     }
 

@@ -95,7 +95,7 @@ pub fn membership_changes(
 /// How the standing role `declared` differs from its current generation, `convoy`: the
 /// configuration that admitted it, and the branch it works on. Empty when nothing has drifted.
 pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::convoy_records::ConvoyRecord) -> Vec<String> {
-    admission_changes(declared, convoy.admission.ensure_admission.as_ref(), convoy.admission.r#ref.as_deref())
+    admission_changes(declared, convoy.admission.as_ref().and_then(|admission| admission.ensure_admission.as_ref()), convoy.branch())
 }
 
 /// [`generation_changes`] of a generation `admitted` by that configuration, working on `branch`.

@@ -1293,7 +1293,7 @@ fn convoy_events(
 }
 
 fn unproduced_branches(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(Address, String)> {
-    let Some(branch) = convoy.launch.admission.r#ref.as_ref() else { return Vec::new() };
+    let Some(branch) = convoy.launch.branch() else { return Vec::new() };
     let active_without_change_request = convoy.phase == ConvoyPhase::Active
         && !convoy
             .launch
@@ -1305,11 +1305,10 @@ fn unproduced_branches(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(Addres
     }
     convoy
         .launch
-        .admission
-        .repositories
+        .repositories()
         .iter()
         .filter_map(|repository| flotilla_resources::address::repository_address(&repository.url, forges).ok())
-        .map(|repository| (repository, branch.clone()))
+        .map(|repository| (repository, branch.to_owned()))
         .collect()
 }
 

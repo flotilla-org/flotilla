@@ -175,7 +175,7 @@ impl KeyedReads {
                 Some(record) => Some(crate::framing::FramedConvoy {
                     home: record.home.clone(),
                     project: record.project.clone(),
-                    snapshot: Some(record.admission.workflow_snapshot.clone()),
+                    snapshot: Some(record.workflow().clone()),
                 }),
                 None => listing.unreadable.iter().find(|launch| launch.home == here).or(listing.unreadable.first()).map(|launch| {
                     crate::framing::FramedConvoy { home: launch.home.clone(), project: launch.project.clone(), snapshot: None }

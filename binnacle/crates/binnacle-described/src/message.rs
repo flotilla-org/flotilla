@@ -116,12 +116,11 @@ pub struct Subject {
 
 /// The kind of an ADR 0066 address: that of its last segment, the text
 /// before the segment's first `:` (`project:p/convoy:c` is a `convoy`).
-/// `None` when the last segment names no kind. An encoded `/` (`%2F`) is
-/// no segment boundary.
+/// A trailing `about:` or `of:` says what that segment is about, and is no
+/// kind (`role:r/artifact:k/about:x` is an `artifact`). `None` when the
+/// segment names no kind. An encoded `/` (`%2F`) is no segment boundary.
 pub fn address_kind(address: &str) -> Option<&str> {
-    let last = address.rsplit('/').next()?;
-    let (kind, _) = last.split_once(':')?;
-    (!kind.is_empty()).then_some(kind)
+    rigging_address::kind_of(address)
 }
 
 /// The type a field declares for its values.

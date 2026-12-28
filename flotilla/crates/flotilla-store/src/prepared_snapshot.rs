@@ -51,8 +51,8 @@ impl PreparedSnapshotGarbageCollector {
             if launch.home == convoys.home() && launch.name == releasing {
                 continue;
             }
-            let admission = launch.admission;
-            workflow_refs.insert(launch.workflow_ref);
+            workflow_refs.extend(launch.workflow_ref);
+            let Some(admission) = launch.admission else { continue };
             workflow_refs.extend(admission.workflow_template.clone());
             placement_refs.extend(admission.placement_policy.clone());
             placement_refs.extend(admission.placement_snapshot.clone());

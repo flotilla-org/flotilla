@@ -674,6 +674,7 @@ dependencies = [
  "ciborium",
  "hegeltest 0.49.2",
  "insta",
+ "rigging-address",
  "rigging-condition",
  "rigging-verbs",
  "serde",
@@ -2586,9 +2587,9 @@ dependencies = [
  "hegeltest 0.49.2",
  "libc",
  "memchr",
- "percent-encoding",
  "proc-macro2",
  "quote",
+ "rigging-address",
  "serde",
  "serde_core",
  "serde_json",
@@ -5037,6 +5038,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "hex",
  "libc",
+ "rigging-address",
  "rigging-condition",
  "serde",
  "serde_json",
@@ -5451,6 +5453,7 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-schema",
  "flotilla-schema-derive",
+ "rigging-address",
  "serde",
  "serde_json",
  "tokio",
@@ -9365,12 +9368,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-address"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rigging-condition"
 version = "0.1.0"
 dependencies = [
  "cel",
  "chrono",
  "hegeltest 0.49.2",
+ "rigging-address",
  "rusqlite",
  "serde",
  "serde_json",

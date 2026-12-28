@@ -57,7 +57,7 @@ impl Crews {
     /// Every crew `convoy` has: its admitted workflow's, seated by the repeat rule over the frozen
     /// snapshot, and any a handoff added since, each seated under its vessel.
     pub fn of(convoy: &ConvoyRecord) -> Self {
-        let mut crews = Self::admitted(&convoy.admission.workflow_snapshot);
+        let mut crews = Self::admitted(convoy.workflow());
         let seated = convoy.seats.iter().flat_map(|(vessel, crew)| crew.keys().map(move |role| (vessel, role)));
         let owing = convoy.promises.iter().flat_map(|(vessel, crew)| crew.keys().map(move |role| (vessel, role)));
         for (vessel, role) in seated.chain(owing) {
@@ -228,7 +228,7 @@ pub fn address(convoy: &ConvoyRecord) -> Result<Address, String> {
 pub fn supervisor(convoy: &ConvoyRecord, at: &Address) -> Result<Address, String> {
     let project = project(convoy)?;
     let operator = || project.child(AddressKind::Role, "operator").map_err(|error| error.to_string());
-    match convoy.admission.workflow_snapshot.supervision.iter().flatten().next() {
+    match convoy.workflow().supervision.iter().flatten().next() {
         Some(SupervisionTarget::ConvoyCrew { role, .. }) => at.child(AddressKind::Role, role).map_err(|error| error.to_string()),
         Some(SupervisionTarget::ProjectCrew { convoy_role, .. }) => {
             project.child(AddressKind::Role, convoy_role).map_err(|error| error.to_string())
@@ -297,22 +297,24 @@ pub fn request(convoy: &ConvoyRecord) -> Result<ConvoyRequest, String> {
         .collect();
     let used: BTreeSet<&str> = promises.values().map(|promise: &AdmittedPromise| promise.kind.as_str()).collect();
     let kinds = Catalog::resolve(&stock(), &[]).and_then(|catalog| catalog.freeze(used)).map_err(|error| error.to_string())?;
-    let admission = admission(convoy)?;
+    let admitted = convoy.admission.as_deref().ok_or_else(|| format!("convoy {}: its crew has not started", convoy.name))?;
+    let admission = admission(&convoy.name, admitted)?;
     let duties = holding_duties(convoy, &crews, promises.is_empty())?;
     Ok(ConvoyRequest {
         title: convoy.title.clone(),
         started_by: convoy.started_by.as_ref().map(stored_started_by).transpose()?,
         branches: held_branches(convoy),
         launch_of: convoy.launch_of.clone(),
-        role: convoy.admission.role.clone(),
+        role: admitted.role.clone(),
         workflow_ref: convoy.workflow_ref.clone(),
-        admission,
+        admission: Some(admission),
+        wanted: None,
         project: project(convoy)?,
         promises,
         duties,
         seats,
         priority: Priority(0),
-        kinds,
+        kinds: Some(kinds),
         features: convoy.features.iter().map(|feature| (feature.name.clone(), feature_source(feature.source))).collect(),
     })
 }
@@ -341,12 +343,9 @@ pub fn old_started_by(started_by: &StartedBy) -> flotilla_protocol::StartedBy {
 
 /// The branch `convoy` works on, in each of its repositories.
 fn held_branches(convoy: &ConvoyRecord) -> Vec<HeldBranch> {
-    let Some(branch) = &convoy.admission.r#ref else { return Vec::new() };
-    let repositories = &convoy.admission.repositories;
-    repositories
-        .iter()
-        .map(|repository| HeldBranch { repository: repository.repo_ref.to_string().into(), branch: branch.as_str().into() })
-        .collect()
+    let Some(branch) = convoy.branch() else { return Vec::new() };
+    let repositories = convoy.repositories();
+    repositories.iter().map(|repository| HeldBranch { repository: repository.repo_ref.to_string().into(), branch: branch.into() }).collect()
 }
 
 /// A feature's source as the engine stores it.
@@ -365,11 +364,10 @@ pub fn old_feature_source(source: EngineFeatureSource) -> flotilla_resources::Fe
     }
 }
 
-/// `convoy`'s admission document as the engine stores it: what admission froze that no engine
-/// column or record holds.
-fn admission(convoy: &ConvoyRecord) -> Result<Frozen<AdmissionBytes>, String> {
-    let name = &convoy.name;
-    let bytes = AdmissionDocument::encode(&convoy.admission).map_err(|error| format!("convoy {name}: {error}"))?;
+/// Convoy `name`'s `admission` document as the engine stores it: what admission froze that no
+/// engine column or record holds.
+fn admission(name: &str, admission: &AdmissionDocument) -> Result<Frozen<AdmissionBytes>, String> {
+    let bytes = AdmissionDocument::encode(admission).map_err(|error| format!("convoy {name}: {error}"))?;
     Frozen::new(AdmissionBytes::new(bytes)).map_err(|error| format!("convoy {name}: admission document: {error}"))
 }
 
@@ -523,7 +521,7 @@ fn holding_duties(convoy: &ConvoyRecord, crews: &Crews, unpromised: bool) -> Res
     let seats = |vessel: &flotilla_resources::VesselRequirement| {
         vessel.crew.iter().filter(agent).map(|crew| crews.seat(&vessel.name, &crew.role)).collect::<Vec<_>>()
     };
-    let agents: BTreeSet<_> = convoy.admission.workflow_snapshot.vessels.iter().flat_map(seats).collect();
+    let agents: BTreeSet<_> = convoy.workflow().vessels.iter().flat_map(seats).collect();
     agents
         .into_iter()
         .enumerate()

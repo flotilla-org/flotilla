@@ -43,7 +43,7 @@ pub struct Held {
     pub cause: Option<Arc<ChangeHeader>>,
     /// When the views first held it, across every home: the order a declared index breaks ties
     /// by, as a store's row ids do.
-    arrival: u64,
+    pub arrival: u64,
     /// Its keys in its kind's declared indexes.
     keys: Arc<[(usize, Vec<Value>)]>,
 }
@@ -119,6 +119,11 @@ impl Partition {
     /// Resource `name` of kind `kind`, while this build cannot decode it.
     pub fn unreadable(&self, kind: KindCode, name: &str) -> Option<&Arc<Unreadable>> {
         self.unreadable.get(&kind)?.get(name)
+    }
+
+    /// Every resource of `kind` held readable, by name, as held: none is copied.
+    pub fn every_held(&self, kind: KindCode) -> impl Iterator<Item = (&str, &Held)> {
+        self.kinds.get(&kind).into_iter().flatten().map(|(name, held)| (name.as_str(), held))
     }
 
     /// Every record of kind `kind` this build cannot decode, by name.
@@ -301,9 +306,9 @@ impl ViewRead {
     /// Every resource of `kind` held readable, at every home: its home, its name and how it is
     /// held. Those unreadable are [`Self::every_unreadable`].
     pub fn every_held(&self, kind: KindCode) -> impl Iterator<Item = (&str, &str, &Held)> {
-        self.partitions.values().flat_map(move |partition| {
-            partition.kinds.get(&kind).into_iter().flatten().map(move |(name, held)| (partition.home(), name.as_str(), held))
-        })
+        self.partitions
+            .values()
+            .flat_map(move |partition| partition.every_held(kind).map(move |(name, held)| (partition.home(), name, held)))
     }
 
     /// `held`, a resource of `kind`, laid out as its kind's rows: how a reader of no one kind
@@ -678,9 +683,10 @@ impl LogSource for StoreLogSource {
                         .collect(),
                 ),
                 true if after == last => Tail::Entries(Vec::new()),
-                // This home's own sequence moves without entries only for an empty change; another
-                // home's moves so only by a snapshot, which wrote what it holds.
-                true if own => Tail::Skipped(last),
+                // A home's sequence moves without entries for an empty change, which wrote nothing. A
+                // cursor behind a snapshot is cut by the floor above; this finds a gap in another
+                // home's log, which `append` accepts.
+                true if own || flotilla_schema_sqlite::stream::wrote_nothing(read, home, after, last)? => Tail::Skipped(last),
                 true => Tail::Cut,
             })
         })

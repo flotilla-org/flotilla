@@ -20,7 +20,7 @@ Before changing files in a project, read its agent doc. Where a project has none
 | `katzensteg/` | Zig and C preload runtime that shows native application graphics in a terminal | `katzensteg/CLAUDE.md` (`AGENTS.md` links to it) |
 | `luchs/` | Page viewer that publishes frames as a Jackstay source | none: `README.md` |
 | `porthole/` | OS-level presentation substrate for agents: launch, drive and capture apps over HTTP | `porthole/AGENTS.md` |
-| `rigging/` | Shared leaf crates for the other projects (process, HTTP, TLS, CBOR, Tender) | none: `README.md` |
+| `rigging/` | Shared leaf crates for the other projects (process, HTTP, TLS, CBOR, addresses, Tender) | none: `README.md` |
 | `spyglass/` | Media player producer over Jackstay; only a README and licences so far | none: `README.md` |
 | `wheelhouse/` | Native workspace application (C unity build, Rust crates, web) | `wheelhouse/AGENTS.md` (`CLAUDE.md` imports it) |
 

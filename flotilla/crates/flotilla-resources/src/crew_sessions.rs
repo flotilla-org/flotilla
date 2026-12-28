@@ -706,7 +706,7 @@ pub(crate) fn chosen<'a, T: Clone + 'a>(
     children: impl IntoIterator<Item = &'a T>,
     described: impl Fn(&T) -> (&str, Option<&VesselRecord>, bool),
 ) -> BTreeMap<String, T> {
-    let target = convoy.launch.admission.placement_decision.as_ref().map(|decision| decision.target_host.reference.as_str());
+    let target = convoy.launch.placement().map(|decision| decision.target_host.reference.as_str());
     let mut selected = BTreeMap::<String, (Reverse<u8>, &T)>::new();
     for child in children {
         let (name, vessel, here) = described(child);
@@ -907,8 +907,6 @@ fn session(launch: impl Into<CrewLaunch>) -> CrewSession {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost};
 
     use super::*;
@@ -929,7 +927,7 @@ mod tests {
             provider_workspace_root: None,
         });
         let mut convoy = convoy_reads::sample("c#1", sample_workflow(&["coder"]));
-        Arc::make_mut(&mut convoy.launch.admission).placement_decision = decision;
+        convoy.launch.admission_mut().expect("started").placement_decision = decision;
         convoy
     }
 

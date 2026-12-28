@@ -293,3 +293,28 @@ fn out_of_range_retry_times_do_not_panic() {
         assert!(matches!(reading, LifecycleReading::Retrying { next, .. } if next == chrono::DateTime::UNIX_EPOCH));
     }
 }
+
+// Behaviour (#5689): the vessels of some convoys, or of one home, are those the whole listing holds
+// of them, without the others being read.
+#[tokio::test]
+async fn a_narrower_vessel_listing_is_the_whole_ones_part() {
+    use flotilla_provisioning_testkit::VesselsFixture;
+    use flotilla_resources::vessel_records::{VesselRecord, VesselRecords, VesselStep};
+    let fixture = VesselsFixture::at(HOME);
+    for convoy in ["one", "two", "three"] {
+        for work in ["build", "review"] {
+            fixture.request(convoy, work, "host");
+        }
+    }
+    let ended = fixture.request("one", "ended", "host");
+    fixture.step(&ended, VesselStep::Released);
+    let vessels = &fixture.vessels;
+    let every = vessels.every().expect("every");
+    assert_eq!(every.len(), 7);
+    let names = |records: &[VesselRecord]| records.iter().map(|record| record.name.clone()).collect::<Vec<_>>();
+    let wanted = ["one".to_owned(), "three".to_owned(), "absent".to_owned()].into();
+    let theirs: Vec<VesselRecord> = every.iter().filter(|record| ["one", "three"].contains(&record.convoy.as_str())).cloned().collect();
+    assert_eq!(names(&vessels.every_of(&wanted).expect("of some")), names(&theirs));
+    assert_eq!(names(&vessels.readable_at(HOME).expect("here")), names(&every));
+    assert!(vessels.readable_at("elsewhere").expect("elsewhere").is_empty());
+}

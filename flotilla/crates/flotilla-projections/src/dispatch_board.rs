@@ -192,7 +192,7 @@ pub type DispatchBoardInputs = BTreeMap<
 /// The issues those of `convoys` with active crews run.
 pub fn running_issues<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -> BTreeSet<flotilla_protocol::IssueRef> {
     let working = convoys.into_iter().filter(|convoy| convoy.active_crew() > 0);
-    working.flat_map(|convoy| convoy.launch.admission.issues().map(|issue| issue.reference.clone())).collect()
+    working.flat_map(|convoy| convoy.launch.issues().map(|issue| issue.reference.clone())).collect()
 }
 
 /// `project`'s live convoys, read through its index: ended ones never enter accounting.

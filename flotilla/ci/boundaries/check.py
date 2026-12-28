@@ -85,8 +85,8 @@ NOT_DIRECT = [({"flotilla-terminal"}, {"flotilla-resources"})]
 NOT_DIRECT_BY_TESTS = [({"flotilla-credentials"}, {"flotilla-core"})]
 
 # The storage derive stack and the engine over it reach these of the tree's
-# crates and no others (#3320, #3392 G1, #4108; ADR 0064), build-feature anchors aside.
-SCHEMA_LEAVES = {"flotilla-address", "flotilla-cbor", "rigging-condition"}
+# crates and no others (#3320, #3392 G1, #4108, rigging#93; ADR 0064), build-feature anchors aside.
+SCHEMA_LEAVES = {"flotilla-address", "flotilla-cbor", "rigging-address", "rigging-condition"}
 SCHEMA = SCHEMA_LEAVES | {"flotilla-schema-derive"}
 ONLY_REACHES = {
     "flotilla-schema-derive": SCHEMA_LEAVES,

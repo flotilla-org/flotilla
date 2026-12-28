@@ -1,11 +1,9 @@
 use std::{fmt, str::FromStr};
 
+use rigging_address::{decode_canonical, encode};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{
-    encoding::{decode_canonical, encode},
-    Address, Error,
-};
+use crate::{Address, Error};
 
 /// The version of a thing a reference pins: a commit SHA for a change
 /// request's head, a SHA-256 digest for an artifact slot's file, or a

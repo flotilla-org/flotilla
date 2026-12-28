@@ -192,12 +192,12 @@ impl ConvoyPolicy {
         } else if waits {
             // A convoy, at any home: what admission placed it on.
             if let Some(convoy) = self.reads.convoys()?.get(&identity.name, Some(&identity.home))? {
-                let admission = &convoy.admission;
+                let pins = convoy.admission.iter().flat_map(|admission| admission.vessel_placements.values());
                 hosts.extend(
-                    admission
-                        .placement_decision
-                        .iter()
-                        .chain(admission.vessel_placements.values().map(|pin| &pin.decision))
+                    convoy
+                        .placement()
+                        .into_iter()
+                        .chain(pins.map(|pin| &pin.decision))
                         .map(|decision| decision.target_host.reference.as_str().to_owned()),
                 );
             }

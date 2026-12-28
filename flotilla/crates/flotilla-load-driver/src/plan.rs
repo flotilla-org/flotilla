@@ -7,6 +7,9 @@ use flotilla_dummy_fleet::catalog::CrewMix;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadPlan {
+    /// What each dispatch's name begins with, before its index: another for each run over one
+    /// store, whose earlier runs' names are taken.
+    pub names: String,
     /// Convoys to keep open at once; each that ends is replaced.
     pub running: usize,
     /// Relative weights of each crew mix; dispatches cycle through them.
@@ -60,6 +63,7 @@ impl LoadPlan {
 impl Default for LoadPlan {
     fn default() -> Self {
         Self {
+            names: "load".into(),
             running: 100,
             mix: vec![(CrewMix::Coder, 5), (CrewMix::CoderReviewer, 3), (CrewMix::LongRunner, 1), (CrewMix::CoderSupervisor, 1)],
             ramp_per_second: 20.0,

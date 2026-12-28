@@ -251,7 +251,7 @@ pub fn create_ready_checkout(
 pub fn running(launch: ConvoyRecord, notes: ConvoyNotes) -> ConvoyRead {
     let ready =
         WorkFacts { reading: VesselReading::At(VesselPhase::Ready), ready_at: None, started_at: None, finished_at: None, message: None };
-    let vessels = &launch.admission.workflow_snapshot.vessels;
+    let vessels = &launch.workflow().vessels;
     let works = vessels.iter().map(|vessel| (vessel.name.clone(), ready.clone())).collect();
     let working = vessels
         .iter()

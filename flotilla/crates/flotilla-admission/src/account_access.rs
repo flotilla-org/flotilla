@@ -936,7 +936,7 @@ pub async fn reconcile_convoy_bindings(
     }
     let workflow = admitted_workflow(convoy);
     let mut alternatives =
-        current_alternatives(reads, namespace, Some(&convoy.launch.project), &convoy.launch.admission.repositories, &workflow).await?;
+        current_alternatives(reads, namespace, Some(&convoy.launch.project), convoy.launch.repositories(), &workflow).await?;
     for binding in bindings.iter().filter(|binding| binding.spec.state.value.is_open()) {
         let change = reconcile_open_binding(accounts, namespace, binding, &alternatives, now).await?;
         let ended = matches!(change, Some(BindingChange::Revoked(_)));
@@ -1101,7 +1101,7 @@ pub async fn role_accounts(
     let convoy = convoy_reads::here(convoys, convoy_name)?.ok_or_else(|| format!("convoy `{convoy_name}` is not held here"))?;
     let workflow = admitted_workflow(&convoy);
     let project = Some(convoy.launch.project.as_str());
-    let mut alternatives = current_alternatives(reads, namespace, project, &convoy.launch.admission.repositories, &workflow).await?;
+    let mut alternatives = current_alternatives(reads, namespace, project, convoy.launch.repositories(), &workflow).await?;
     alternatives.retain(|alternative| alternative.requester.role == role);
     let access = alternatives
         .first()

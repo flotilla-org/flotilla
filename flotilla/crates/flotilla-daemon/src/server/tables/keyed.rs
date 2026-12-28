@@ -258,7 +258,7 @@ impl Live {
     fn opening(&self, query: &Query, rows: Vec<Row>) -> Result<Vec<Message>, Failure> {
         let summary = query.summary(self.summary().as_ref(), self.sequence);
         let opened = Opened { incarnation: &self.incarnation, sequence: self.sequence, summary };
-        opening(&self.description.table.name, self.description.schema.clone(), query, opened, rows)
+        opening(&self.description.table.name, self.description.schema.clone(), query, opened, rows.iter().collect())
     }
 
     /// Reads again from the first page, saying why.

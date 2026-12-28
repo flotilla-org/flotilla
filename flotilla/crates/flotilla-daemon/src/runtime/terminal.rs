@@ -335,7 +335,7 @@ async fn placed_kind(
     let convoy = convoy_reads::get(reads, convoy).ok()??;
     let decision = match vessel {
         Some(vessel) => flotilla_resources::vessel_placement_decision(&convoy, vessel),
-        None => convoy.launch.admission.placement_decision.as_ref(),
+        None => convoy.launch.placement(),
     };
     cards.fulfilment_kinds.get_read(namespace, &decision?.kind).await.ok().map(|source| source.object)
 }

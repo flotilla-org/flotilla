@@ -266,7 +266,7 @@ async fn a_roll_onto_an_added_repository_keeps_the_convoy_and_resumes_the_crews_
     assert_eq!(continued, thread, "{relaunched} continues the crew's thread");
     standing.one_open_convoy(&convoy).await;
     let convoy = standing.fleet.convoy(&convoy).expect("the rolled convoy");
-    let repositories: Vec<_> = convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect();
+    let repositories: Vec<_> = convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect();
     assert_eq!(repositories, [standing.repository.key(), added], "the convoy works on the added repository");
 }
 

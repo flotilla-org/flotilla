@@ -60,7 +60,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         });
         let repositories = requirement
             .and_then(|requirement| requirement.repository_refs.clone())
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
         let empty_scopes = Default::default();
         let scopes = requirement.map(|requirement| &requirement.credential_scopes).unwrap_or(&empty_scopes);
         let address = flotilla_resources::crew_role_address(&input.project.metadata.name, convoy.name(), vessel, input.role);

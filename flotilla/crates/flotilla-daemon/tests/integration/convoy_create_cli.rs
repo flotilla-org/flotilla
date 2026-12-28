@@ -187,12 +187,22 @@ async fn convoy_create_command_creates_convoy_resource() {
     assert_eq!(result, created(&launch));
 
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("convoy should exist");
-    assert_eq!(convoy.launch.workflow_ref, "scratch");
-    assert_eq!(convoy.launch.admission.dispatching_principal_ref, PrincipalRef::implicit_for_namespace("flotilla"));
-    assert_eq!(convoy.launch.admission.inputs.len(), 1);
-    assert!(convoy.launch.admission.repositories.is_empty());
+    assert_eq!(convoy.launch.workflow_ref.as_deref(), Some("scratch"));
+    assert_eq!(
+        convoy.launch.admission.as_ref().expect("started").dispatching_principal_ref,
+        PrincipalRef::implicit_for_namespace("flotilla")
+    );
+    assert_eq!(convoy.launch.admission.as_ref().expect("started").inputs.len(), 1);
+    assert!(convoy.launch.repositories().is_empty());
     assert!(
-        convoy.launch.admission.placement_policy.as_deref().is_some_and(|policy| policy.starts_with("host-direct-")),
+        convoy
+            .launch
+            .admission
+            .as_ref()
+            .expect("started")
+            .placement_policy
+            .as_deref()
+            .is_some_and(|policy| policy.starts_with("host-direct-")),
         "convoy create should default to the seeded host-direct placement policy: {convoy:?}"
     );
 
@@ -378,14 +388,14 @@ async fn sqlite_backed_runtime_reconciles_convoy_create_into_namespace_view() {
     let record_name = convoy_record_name(&daemon, "sqlite-scratch");
     let convoy = convoy_reads::held(reads.as_ref(), &record_name).expect("the convoy published");
     assert!(
-        convoy.launch.admission.placement_decision.is_some(),
+        convoy.launch.admission.as_ref().expect("started").placement_decision.is_some(),
         "convoy was published before its admission placement decision: {convoy:?}"
     );
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         let convoy = convoy_reads::held(reads.as_ref(), &record_name).expect("convoy should exist");
-        if convoy.phase == ConvoyPhase::Active && convoy.launch.workflow_ref == "scratch" {
+        if convoy.phase == ConvoyPhase::Active && convoy.launch.workflow_ref.as_deref() == Some("scratch") {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline, "timed out waiting for sqlite-backed convoy reconcile: {convoy:?}");

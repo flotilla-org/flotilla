@@ -1,8 +1,8 @@
 --- a/machines/convoy.qnt
 +++ b/machines/convoy.qnt
-@@ -118,7 +118,6 @@
-   pure def admission(r: ConvoyRequest): Outcome =
-     if (r.promises.keys().size() == 0 and not(r.duties.keys().exists(d => lifetime(r.duties.get(d))))) Refused(NoObligations)
+@@ -146,7 +146,6 @@
+     if (waiting(r)) { if (r.projectKnown) Accepted else Refused(UnknownProject) }
+     else if (r.promises.keys().size() == 0 and not(r.duties.keys().exists(d => lifetime(r.duties.get(d))))) Refused(NoObligations)
      else if (not(r.projectKnown)) Refused(UnknownProject)
 -    else if (not(seatsClosed(r))) Refused(UnknownSeat)
      else if (not(acyclic(r.seats.keys().mapBy(s => r.seats.get(s).parent)))) Refused(SeatCycle)

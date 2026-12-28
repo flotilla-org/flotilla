@@ -472,6 +472,21 @@ pub(crate) fn scan<K, T>(
     read: &Reading,
     home: &str,
     scan: Scan,
+    each: impl FnMut(View<K>) -> Result<T, ReadError>,
+) -> Result<Vec<T>, ReadError>
+where
+    K: LifecycleKind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
+{
+    scan_picked(read, home, scan, |_| true, each)
+}
+
+/// Those [`scan`] makes whose request `pick` picks: no other is made, nor its log read.
+pub(crate) fn scan_picked<K, T>(
+    read: &Reading,
+    home: &str,
+    scan: Scan,
+    pick: impl Fn(&K::Request) -> bool,
     mut each: impl FnMut(View<K>) -> Result<T, ReadError>,
 ) -> Result<Vec<T>, ReadError>
 where
@@ -483,6 +498,7 @@ where
         Scan::Whole => held.whole()?,
         Scan::Listing => held.found,
     };
+    held.retain(|found| pick(found.value.spec()));
     held.sort_by_key(|found| found.arrival);
     let mut scanned = Vec::with_capacity(held.len());
     for found in held {

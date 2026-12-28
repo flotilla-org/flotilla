@@ -79,13 +79,14 @@ fn promise() -> AdmittedPromise {
 /// A convoy whose seat `coder` owns promise 0 and a lifetime duty.
 fn convoy_request() -> ConvoyRequest {
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
-        workflow_ref: "w".into(),
-        admission: Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new())).expect("freeze"),
+        workflow_ref: Some("w".into()),
+        admission: Some(Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new())).expect("freeze")),
         project: project(),
         promises: [(PromiseId(0), promise())].into(),
         duties: [(DutyId(0), Duty { owner: SeatName::new("coder", ""), scope: DutyScope::Lifetime, terms: Terms::default() })].into(),
@@ -99,7 +100,7 @@ fn convoy_request() -> ConvoyRequest {
             supervised_by: project(),
         }],
         priority: Priority(4),
-        kinds: Frozen::new(PromiseKinds::default()).expect("freeze"),
+        kinds: Some(Frozen::new(PromiseKinds::default()).expect("freeze")),
         features: Default::default(),
     }
 }
@@ -434,14 +435,17 @@ fn convoy_and_awaiting_reply_round_trip() {
     subjects.append(1, SubjectLink { subject: project(), source: LinkSource::Claim, unlinked: true }).expect("room");
     subjects.append(2, SubjectLink { subject: project(), source: LinkSource::Relay, unlinked: false }).expect("room");
     let spec = ConvoySpec {
+        wanted: None,
+        failures: 0,
+        last_failure_at: None,
         launch_of: "c".into(),
         launch: 1,
         role: Some("coder".into()),
-        workflow_ref: "w".into(),
-        admission: Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new())).expect("freeze"),
+        workflow_ref: Some("w".into()),
+        admission: Some(Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new())).expect("freeze")),
         project: project(),
         priority: Priority(3),
-        kinds: Frozen::new(kinds).expect("frozen"),
+        kinds: Some(Frozen::new(kinds).expect("frozen")),
         subjects,
         branches: Records::new(),
         duties,

@@ -78,17 +78,17 @@ impl ConvoyEngine {
     /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role,
     /// its branches and, for a continuation, the change requests it continues.
     async fn uniqueness(&self, convoy: &ConvoyRecord, request: &ConvoyRequest) -> Result<Uniqueness, String> {
-        let admission = &convoy.admission;
-        let continues = admission.subjects.iter().filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces);
-        let produced: Vec<&Subject> = continues.filter(|_| admission.continuation.is_some()).map(|entry| &entry.subject).collect();
+        let continuation = convoy.admission.as_ref().is_some_and(|admission| admission.continuation.is_some());
+        let continues = convoy.declared_subjects().iter().filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces);
+        let produced: Vec<&Subject> = continues.filter(|_| continuation).map(|entry| &entry.subject).collect();
         let forges = if produced.is_empty() { Vec::new() } else { self.forges().await? };
         Ok(Uniqueness {
             project: request.project.clone(),
             role: (!request.role.is_empty()).then(|| request.role.as_str().into()),
-            address: flotilla_resources::convoy_address::convoy_address(&admission.role, &convoy.project),
+            address: flotilla_resources::convoy_address::convoy_address(&request.role, &convoy.project),
             continues: produced.into_iter().map(|subject| subject_address(subject, &forges)).collect::<Result<_, _>>()?,
             branches: request.branches.clone(),
-            continuation: admission.continuation.is_some(),
+            continuation,
         })
     }
 
@@ -165,13 +165,17 @@ impl ConvoyEngine {
 
 /// The configuration a roll's `request` applies to the convoy `spec` holds: its workflow, kinds
 /// and admission, the seats it adds (fresh, parents first, as the request orders them), the live
-/// seats it no longer names, and its branches (the machine holds those not held yet).
-fn relaunched_configuration(spec: &flotilla_state_machines::machines::convoy::ConvoySpec, request: &ConvoyRequest) -> Configuration {
+/// seats it no longer names, and its branches (the machine holds those not held yet). None for a
+/// request that configures no crew.
+fn relaunched_configuration(
+    spec: &flotilla_state_machines::machines::convoy::ConvoySpec,
+    request: &ConvoyRequest,
+) -> Option<Configuration> {
     let named: BTreeSet<SeatName> = request.seats.iter().map(|seat| seat.name()).collect();
-    Configuration {
-        workflow_ref: request.workflow_ref.clone(),
-        admission: request.admission.clone(),
-        kinds: request.kinds.clone(),
+    Some(Configuration {
+        workflow_ref: request.workflow_ref.clone()?,
+        admission: request.admission.clone()?,
+        kinds: request.kinds.clone()?,
         seats: request.seats.iter().filter(|seat| spec.seat(&seat.name()).is_none()).cloned().collect(),
         retire: spec
             .seats
@@ -180,7 +184,7 @@ fn relaunched_configuration(spec: &flotilla_state_machines::machines::convoy::Co
             .map(|row| row.record.name())
             .collect(),
         branches: request.branches.clone(),
-    }
+    })
 }
 
 fn operator(principal: &str) -> SeatName {
@@ -708,7 +712,7 @@ impl EngineConvoys for ConvoyEngine {
         self.edit_opening(convoy, bindings, move |current, _| {
             let spec = current.spec();
             let live = |name: &SeatName| spec.seat(name).is_some_and(|(_, seat)| !seat.retired);
-            let configuration = request.as_ref().map(|request| relaunched_configuration(spec, request));
+            let configuration = request.as_ref().and_then(|request| relaunched_configuration(spec, request));
             let wanted: BTreeSet<SeatName> = request.as_ref().map_or_else(
                 || spec.seats.iter().map(|row| row.record.name()).collect(),
                 |request| request.seats.iter().map(|seat| seat.name()).collect(),

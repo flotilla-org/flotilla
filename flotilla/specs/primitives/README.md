@@ -65,6 +65,9 @@ seats it leaves live must fit the seat cap (`SeatsFull`), a new seat's parent
 must be known and stay (`UnknownSeat`), and a new name must never have been
 used (`SeatExists`). Its cause, reason, workflow, admission document, kinds
 and branches are not modelled.
+A standing convoy may be admitted before its crew is worked out (#5633): it has
+no seats, promises or duties, refuses `Relaunch` and `Deliver` (`NotStarted`),
+and `Start` brings its seats and duties together, one duty for its lifetime.
 Admission fixes the project, the duties and the priority; promises are work
 state, since the crew's `Declare` adds one while the convoy is Open (refused
 for an id ever used, retracted ids included).

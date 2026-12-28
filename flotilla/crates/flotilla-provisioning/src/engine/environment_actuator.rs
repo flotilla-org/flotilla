@@ -149,7 +149,7 @@ fn vessel_of(holder: &Option<Holder>) -> Option<&str> {
 
 /// The host and instance of a host's provider; an account's provider has no host.
 pub(crate) fn host_provider(provider: &Address) -> Option<(&str, &str)> {
-    match provider.segments() {
+    match provider.segments().as_slice() {
         [host, instance] if host.kind().as_str() == "host" && instance.kind().as_str() == "provider" => {
             Some((host.value(), instance.value()))
         }

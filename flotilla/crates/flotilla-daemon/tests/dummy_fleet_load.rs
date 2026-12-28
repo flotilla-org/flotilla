@@ -24,6 +24,14 @@
 //! moved, controller errors/restarts and slow Message
 //! receipt timestamps, including the durable submission instant, to stderr.
 //!
+//! `FLOTILLA_LOAD_DIR` keeps the homes in that directory (a short path: their sockets are in it)
+//! and starts over those already there, so one run fills a store and the next measures over it.
+//! Of several homes only the first owns the dummy forge, and in-memory doors carry no branch
+//! lookups to it, so set `FLOTILLA_LOAD_DISPATCH_HOMES=1`: the rest follow it, as a host with few
+//! crews does. Give each run names of its own with `FLOTILLA_LOAD_NAMES`. `FLOTILLA_LOAD_CLIENTS=true` has
+//! clients follow every home's queries and, every 15 s, read its `FLOTILLA_LOAD_TABLES`
+//! (comma separated), and the process's memory is printed: in use, freed but held, resident.
+//!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the
 //! AgentSession receipt edge about it, followed on the decided store's log.
@@ -71,7 +79,7 @@ use flotilla_dummy_fleet::{
 use flotilla_engine_store::stream::{Frame, Service};
 use flotilla_load_driver::{ConvoyObservation, ConvoyState, FleetTarget, HomeSample, LoadPlan, TargetSample};
 use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
-use flotilla_protocol::{commands::CommandValue, CommandAction, HostName};
+use flotilla_protocol::{commands::CommandValue, CommandAction, HostName, QueryCursor, QueryId};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     checkout_records::Launches,
@@ -86,6 +94,8 @@ use flotilla_state_machines::machines::{agent_session::AgentSessionEdgeKind, mes
 use flotilla_store::load_metrics::{attributed, caller, callers, inherit, LatencyHistogram, ReplicationLoadMetrics};
 use flotilla_test_support::TestDir;
 use futures::StreamExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_util::task::AbortOnDropHandle;
 
 const NAMESPACE: &str = "flotilla";
 
@@ -124,7 +134,9 @@ struct InProcessFleet {
     memory_limit: Option<u64>,
     calls: Calls,
     _mesh: Option<InMemoryRequestMesh>,
-    _dir: TestDir,
+    _clients: Vec<AbortOnDropHandle<()>>,
+    /// None for homes kept after the run.
+    _dir: Option<TestDir>,
 }
 
 /// The driver's calls into the target that have not returned, so a run past its
@@ -233,7 +245,7 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
     let view = Arc::new(HomeView::default());
     // What the harness reads to seed and observe the fleet counts for it, apart from the fleet's own work.
     attributed(caller("load harness"), async {
-        seed(&reads, &operator, fleet.config()).await;
+        seed(&reads, &operator, fleet.config(), &crews_of(index)).await;
         watch_convoys(daemon.lifecycle_reads(), Arc::clone(&view), admissions);
         watch_messages(&reads, Arc::clone(&view)).await;
     })
@@ -257,9 +269,18 @@ impl Operator {
     }
 }
 
+/// The FulfilmentKind home `index`'s crews run on. Homes read one another's definitions, and a kind
+/// names the host its crews run on, so each home declares one of its own.
+fn crews_of(index: usize) -> String {
+    match index {
+        0 => DUMMY_FULFILMENT_KIND.to_owned(),
+        _ => format!("{DUMMY_FULFILMENT_KIND}-{index}"),
+    }
+}
+
 /// Apply the dummy catalog as an operator applies it to a real daemon: the
 /// documents `dummy-fleet-catalog` writes, through the resource-apply command.
-async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::dummy_fleet::DummyFleetConfig) {
+async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::dummy_fleet::DummyFleetConfig, crews: &str) {
     let host = reads.listed::<Host>().local(NAMESPACE).await.expect("hosts").into_iter().next().expect("local host");
     let mut documents = catalog::documents(
         &config.forge_service_url,
@@ -270,7 +291,13 @@ async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::
     )
     .expect("dummy catalog");
     documents.extend(catalog::standing_governor_documents(&config.forge_service_url).expect("standing governor"));
-    for catalog::CatalogDocument { kind, name, document } in documents {
+    for catalog::CatalogDocument { kind, name, mut document } in documents {
+        if name == DUMMY_FULFILMENT_KIND {
+            document["metadata"]["name"] = crews.into();
+        }
+        if kind == "ConvoyEnsure" {
+            document["spec"]["placement_policy"] = crews.into();
+        }
         let applied = port.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
         assert!(matches!(applied, Ok(CommandValue::ResourceObject(_))), "apply {kind} {name}: {applied:?}");
     }
@@ -292,14 +319,89 @@ async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::
     // Admission places a literal image only once its host has probed the image's harnesses.
     let hosts = reads.keyed::<Host>();
     tokio::time::timeout(Duration::from_secs(60), async {
-        while !hosts.get(NAMESPACE, &host.metadata.name).await.ok().and_then(|host| host.status).is_some_and(|status| {
-            status.fulfilment_facts.get(DUMMY_FULFILMENT_KIND).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER))
-        }) {
+        while !hosts
+            .get(NAMESPACE, &host.metadata.name)
+            .await
+            .ok()
+            .and_then(|host| host.status)
+            .is_some_and(|status| status.fulfilment_facts.get(crews).is_some_and(|facts| facts.harnesses.contains_key(DUMMY_AGENT_ADAPTER)))
+        {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     })
     .await
     .expect("the dummy kind's harness is observed");
+}
+
+/// What people keep open on a home: a client following its queries, and one reading its tables
+/// over its HTTP every 15 s.
+fn clients(root: &std::path::Path, index: usize, home: &Home) -> Vec<AbortOnDropHandle<()>> {
+    let socket = root.join(format!("home-{index}")).join("clients.sock");
+    let _ = std::fs::remove_file(&socket);
+    let listener = tokio::net::UnixListener::bind(&socket).expect("the clients' socket");
+    let http = flotilla_daemon::server::MainHttp::for_daemon(&home.daemon, HookEndpoint::default());
+    let served = tokio::spawn(flotilla_daemon_testkit::front_door::serve_http(listener, http));
+    let daemon = Arc::clone(&home.daemon);
+    let following = tokio::spawn(async move {
+        let client = uuid::Uuid::new_v4();
+        let _subscription = daemon.query_subscription(client);
+        let cursors = [
+            QueryId::Convoys { scope: None },
+            QueryId::Independents { scope: None },
+            QueryId::Checkouts { scope: None },
+            QueryId::StandingRoles { scope: None },
+            QueryId::DispatchReady { scope: None },
+        ]
+        .map(|query| QueryCursor { query, since: None });
+        let mut events = daemon.subscribe();
+        drop(daemon.subscribe_queries(client, &cursors).await.expect("the client's queries"));
+        while !matches!(events.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {}
+    });
+    let tables = env_or("FLOTILLA_LOAD_TABLES", "convoy,convoys,vessel,message,agent_session,terminal_session".to_owned());
+    let reading = tokio::spawn(async move {
+        let began = tokio::time::Instant::now();
+        let mut ticker = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            ticker.tick().await;
+            if index == 0 {
+                println!("{}", memory(began.elapsed()));
+            }
+            for table in tables.split(',').filter(|table| !table.is_empty()) {
+                let asked = tokio::time::Instant::now();
+                let rows = read_http(&socket, &format!("/tables/{table}/rows")).await;
+                let status = rows.lines().next().unwrap_or_default();
+                println!("table home={index} {table} bytes={} in {:?}: {status}", rows.len(), asked.elapsed());
+            }
+        }
+    });
+    [served, following, reading].map(AbortOnDropHandle::new).into()
+}
+
+/// What this process, every home of it, has allocated, holds freed and has resident: the figures
+/// flotillad reports as `flotilla_heap_in_use_bytes`, `flotilla_heap_free_bytes` and
+/// `flotilla_memory_resident_bytes`.
+fn memory(at: Duration) -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let resident = status.lines().find_map(|line| line.strip_prefix("VmRSS:")).unwrap_or_default().trim().to_owned();
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // Safety: reads the allocator's own counters.
+        let info = unsafe { libc::mallinfo2() };
+        let (in_use, free) = ((info.uordblks + info.hblkhd) / 1_000_000, info.fordblks / 1_000_000);
+        format!("memory t={}s in_use={in_use} MB free={free} MB resident={resident}", at.as_secs())
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    format!("memory t={}s resident={resident}", at.as_secs())
+}
+
+/// The answer to one HTTP GET of `target`, its head included.
+async fn read_http(socket: &std::path::Path, target: &str) -> String {
+    let mut stream = tokio::net::UnixStream::connect(socket).await.expect("the home's HTTP");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: flotilla.local\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.expect("request");
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.expect("answer");
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
 /// Track the driver's local convoys, and time replicas arriving from other homes.
@@ -487,11 +589,13 @@ fn database_bytes(database: &std::path::Path) -> Option<u64> {
 impl InProcessFleet {
     /// `options` are each home's runtime options; the namespace is the fleet's.
     async fn start(homes: usize, dummy_fleet: &str, options: RuntimeOptions) -> Self {
-        let dir = TestDir::new().expect("tempdir");
+        let kept = std::env::var_os("FLOTILLA_LOAD_DIR").map(PathBuf::from);
+        let dir = kept.is_none().then(|| TestDir::new().expect("tempdir"));
+        let root = kept.unwrap_or_else(|| dir.as_ref().expect("a directory of its own").path().to_path_buf());
         let admissions = Admissions::default();
         let mut started = Vec::with_capacity(homes);
         for index in 0..homes {
-            started.push(start_home(dir.path(), index, dummy_fleet, options.clone(), Arc::clone(&admissions)).await);
+            started.push(start_home(&root, index, dummy_fleet, options.clone(), Arc::clone(&admissions)).await);
         }
         let mesh = if homes > 1 {
             let daemons = started.iter().map(|home| Arc::clone(&home.daemon)).collect();
@@ -504,7 +608,11 @@ impl InProcessFleet {
             .ok()
             .and_then(|gib| gib.parse::<u64>().ok())
             .map(|gib| gib * 1024 * 1024 * 1024);
-        Self { homes: started, memory_limit, calls: Calls::default(), _mesh: mesh, _dir: dir }
+        let clients = match env_or("FLOTILLA_LOAD_CLIENTS", false) {
+            true => started.iter().enumerate().flat_map(|(index, home)| clients(&root, index, home)).collect(),
+            false => Vec::new(),
+        };
+        Self { homes: started, memory_limit, calls: Calls::default(), _mesh: mesh, _clients: clients, _dir: dir }
     }
 
     /// What is still open when a run outlives its deadline: the target calls in
@@ -568,11 +676,12 @@ impl InProcessFleet {
 
 #[async_trait]
 impl FleetTarget for InProcessFleet {
+    /// The first `FLOTILLA_LOAD_DISPATCH_HOMES` homes, all by default; the rest only follow them.
     fn homes(&self) -> usize {
-        self.homes.len()
+        env_or("FLOTILLA_LOAD_DISPATCH_HOMES", self.homes.len()).min(self.homes.len())
     }
 
-    async fn dispatch(&self, home: usize, name: &str, mix: CrewMix) -> Result<(), String> {
+    async fn dispatch(&self, index: usize, name: &str, mix: CrewMix) -> Result<(), String> {
         // Stop admitting before the process outgrows the host, so a run that
         // cannot reach its plan reports how far it got.
         if let (Some(limit), Some(resident)) = (self.memory_limit, resident_bytes()) {
@@ -581,8 +690,8 @@ impl FleetTarget for InProcessFleet {
             }
         }
         let _call = self.calls.begin(format!("dispatch {name}"));
-        let home = &self.homes[home];
-        match home.operator.execute(catalog::dispatch(name, mix.workflow_name(), DUMMY_FULFILMENT_KIND)).await? {
+        let home = &self.homes[index];
+        match home.operator.execute(catalog::dispatch(name, mix.workflow_name(), &crews_of(index))).await? {
             CommandValue::ConvoyStarted { .. } => Ok(()),
             CommandValue::Error { message } => Err(message),
             other => Err(format!("unexpected admission result {other:?}")),
@@ -793,6 +902,7 @@ async fn load_baseline() {
     // Production heartbeat, controller resync and probe cadences.
     let fleet = InProcessFleet::start(homes, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
     let plan = LoadPlan {
+        names: env_or("FLOTILLA_LOAD_NAMES", "load".to_owned()),
         running: env_or("FLOTILLA_LOAD_RUNNING", 100),
         ramp_per_second: env_or("FLOTILLA_LOAD_RAMP_PER_SECOND", 20.0),
         dispatch_concurrency: env_or("FLOTILLA_LOAD_DISPATCH_CONCURRENCY", 16),

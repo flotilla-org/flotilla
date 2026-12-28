@@ -1481,7 +1481,9 @@ impl Write<'_> {
         }
         event.effect.encode()?;
         self.append(Entry::Event(event.clone()), Some(&change))?;
-        if table.is_none() {
+        if self.draft.state.schema.codec.retired(event.kind.as_str()) {
+            // Nothing is held of a retired kind, so nothing waits for a build that knows it.
+        } else if table.is_none() {
             let kinds = self.draft.told.unknown.entry(event.home.clone()).or_default();
             kinds.insert(event.kind.to_string());
         } else {

@@ -156,7 +156,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-table` | The `flotilla-table` sibling binary (#4249): described tables through binnacle, inline or printed; `flotilla table` hands off to it |
 | `flotilla-tui` | The `flotilla-tui` sibling binary (#4263): UI rendering (widget tree), input handling, binding table, keymap and event loop; `flotilla` with no subcommand and `flotilla view` hand off to it |
 | `flotilla-daemon` | Runtime supervision, socket server and the one HTTP router on every listener, replication composition, front-door calls and multi-host command routing |
-| `flotilla-address` | Addresses: typed `kind:value` segments, canonical encoding, forge-kind normalisation, lenient input through a Forge lookup, `record_name`, references and the condition/template grammar; no flotilla dependencies |
+| `flotilla-address` | flotilla's grammar over `rigging-address`, which holds the shared address format, encoding and open kinds: flotilla's own kinds and which may follow which, forge-kind normalisation, lenient input through a Forge lookup, `record_name`, references and the condition/template grammar; no flotilla dependencies |
 | `flotilla-cbor` | The CBOR profile over `cbor2`: deterministic writers, safe readers, limits, framing and the conformance corpus; no flotilla dependencies; a path dependency on `rigging/crates/flotilla-cbor` in this tree |
 | `flotilla-capability-contract` | Session capability contract: `CredentialCapability`, `SessionCapabilitySource`, endpoint and credential-card helpers; no flotilla dependencies |
 | `flotilla-credentials` | Host-local credential minting/delivery, agent homes and skills, private vessel configuration composition |

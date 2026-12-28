@@ -23,14 +23,16 @@ fn address(text: &str) -> Address {
 
 fn request() -> ConvoyRequest {
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "c".into(),
-        workflow_ref: "w".into(),
-        admission: flotilla_schema::Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new()))
-            .expect("freeze"),
+        workflow_ref: Some("w".into()),
+        admission: Some(
+            flotilla_schema::Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new())).expect("freeze"),
+        ),
         project: address("fleet"),
         promises: [(
             PromiseId(0),
@@ -54,7 +56,7 @@ fn request() -> ConvoyRequest {
             supervised_by: address("supervisor"),
         }],
         priority: Priority(1),
-        kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["pr"]).expect("freeze"),
+        kinds: Some(Catalog::resolve(&stock(), &[]).expect("stock").freeze(["pr"]).expect("freeze")),
         features: Default::default(),
     }
 }
@@ -280,8 +282,9 @@ async fn an_open_convoy_admitted_before_roles_and_branches_were_stored_holds_bot
     let at = Timestamp(1);
     let elder = ConvoyRequest {
         launch_of: "elder".into(),
-        admission: flotilla_schema::Frozen::new(admitted_before_roles_and_branches_were_stored("shared", "repo", "feature/x"))
-            .expect("freeze"),
+        admission: Some(
+            flotilla_schema::Frozen::new(admitted_before_roles_and_branches_were_stored("shared", "repo", "feature/x")).expect("freeze"),
+        ),
         ..request()
     };
     admit(&convoys, elder, at).expect("the previous generation's convoy");
