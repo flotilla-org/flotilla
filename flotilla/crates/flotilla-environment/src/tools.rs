@@ -57,13 +57,12 @@ impl Version {
         self.files.keys().filter_map(entry).collect()
     }
 
-    /// Lay the version out in `directory`, on disk before it is given its name.
+    /// Lay the version out in `directory`.
     fn write(&self, directory: &Path) -> io::Result<()> {
         for (path, source) in &self.files {
             let destination = directory.join(path);
             fs::create_dir_all(destination.parent().expect("a published path has a parent"))?;
             fs::copy(source, &destination).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))?;
-            fs::File::open(destination)?.sync_all()?;
         }
         let scripts = directory.join(rust_build_limits::DIRECTORY);
         fs::create_dir_all(&scripts)?;
@@ -71,7 +70,6 @@ impl Version {
             let destination = scripts.join(script);
             fs::write(&destination, contents)?;
             fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))?;
-            fs::File::open(destination)?.sync_all()?;
         }
         Ok(())
     }
