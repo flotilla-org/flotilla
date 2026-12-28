@@ -7,7 +7,7 @@ use crate::world_pages::{Globe, Occluders};
 use glam::{vec3 as v, Vec3};
 use prism_world::Renderer;
 use prism_world::{Mesh, RendererOptions, RendererStartup, Sun};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{atomic::Ordering, Condvar, Mutex};
 use std::{
     ffi::c_void,
     ptr, slice,
@@ -124,6 +124,7 @@ struct Delivered {
 }
 
 struct Shot {
+    capture: Option<PendingWrite<'static>>,
     frame: u32,
     view: View,
     lens: Lens,
@@ -164,62 +165,6 @@ fn texture(d: &wgpu::Device, [width, height]: [u32; 2], format: TextureFormat, u
     })
 }
 
-// Replay-only workload from the race fixture. The ordinary page host
-// never guesses what scene comes next. Both clocks share one origin.
-struct WarmProbe {
-    epoch: std::time::Instant,
-    mode: String,
-    started: bool,
-    permits: Option<SyncSender<()>>,
-}
-
-impl WarmProbe {
-    fn new() -> Option<Self> {
-        std::env::var_os("WHEELHOUSE_PRISM_TRACE")?;
-        let mode = std::env::var("WHEELHOUSE_PRISM_WARM_PROBE").ok()?;
-        matches!(mode.as_str(), "idle" | "burst" | "paced").then(|| Self {
-            epoch: std::time::Instant::now(),
-            mode,
-            started: false,
-            permits: None,
-        })
-    }
-
-    fn begin(&mut self, renderer: &Renderer, frame: u32) -> std::io::Result<()> {
-        use prism_world::Effect;
-        if frame >= 145 && !self.started {
-            self.started = true;
-            let epoch = self.epoch;
-            let effects = [Effect::Facing, Effect::Glass, Effect::Water, Effect::ReflectedGlass];
-            let jobs: Vec<_> = effects.into_iter().flat_map(|e| renderer.pending_pipelines(e)).collect();
-            trace(format_args!("World probe mode={} frame={frame} jobs={} at_us={}", self.mode, jobs.len(), epoch.elapsed().as_micros()));
-            if self.mode != "idle" {
-                let paced = self.mode == "paced";
-                let (permit, next) = mpsc::sync_channel(1);
-                self.permits = paced.then_some(permit);
-                thread::Builder::new().name("wheelhouse-probe".into()).spawn(move || {
-                    for (index, job) in jobs.into_iter().enumerate() {
-                        if paced && next.recv().is_err() {
-                            break;
-                        }
-                        let start = epoch.elapsed().as_micros();
-                        let ready = job.prepare();
-                        trace(format_args!(
-                            "World probe job={index} ready={ready} start_us={start} end_us={}",
-                            epoch.elapsed().as_micros()
-                        ));
-                    }
-                })?;
-            }
-        }
-        if let Some(tx) = &self.permits {
-            let _ = tx.try_send(());
-        }
-        trace(format_args!("World probe begin frame={frame} at_us={}", self.epoch.elapsed().as_micros()));
-        Ok(())
-    }
-}
-
 fn run(
     readback: Option<PathBuf>,
     pin: Pin,
@@ -233,7 +178,6 @@ fn run(
     let foreground = readback.is_none();
     let mut size = [0, 0];
     let mut active: Option<(Texture, Renderer)> = None;
-    let mut probe = foreground.then(WarmProbe::new).flatten();
     let format = if foreground { TextureFormat::Rgba8Unorm } else { TextureFormat::Rgba8UnormSrgb };
     let globe = Globe { center: Vec3::Y * 2., radius: 1. };
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
@@ -293,10 +237,7 @@ fn run(
             signal.released();
         }
         let Ok(shot) = done.recv() else { continue };
-        let Shot { frame, view, lens, bounds: [l, t, r, b], panels } = shot;
-        if let Some(probe) = &mut probe {
-            probe.begin(renderer, frame)?;
-        }
+        let Shot { capture, frame, view, lens, bounds: [l, t, r, b], panels } = shot;
         let revision = view.revision;
         let mut e = d.create_command_encoder(&Default::default());
         let count = panels.len();
@@ -355,9 +296,6 @@ fn run(
             if renderer.redraw(&d, &q, &mut e, &target.create_view(&Default::default()), [width, height], globe.camera(lens), false) {
                 q.submit([e.finish()]);
                 d.poll(PollType::wait_indefinitely())?;
-                if let Some(probe) = &probe {
-                    trace(format_args!("World probe rendered frame={frame} at_us={}", probe.epoch.elapsed().as_micros()));
-                }
                 let (bounds, panels) = layout.as_ref().unwrap();
                 let map = maps.get(globe, lens, view, *bounds, panels).ok_or("all pick maps leased")?;
                 let mask = if solid && !mesh.indices.is_empty() {
@@ -408,26 +346,63 @@ fn run(
             &*buffer.slice(..).get_mapped_range()?,
         )?;
         trace(format_args!("World page rendered frame={frame} revision={revision} count={count} rebuild={rebuild}"));
-        PENDING_CAPTURES.fetch_sub(1, Ordering::Release);
+        if let Some(mut pending) = capture {
+            pending.written = true;
+        }
     }
     Ok(())
 }
 
-// Only scripted capture makes a process-wide promise to write every
-// borrowed image before immediate process exit. Include retired charts.
-// A dropped submission or failed write deliberately leaves a debt.
-static PENDING_CAPTURES: AtomicUsize = AtomicUsize::new(0);
+// Scripted shutdown drains all charts, including retired ones. A rejected
+// ticket or early worker exit drops its write without marking it successful.
+static CAPTURES: CaptureDrain = CaptureDrain::new();
+
+#[derive(Default)]
+struct Writes {
+    pending: usize,
+    failed: bool,
+}
+
+struct CaptureDrain {
+    writes: Mutex<Writes>,
+    idle: Condvar,
+}
+
+impl CaptureDrain {
+    const fn new() -> Self {
+        Self { writes: Mutex::new(Writes { pending: 0, failed: false }), idle: Condvar::new() }
+    }
+
+    fn start(&self) -> PendingWrite<'_> {
+        self.writes.lock().unwrap().pending += 1;
+        PendingWrite { drain: self, written: false }
+    }
+
+    fn finish(&self) -> bool {
+        let writes = self.idle.wait_while(self.writes.lock().unwrap(), |state| state.pending != 0).unwrap();
+        !writes.failed
+    }
+}
+
+struct PendingWrite<'a> {
+    drain: &'a CaptureDrain,
+    written: bool,
+}
+
+impl Drop for PendingWrite<'_> {
+    fn drop(&mut self) {
+        let mut writes = self.drain.writes.lock().unwrap();
+        writes.failed |= !self.written;
+        writes.pending -= 1;
+        if writes.pending == 0 {
+            self.drain.idle.notify_all();
+        }
+    }
+}
 
 #[no_mangle]
 extern "C" fn wh_pages_finish_captures() -> u32 {
-    let start = std::time::Instant::now();
-    while PENDING_CAPTURES.load(Ordering::Acquire) != 0 {
-        if start.elapsed() >= std::time::Duration::from_secs(5) {
-            return 0;
-        }
-        thread::sleep(std::time::Duration::from_millis(1));
-    }
-    1
+    CAPTURES.finish().into()
 }
 
 #[repr(C)]
@@ -509,15 +484,13 @@ unsafe extern "C" fn wh_pages_take(slot: &mut *mut Trial, c: &Capture, out: &mut
     // Re-arm before the host can submit this image to Metal.
     trial.signal.waiting.store(c.waiting != 0, Ordering::Release);
     *ticket.shot.lock().unwrap() = Some(Shot {
+        capture: (c.foreground == 0).then(|| CAPTURES.start()),
         frame: c.frame,
         view: c.view,
         lens: Lens { surface: Surface::Globe, aspect, yaw, pitch, zoom },
         bounds: c.bounds,
         panels: slice::from_raw_parts(c.panels, c.count).to_vec(),
     });
-    if c.foreground == 0 {
-        PENDING_CAPTURES.fetch_add(1, Ordering::Relaxed);
-    }
     Arc::into_raw(ticket).cast()
 }
 
@@ -618,6 +591,24 @@ unsafe extern "C" fn wh_pages_free(trial: *mut Trial) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_reports_any_lost_capture_even_after_a_successful_write() {
+        for lost in [true, false] {
+            let drain = CaptureDrain::new();
+            let mut first = drain.start();
+            let mut last = drain.start();
+            thread::scope(|scope| {
+                let result = scope.spawn(|| drain.finish());
+                first.written = !lost;
+                drop(first);
+                assert!(!result.is_finished());
+                last.written = true;
+                drop(last);
+                assert_eq!(result.join().unwrap(), !lost);
+            });
+        }
+    }
 
     #[test]
     #[ignore = "requires local Metal"]
@@ -799,6 +790,7 @@ mod tests {
         for (frame, results) in [vec![], vec![0, 1], vec![1, 1], vec![1, 0]].into_iter().enumerate() {
             let (complete, done) = sync_channel(1);
             let shot = Shot {
+                capture: None,
                 frame: frame as u32,
                 view: View { revision: 17, content: 1, group: 0, mode: 0, extent: [8, 8], anchor: Anchor::default() },
                 lens: Lens { surface: Surface::Globe, aspect: 1., yaw: 0., pitch: 0., zoom: 1. },
