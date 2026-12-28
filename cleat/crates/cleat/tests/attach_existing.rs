@@ -27,7 +27,7 @@ fn no_create_preserves_session_files_when_daemon_is_unavailable() {
     assert!(!output.status.success());
     assert_eq!(fs::read_to_string(marker).expect("attachment must preserve session files"), "must survive a failed attachment");
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("connect"), "preserve the connection failure: {error}");
+    assert!(error.contains("missing session existing: no process serves daemon default"), "preserve the connection failure: {error}");
     assert!(!layout.daemon_dir().join("daemon.pid").exists());
 }
 

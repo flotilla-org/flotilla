@@ -30,9 +30,6 @@ impl FdRole {
     pub fn pidfd() -> Self {
         Self::new("pidfd")
     }
-    pub fn child_status() -> Self {
-        Self::new("child_status")
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

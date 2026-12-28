@@ -30,8 +30,9 @@ pub fn version() -> &'static str {
 /// Older daemons return the root status without build metadata.
 #[derive(Debug, Deserialize)]
 pub(crate) struct DaemonBuildStatus {
+    /// Only a process of the one-root layout says which process it is.
     #[serde(default)]
-    pub generation: Option<u64>,
+    pub pid: Option<u32>,
     #[serde(default)]
     pub build: Option<BuildInfo>,
     #[serde(default = "serving_state")]

@@ -70,7 +70,7 @@ impl Root {
 
     /// Start the source daemon (`default`) with extra environment, once.
     fn start_source(&self, extra_env: &[(&str, &str)]) {
-        let socket = self.path().join("default@1").join("socket");
+        let socket = self.path().join("default").join("socket");
         if socket.exists() {
             return;
         }
@@ -188,34 +188,33 @@ fn transfer_moves_a_live_shell_between_daemons() {
     let root = Root::new();
     root.launch_shell("moving");
     root.ok(&["send", "moving", "echo before-$((40+2))"]);
-    wait_for_output(&root.cast("default@1", "moving"), "before-42");
+    wait_for_output(&root.cast("default", "moving"), "before-42");
     let before = root.inspect(&["inspect", "moving"]);
     assert_eq!(before.hosting_epoch, 1);
 
     let result = root.transfer("moving", "other", &[], &[]).unwrap();
-    assert_eq!(result.address, "daemon:other@1");
+    assert_eq!(result.address, "daemon:other");
     assert_eq!(result.hosting_epoch, 2);
     assert!(result.dropped_clients.is_empty());
 
     // The id resolves to its new host even through the old daemon's name.
     let after = root.inspect(&["inspect", "moving"]);
     assert_eq!(after.hosting_epoch, 2);
-    assert_eq!(after.generation, Some(1));
     assert_eq!(after.process.leader_pid, before.process.leader_pid, "the shell keeps running");
     assert_eq!(root.inspect(&["--server", "other", "inspect", "moving"]).hosting_epoch, 2);
     assert!(!root.listed("default").contains("moving"), "the source no longer lists it");
     assert!(root.listed("other").contains("moving"));
-    assert!(!root.session_dir("default@1", "moving").exists());
+    assert!(!root.session_dir("default", "moving").exists());
 
     // Typing continues on the new host, into the same recording.
     root.ok(&["send", "moving", "echo after-$((50+5))"]);
-    let cast = root.cast("other@1", "moving");
+    let cast = root.cast("other", "moving");
     wait_for_output(&cast, "after-55");
     let output = recorded_output(&cast);
     assert!(output.find("before-42").unwrap() < output.find("after-55").unwrap());
     let header_lines = std::fs::read_to_string(&cast).unwrap().lines().filter(|line| line.starts_with('{')).count();
     assert_eq!(header_lines, 1, "one recording across the move");
-    assert_eq!(markers(&cast), vec![serde_json::json!({"event": "transferred", "epoch": 2, "address": "daemon:other@1"})]);
+    assert_eq!(markers(&cast), vec![serde_json::json!({"event": "transferred", "epoch": 2, "address": "daemon:other"})]);
     if cfg!(feature = "ghostty-vt") {
         let screen = root.ok(&["capture", "moving"]);
         assert!(screen.contains("before-42") && screen.contains("after-55"), "{screen}");
@@ -248,29 +247,20 @@ impl Watcher {
         render
     }
 
-    /// Read until the channel closes, returning the redirect that preceded it.
-    fn redirected(&mut self) -> cleat_protocol::packet::SessionRedirect {
-        let mut redirect = None;
+    /// Read until the channel or its connection closes, returning the reason
+    /// when one was given.
+    fn closed(&mut self) -> Option<String> {
+        use cleat_protocol::packet::{ControlError, RenderPacket, CHANNEL_CONTROL, MSG_CONTROL_ERROR, MSG_SESSION_RENDER};
         loop {
-            let frame = self.client.read_frame().expect("redirect before close");
-            match (frame.channel, frame.msg_type) {
-                (cleat_protocol::packet::CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_REDIRECT) => {
-                    let message = frame.decode::<cleat_protocol::packet::ChannelRedirect>().unwrap();
-                    assert_eq!(message.channel, Self::CHANNEL);
-                    redirect = Some(message.redirect);
+            let frame = self.client.read_frame().ok()?;
+            if frame.channel == CHANNEL_CONTROL && frame.msg_type == MSG_CONTROL_ERROR {
+                let error = frame.decode::<ControlError>().unwrap();
+                if error.channel == Self::CHANNEL {
+                    return Some(error.message);
                 }
-                (cleat_protocol::packet::CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_ERROR) => {
-                    let error = frame.decode::<cleat_protocol::packet::ControlError>().unwrap();
-                    if error.channel == Self::CHANNEL {
-                        assert!(error.message.contains("moved to"), "{}", error.message);
-                        return redirect.expect("redirect precedes the close");
-                    }
-                }
-                (channel, cleat_protocol::packet::MSG_SESSION_RENDER) if channel == Self::CHANNEL => {
-                    let render = frame.decode::<cleat_protocol::packet::RenderPacket>().unwrap();
-                    self.client.ack(Self::CHANNEL, render.update.render_generation).unwrap();
-                }
-                _ => {}
+            } else if frame.channel == Self::CHANNEL && frame.msg_type == MSG_SESSION_RENDER {
+                let render = frame.decode::<RenderPacket>().unwrap();
+                let _ = self.client.ack(Self::CHANNEL, render.update.render_generation);
             }
         }
     }
@@ -278,11 +268,11 @@ impl Watcher {
 
 /// The session is still hosted where it was, unchanged, and still live.
 fn assert_left_in_place(root: &Root, id: &str, before: &InspectResult, probe: &str) {
-    let now = root.inspect(&["--server", "default@1", "inspect", id]);
+    let now = root.inspect(&["--server", "default", "inspect", id]);
     assert_eq!(now.hosting_epoch, 1);
     assert_eq!(now.process.leader_pid, before.process.leader_pid);
     assert!(root.listed("default").contains(id));
-    let cast = root.cast("default@1", id);
+    let cast = root.cast("default", id);
     assert!(markers(&cast).is_empty(), "no transferred marker: {:?}", markers(&cast));
     root.ok(&["send", id, &format!("echo {probe}-$((1+1))")]);
     wait_for_output(&cast, &format!("{probe}-2"));
@@ -326,11 +316,8 @@ struct StallingTarget {
 
 impl StallingTarget {
     fn start(root: &Root, name: &str) -> Self {
-        let dir = root.path().join(format!("{name}@1"));
+        let dir = root.path().join(name);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
-        // No registration: a daemon without a pid file counts as starting up,
-        // so the CLI routes to this socket instead of starting a real one.
-        std::os::unix::fs::symlink(format!("{name}@1"), root.path().join(name)).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(dir.join("socket")).unwrap();
         listener.set_nonblocking(true).unwrap();
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -407,7 +394,7 @@ fn a_stalled_target_never_blocks_the_servicing_loop_and_leaves_the_session() {
         probes += 1;
     }
     assert!(probes >= 3);
-    wait_for_output(&root.cast("default@1", "bystander"), "alive-5");
+    wait_for_output(&root.cast("default", "bystander"), "alive-5");
     // Control operations wait while the session is frozen.
     let err = root.err_with(&["tag", "stuck", "+frozen"], &[]);
     assert!(err.contains("transferring"), "{err}");
@@ -428,17 +415,17 @@ fn transfer_across_runtime_roots_copies_the_session_directory() {
     let elsewhere = Root::new();
     root.launch_shell("travelling");
     root.ok(&["send", "travelling", "echo here-$((1+2))"]);
-    wait_for_output(&root.cast("default@1", "travelling"), "here-3");
+    wait_for_output(&root.cast("default", "travelling"), "here-3");
     let before = root.inspect(&["inspect", "travelling"]);
 
     let destination = elsewhere.path().to_str().unwrap();
     let result = root.transfer("travelling", "other", &["--to-runtime-root", destination], &[]).unwrap();
-    assert_eq!((result.address.as_str(), result.hosting_epoch), ("daemon:other@1", 2));
-    assert!(!root.session_dir("default@1", "travelling").exists(), "the source directory is removed after the copy");
+    assert_eq!((result.address.as_str(), result.hosting_epoch), ("daemon:other", 2));
+    assert!(!root.session_dir("default", "travelling").exists(), "the source directory is removed after the copy");
     let moved = elsewhere.inspect(&["--server", "other", "inspect", "travelling"]);
     assert_eq!((moved.hosting_epoch, moved.process.leader_pid), (2, before.process.leader_pid));
     elsewhere.ok(&["--server", "other", "send", "travelling", "echo there-$((2+2))"]);
-    let cast = elsewhere.cast("other@1", "travelling");
+    let cast = elsewhere.cast("other", "travelling");
     wait_for_output(&cast, "there-4");
     assert!(recorded_output(&cast).contains("here-3"), "the copied recording keeps its history");
 }
@@ -447,13 +434,13 @@ fn transfer_across_runtime_roots_copies_the_session_directory() {
 fn stale_holders_are_refused_and_never_reach_the_pty() {
     let root = Root::new();
     root.launch_shell("fenced");
-    let source_socket = root.path().join("default@1").join("socket");
+    let source_socket = root.path().join("default").join("socket");
     root.transfer("fenced", "other", &[], &[]).unwrap();
 
     let err = root.err_with(&["--hosting-epoch", "1", "send-keys", "-l", "fenced", "stalemarker"], &[]);
     assert!(err.contains("stale holder") && err.contains("epoch 2"), "{err}");
 
-    // The old host keeps answering with the redirect during its grace window.
+    // The daemon it left no longer knows it, whatever the caller holds.
     let raw = |epoch: Option<u64>| {
         use std::io::{Read, Write};
         let mut stream = std::os::unix::net::UnixStream::connect(&source_socket).unwrap();
@@ -465,14 +452,13 @@ fn stale_holders_are_refused_and_never_reach_the_pty() {
         stream.read_to_string(&mut response).unwrap();
         response
     };
-    let response = raw(Some(1));
-    assert!(response.starts_with("HTTP/1.1 421"), "{response}");
-    assert!(response.contains(r#""stale_holder":true"#) && response.contains("daemon:other@1"), "{response}");
-    let response = raw(None);
-    assert!(response.starts_with("HTTP/1.1 421") && response.contains(r#""stale_holder":false"#), "{response}");
+    for epoch in [Some(1), None] {
+        let response = raw(epoch);
+        assert!(response.starts_with("HTTP/1.1 404"), "{response}");
+    }
 
     root.ok(&["--hosting-epoch", "2", "send", "fenced", "echo current-$((3+4))"]);
-    let cast = root.cast("other@1", "fenced");
+    let cast = root.cast("other", "fenced");
     wait_for_output(&cast, "current-7");
     let recorded: String = read_all_events_since(&cast, 0).unwrap().into_iter().map(|event| event.data).collect();
     assert!(!recorded.contains("stalemarker") && !recorded.contains("stale"), "stale input reached the PTY: {recorded}");
@@ -491,57 +477,60 @@ fn wait_for_exit(cast: &Path) -> cleat::asciicast::Event {
     exit.unwrap()
 }
 
+/// Linux 6.15 and later tell whoever holds a process's pidfd how it ended,
+/// parent or not. Elsewhere only the parent learns that, and the recording
+/// says so.
+fn assert_exit(exit: &cleat::asciicast::Event, code: i32) {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let version: Vec<u32> = release.split(['.', '-']).take(2).filter_map(|part| part.parse().ok()).collect();
+    if cfg!(target_os = "linux") && version >= vec![6, 15] {
+        assert_eq!((exit.code.clone(), exit.data.clone()), (EventCode::Exit, code.to_string()));
+    } else if exit.code != EventCode::Exit {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&exit.data).unwrap(),
+            serde_json::json!({"event": "exit", "status": "unknown"})
+        );
+    }
+}
+
 #[test]
-fn child_exit_after_the_move_records_the_forwarded_status() {
+fn child_exit_after_the_move_records_its_status() {
     let root = Root::new();
     root.launch_shell("exiting");
     root.transfer("exiting", "other", &[], &[]).unwrap();
     root.ok(&["send", "exiting", "exit 7"]);
-    let exit = wait_for_exit(&root.cast("other@1", "exiting"));
-    assert_eq!((exit.code, exit.data.as_str()), (EventCode::Exit, "7"));
+    assert_exit(&wait_for_exit(&root.cast("other", "exiting")), 7);
 }
 
 #[test]
-fn child_exit_after_the_source_died_records_status_unknown() {
+fn child_exit_after_the_source_died_records_its_status() {
     let root = Root::new();
     root.launch_shell("orphaned");
     root.transfer("orphaned", "other", &[], &[]).unwrap();
     root.kill_source();
     root.ok(&["send", "orphaned", "exit 7"]);
-    let exit = wait_for_exit(&root.cast("other@1", "orphaned"));
-    assert_eq!(exit.code, EventCode::Marker);
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&exit.data).unwrap(), serde_json::json!({"event": "exit", "status": "unknown"}));
+    assert_exit(&wait_for_exit(&root.cast("other", "orphaned")), 7);
 }
 
+// A transfer to a daemon of another name changes the session's address, so its
+// viewers end with that address: only the person watching knows whether to go.
 #[test]
-fn the_compatibility_gate_refuses_then_drops_incompatible_clients() {
+fn a_transfer_to_another_name_ends_viewers_with_the_new_address() {
     let root = Root::new();
-    root.launch_shell("gated");
-    let before = root.inspect(&["inspect", "gated"]);
-    let mut watcher = Watcher::attach(&root, "gated");
-    let newer = [("CLEAT_TEST_PACKET_PROTOCOL_VERSION", "99")];
-
-    let err = root.transfer("gated", "newer", &[], &newer).unwrap_err();
-    assert!(err.contains("1 attached client(s) cannot follow") && err.contains("watcher") && err.contains("--drop-incompatible"), "{err}");
-    assert_left_in_place(&root, "gated", &before, "after-gate");
-    watcher.render();
-
-    let result = root.transfer("gated", "newer", &["--drop-incompatible"], &newer).unwrap();
+    root.launch_shell("moved");
+    let mut watcher = Watcher::attach(&root, "moved");
+    let result = root.transfer("moved", "other", &[], &[]).unwrap();
     assert_eq!(result.dropped_clients.len(), 1, "{result:?}");
-    let redirect = watcher.redirected();
-    assert_eq!(redirect.address, "daemon:newer@1");
-    assert_eq!(redirect.hosting_epoch, 2);
-    let reason = redirect.incompatibility(cleat_protocol::packet::PROTOCOL_VERSION).expect("the client cannot follow");
-    assert!(reason.contains("speaking protocol 99"), "{reason}");
+    let reason = watcher.closed().expect("a reason");
+    assert!(reason.contains("daemon:other"), "{reason}");
 }
 
 // An established local attachment may recover on a fresh connect when the
-// transport is lost, automatic redirect is incompatible, or the one-follow
-// limit is exhausted.
+// daemon is gone, or the session's address is another.
 #[cfg(feature = "ghostty-vt")]
 #[test]
-fn local_attach_and_watch_require_fresh_connect_when_redirect_cannot_be_followed() {
-    for ending in ["incompatible", "second-redirect", "transport-loss"] {
+fn local_attach_and_watch_ask_for_a_fresh_connect_when_the_session_leaves() {
+    for ending in ["another-name", "daemon-gone"] {
         let root = Root::new();
         root.launch_shell("moved");
         let mut children: Vec<_> = ["attach", "watch"]
@@ -550,227 +539,322 @@ fn local_attach_and_watch_require_fresh_connect_when_redirect_cannot_be_followed
                 root.command(&[verb, "moved"], &[])
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .unwrap()
             })
             .collect();
         wait_until("both attachments", Duration::from_secs(5), || root.inspect(&["inspect", "moved"]).attachments.len() == 2);
-        if ending == "transport-loss" {
+        if ending == "daemon-gone" {
             root.kill_source();
-        } else if ending == "incompatible" {
-            root.transfer("moved", "newer", &["--drop-incompatible"], &[("CLEAT_TEST_PACKET_PROTOCOL_VERSION", "99")]).unwrap();
         } else {
-            root.transfer("moved", "second", &[], &[]).unwrap();
-            wait_until("both redirected attachments", Duration::from_secs(5), || {
-                root.inspect(&["--server", "second", "inspect", "moved"]).attachments.len() == 2
-            });
-            root.transfer("moved", "third", &[], &[]).unwrap();
+            root.transfer("moved", "other", &[], &[]).unwrap();
         }
         for child in &mut children {
             wait_until("attachment exits", Duration::from_secs(5), || child.try_wait().unwrap().is_some());
-            assert_eq!(child.wait().unwrap().code(), Some(75), "ending={ending}");
+            let mut stderr = String::new();
+            std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+            assert_eq!(child.wait().unwrap().code(), Some(75), "ending={ending}: {stderr}");
+            assert_eq!(stderr.contains("daemon:other"), ending == "another-name", "{stderr}");
         }
     }
 }
 
-#[cfg(feature = "ghostty-vt")]
-#[test]
-fn cleat_attach_and_watch_follow_the_move_with_a_notice() {
-    assert_cli_clients_follow(false);
+const PREVIOUS_BUILD: &[(&str, &str)] = &[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")];
+
+impl Root {
+    fn handover(&self) -> serde_json::Value {
+        serde_json::from_str(&self.ok(&["server", "handover", "--json"])).unwrap()
+    }
+
+    /// Whether the daemon process this test started has exited.
+    fn source_exited(&self) -> bool {
+        self.daemons.lock().unwrap()[0].try_wait().unwrap().is_some()
+    }
 }
 
+// Viewers on this machine and ones that reach the daemon through a forwarded
+// socket keep their screen, their role and their input across an update.
 #[cfg(feature = "ghostty-vt")]
 #[test]
-fn cleat_attach_and_watch_follow_handover_with_a_notice() {
-    assert_cli_clients_follow(true);
-}
-
-#[cfg(feature = "ghostty-vt")]
-fn assert_cli_clients_follow(handover: bool) {
+fn viewers_stay_attached_across_an_update() {
     use std::io::Write;
     let root = Root::new();
-    if handover {
-        root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
-    }
+    root.start_source(PREVIOUS_BUILD);
     root.launch_shell("followed");
-    let spawn = |verb: &str, output: &std::fs::File| {
-        root.command(&[verb, "followed"], &[])
+    let socket = root.path().join("default/socket");
+    let output = || tempfile::NamedTempFile::new().unwrap();
+    let outputs = [output(), output(), output()];
+    let spawn = |args: &[&str], output: &tempfile::NamedTempFile| {
+        root.command(args, &[])
             .stdin(std::process::Stdio::piped())
-            .stdout(output.try_clone().unwrap())
+            .stdout(output.as_file().try_clone().unwrap())
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap()
     };
-    let attach_output = tempfile::NamedTempFile::new().unwrap();
-    let watch_output = tempfile::NamedTempFile::new().unwrap();
-    let mut attach = spawn("attach", attach_output.as_file());
-    let mut watch = spawn("watch", watch_output.as_file());
-    let rendered = |file: &tempfile::NamedTempFile| std::fs::metadata(file.path()).unwrap().len() > 0;
-    wait_until("the initial renders", Duration::from_secs(10), || rendered(&attach_output) && rendered(&watch_output));
+    let mut attach = spawn(&["attach", "followed"], &outputs[0]);
+    let mut watch = spawn(&["watch", "followed"], &outputs[1]);
+    let mut remote = Command::new(env!("CARGO_BIN_EXE_cleat"))
+        .args(["watch", "followed", "--socket"])
+        .arg(&socket)
+        .env_remove("CLEAT_DAEMON")
+        .env_remove("CLEAT_SESSION")
+        .stdin(std::process::Stdio::piped())
+        .stdout(outputs[2].as_file().try_clone().unwrap())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let attached = || root.inspect(&["inspect", "followed"]).attachments.len();
+    wait_until("three attachments", Duration::from_secs(10), || attached() == 3);
 
-    // A socket attachment cannot use host-local redirect coordinates. Handover
-    // must return 75 so its caller can resolve a new forwarding address.
-    let mut socket_attach = handover.then(|| {
-        Command::new(env!("CARGO_BIN_EXE_cleat"))
-            .args(["attach", "followed", "--socket"])
-            .arg(root.path().join("default@1/socket"))
-            .env_remove("CLEAT_DAEMON")
-            .env_remove("CLEAT_SESSION")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap()
-    });
-    if socket_attach.is_some() {
-        wait_until("socket attachment", Duration::from_secs(5), || root.inspect(&["inspect", "followed"]).attachments.len() == 3);
-    }
-    let target = if handover {
-        root.ok(&["server", "handover"]);
-        "default@2"
-    } else {
-        root.transfer("followed", "other", &[], &[]).unwrap();
-        "other@1"
-    };
-    if let Some(child) = socket_attach.as_mut() {
-        wait_until("socket attachment exits", Duration::from_secs(5), || child.try_wait().unwrap().is_some());
-        assert_eq!(child.wait().unwrap().code(), Some(75));
-    }
-    let noticed = |file: &tempfile::NamedTempFile| {
-        String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).contains(&format!("session moved to daemon:{target}"))
-    };
-    wait_until("the move notices", Duration::from_secs(10), || noticed(&attach_output) && noticed(&watch_output));
+    let report = root.handover();
+    assert_eq!(report["moved"][0]["address"], "daemon:default", "{report}");
+    wait_until("the old process to exit", Duration::from_secs(10), || root.source_exited());
+    wait_until("three attachments again", Duration::from_secs(10), || attached() == 3);
 
-    // The attachment kept its controller role on the new host.
     let mut stdin = attach.stdin.take().unwrap();
     stdin.write_all(b"echo typed-$((6*7))\r").unwrap();
-    wait_for_output(&root.cast(target, "followed"), "typed-42");
-    let roles: Vec<_> =
-        root.inspect(&["--server", target, "inspect", "followed"]).attachments.into_iter().map(|attachment| attachment.role).collect();
-    assert!(roles.contains(&"controller".to_string()) && roles.contains(&"watcher".to_string()), "{roles:?}");
-    assert!(attach.try_wait().unwrap().is_none() && watch.try_wait().unwrap().is_none(), "both clients stay attached");
+    let shows = |file: &tempfile::NamedTempFile, text: &str| {
+        // Every cell comes with its colours.
+        let output = String::from_utf8_lossy(&std::fs::read(file.path()).unwrap()).into_owned();
+        let mut chars = output.chars();
+        let mut plain = String::new();
+        while let Some(char) = chars.next() {
+            if char != '\x1b' {
+                plain.push(char);
+            } else if chars.next() == Some('[') {
+                chars.by_ref().find(|char| ('@'..='~').contains(char));
+            }
+        }
+        plain.contains(text)
+    };
+    wait_for_output(&root.cast("default", "followed"), "typed-42");
+    for file in &outputs {
+        wait_until("the typed output on every screen", Duration::from_secs(10), || shows(file, "42"));
+    }
+    let roles: Vec<_> = root.inspect(&["inspect", "followed"]).attachments.into_iter().map(|attachment| attachment.role).collect();
+    assert_eq!(roles.iter().filter(|role| *role == "controller").count(), 1, "{roles:?}");
 
-    // A followed channel still closes cleanly when the session ends.
     root.ok(&["kill", "followed"]);
     drop(stdin);
-    for child in [&mut attach, &mut watch] {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            assert!(Instant::now() < deadline, "client did not exit");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+    // Over a forwarded socket only the near end can tell whether to retry.
+    for (child, code) in [(&mut attach, 0), (&mut watch, 0), (&mut remote, 75)] {
+        wait_until("the viewer to end with the session", Duration::from_secs(5), || child.try_wait().unwrap().is_some());
+        let status = child.wait().unwrap();
         let mut stderr = String::new();
         std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
-        assert!(status.success(), "{status:?}: {stderr}");
+        assert_eq!(status.code(), Some(code), "{stderr}");
     }
 }
 
 #[test]
-fn a_second_transfer_keeps_the_forked_hosts_status_forwarding() {
+fn a_second_transfer_still_records_how_the_program_ended() {
     let root = Root::new();
     root.launch_shell("hopping");
     root.transfer("hopping", "second", &[], &[]).unwrap();
     let result = root.transfer("hopping", "third", &[], &[]).unwrap();
-    assert_eq!((result.address.as_str(), result.hosting_epoch), ("daemon:third@1", 3));
-    let cast = root.cast("third@1", "hopping");
+    assert_eq!((result.address.as_str(), result.hosting_epoch), ("daemon:third", 3));
+    let cast = root.cast("third", "hopping");
     let transfers: Vec<_> = markers(&cast).into_iter().map(|marker| marker["address"].clone()).collect();
-    assert_eq!(transfers, vec![serde_json::json!("daemon:second@1"), serde_json::json!("daemon:third@1")]);
+    assert_eq!(transfers, vec![serde_json::json!("daemon:second"), serde_json::json!("daemon:third")]);
     root.ok(&["send", "hopping", "exit 9"]);
-    let exit = wait_for_exit(&cast);
-    assert_eq!((exit.code, exit.data.as_str()), (EventCode::Exit, "9"));
+    assert_exit(&wait_for_exit(&cast), 9);
 }
 
 #[test]
-fn handover_moves_three_sessions_and_keeps_the_draining_reaper_alive() {
+fn an_update_moves_every_session_and_the_old_process_exits_while_they_run() {
     let root = Root::new();
-    root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
+    root.start_source(PREVIOUS_BUILD);
+    let ids = ["one", "two", "three"];
     let mut before = Vec::new();
-    for id in ["one", "two", "three"] {
+    for id in ids {
         root.launch_shell(id);
         root.ok(&["send", id, "echo before-$((40+2))"]);
-        wait_for_output(&root.cast("default@1", id), "before-42");
+        wait_for_output(&root.cast("default", id), "before-42");
         before.push(root.inspect(&["inspect", id]));
     }
     let mut watcher = Watcher::attach(&root, "one");
-    let report: serde_json::Value = serde_json::from_str(&root.ok(&["server", "handover", "--json"])).unwrap();
-    assert_eq!(report["moved"].as_array().unwrap().len(), 3);
+    let report = root.handover();
+    assert_eq!(report["moved"].as_array().unwrap().len(), 3, "{report}");
     assert!(report["stayed"].as_array().unwrap().is_empty());
-    assert_eq!(report["old"]["generation"], 1);
-    assert_eq!(report["current"]["generation"], 2);
-    assert_eq!(watcher.redirected().address, "daemon:default@2");
-    let daemons: serde_json::Value = serde_json::from_str(&root.ok(&["daemons", "--json"])).unwrap();
-    for (generation, state) in [(1, "draining"), (2, "serving")] {
-        assert!(daemons
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|d| d["generation"] == generation && d["drain_state"] == state && d["alive"] == true));
+    for moved in report["moved"].as_array().unwrap() {
+        assert_eq!(moved["address"], "daemon:default");
     }
+    assert_eq!((&report["old"]["name"], &report["current"]["name"]), (&"default".into(), &"default".into()));
+    assert_ne!(report["old"]["pid"], report["current"]["pid"]);
+    // Its viewer asks at the same address again.
+    assert!(watcher.closed().is_none_or(|reason| !reason.contains('@')));
+
+    wait_until("the old process to exit", Duration::from_secs(10), || root.source_exited());
+    let entries: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(entries.contains(&"default".to_string()) && entries.iter().all(|name| !name.contains('@')), "{entries:?}");
+    let daemons: serde_json::Value = serde_json::from_str(&root.ok(&["daemons", "--json"])).unwrap();
+    let ours: Vec<_> =
+        daemons.as_array().unwrap().iter().filter(|daemon| daemon["runtime_root"] == root.path().to_str().unwrap()).collect();
+    assert_eq!(ours.len(), 1, "{daemons}");
+    assert_eq!((&ours[0]["name"], &ours[0]["alive"], &ours[0]["drain_state"]), (&"default".into(), &true.into(), &"serving".into()));
+
     for original in before {
         let id = &original.session.id;
         let after = root.inspect(&["inspect", id]);
         assert_eq!(after.process.leader_pid, original.process.leader_pid);
         assert_eq!(after.hosting_epoch, original.hosting_epoch + 1);
-        assert_eq!(after.generation, Some(2));
         root.ok(&["send", id, "echo after-$((50+5))"]);
-        let cast = root.cast("default@2", id);
+        let cast = root.cast("default", id);
         wait_for_output(&cast, "after-55");
         assert!(recorded_output(&cast).contains("before-42"));
         assert_eq!(std::fs::read_to_string(&cast).unwrap().lines().filter(|line| line.starts_with('{')).count(), 1);
-        assert!(!root.session_dir("default@1", id).exists());
     }
     assert!(root.ok(&["server", "handover"]).contains("nothing to hand over"));
-    // Outlive the redirect grace: only the live child forwarders now keep @1 alive.
-    std::thread::sleep(Duration::from_secs(31));
-    assert!(root.daemons.lock().unwrap()[0].try_wait().unwrap().is_none());
-    for id in ["one", "two", "three"] {
-        root.ok(&["send", id, "exit 7"]);
-        let exit = wait_for_exit(&root.cast("default@2", id));
-        assert_eq!((exit.code, exit.data.as_str()), (EventCode::Exit, "7"));
+    for id in ids {
+        root.ok(&["send", id, "exit 3"]);
+        assert_exit(&wait_for_exit(&root.cast("default", id)), 3);
     }
-    wait_until("the draining reaper to exit", Duration::from_secs(10), || root.daemons.lock().unwrap()[0].try_wait().unwrap().is_some());
 }
 
+// Whoever asks for a session while it moves gets its answer: from the process
+// that still has it, or from the one that has it now.
 #[test]
-fn handover_checks_all_attachments_before_moving_any_session() {
+fn every_lookup_during_an_update_finds_the_session() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     let root = Root::new();
-    root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
-    for id in ["free", "blocked-one", "blocked-two"] {
+    root.start_source(PREVIOUS_BUILD);
+    let ids: Vec<_> = (0..12).map(|index| format!("s{index:02}")).collect();
+    for id in &ids {
         root.launch_shell(id);
     }
-    let mut first = Watcher::attach(&root, "blocked-one");
-    let mut second = Watcher::attach(&root, "blocked-two");
-    let newer = [("CLEAT_TEST_PACKET_PROTOCOL_VERSION", "99")];
-    let error = root.err_with(&["server", "handover"], &newer);
-    assert!(
-        error.contains("blocked-one:")
-            && error.contains("blocked-two:")
-            && error.contains("watcher")
-            && error.contains("--drop-incompatible"),
-        "{error}"
-    );
-    assert_eq!(RuntimeLayout::new(root.path().into()).generation(), Some(1));
-    for id in ["free", "blocked-one", "blocked-two"] {
-        assert_eq!(root.inspect(&["inspect", id]).hosting_epoch, 1);
-        assert!(markers(&root.cast("default@1", id)).is_empty());
+    let (stop, lookups) = (AtomicBool::new(false), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            let (root, ids, stop, lookups) = (&root, &ids, &stop, &lookups);
+            scope.spawn(move || {
+                let service = SessionService::new(RuntimeLayout::new(root.path().to_path_buf()));
+                let mut index = thread * 3;
+                while !stop.load(Ordering::SeqCst) {
+                    let id = &ids[index % ids.len()];
+                    service.for_session(id).and_then(|service| service.inspect(id)).unwrap_or_else(|err| panic!("{id}: {err}"));
+                    let listed = service.list().unwrap();
+                    let running: Vec<_> = listed.iter().filter(|session| session.error.is_none()).map(|session| &session.id).collect();
+                    assert_eq!(running, ids.iter().collect::<Vec<_>>());
+                    index += 1;
+                    lookups.fetch_add(1, Ordering::SeqCst);
+                }
+            });
+        }
+        let asked = |more: usize| {
+            let target = lookups.load(Ordering::SeqCst) + more;
+            wait_until("lookups", Duration::from_secs(20), || lookups.load(Ordering::SeqCst) >= target);
+        };
+        asked(20);
+        let report = root.handover();
+        assert_eq!(report["moved"].as_array().unwrap().len(), ids.len(), "{report}");
+        asked(20);
+        stop.store(true, Ordering::SeqCst);
+    });
+}
+
+// Flotilla takes a session listed with an error for lost, and recovers it.
+#[test]
+fn an_ended_session_stays_ended_across_updates_and_a_lost_one_stays_lost() {
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    root.launch_shell("cut");
+    root.kill_source();
+    let sessions = || -> Vec<(String, bool)> {
+        let listed: Vec<serde_json::Value> = serde_json::from_str(&root.ok(&["list", "--json"])).unwrap();
+        listed.iter().map(|session| (session["id"].as_str().unwrap().into(), session["error"].is_string())).collect()
+    };
+    assert_eq!(sessions(), [("cut".to_string(), true)]);
+    root.start_source(PREVIOUS_BUILD);
+    let ended = ["exited", "failed", "killed", "removed"];
+    for id in ended.iter().chain(&["running"]) {
+        root.launch_shell(id);
     }
-    let report: serde_json::Value =
-        serde_json::from_str(&root.ok_with(&["server", "handover", "--drop-incompatible", "--json"], &newer)).unwrap();
-    let moved = report["moved"].as_array().unwrap();
-    assert_eq!(moved.len(), 3);
-    assert_eq!(moved.iter().map(|session| session["dropped_clients"].as_array().unwrap().len()).sum::<usize>(), 2);
-    assert_eq!(first.redirected().address, "daemon:default@3");
-    assert_eq!(second.redirected().address, "daemon:default@3");
+    root.ok(&["send", "exited", "exit 0"]);
+    root.ok(&["send", "failed", "exit 7"]);
+    root.ok(&["send", "killed", "kill -9 $$"]);
+    root.ok(&["kill", "removed"]);
+    let expected = [("cut", true), ("running", false)].map(|(id, lost)| (id.to_string(), lost));
+    wait_until("the sessions to end", Duration::from_secs(10), || sessions() == expected);
+    for update in 0..3 {
+        let process = root
+            .command(&["--server", "default", "serve", "--replace"], &[])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        root.daemons.lock().unwrap().push(process);
+        wait_until("the process before to exit", Duration::from_secs(20), || {
+            root.daemons.lock().unwrap()[update].try_wait().unwrap().is_some()
+        });
+        assert_eq!(sessions(), expected);
+    }
+    for id in ended {
+        assert!(root.cast("default", id).is_file(), "{id} keeps its recording");
+    }
+    // With no process left, the one that ran is lost too, and still no other.
+    let mut last = root.daemons.lock().unwrap().pop().unwrap();
+    last.kill().unwrap();
+    last.wait().unwrap();
+    assert_eq!(sessions(), [("cut", true), ("running", true)].map(|(id, lost)| (id.to_string(), lost)));
+}
+
+// What Flotilla does: it runs `cleat list` and takes a session that is not in it
+// for gone, which ends the crew's program (flotilla-org/flotilla#5614).
+#[test]
+fn every_list_during_repeated_updates_has_every_session() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const SESSIONS: usize = 24;
+    const UPDATES: u64 = 8;
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    let ids: Vec<_> = (0..SESSIONS).map(|index| format!("s{index:02}")).collect();
+    for id in &ids {
+        root.launch_shell(id);
+    }
+    let (stop, lists) = (AtomicBool::new(false), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        let listers: Vec<_> = (0..4)
+            .map(|_| {
+                scope.spawn(|| {
+                    while !stop.load(Ordering::SeqCst) {
+                        let listed: serde_json::Value = serde_json::from_str(&root.ok(&["list", "--json"])).unwrap();
+                        let running = |session: &&serde_json::Value| session["error"].is_null();
+                        let found: Vec<_> =
+                            listed.as_array().unwrap().iter().filter(running).map(|session| session["id"].as_str().unwrap()).collect();
+                        assert_eq!(found, ids);
+                        lists.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+        for update in 0..UPDATES {
+            let process = root
+                .command(&["--server", "default", "serve", "--replace"], &[])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            root.daemons.lock().unwrap().push(process);
+            wait_until("the process before to exit", Duration::from_secs(20), || {
+                listers.iter().any(|lister| lister.is_finished())
+                    || root.daemons.lock().unwrap()[update as usize].try_wait().unwrap().is_some()
+            });
+        }
+        stop.store(true, Ordering::SeqCst);
+    });
+    assert!(lists.load(Ordering::SeqCst) > UPDATES as usize);
+    // Each update moved each session once.
+    for id in &ids {
+        assert_eq!(root.inspect(&["inspect", id]).hosting_epoch, 1 + UPDATES);
+    }
 }
 
 #[test]
-fn handover_reports_a_nack_without_rolling_back_other_sessions() {
+fn a_session_that_stays_is_reachable_at_the_same_address() {
     let root = Root::new();
-    root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
+    root.start_source(PREVIOUS_BUILD);
     for id in ["one", "kept", "three"] {
         root.launch_shell(id);
     }
@@ -780,24 +864,90 @@ fn handover_reports_a_nack_without_rolling_back_other_sessions() {
     );
     assert_eq!(output.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["moved"].as_array().unwrap().len(), 2);
-    assert_eq!(report["stayed"].as_array().unwrap().len(), 1);
+    assert_eq!(report["moved"].as_array().unwrap().len(), 2, "{report}");
     assert_eq!(report["stayed"][0]["session_id"], "kept");
     assert!(report["stayed"][0]["reason"].as_str().unwrap().contains("not today"));
-    for (id, epoch, generation) in [("one", 2, 2), ("kept", 1, 1), ("three", 2, 2)] {
-        let inspect = root.inspect(&["inspect", id]);
-        assert_eq!(inspect.hosting_epoch, epoch);
-        assert_eq!(inspect.generation, Some(generation));
+    for (id, epoch) in [("one", 2), ("kept", 1), ("three", 2)] {
+        assert_eq!(root.inspect(&["inspect", id]).hosting_epoch, epoch);
+        assert!(root.listed("default").contains(id));
+        let mut watcher = Watcher::attach(&root, id);
         root.ok(&["send", id, "echo still-$((1+1))"]);
-        wait_for_output(&root.cast(&format!("default@{generation}"), id), "still-2");
+        wait_for_output(&root.cast("default", id), "still-2");
+        watcher.render();
     }
-    assert!(root.ok(&["server", "handover"]).contains("nothing to hand over"));
+    assert!(!root.source_exited(), "it still hosts a session");
+    // Its session ends as any other, and then it has nothing left to do.
+    root.ok(&["send", "kept", "exit 3"]);
+    let exit = wait_for_exit(&root.cast("default", "kept"));
+    assert_eq!((exit.code, exit.data.as_str()), (EventCode::Exit, "3"));
+    wait_until("the old process to exit", Duration::from_secs(10), || root.source_exited());
+}
+
+// The newest process takes over from both. The one between them has nothing
+// left, and must not hold on to the oldest.
+#[test]
+fn a_session_that_stays_twice_keeps_its_viewer_and_the_process_between_exits() {
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    root.launch_shell("kept");
+    let refuse = [("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not today"), ("CLEAT_TEST_TRANSFER_REFUSE_ID", "kept")];
+    let mut between = root
+        .command(&["--server", "default", "serve", "--replace"], &[&refuse[..], PREVIOUS_BUILD].concat())
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let published = root.path().join(format!("default/s.{}", between.id()));
+    wait_until("the second process", Duration::from_secs(10), || std::os::unix::net::UnixStream::connect(&published).is_ok());
+    root.ok(&["inspect", "kept"]);
+    let output = root.run_with(&["server", "handover", "--json"], &refuse);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["stayed"].as_array().unwrap().len(), 1, "{report}");
+    wait_until("the process between to exit", Duration::from_secs(10), || between.try_wait().unwrap().is_some());
+
+    let mut watcher = Watcher::attach(&root, "kept");
+    root.ok(&["send", "kept", "echo still-$((1+1))"]);
+    wait_for_output(&root.cast("default", "kept"), "still-2");
+    watcher.render();
+    assert!(!root.source_exited(), "it still hosts the session");
+    root.ok(&["send", "kept", "exit 0"]);
+    wait_until("the oldest process to exit", Duration::from_secs(10), || root.source_exited());
+}
+
+// A process may die at any point of an update. What it had taken over dies
+// with it, as in any crash; everything else is found again by the next command.
+#[test]
+fn the_next_command_finishes_an_update_whose_new_process_died() {
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    for id in ["taken", "kept"] {
+        root.launch_shell(id);
+        root.ok(&["send", id, "echo before-$((40+2))"]);
+        wait_for_output(&root.cast("default", id), "before-42");
+    }
+    root.run_with(
+        &["server", "handover", "--json"],
+        &[("CLEAT_TEST_TRANSFER_REFUSE_ADOPTION", "not yet"), ("CLEAT_TEST_TRANSFER_REFUSE_ID", "kept")],
+    );
+    let pid: i32 = std::fs::read_to_string(root.path().join("default/daemon.pid")).unwrap().trim().parse().unwrap();
+    nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), nix::sys::signal::Signal::SIGKILL).unwrap();
+    let address = root.path().join("default/socket");
+    wait_until("the new process to die", Duration::from_secs(5), || std::os::unix::net::UnixStream::connect(&address).is_err());
+
+    root.ok(&["send", "kept", "echo after-$((50+5))"]);
+    wait_for_output(&root.cast("default", "kept"), "after-55");
+    let listed: serde_json::Value = serde_json::from_str(&root.ok(&["list", "--json"])).unwrap();
+    let lost = |id: &str| listed.as_array().unwrap().iter().find(|session| session["id"] == id).unwrap()["error"].is_string();
+    assert!(lost("taken") && !lost("kept"), "{listed}");
+    assert!(recorded_output(&root.cast("default", "taken")).contains("before-42"));
+    wait_until("the old process to exit", Duration::from_secs(10), || root.source_exited());
+    assert_eq!(root.inspect(&["inspect", "kept"]).hosting_epoch, 2);
 }
 
 #[test]
-fn handover_refuses_legacy_stream_clients_until_drop_is_requested() {
+fn an_update_detaches_a_viewer_of_the_older_stream_and_says_so() {
     let root = Root::new();
-    root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
+    root.start_source(PREVIOUS_BUILD);
     root.launch_shell("legacy");
     let _watcher = cleat::session::watch_foreground(
         &RuntimeLayout::new(root.path().into()),
@@ -805,33 +955,30 @@ fn handover_refuses_legacy_stream_clients_until_drop_is_requested() {
         cleat_protocol::protocol::AttachmentIdentity { name: "legacy-watcher".into(), ..Default::default() },
     )
     .unwrap();
-    let error = root.err_with(&["server", "handover"], &[]);
-    assert!(error.contains("legacy-watcher"), "{error}");
-    assert_eq!(RuntimeLayout::new(root.path().into()).generation(), Some(1));
-    let report: serde_json::Value = serde_json::from_str(&root.ok(&["server", "handover", "--drop-incompatible", "--json"])).unwrap();
-    assert_eq!(report["moved"][0]["dropped_clients"].as_array().unwrap().len(), 1);
+    let report = root.handover();
+    let dropped = report["moved"][0]["dropped_clients"].as_array().unwrap();
+    assert!(dropped.len() == 1 && dropped[0].as_str().unwrap().contains("legacy-watcher"), "{report}");
 }
 
 #[cfg(feature = "ghostty-vt")]
 #[test]
-fn handover_of_a_recreated_session_leaves_no_husk_blocking_a_return_transfer() {
+fn an_update_of_a_recreated_session_leaves_nothing_blocking_a_return_transfer() {
     let root = Root::new();
-    root.start_source(&[("CLEAT_TEST_DAEMON_BUILD_SHA", "previous-build")]);
+    root.start_source(PREVIOUS_BUILD);
     root.launch_shell("recreated");
     root.ok(&["send", "recreated", "exit 0"]);
-    wait_for_exit(&root.cast("default@1", "recreated"));
+    wait_for_exit(&root.cast("default", "recreated"));
     let service = SessionService::new(RuntimeLayout::new(root.path().into()));
     wait_until("session retirement", Duration::from_secs(5), || service.inspect("recreated").is_err());
     let (_, attachment) =
         service.attach(Some("recreated".into()), Some(VtEngineKind::Ghostty), None, None, false, Default::default()).unwrap();
     drop(attachment);
-    wait_until("legacy attachment disconnect", Duration::from_secs(5), || service.inspect("recreated").unwrap().attachments.is_empty());
+    wait_until("the attachment to close", Duration::from_secs(5), || service.inspect("recreated").unwrap().attachments.is_empty());
     root.ok(&["server", "handover"]);
-    assert!(!root.session_dir("default@1", "recreated").exists());
     root.transfer("recreated", "other", &[], &[]).unwrap();
-    assert!(!root.session_dir("default@2", "recreated").exists());
+    assert!(!root.session_dir("default", "recreated").exists());
     root.transfer("recreated", "default", &[], &[]).unwrap();
-    assert_eq!(root.inspect(&["inspect", "recreated"]).generation, Some(2));
+    assert!(root.session_dir("default", "recreated").is_dir());
 }
 
 // Accepted controller activity must remain monotonic across a real daemon-to-daemon transfer.
@@ -908,7 +1055,7 @@ fn transfer_survives_a_vanished_recognizer_addon() {
     assert_eq!(recognizer.id, "addon");
     assert!(recognizer.error.is_some());
     root.ok(&["send", "moving", "echo still-$((40+2))"]);
-    wait_for_output(&root.cast("other@1", "moving"), "still-42");
+    wait_for_output(&root.cast("other", "moving"), "still-42");
     root.ok(&["kill", "moving"]);
 }
 

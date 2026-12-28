@@ -4,10 +4,13 @@
 //! which only ever polls channels and performs bounded local work.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{Read, Write},
-    os::{fd::OwnedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     sync::mpsc::{self, Receiver, Sender, TryRecvError},
     thread,
     time::{Duration, Instant},
@@ -17,11 +20,11 @@ use http::StatusCode;
 
 use super::{
     announce_seat_state, broadcast_directory_remove, broadcast_directory_upsert, default_vt_engine, directory_entry_for_session,
-    sync_packet_geometry, HostedSession, PacketClient,
+    inspect_hosted_session, sync_packet_geometry, HostedSession, PacketClient, PendingHttpRequest,
 };
 use cleat_protocol::{
-    packet::{ChannelRedirect, ChannelRole, ControlError, SessionRedirect, MSG_CONTROL_ERROR, MSG_CONTROL_REDIRECT, PROTOCOL_VERSION},
-    protocol::TransferResult,
+    packet::{ChannelRole, ControlError, DirectoryEntry, MSG_CONTROL_ERROR},
+    protocol::{InspectResult, TransferResult},
 };
 
 use crate::{
@@ -31,7 +34,7 @@ use crate::{
     platform::{ipc::SessionStream, pty::PtyChild},
     runtime::{RuntimeLayout, SessionMetadata},
     session_runtime::{AdoptedSession, SessionRuntime},
-    transfer::{self, AdoptionOffer, CommitOutcome, HandshakeFailure, SourceDecision, SourceEvent, TargetProtocol},
+    transfer::{self, AdoptionOffer, CommitOutcome, HandshakeFailure, SourceDecision, SourceEvent},
     transfer_manifest::{FdManifestEntry, FdRole, FdTransferManifest, MANIFEST_VERSION, MIN_SUPPORTED_VERSION},
 };
 
@@ -43,19 +46,72 @@ pub(super) struct TransferHub {
     commits_tx: Sender<CommitOutcome>,
     commits_rx: Receiver<CommitOutcome>,
     pending_adoptions: HashMap<String, PendingAdoption>,
-    moved: HashMap<String, MovedSession>,
-    forwarders: Vec<StatusForwarder>,
+    /// Requests held back until an adoption ends, and those that one released.
+    waiting: Vec<PendingHttpRequest>,
+    pub(super) released: Vec<PendingHttpRequest>,
     /// Highest hosting epoch this daemon has seen per session id. An adoption
     /// must exceed it, so a stale or replayed manifest can never win.
     seen_epochs: HashMap<String, u64>,
-    holders: HashMap<String, UnixStream>,
+    held: HashMap<String, HeldSession>,
+    /// Ids another process of this daemon is handing over. Their directories
+    /// are already in place.
+    pub(super) expected: HashSet<String>,
+    /// Ids a process of the previous release has lent out. It cannot hand the
+    /// record over, so the session's return is an adoption of a new one here.
+    pub(super) lent: HashSet<String>,
+    /// The newer process that has been offered `held`, until it accepts.
+    handing: Option<UnixStream>,
+}
+
+/// A session lent to another program, which returns or ends it over `holder`.
+/// Only its record is here; the address stays taken for it.
+pub(super) struct HeldSession {
+    /// As last seen here, with the state `hosted-elsewhere`.
+    pub record: InspectResult,
+    pub holder: UnixStream,
+}
+
+impl HeldSession {
+    pub(super) fn message(&self) -> String {
+        format!("session {} is hosted elsewhere: {} holds it", self.record.session.id, holder_name(&self.holder))
+    }
+
+    pub(super) fn entry(&self) -> DirectoryEntry {
+        DirectoryEntry {
+            session_id: self.record.session.id.clone(),
+            tags: self.record.session.tags.clone(),
+            state: self.record.session.state.clone(),
+            controller_count: 0,
+            watcher_count: 0,
+            controller: None,
+            recreatable: false,
+            cols: self.record.terminal.cols,
+            rows: self.record.terminal.rows,
+        }
+    }
+}
+
+/// The program at the other end of a holder's connection.
+fn holder_name(holder: &UnixStream) -> String {
+    #[cfg(target_os = "linux")]
+    let pid = nix::sys::socket::getsockopt(holder, nix::sys::socket::sockopt::PeerCredentials).ok().map(|peer| peer.pid());
+    #[cfg(target_os = "macos")]
+    let pid = nix::sys::socket::getsockopt(holder, nix::sys::socket::sockopt::LocalPeerPid).ok();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let pid: Option<i32> = {
+        let _ = holder;
+        None
+    };
+    pid.and_then(|pid| Some(format!("{} (pid {pid})", crate::platform::process::process_name(pid)?)))
+        .unwrap_or_else(|| "another program".to_string())
 }
 
 struct OutgoingTransfer {
     session_id: String,
     response: SessionStream,
     target: RuntimeLayout,
-    drop_incompatible: bool,
+    /// Both ends are processes of one daemon.
+    same_daemon: bool,
     deadline: Instant,
     events: Receiver<SourceEvent>,
     decisions: Option<Sender<SourceDecision>>,
@@ -66,16 +122,9 @@ struct OutgoingTransfer {
 
 enum OutgoingPhase {
     Probing,
-    Handshaking {
-        protocol: TargetProtocol,
-        /// Our end of a fresh `child_status` stream; `None` when an adopted
-        /// session passes its upstream stream through.
-        status_writer: Option<UnixStream>,
-        /// Set when this host forked the child and must keep reaping it.
-        forked_pid: Option<u32>,
-    },
+    Handshaking,
     /// Committed here; waiting for the target to publish the session before
-    /// attachments are redirected to it.
+    /// attachments are closed.
     Committing(Box<Committed>),
 }
 
@@ -83,7 +132,6 @@ struct Committed {
     result: TransferResult,
     since: Instant,
     released: HostedSession,
-    redirect: SessionRedirect,
 }
 
 struct PendingAdoption {
@@ -91,18 +139,6 @@ struct PendingAdoption {
     stream: UnixStream,
     epoch: u64,
     created_dir: bool,
-}
-
-struct MovedSession {
-    redirect: SessionRedirect,
-    until: Instant,
-}
-
-/// A released child this daemon still reaps, forwarding its wait status to
-/// the adopter while it lives (ruling 6).
-struct StatusForwarder {
-    pid: libc::pid_t,
-    writer: UnixStream,
 }
 
 impl TransferHub {
@@ -116,10 +152,13 @@ impl TransferHub {
             commits_tx,
             commits_rx,
             pending_adoptions: HashMap::new(),
-            moved: HashMap::new(),
-            forwarders: Vec::new(),
+            waiting: Vec::new(),
+            released: Vec::new(),
             seen_epochs: HashMap::new(),
-            holders: HashMap::new(),
+            held: HashMap::new(),
+            expected: HashSet::new(),
+            lent: HashSet::new(),
+            handing: None,
         }
     }
 
@@ -128,19 +167,58 @@ impl TransferHub {
         *seen = (*seen).max(epoch);
     }
 
-    /// Keep the reaper and redirects alive even after the generation drains.
     pub(super) fn busy(&self) -> bool {
-        !self.outgoing.is_empty() || !self.pending_adoptions.is_empty() || !self.forwarders.is_empty() || !self.moved.is_empty()
+        !self.outgoing.is_empty() || !self.pending_adoptions.is_empty() || !self.held.is_empty()
+    }
+
+    pub(super) fn held(&self, id: &str) -> Option<&HeldSession> {
+        self.held.get(id)
+    }
+
+    pub(super) fn all_held(&self) -> impl Iterator<Item = &HeldSession> {
+        self.held.values()
+    }
+
+    /// Record a session its previous process had lent out.
+    pub(super) fn hold(&mut self, held: HeldSession) {
+        let id = held.record.session.id.clone();
+        self.note_epoch(&id, held.record.hosting_epoch);
+        self.held.insert(id, held);
+    }
+
+    /// Offer a newer process of this daemon the records of the sessions lent to
+    /// other programs, each with the connection its holder will use. They stay
+    /// here until it accepts.
+    pub(super) fn hand_over_held(&mut self, mut stream: UnixStream) -> Result<(), String> {
+        http_uds::write_transfer_switching_protocols(&mut stream).map_err(|err| format!("answer the newer process: {err}"))?;
+        let count = u32::try_from(self.held.len()).map_err(|err| err.to_string())?;
+        stream.write_all(&count.to_be_bytes()).map_err(|err| format!("offer lent sessions: {err}"))?;
+        for held in self.held.values() {
+            crate::fd_transfer::send_descriptors(&stream, &[held.holder.as_fd()])?;
+            let record = serde_json::to_vec(&held.record).map_err(|err| err.to_string())?;
+            let length = u32::try_from(record.len()).map_err(|err| err.to_string())?;
+            stream.write_all(&[&length.to_be_bytes()[..], &record].concat()).map_err(|err| format!("offer lent sessions: {err}"))?;
+        }
+        stream.set_nonblocking(true).map_err(|err| err.to_string())?;
+        self.handing = Some(stream);
+        Ok(())
+    }
+
+    /// Whether a session that `listed` lacks has left its old process and is
+    /// about to be this one's.
+    pub(super) fn adopting_unlisted(&self, layout: &RuntimeLayout, listed: &HashSet<&str>) -> bool {
+        self.pending_adoptions.iter().any(|(id, pending)| {
+            !listed.contains(id.as_str()) && crate::hosting_epoch::read(&layout.session_dir(id)).is_ok_and(|epoch| epoch == pending.epoch)
+        })
+    }
+
+    /// Hold a request back until an adoption that is under way ends.
+    pub(super) fn park(&mut self, request: PendingHttpRequest) {
+        self.waiting.push(request);
     }
 
     pub(super) fn transfer_pending(&self, id: &str) -> bool {
         self.pending_adoptions.contains_key(id) || self.outgoing.iter().any(|transfer| transfer.session_id == id)
-    }
-
-    /// The redirect a request for a released session receives during the
-    /// grace window; afterwards the id is plainly not found.
-    pub(super) fn redirect_for(&self, id: &str) -> Option<&SessionRedirect> {
-        self.moved.get(id).filter(|moved| Instant::now() < moved.until).map(|moved| &moved.redirect)
     }
 
     /// Accept a `cleat-transfer/1` connection: the transport receive runs on a
@@ -162,7 +240,7 @@ impl TransferHub {
         hosted: &mut HostedSession,
         response: SessionStream,
         target: RuntimeLayout,
-        drop_incompatible: bool,
+        same_daemon: bool,
         timeout: Duration,
     ) {
         let (events_tx, events) = mpsc::channel();
@@ -176,7 +254,7 @@ impl TransferHub {
             session_id: hosted.metadata.id.clone(),
             response,
             target,
-            drop_incompatible,
+            same_daemon,
             deadline,
             events,
             decisions: Some(decisions),
@@ -214,7 +292,7 @@ impl TransferHub {
             session_id: hosted.metadata.id.clone(),
             response,
             target,
-            drop_incompatible: true,
+            same_daemon: false,
             deadline,
             events,
             decisions: Some(decisions),
@@ -224,8 +302,8 @@ impl TransferHub {
         });
     }
 
-    /// One servicing pass: outgoing transfers, incoming adoptions, status
-    /// forwarding, and redirect expiry. Never blocks on a peer.
+    /// One servicing pass: outgoing transfers and incoming adoptions. Never
+    /// blocks on a peer.
     pub(super) fn service(
         &mut self,
         layout: &RuntimeLayout,
@@ -233,24 +311,34 @@ impl TransferHub {
         packet_clients: &mut Vec<PacketClient>,
     ) -> Result<bool, String> {
         let mut did_work = false;
-        let ended: Vec<_> = self
-            .holders
-            .iter_mut()
-            .filter_map(|(id, stream)| {
-                let mut byte = [0];
-                match stream.read(&mut byte) {
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => None,
-                    _ => Some(id.clone()),
+        if let Some(stream) = &mut self.handing {
+            let mut byte = [0];
+            match stream.read(&mut byte) {
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                answer => {
+                    did_work = true;
+                    self.handing = None;
+                    if matches!(answer, Ok(1)) {
+                        for id in std::mem::take(&mut self.held).into_keys() {
+                            broadcast_directory_remove(&id, packet_clients)?;
+                        }
+                    }
                 }
+            }
+        }
+        let ended: Vec<_> = self
+            .held
+            .iter()
+            .filter(|(_, held)| {
+                let mut byte = [0];
+                !matches!((&held.holder).read(&mut byte), Err(err) if err.kind() == std::io::ErrorKind::WouldBlock)
             })
+            .map(|(id, _)| id.clone())
             .collect();
         for id in ended {
-            self.holders.remove(&id);
-            if sessions.get(&id).is_some_and(|hosted| hosted.hosted_elsewhere) {
-                sessions.remove(&id);
-                super::cleanup_exited_session(layout, &id, true);
-                broadcast_directory_remove(&id, packet_clients)?;
-            }
+            self.held.remove(&id);
+            super::cleanup_exited_session(layout, &id, true);
+            broadcast_directory_remove(&id, packet_clients)?;
             did_work = true;
         }
         let mut index = 0;
@@ -274,9 +362,6 @@ impl TransferHub {
             did_work = true;
             self.finish_adoption(layout, sessions, packet_clients, &id, outcome)?;
         }
-        self.forwarders.retain_mut(StatusForwarder::poll);
-        let now = Instant::now();
-        self.moved.retain(|_, moved| now < moved.until);
         Ok(did_work)
     }
 
@@ -323,18 +408,18 @@ impl TransferHub {
             let OutgoingPhase::Committing(committed) = std::mem::replace(&mut transfer.phase, OutgoingPhase::Probing) else {
                 unreachable!("phase matched above");
             };
-            let Committed { result, mut released, redirect, .. } = *committed;
-            // The target now hosts the session: send attachments there.
-            release_transferred_session(&mut released, &redirect, packet_clients)?;
+            let Committed { result, mut released, .. } = *committed;
+            // The target now hosts the session: attachments end here.
+            release_transferred_session(&mut released, transfer.same_daemon, &result.address, packet_clients)?;
             if transfer.embedded {
-                released.hosted_elsewhere = true;
-                released.hosting_epoch = result.hosting_epoch;
+                let mut record = inspect_hosted_session(&released, &[])?;
+                record.session.state = "hosted-elsewhere".into();
+                record.hosting_epoch = result.hosting_epoch;
                 let holder = transfer.response.try_clone().map_err(|err| err.to_string())?;
                 holder.set_nonblocking(true).map_err(|err| err.to_string())?;
-                self.holders.insert(id.clone(), holder);
-                let entry = directory_entry_for_session(layout, &released, packet_clients)?;
-                sessions.insert(id, released);
-                broadcast_directory_upsert(entry, packet_clients)?;
+                let held = HeldSession { record, holder };
+                broadcast_directory_upsert(held.entry(), packet_clients)?;
+                self.held.insert(id, held);
             } else {
                 drop(released);
                 transfer.respond(StatusCode::OK, &result);
@@ -362,7 +447,7 @@ impl TransferHub {
                 abort_outgoing(hosted, transfer, packet_clients, layout, StatusCode::BAD_GATEWAY, &err);
                 Ok(None)
             }
-            SourceEvent::Probed(Ok(protocol)) => match prepare_outgoing(hosted, transfer, protocol, packet_clients) {
+            SourceEvent::Probed(Ok(())) => match prepare_outgoing(hosted, transfer, packet_clients) {
                 Ok(()) => Ok(Some(true)),
                 Err((status, message)) => {
                     abort_outgoing(hosted, transfer, packet_clients, layout, status, &message);
@@ -391,8 +476,8 @@ impl TransferHub {
 
     /// READY arrived: commit. Order matters: stop reading the PTY (tail),
     /// advance the epoch, mark the recording and give up the child. The worker
-    /// then moves the directory and sends COMMIT; attachments are redirected
-    /// once the target confirms it hosts the session. Only a definitive epoch
+    /// then moves the directory and sends COMMIT; attachments are closed once
+    /// the target confirms it hosts the session. Only a definitive epoch
     /// failure still aborts; after that the transfer is committed (ruling on
     /// #253).
     fn commit_outgoing(
@@ -405,11 +490,10 @@ impl TransferHub {
         let transfer = &mut self.outgoing[index];
         let id = transfer.session_id.clone();
         let hosted = sessions.get_mut(&id).expect("checked by caller");
-        let OutgoingPhase::Handshaking { protocol, .. } = &transfer.phase else {
+        if !matches!(transfer.phase, OutgoingPhase::Handshaking) {
             abort_outgoing(hosted, transfer, packet_clients, layout, StatusCode::INTERNAL_SERVER_ERROR, "transfer ready out of order");
             return Ok(None);
-        };
-        let protocol = *protocol;
+        }
         let tail = match hosted.actor.release_transfer() {
             Ok(tail) => tail,
             Err(err) => {
@@ -438,50 +522,26 @@ impl TransferHub {
             eprintln!("transfer of {id}: hosting epoch advanced to {epoch}, expected {expected}");
         }
         let address = if transfer.embedded { "embedded".into() } else { format!("daemon:{}", transfer.target.daemon_name()) };
-        let OutgoingPhase::Handshaking { status_writer, forked_pid, .. } = std::mem::replace(&mut transfer.phase, OutgoingPhase::Probing)
-        else {
-            unreachable!("phase checked above");
-        };
-        let reap = match hosted.actor.commit_transfer(epoch, address.clone()) {
-            Ok(reap) => reap,
-            Err(err) => {
-                // Committed regardless: keep reaping the child if we forked it.
-                eprintln!("transfer of {id}: releasing the session actor failed after commit: {err}");
-                forked_pid
-            }
-        };
-        let redirect = SessionRedirect {
-            session_id: id.clone(),
-            address: address.clone(),
-            runtime_root: transfer.target.root().display().to_string(),
-            daemon: transfer.target.daemon_name().to_string(),
-            hosting_epoch: epoch,
-            protocol_version: protocol.version,
-            min_supported_version: protocol.min_supported_version,
-        };
+        if let Err(err) = hosted.actor.commit_transfer(epoch, address.clone()) {
+            // Committed regardless.
+            eprintln!("transfer of {id}: releasing the session actor failed after commit: {err}");
+        }
         // Hosted no more: nothing here reaches its PTY. Its channels stay open
-        // (ignored) until the target confirms and they can be redirected.
+        // (ignored) until the target confirms.
         let Some(released) = sessions.remove(&id) else {
             unreachable!("session checked above");
         };
         broadcast_directory_remove(&id, packet_clients)?;
-        if let (Some(pid), Some(writer)) = (reap, status_writer) {
-            self.forwarders.push(StatusForwarder { pid: pid as libc::pid_t, writer });
-        }
         let dropped_clients = std::mem::take(&mut transfer.dropped_clients);
         transfer.phase = OutgoingPhase::Committing(Box::new(Committed {
             result: TransferResult { session_id: id.clone(), address, hosting_epoch: epoch, dropped_clients, warning: None },
             since: Instant::now(),
             released,
-            redirect: redirect.clone(),
         }));
         if let Some(decisions) = &transfer.decisions {
             let relocation =
                 transfer::Relocation { source: layout.session_dir(&id), target: transfer.target.clone(), session_id: id.clone() };
             let _ = decisions.send(SourceDecision::Commit { tail, relocation: (!transfer.embedded).then_some(relocation) });
-        }
-        if !transfer.embedded {
-            self.moved.insert(id.clone(), MovedSession { redirect, until: Instant::now() + transfer::REDIRECT_GRACE });
         }
         self.note_epoch(&id, epoch);
         Ok(Some(true))
@@ -493,10 +553,11 @@ impl TransferHub {
         let AdoptionOffer { received, mut stream, embedded } = offer;
         let id = received.manifest.session.id.clone();
         let epoch = received.manifest.hosting_epoch;
-        let returning = embedded && sessions.get(&id).is_some_and(|hosted| hosted.hosted_elsewhere);
+        let returning = embedded && self.held.contains_key(&id);
         let mut created_dir = false;
         let adopted = self.validate_offer(layout, sessions, &received.manifest, returning).and_then(|()| {
             if embedded && !returning {
+                crate::numbered_layout::unlink_session(layout, &id);
                 fs::create_dir(layout.session_dir(&id)).map_err(|err| err.to_string())?;
                 created_dir = true;
             }
@@ -555,13 +616,10 @@ impl TransferHub {
         maybe_refuse_adoption_for_test(&manifest.session.id)?;
         let id = &manifest.session.id;
         crate::session_name::validate_session_name(id)?;
-        if (sessions.contains_key(id) && !returning) || self.pending_adoptions.contains_key(id) {
+        if sessions.contains_key(id) || self.pending_adoptions.contains_key(id) || (self.held.contains_key(id) && !returning) {
             return Err(format!("session {id} is already live on this daemon"));
         }
-        if std::fs::read_to_string(layout.daemon_dir().join("drain-state")).is_ok_and(|state| state.trim() == "draining") {
-            return Err(format!("daemon:{} is draining and accepts no new sessions", layout.daemon_name()));
-        }
-        if layout.session_dir(id).exists() && !returning {
+        if layout.session_dir(id).exists() && !returning && !self.expected.contains(id) && !self.lent.contains(id) {
             return Err(format!("this daemon retains state for session {id}; purge it (cleat kill --purge) before transferring here"));
         }
         if let Some(seen) = self.seen_epochs.get(id) {
@@ -591,6 +649,7 @@ impl TransferHub {
         let Some(mut pending) = self.pending_adoptions.remove(id) else {
             return Ok(());
         };
+        self.released.append(&mut self.waiting);
         let session_dir = layout.session_dir(id);
         let tail = match outcome {
             Ok(Some(tail)) => tail,
@@ -625,13 +684,42 @@ impl TransferHub {
             let _ = fs::create_dir_all(&session_dir);
             let _ = fs::write(session_dir.join(crate::hosting_epoch::EPOCH_FILE_NAME), format!("{}\n", pending.epoch));
         }
-        self.holders.remove(id);
+        self.held.remove(id);
         self.note_epoch(id, pending.epoch);
         let _ = transfer::write_committed(&mut pending.stream);
         let entry = directory_entry_for_session(layout, &pending.hosted, packet_clients)?;
         sessions.insert(id.to_string(), pending.hosted);
         broadcast_directory_upsert(entry, packet_clients)
     }
+}
+
+/// Ask an older process for the sessions it has lent out. `None` when there are
+/// none. A byte written to the returned stream accepts them.
+pub(super) fn take_held(socket: &std::path::Path) -> Result<Option<(Vec<HeldSession>, UnixStream)>, String> {
+    let failed = |err: std::io::Error| err.to_string();
+    let mut stream = UnixStream::connect(socket).map_err(failed)?;
+    stream.set_read_timeout(Some(transfer::DEFAULT_HANDSHAKE_TIMEOUT)).map_err(failed)?;
+    http_uds::write_request(&mut stream, http::Method::POST, "/held-sessions", &[]).map_err(failed)?;
+    let response = http_uds::read_transfer_response_head(&mut stream).map_err(failed)?;
+    if response.status != StatusCode::SWITCHING_PROTOCOLS {
+        return Err(format!("HTTP {}", response.status));
+    }
+    let read_length = |stream: &mut UnixStream| -> Result<usize, String> {
+        let mut length = [0; 4];
+        stream.read_exact(&mut length).map_err(failed)?;
+        Ok(u32::from_be_bytes(length) as usize)
+    };
+    let count = read_length(&mut stream)?;
+    let mut records = Vec::new();
+    for _ in 0..count {
+        let descriptor = crate::fd_transfer::receive_descriptors(&stream)?.1.pop().ok_or("a lent session came without its holder")?;
+        let mut record = vec![0; read_length(&mut stream)?];
+        stream.read_exact(&mut record).map_err(failed)?;
+        let holder = UnixStream::from(descriptor);
+        holder.set_nonblocking(true).map_err(failed)?;
+        records.push(HeldSession { record: serde_json::from_slice(&record).map_err(|err| err.to_string())?, holder });
+    }
+    Ok((!records.is_empty()).then_some((records, stream)))
 }
 
 impl OutgoingTransfer {
@@ -648,54 +736,26 @@ impl OutgoingTransfer {
     }
 }
 
-/// Shared by the generation preflight and the per-session commit gate.
-pub(super) fn incompatible_clients(hosted: &HostedSession, protocol: TargetProtocol, packet_clients: &[PacketClient]) -> Vec<String> {
-    let packet_compatible = protocol.accepts(PROTOCOL_VERSION) || protocol.accepts(cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION);
-    let mut incompatible = Vec::new();
-    if !packet_compatible {
-        for client in packet_clients.iter().filter(|client| !client.dead) {
-            for channel in client.channels.values().filter(|channel| channel.session_id == hosted.metadata.id) {
-                for view in channel.views.values() {
-                    incompatible.push(describe_client(&channel.identity, view.role));
-                }
-            }
+/// The clients attached to `hosted` that a move ends. One within the daemon
+/// ends only viewers of the plain stream: the others ask for the session again.
+fn ended_clients(hosted: &HostedSession, packet_clients: &[PacketClient], same_daemon: bool) -> Vec<String> {
+    let mut attached = Vec::new();
+    for client in packet_clients.iter().filter(|client| !client.dead && !same_daemon) {
+        for channel in client.channels.values().filter(|channel| channel.session_id == hosted.metadata.id) {
+            attached.extend(channel.views.values().map(|view| describe_client(&channel.identity, view.role)));
         }
     }
-    if let Some(client) = &hosted.active_client {
-        incompatible.push(describe_client(&client.identity, ChannelRole::Controller));
-    }
-    for client in &hosted.watchers {
-        incompatible.push(describe_client(&client.identity, ChannelRole::Watcher));
-    }
-    incompatible
+    attached.extend(hosted.active_client.iter().map(|client| describe_client(&client.identity, ChannelRole::Controller)));
+    attached.extend(hosted.watchers.iter().map(|client| describe_client(&client.identity, ChannelRole::Watcher)));
+    attached
 }
 
-/// The compatibility gate (ruling 9), then the manifest. Everything a client
-/// negotiated was this daemon's own protocol version, so a target that
-/// refuses it strands every packet attachment; stream attachments can never
-/// follow a redirect at all.
 fn prepare_outgoing(
     hosted: &mut HostedSession,
     transfer: &mut OutgoingTransfer,
-    protocol: TargetProtocol,
     packet_clients: &[PacketClient],
 ) -> Result<(), (StatusCode, String)> {
-    let id = hosted.metadata.id.clone();
-    let incompatible = incompatible_clients(hosted, protocol, packet_clients);
-    if !incompatible.is_empty() && !transfer.drop_incompatible {
-        return Err((
-            StatusCode::CONFLICT,
-            format!(
-                "transfer of session {id} refused: {} attached client(s) cannot follow to daemon:{} (protocol {}..={}; clients speak {PROTOCOL_VERSION}): {}; rerun with --drop-incompatible to drop them",
-                incompatible.len(),
-                transfer.target.daemon_name(),
-                protocol.min_supported_version,
-                protocol.version,
-                incompatible.join(", ")
-            ),
-        ));
-    }
-    transfer.dropped_clients = incompatible;
+    transfer.dropped_clients = ended_clients(hosted, packet_clients, transfer.same_daemon);
 
     let source = hosted.actor.prepare_transfer().map_err(|err| (StatusCode::CONFLICT, err))?;
     let mut fds: Vec<OwnedFd> = vec![source.pty_master];
@@ -710,28 +770,8 @@ fn prepare_outgoing(
             fds.push(pidfd);
             roles.push(FdRole::pidfd());
         }
-        Err(err) => eprintln!("transfer of {id}: no pidfd for the child ({err}); the adopter observes it by pid"),
+        Err(err) => eprintln!("transfer of {}: no pidfd for the child ({err}); the adopter observes it by pid", hosted.metadata.id),
     }
-    // The host that forked the child forwards its status. A session adopted
-    // here passes that host's stream on, so the status reaches its newest host.
-    let status_writer = match source.upstream_status {
-        Some(upstream) => {
-            fds.push(upstream);
-            None
-        }
-        None => match UnixStream::pair() {
-            Ok((writer, reader)) => {
-                fds.push(reader.into());
-                Some(writer)
-            }
-            Err(err) => {
-                let _ = hosted.actor.abort_transfer();
-                return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("create child status stream: {err}")));
-            }
-        },
-    };
-    roles.push(FdRole::child_status());
-    let forked_pid = source.forked_here.then_some(source.child_pid);
     let version = test_manifest_version().unwrap_or(MANIFEST_VERSION);
     let manifest = FdTransferManifest {
         version,
@@ -759,7 +799,7 @@ fn prepare_outgoing(
         let _ = hosted.actor.abort_transfer();
         return Err((StatusCode::INTERNAL_SERVER_ERROR, "transfer worker stopped".into()));
     }
-    transfer.phase = OutgoingPhase::Handshaking { protocol, status_writer, forked_pid };
+    transfer.phase = OutgoingPhase::Handshaking;
     Ok(())
 }
 
@@ -803,51 +843,35 @@ pub(super) fn unfreeze(hosted: &mut HostedSession, packet_clients: &mut Vec<Pack
     }
 }
 
-/// Close every attachment of a released session with a redirect: packet
-/// channels receive the new address first, then the close. Requests parked on
-/// the session learn where it went.
+/// End every attachment of a released session, and tell requests parked on it to
+/// ask again. In an update the daemon's address stays, so its viewers only
+/// connect again; otherwise they are told where the session went.
 fn release_transferred_session(
     hosted: &mut HostedSession,
-    redirect: &SessionRedirect,
+    same_daemon: bool,
+    address: &str,
     packet_clients: &mut [PacketClient],
 ) -> Result<(), String> {
-    let id = &redirect.session_id;
-    let message = format!("session {id} moved to {}", redirect.address);
+    let id = &hosted.metadata.id;
+    let message = format!("session {id} moved to {address}");
     for client in packet_clients.iter_mut() {
         let channels: Vec<u32> =
             client.channels.iter().filter(|(_, channel)| channel.session_id == *id).map(|(channel, _)| *channel).collect();
         for channel in channels {
-            let _ = client.enqueue_control(MSG_CONTROL_REDIRECT, &ChannelRedirect { channel, redirect: redirect.clone() });
             let _ = client.enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel, message: message.clone() });
             client.channels.remove(&channel);
+            if same_daemon {
+                client.disconnect();
+            }
         }
     }
-    for mut wait in hosted.pending_waits.drain(..) {
-        let _ = write_redirect(&mut wait.stream, redirect, false);
+    let waits = hosted.pending_waits.drain(..).map(|wait| wait.stream);
+    for mut stream in waits.chain(hosted.pending_expects.drain(..).map(|expect| expect.stream)) {
+        let _ = http_uds::write_error(&mut stream, StatusCode::MISDIRECTED_REQUEST, &message);
     }
-    for mut expect in hosted.pending_expects.drain(..) {
-        let _ = write_redirect(&mut expect.stream, redirect, false);
-    }
-    // Stream attachments cannot follow a redirect; dropping them closes them.
     hosted.active_client = None;
     hosted.watchers.clear();
     Ok(())
-}
-
-fn write_redirect(stream: &mut SessionStream, redirect: &SessionRedirect, stale_holder: bool) -> std::io::Result<()> {
-    let error = if stale_holder {
-        format!(
-            "stale holder: session {} moved to {} at hosting epoch {}; this holder's epoch is stale",
-            redirect.session_id, redirect.address, redirect.hosting_epoch
-        )
-    } else {
-        format!("session {} moved to {} (hosting epoch {})", redirect.session_id, redirect.address, redirect.hosting_epoch)
-    };
-    http_uds::write_json(
-        stream,
-        StatusCode::MISDIRECTED_REQUEST,
-        &http_uds::RedirectResponse { error, redirect: redirect.clone(), stale_holder },
-    )
 }
 
 pub(super) fn write_stale_holder(stream: &mut SessionStream, id: &str, current: u64, held: u64) -> std::io::Result<()> {
@@ -881,7 +905,7 @@ fn adopt_session(
         drop(descriptors.pidfd);
         ChildObserver::new(manifest.child_pid).ok()
     };
-    let pty_child = PtyChild::adopt(descriptors.pty_master, manifest.child_pid, observer, descriptors.child_status)?;
+    let pty_child = PtyChild::adopt(descriptors.pty_master, manifest.child_pid, observer)?;
     let id = manifest.session.id.clone();
     let session_dir = layout.session_dir(&id);
     if created_dir {
@@ -934,26 +958,6 @@ fn adopt_session(
     Ok(hosted)
 }
 
-impl StatusForwarder {
-    /// Reap without blocking; forward the raw wait status once. EOF (drop)
-    /// tells the adopter the status is unknown.
-    fn poll(&mut self) -> bool {
-        let mut status = 0;
-        // SAFETY: waitpid writes one int; WNOHANG never blocks.
-        let reaped = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
-        if reaped == 0 {
-            return true;
-        }
-        if reaped == self.pid {
-            use std::os::unix::process::ExitStatusExt;
-            let _ = self.writer.set_write_timeout(Some(Duration::from_millis(250)));
-            let _ = crate::child_observation::forward_status(&mut self.writer, std::process::ExitStatus::from_raw(status));
-            let _ = self.writer.flush();
-        }
-        false
-    }
-}
-
 /// Test hook: a target that refuses all adoptions, or one selected ID (debug builds only).
 #[cfg(debug_assertions)]
 fn maybe_refuse_adoption_for_test(id: &str) -> Result<(), String> {
@@ -982,9 +986,47 @@ fn test_manifest_version() -> Option<u16> {
     None
 }
 
-/// Answer a request for a session this daemon released: where it went, and
-/// whether the requester's stated epoch is stale.
-pub(super) fn write_moved(stream: &mut SessionStream, redirect: &SessionRedirect, holder_epoch: Option<u64>) -> Result<(), String> {
-    write_redirect(stream, redirect, holder_epoch.is_some_and(|epoch| epoch < redirect.hosting_epoch))
-        .map_err(|err| format!("write HTTP redirect response: {err}"))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_waits_for_an_adoption_to_end_and_is_not_asked_again_before() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let metadata = SessionMetadata {
+            id: "moving".into(),
+            vt_engine: cleat_protocol::vt::VtEngineKind::Passthrough,
+            cwd: None,
+            cmd: Some("cat".into()),
+            argv: None,
+            tags: Vec::new(),
+            environment_policy: Default::default(),
+            environment: Vec::new(),
+            record: false,
+            initial_size: Default::default(),
+            colors: Default::default(),
+        };
+        let directory = layout.session_dir("moving");
+        std::fs::create_dir_all(&directory).unwrap();
+        let hosted = HostedSession::spawn(directory.clone(), metadata, layout.session_coordinates("moving").unwrap()).unwrap();
+        let (stream, _source) = UnixStream::pair().unwrap();
+        let mut transfers = TransferHub::new();
+        transfers.pending_adoptions.insert("moving".into(), PendingAdoption { hosted, stream, epoch: 2, created_dir: false });
+
+        assert!(!transfers.adopting_unlisted(&layout, &HashSet::new()), "its old process still has it");
+        std::fs::write(directory.join(crate::hosting_epoch::EPOCH_FILE_NAME), "2\n").unwrap();
+        assert!(!transfers.adopting_unlisted(&layout, &HashSet::from(["moving"])));
+        assert!(transfers.adopting_unlisted(&layout, &HashSet::new()));
+
+        let (stream, _client) = UnixStream::pair().unwrap();
+        let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
+        transfers.park(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
+        let (mut sessions, mut clients) = (HashMap::new(), Vec::new());
+        transfers.service(&layout, &mut sessions, &mut clients).unwrap();
+        assert!(transfers.released.is_empty(), "nothing has ended yet");
+        transfers.commits_tx.send(("moving".into(), Ok(Some(Vec::new())))).unwrap();
+        transfers.service(&layout, &mut sessions, &mut clients).unwrap();
+        assert_eq!(transfers.released.len(), 1);
+    }
 }
