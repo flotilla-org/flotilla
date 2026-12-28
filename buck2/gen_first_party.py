@@ -88,7 +88,8 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # `buildscript_env` sets variables for its build script; `link_search` gives
 # its executables a platform's library directories, where its build script
 # finds a system library outside the tree (the prelude keeps a build script's
-# search path only inside its out dir).
+# search path only inside its out dir); `deps` names the variant it takes of
+# another package here, whose own features Cargo would drop for the platform.
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
     # As a browser or a phone builds it (//cleat:protocol-wasm32 and -ios).
@@ -107,6 +108,9 @@ VARIANTS = {
     # keeps rustls (without a provider) and the local client would panic in a
     # test, as it never does in a Buck build, where `tls` is always on.
     "rigging-http-client": {"no-default": {"remove": ["default", "tls"], "tests": []}},
+    # As a browser or a phone builds it (//rigging:tender-client-wasm32 and -ios).
+    "tender-client": {"no-local": {"remove": ["default", "local"], "deps": {"tender-types": "no-local"}}},
+    "tender-types": {"no-local": {"remove": ["default", "local"], "tests": []}},
     # The real-SSH Cleat proof (rigging-tender-ssh-cleat.yml before #5004).
     "tender": {"ssh-cleat-proof": {"add": ["ssh-cleat-proof"], "platforms": ["linux"], "tests": ["ssh_cleat"]}},
     # A tools image named at compile time, as a release names the published one.
@@ -659,10 +663,12 @@ for pid, variant in jobs:
         for dpid, extern in sorted(deps.items(), key=lambda kv: label(kv[0])):
             lt = lib_target(pk[dpid])
             natural = (lt["name"] if lt else pk[dpid]["name"]).replace("-", "_")
+            theirs = spec.get("deps", {}).get(pk[dpid]["name"])
+            target = label(dpid) if theirs is None else f"{label(dpid)}--{theirs}"
             if extern != natural:
-                named[extern] = label(dpid)
+                named[extern] = target
             else:
-                plain.append(label(dpid))
+                plain.append(target)
         return plain, named
 
     nested = [relpath(d, proj_dir) + "/**" for d in MEMBER_DIRS if d.startswith(crate_dir + os.sep)]

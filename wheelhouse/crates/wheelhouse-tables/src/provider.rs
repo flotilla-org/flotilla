@@ -506,6 +506,7 @@ mod tests {
             label: tender_types::Label("http".into()),
             display: String::new(),
             local_endpoint: PathBuf::new(),
+            protection: None,
             state,
         };
         let mut binding = following(None);
