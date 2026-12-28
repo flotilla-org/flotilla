@@ -26,7 +26,7 @@ use flotilla_schema::{
 use crate::{
     checks::check_rows,
     effects,
-    engine_state::{Found, MemoryState, Placed},
+    engine_state::{Flat, Found, MemoryState, Named, Placed},
     error::{Malformed, StoreError},
     line::{Base, Core, LogCheck, Permit, Replayed, Temporary, Told},
     query::{page_limit, Cursor, Page},
@@ -448,10 +448,10 @@ impl<'a> View<'a> {
     }
 
     /// A page of `identity`'s entries, each this view holds, from the newest expunge of the name on.
-    pub(crate) fn history(&self, identity: &Identity, after: u64, limit: u32, only: Option<What>) -> Result<Vec<Logged>, StoreError> {
-        let through = self.last_sequence(&identity.home);
+    pub(crate) fn history(&self, identity: Named<'_>, after: u64, limit: u32, only: Option<What>) -> Result<Vec<Logged>, StoreError> {
+        let through = self.last_sequence(identity.home);
         let log = self.log()?;
-        let named = History::of(&identity.home, identity.kind.as_str(), &identity.name, limit);
+        let named = History::of(identity.home, identity.kind.as_str(), identity.name, limit);
         // A name can be used again once its record is expunged; the earlier record's entries are
         // not this one's.
         let expunged = log.history(History { limit: 1, ..named }.only(What::Expunge).newest_first())?;
@@ -463,7 +463,7 @@ impl<'a> View<'a> {
         let wanted = (limit as usize).saturating_sub(entries.len());
         let more = self.drafted().filter(|entry| {
             entry.log() == identity.home
-                && entry.record() == Some((identity.kind.as_str(), &identity.name))
+                && entry.record() == Some((identity.kind.as_str(), identity.name))
                 && entry.position() > last
                 && only.is_none_or(|what| entry.what() == what)
         });
@@ -494,13 +494,13 @@ impl<'a> View<'a> {
     fn last_edge(&self, id: ResourceId, edge: &Code) -> Result<Option<Event>, StoreError> {
         let Some(identity) = self.state.identity(id) else { return Ok(None) };
         let is = |entry: &Entry| matches!(entry, Entry::Event(event) if matches!(&event.cause, Cause::Edge { edge: taken, .. } if taken == edge));
-        let named = (identity.kind.as_str(), identity.name.as_str());
+        let named = (identity.kind.as_str(), identity.name);
         if let Some(entry) = self.drafted().rev().find(|entry| entry.log() == identity.home && entry.record() == Some(named) && is(entry)) {
             return Ok(self.events(vec![Logged { entry: entry.clone(), documents: Vec::new() }])?.pop());
         }
         let log = self.log()?;
-        let mut page = History { limit: 32, ..History::of(&identity.home, named.0, named.1, 32).newest_first() };
-        page.from = self.last_sequence(&identity.home);
+        let mut page = History { limit: 32, ..History::of(identity.home, named.0, named.1, 32).newest_first() };
+        page.from = self.last_sequence(identity.home);
         loop {
             let entries = log.history(page)?;
             let Some(oldest) = entries.last().map(Logged::position) else { return Ok(None) };
@@ -521,10 +521,10 @@ impl<'a> View<'a> {
 
     /// The entries record `id` wrote about others, in order.
     fn written_about(&self, id: ResourceId) -> Result<Vec<Event>, StoreError> {
-        let Some(identity) = self.state.identity(id).cloned() else { return Ok(Vec::new()) };
+        let Some(identity) = self.state.identity(id) else { return Ok(Vec::new()) };
         let (mut after, mut written) = (0, Vec::new());
         loop {
-            let entries = self.history(&identity, after, 1024, Some(What::Edge))?;
+            let entries = self.history(identity, after, 1024, Some(What::Edge))?;
             let Some(last) = entries.last().map(Logged::position) else { return Ok(written) };
             after = last;
             written.extend(self.events(entries.into_iter().filter(|logged| logged.entry.about().is_some()).collect())?);
@@ -536,7 +536,7 @@ impl<'a> View<'a> {
         let limit = page_limit(limit)? as usize;
         let empty = AboutPage { events: Vec::new(), next: None };
         let Some(identity) = self.state.identity(id) else { return Ok(empty) };
-        let about = flotilla_schema::engine::about_text(identity);
+        let about = flotilla_schema::engine::about_text(&identity.identity());
         let log = self.log()?;
         let mut found: Vec<Logged> = Vec::new();
         loop {
@@ -583,12 +583,12 @@ impl<'a> View<'a> {
     /// The position of the change that last wrote the record at `placed`: a record read from a
     /// snapshot does not say, so its newest entry does. Where that entry is not held either, the
     /// entry's own position stands for it, which no change has.
-    fn cause_seq(&self, identity: &Identity, placed: &Placed) -> Result<u64, StoreError> {
+    fn cause_seq(&self, identity: Named<'_>, placed: &Placed) -> Result<u64, StoreError> {
         if let Some(seq) = placed.change.get() {
             return Ok(*seq);
         }
-        let position = placed.held.record.position;
-        let seq = match self.log()?.entry(&identity.home, position)?.map(|logged| logged.entry) {
+        let position = placed.position;
+        let seq = match self.log()?.entry(identity.home, position)?.map(|logged| logged.entry) {
             Some(Entry::Event(event)) if event.name == identity.name && event.kind == identity.kind => event.change,
             _ => position,
         };
@@ -599,14 +599,14 @@ impl<'a> View<'a> {
     fn last_change(&self, id: ResourceId) -> Result<Option<ChangeHeader>, StoreError> {
         let Some(identity) = self.state.identity(id) else { return Ok(None) };
         match self.state.find(identity) {
-            Found::Held(placed) => match &placed.held.record.why {
+            Found::Held(placed) => match placed.flat.why() {
                 Some(Why { writer, at, items }) => {
                     let seq = self.cause_seq(identity, placed)?;
-                    Ok(Some(ChangeHeader { home: identity.home.clone(), seq, writer: writer.clone(), at: *at, items: items.clone() }))
+                    Ok(Some(ChangeHeader { home: identity.home.to_owned(), seq, writer, at, items }))
                 }
                 None => Ok(None),
             },
-            Found::Gone(gone) => match self.entry(&identity.home, gone.position)?.map(|logged| logged.entry) {
+            Found::Gone(gone) => match self.entry(identity.home, gone.position)?.map(|logged| logged.entry) {
                 Some(Entry::Event(event)) => Ok(self.change(&event.home, event.change)?.map(|change| (*change).clone())),
                 _ => Ok(None),
             },
@@ -617,7 +617,7 @@ impl<'a> View<'a> {
     fn created(&self, id: ResourceId) -> Result<Option<CreatedAt>, StoreError> {
         let Some(identity) = self.state.identity(id) else { return Ok(None) };
         if let Found::Held(placed) = self.state.find(identity) {
-            return Ok(placed.held.record.created);
+            return Ok(placed.created);
         }
         let created = self.history(identity, 0, crate::MAX_PAGE, Some(What::Create))?.pop();
         let Some(Entry::Event(event)) = created.map(|logged| logged.entry) else { return Ok(None) };
@@ -632,29 +632,28 @@ impl<'a> View<'a> {
         if identity.kind != K::CODE {
             return Err(StoreError::WrongKind { id, expected: K::CODE, found: identity.kind });
         }
-        if placed.held.unread(self.state.schema.codec.closed(identity.kind)) {
-            return Err(StoreError::Unread { kind: identity.kind, name: identity.name.clone() });
+        if placed.unread(self.state.schema.codec.closed(identity.kind)) {
+            return Err(StoreError::Unread { kind: identity.kind, name: identity.name.to_owned() });
         }
-        let record = &placed.held.record;
         match Decoder::decode::<K>(self.rows(placed)?) {
             Ok(value) => Ok(Some(Loaded {
                 id,
-                name: identity.name.clone(),
-                home: identity.home.clone(),
-                version: record.position,
-                value: value.with_identity(&identity.name, record.position),
+                name: identity.name.to_owned(),
+                home: identity.home.to_owned(),
+                version: placed.position,
+                value: value.with_identity(identity.name, placed.position),
             })),
             Err(reason) => {
-                Err(StoreError::Unreadable { kind: K::KIND.to_owned(), identity: Box::new((**identity).clone()), reason: Box::new(reason) })
+                Err(StoreError::Unreadable { kind: K::KIND.to_owned(), identity: Box::new(identity.identity()), reason: Box::new(reason) })
             }
         }
     }
 
     /// The record's rows, with the documents they name.
     fn rows(&self, placed: &Placed) -> Result<Rows, StoreError> {
-        let mut rows = placed.held.record.rows.clone();
+        let mut rows = placed.flat.open();
         let mut named = BTreeSet::new();
-        crate::engine_state::row_documents(&rows, &mut named);
+        placed.flat.documents(&mut named);
         if !named.is_empty() {
             rows.objects = self.documents(&named.into_iter().collect::<Vec<_>>())?;
         }
@@ -662,13 +661,13 @@ impl<'a> View<'a> {
     }
 
     /// The record's rows as a snapshot sends them, without what its readers elsewhere may need.
-    fn bare_snapshot(&self, identity: &Identity, placed: &Placed) -> Result<Snapshot, StoreError> {
-        let unread = placed.held.unread(self.state.schema.codec.closed(identity.kind));
+    fn bare_snapshot(&self, identity: Named<'_>, placed: &Placed) -> Result<Snapshot, StoreError> {
+        let unread = placed.unread(self.state.schema.codec.closed(identity.kind));
         Ok(Snapshot {
             kind: identity.kind,
-            name: identity.name.clone(),
-            home: identity.home.clone(),
-            version: placed.held.record.position,
+            name: identity.name.to_owned(),
+            home: identity.home.to_owned(),
+            version: placed.position,
             rows: self.rows(placed)?,
             cause: None,
             created_at: None,
@@ -686,7 +685,7 @@ impl<'a> View<'a> {
         let mut snapshot = self.bare_snapshot(identity, placed)?;
         snapshot.tables = self.sql(snapshot.kind)?.headers();
         snapshot.cause = self.last_change(id)?;
-        snapshot.created_at = placed.held.record.created;
+        snapshot.created_at = placed.created;
         let (edges, needed) = {
             let carried = self.core.carriers.read().unwrap_or_else(PoisonError::into_inner);
             (carried.edges.get(&snapshot.kind).cloned(), carried.receipts.get(&snapshot.kind).cloned())
@@ -702,7 +701,7 @@ impl<'a> View<'a> {
                 let Some(about) = event.about.as_ref() else { continue };
                 if about.home == snapshot.home {
                     let needs = match self.state.find(about) {
-                        Found::Held(placed) => needed(&self.bare_snapshot(about, placed)?),
+                        Found::Held(placed) => needed(&self.bare_snapshot(about.into(), placed)?),
                         _ => false,
                     };
                     if !needs {
@@ -733,7 +732,7 @@ impl<'a> View<'a> {
         if eq.is_empty() && plan.eq > 0 || eq.len() > plan.eq {
             return Err(unknown());
         }
-        let from = after.map(|cursor| cursor.place(kind, query.index(), eq)).transpose()?.map(|(key, id)| (at, key, id));
+        let from = after.map(|cursor| cursor.place(kind, query.index(), eq)).transpose()?;
         if eq.contains(&Value::Null) {
             return Ok(Page { ids: Vec::new(), next: None });
         }
@@ -741,8 +740,8 @@ impl<'a> View<'a> {
         let mut rows: Vec<_> = self.state.index_rows(kind, at, eq, from).take(limit + 1).collect();
         let more = rows.len() > limit;
         rows.truncate(limit);
-        let next = rows.last().filter(|_| more).map(|(_, key, id)| Cursor::after(kind, query.index(), eq, key, *id));
-        Ok(Page { ids: rows.into_iter().map(|(_, _, id)| ResourceId(*id)).collect(), next })
+        let next = rows.last().filter(|_| more).map(|(key, id)| Cursor::after(kind, query.index(), eq, key.values(), *id));
+        Ok(Page { ids: rows.into_iter().map(|(_, id)| ResourceId(*id)).collect(), next })
     }
 
     fn integer_index_keys<K>(
@@ -765,9 +764,9 @@ impl<'a> View<'a> {
             return Ok(Vec::new());
         }
         let from = eq.iter().cloned().chain([Value::Int(after)]).collect();
-        let rows = self.state.index_rows(kind, at, eq, Some((at, from, i64::MAX)));
-        let keys = rows.filter_map(|(_, key, id)| match key.last() {
-            Some(Value::Int(order)) => Some((ResourceId(*id), *order)),
+        let rows = self.state.index_rows(kind, at, eq, Some((from, i64::MAX)));
+        let keys = rows.filter_map(|(key, id)| match key.values().pop() {
+            Some(Value::Int(order)) => Some((ResourceId(*id), order)),
             _ => None,
         });
         Ok(keys.filter(|(id, _)| self.state.identity(*id).is_some_and(|identity| identity.home == home)).take(limit).collect())
@@ -855,7 +854,7 @@ impl Read<'_> {
 
     /// A resource's identity and the sequence of its last entry.
     pub fn identity(&mut self, id: ResourceId) -> Result<Option<(Identity, u64)>, StoreError> {
-        Ok(self.state.identity(id).map(|identity| ((**identity).clone(), self.state.find(identity).position())))
+        Ok(self.state.identity(id).map(|identity| (identity.identity(), self.state.find(identity).position())))
     }
 
     /// The document `hash` names, which some entry or record here does.
@@ -897,7 +896,7 @@ impl Read<'_> {
             Some(created) => Ok(created),
             None => {
                 let identity = self.state.identity(id).ok_or(StoreError::NotFound { id })?;
-                Err(StoreError::NotCreated { identity: (**identity).clone() })
+                Err(StoreError::NotCreated { identity: identity.identity() })
             }
         }
     }
@@ -950,7 +949,7 @@ macro_rules! shared_reads {
             pub fn version(&mut self, kind: KindCode, id: ResourceId) -> Result<Option<u64>, StoreError> {
                 let view = self.view();
                 view.sql(kind)?;
-                Ok(view.state.placed(id).filter(|(identity, _)| identity.kind == kind).map(|(_, placed)| placed.held.record.position))
+                Ok(view.state.placed(id).filter(|(identity, _)| identity.kind == kind).map(|(_, placed)| placed.position))
             }
 
             /// The kind registered under `code`.
@@ -1001,7 +1000,7 @@ macro_rules! shared_reads {
 
             /// This home's newest change naming `record` as an item.
             pub fn latest_own_change_naming(&mut self, record: &Identity) -> Result<Option<ChangeHeader>, StoreError> {
-                Ok(self.view().state.naming(record).map(|change| (**change).clone()))
+                Ok(self.view().state.naming(record))
             }
 
             /// The highest sequence taken (this home) or held (another home) for `home`; 0 when none.
@@ -1188,7 +1187,7 @@ impl Write<'_> {
         self.append(Entry::Event(event), Some(&header))?;
         if let Found::Held(placed) = self.draft.state.find(&identity) {
             let set = self.core.kinds.get(kind).ok_or(StoreError::UnknownKind { code: kind })?;
-            check_rows(set, &placed.held.record.rows)?;
+            check_rows(set, &placed.flat)?;
         }
         self.draft.told.kinds.insert(kind);
         Ok(home_seq)
@@ -1201,16 +1200,16 @@ impl Write<'_> {
             return Err(StoreError::WrongKind { id, expected: K::CODE, found: identity.kind });
         }
         if identity.home != self.core.home {
-            return Err(StoreError::NotHome { id, home: identity.home.clone() });
+            return Err(StoreError::NotHome { id, home: identity.home.to_owned() });
         }
-        Ok((**identity).clone())
+        Ok(identity.identity())
     }
 
     /// Refuses a stamp that is not the record's current version.
     fn current(&self, current: Stamp) -> Result<(), StoreError> {
         match self.draft.state.placed(current.id) {
             None => Err(StoreError::NotFound { id: current.id }),
-            Some((_, placed)) if placed.held.record.position != current.version => {
+            Some((_, placed)) if placed.position != current.version => {
                 Err(StoreError::Conflict { id: current.id, expected: current.version })
             }
             Some(_) => Ok(()),
@@ -1328,8 +1327,8 @@ impl Write<'_> {
             write.current(current)?;
             let event = parts.event.clone();
             let (_, placed) = write.draft.state.placed(current.id).ok_or(StoreError::NotFound { id: current.id })?;
-            let effect = effects::edge(sql, current.id, &placed.held.record.rows, parts)?;
-            write.require_documents(&effect, Some(&placed.held.record.rows))?;
+            let effect = effects::edge(sql, current.id, &placed.flat, parts)?;
+            write.require_documents(&effect, Some(&placed.flat))?;
             let cause = Cause::Edge { edge: event.edge, from: event.from, to: event.to };
             let version = write.record(identity, cause, change, (event.about, Some(event.arguments)), effect)?;
             Ok(Stamp { id: current.id, version })
@@ -1337,7 +1336,7 @@ impl Write<'_> {
     }
 
     /// Refuses an effect naming a document neither it, the record nor this store holds.
-    fn require_documents(&self, effect: &Effect, held: Option<&Rows>) -> Result<(), StoreError> {
+    fn require_documents(&self, effect: &Effect, held: Option<&Flat>) -> Result<(), StoreError> {
         let mut named = BTreeSet::new();
         for change in &effect.changes {
             let values = match change {
@@ -1355,7 +1354,7 @@ impl Write<'_> {
         }
         let mut near = BTreeSet::new();
         if let Some(held) = held {
-            crate::engine_state::row_documents(held, &mut near);
+            held.documents(&mut near);
         }
         let far: Vec<Hash> = named.into_iter().filter(|hash| !near.contains(hash)).collect();
         match self.view().documents(&far) {
@@ -1474,7 +1473,7 @@ impl Write<'_> {
                 return Err(StoreError::NotFound { id: id.unwrap_or(ResourceId(0)) });
             }
             let held = match self.draft.state.find(&identity) {
-                Found::Held(placed) => Some(&placed.held.record.rows),
+                Found::Held(placed) => Some(&placed.flat),
                 _ => None,
             };
             self.require_documents(&event.effect, held)?;

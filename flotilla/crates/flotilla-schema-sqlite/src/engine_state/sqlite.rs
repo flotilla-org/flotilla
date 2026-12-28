@@ -211,7 +211,7 @@ impl EngineState for SqliteState {
             if records.is_empty() && deleted.is_empty() {
                 continue;
             }
-            parts.push(self.codec.write(kind, &records, deleted.iter().map(|(name, position)| (name.as_str(), *position)))?);
+            parts.push(self.codec.write(kind, records, deleted.iter().map(|(name, position)| (name.as_str(), *position)))?);
         }
         parts.extend(extras.unknown_parts());
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));
@@ -227,7 +227,7 @@ impl EngineState for SqliteState {
                 || StateError::Snapshot { log: log.to_owned(), kind: part.kind.clone(), reason: "a second part of the kind".into() };
             match self.codec.knows(&part.kind) {
                 Some(kind) => {
-                    if kinds.insert(kind, self.codec.read(log, kind, part)?).is_some() {
+                    if kinds.insert(kind, self.codec.read(log, kind, part, |held| held)?).is_some() {
                         return Err(duplicate());
                     }
                 }
