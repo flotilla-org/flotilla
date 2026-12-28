@@ -45,7 +45,6 @@ impl ParsedObservationResponse {
 #[derive(Clone, Copy)]
 pub enum QueryShape {
     BoundBatch,
-    BoardBatch,
     HistoryComments,
     HistoryReviews,
     HistoryThreads,
@@ -56,7 +55,6 @@ impl QueryShape {
     fn as_str(self) -> &'static str {
         match self {
             Self::BoundBatch => "bound-batch",
-            Self::BoardBatch => "board-batch",
             Self::HistoryComments => "history-comments",
             Self::HistoryReviews => "history-reviews",
             Self::HistoryThreads => "history-threads",
@@ -65,7 +63,7 @@ impl QueryShape {
         }
     }
     fn is_history(self) -> bool {
-        !matches!(self, Self::BoundBatch | Self::BoardBatch)
+        !matches!(self, Self::BoundBatch)
     }
 }
 
@@ -74,8 +72,6 @@ impl QueryShape {
 #[derive(bon::Builder)]
 pub struct ObservationTelemetry<'a> {
     scope: &'a str,
-    #[builder(default = "change request")]
-    observer: &'static str,
     subjects: usize,
     #[builder(default = Instant::now())]
     started: Instant,
@@ -92,10 +88,6 @@ pub struct ObservationTelemetry<'a> {
 impl<'a> ObservationTelemetry<'a> {
     pub fn new(scope: &'a str, subjects: usize) -> Self {
         Self::builder().scope(scope).subjects(subjects).build()
-    }
-
-    pub fn board(scope: &'a str, subjects: usize) -> Self {
-        Self::builder().scope(scope).subjects(subjects).observer("dispatch board").build()
     }
 
     pub fn call(&mut self, shape: QueryShape, subjects: usize) -> ObservationCall<'_, 'a> {
@@ -118,7 +110,7 @@ impl<'a> ObservationTelemetry<'a> {
         let error_messages = errors.into_iter().flatten().filter_map(|error| error["message"].as_str()).collect::<Vec<_>>();
         let limit = parsed.and_then(|parsed| parsed.limit.as_ref());
         tracing::info!(
-            observer = self.observer, scope = %self.scope, query_shape = shape.as_str(), subject_count = subjects,
+            observer = "change request", scope = %self.scope, query_shape = shape.as_str(), subject_count = subjects,
             status = ?parsed.map(|parsed| parsed.response.status).filter(|status| *status != 0), transport_failure = parsed.is_none(),
             x_ratelimit_limit = ?response_header(headers, "x-ratelimit-limit"),
             x_ratelimit_remaining = ?response_header(headers, "x-ratelimit-remaining"),
@@ -161,7 +153,7 @@ impl Drop for ObservationCall<'_, '_> {
 impl Drop for ObservationTelemetry<'_> {
     fn drop(&mut self) {
         tracing::info!(
-            observer = self.observer, scope = %self.scope, subject_count = self.subjects,
+            observer = "change request", scope = %self.scope, subject_count = self.subjects,
             calls = self.calls, history_calls = self.history_calls,
             cost = self.cost, unknown_cost_calls = self.unknown_cost_calls,
             elapsed_ms = self.started.elapsed().as_millis() as u64,
@@ -290,43 +282,16 @@ mod tests {
         assert!(transport.contains("status=None"), "a failed transport has no HTTP response status: {transport}");
         assert!(!text.contains("secret-token") && !text.contains("private-review-body"), "logs must omit credentials and review content");
     }
-    // #2928: board batches share observation telemetry, including quota headers,
-    // bounded subject count, exact cost and aggregate unknown-cost accounting.
-    #[test]
-    fn board_budget_telemetry_uses_shared_fields() {
-        let logs = Arc::new(Mutex::new(Vec::new()));
-        let writer = LogWriter(logs.clone());
-        let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_writer(move || writer.clone()).finish();
-        tracing::subscriber::with_default(subscriber, || {
-            let mut telemetry = ObservationTelemetry::board("team/repo", 20);
-            record(&mut telemetry, QueryShape::BoardBatch, 20,
-                Some("HTTP/2 200 OK\r\nX-RateLimit-Remaining: 4998\r\nX-RateLimit-Used: 2\r\nX-RateLimit-Reset: 1893456000\r\n\r\n{\"data\":{\"rateLimit\":{\"cost\":2}}}"), std::time::Duration::ZERO);
-        });
-        let text = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf8");
-        for field in [
-            "observer=\"dispatch board\"",
-            "query_shape=\"board-batch\"",
-            "subject_count=20",
-            "calls=1",
-            "cost=2",
-            "x_ratelimit_remaining=Some(\"4998\")",
-            "x_ratelimit_used=Some(\"2\")",
-            "x_ratelimit_reset=Some(\"1893456000\")",
-            "unknown_cost_calls=0",
-        ] {
-            assert!(text.contains(field), "missing {field}: {text}");
-        }
-    }
     // A cancelled query may have spent points without returning headers/cost.
     // Its call and cycle must report one attempt with unknown cost, not zero.
     #[test]
-    fn cancelled_board_call_is_visible_with_unknown_cost() {
+    fn cancelled_call_is_visible_with_unknown_cost() {
         let logs = Arc::new(Mutex::new(Vec::new()));
         let writer = LogWriter(logs.clone());
         let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_writer(move || writer.clone()).finish();
         tracing::subscriber::with_default(subscriber, || {
-            let mut telemetry = ObservationTelemetry::board("team/repo", 20);
-            let call = telemetry.call(QueryShape::BoardBatch, 20);
+            let mut telemetry = ObservationTelemetry::new("team/repo", 20);
+            let call = telemetry.call(QueryShape::BoundBatch, 20);
             drop(call);
         });
         let text = String::from_utf8(logs.lock().expect("logs").clone()).expect("utf8");

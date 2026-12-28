@@ -919,7 +919,6 @@ mod tests {
         assert_eq!(palette_input_state("cr"), PaletteInputState::Unavailable);
         assert_eq!(palette_input_state("host kiwi list"), PaletteInputState::Unavailable);
         assert_eq!(palette_input_state("repo example providers"), PaletteInputState::Unavailable);
-        assert_eq!(palette_input_state("dispatch queue"), PaletteInputState::Unavailable);
         assert_eq!(palette_input_state("fulfilment list"), PaletteInputState::Unavailable);
     }
 
@@ -963,7 +962,6 @@ mod tests {
         let model = empty_model();
         let values: Vec<String> = palette_completions("", &model, &Default::default()).into_iter().map(|item| item.value).collect();
         assert!(!values.contains(&"fulfilment".to_string()));
-        assert!(!values.contains(&"dispatch".to_string()));
     }
 
     #[test]

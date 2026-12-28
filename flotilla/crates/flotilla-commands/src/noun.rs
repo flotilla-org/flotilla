@@ -2,9 +2,8 @@ use clap::Subcommand;
 
 use crate::{
     commands::{
-        agent::AgentNoun, checkout::CheckoutNoun, convoy::ConvoyNoun, cr::CrNoun, crew::CrewNoun, dispatch::DispatchNoun,
-        environment::EnvironmentNoun, fulfilment::FulfilmentNoun, issue::IssueNoun, project::ProjectNoun, repo::RepoNoun,
-        workflow_template::WorkflowTemplateNoun,
+        agent::AgentNoun, checkout::CheckoutNoun, convoy::ConvoyNoun, cr::CrNoun, crew::CrewNoun, environment::EnvironmentNoun,
+        fulfilment::FulfilmentNoun, issue::IssueNoun, project::ProjectNoun, repo::RepoNoun, workflow_template::WorkflowTemplateNoun,
     },
     Resolved,
 };
@@ -17,7 +16,6 @@ pub enum NounCommand {
     Environment(EnvironmentNoun),
     Checkout(CheckoutNoun),
     Convoy(ConvoyNoun),
-    Dispatch(DispatchNoun),
     Crew(Box<CrewNoun>),
     Cr(CrNoun),
     Issue(IssueNoun),
@@ -35,7 +33,6 @@ impl NounCommand {
             NounCommand::Environment(noun) => noun.resolve(),
             NounCommand::Checkout(noun) => noun.resolve(),
             NounCommand::Convoy(noun) => noun.resolve(),
-            NounCommand::Dispatch(noun) => noun.resolve(),
             NounCommand::Crew(noun) => noun.resolve(),
             NounCommand::Cr(noun) => noun.resolve(),
             NounCommand::Issue(noun) => noun.resolve(),

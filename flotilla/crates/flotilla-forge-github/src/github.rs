@@ -96,13 +96,6 @@ pub struct GhApiFailureResponse {
     pub legacy_error: String,
 }
 
-impl GhApiFailure {
-    /// The text a caller of [`GhApi::get_with_headers`] sees for this failure.
-    pub fn legacy_message(self) -> String {
-        self.response.map(|response| response.legacy_error).unwrap_or_else(|| self.error.to_string())
-    }
-}
-
 impl From<ObservationError> for GhApiFailure {
     fn from(error: ObservationError) -> Self {
         Self { error, response: None }

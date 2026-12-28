@@ -13764,7 +13764,6 @@ rust_library(
         "//third-party:sha2",
         "//third-party:tokio",
         "//third-party:tracing",
-        "//third-party:urlencoding",
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
@@ -13828,7 +13827,6 @@ rust_test(
         "//third-party:tokio",
         "//third-party:tracing",
         "//third-party:tracing-subscriber",
-        "//third-party:urlencoding",
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
@@ -13900,7 +13898,6 @@ rust_test(
         "//third-party:tokio",
         "//third-party:tracing",
         "//third-party:tracing-subscriber",
-        "//third-party:urlencoding",
         ":flotilla-forge-github",
     ],
     named_deps = {},
@@ -13973,7 +13970,6 @@ rust_test(
         "//third-party:tokio",
         "//third-party:tracing",
         "//third-party:tracing-subscriber",
-        "//third-party:urlencoding",
         ":flotilla-forge-github",
     ],
     named_deps = {},
@@ -14159,7 +14155,7 @@ export_file(
 
 rust_library(
     name = "flotilla-github-providers",
-    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/github_board_tests.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**", "crates/flotilla-github-providers/tests/**", "crates/flotilla-github-providers/benches/**"]),
+    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**", "crates/flotilla-github-providers/tests/**", "crates/flotilla-github-providers/benches/**"]),
     crate = "flotilla_github_providers",
     crate_root = "crates/flotilla-github-providers/src/lib.rs",
     edition = "2021",
@@ -14221,7 +14217,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-github-providers-unittest",
-    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/github_board_tests.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**"]),
     crate = "flotilla_github_providers",
     crate_root = "crates/flotilla-github-providers/src/lib.rs",
     edition = "2021",
@@ -14296,7 +14292,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-github-providers-test-poll_memory",
-    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/github_board_tests.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**"]),
     crate = "poll_memory",
     crate_root = "crates/flotilla-github-providers/tests/poll_memory.rs",
     edition = "2021",
@@ -14373,7 +14369,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-github-providers-rustfmt",
-    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/github_board_tests.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-github-providers/src/lib.rs", "crates/flotilla-github-providers/tests/poll_memory.rs"],
     },
@@ -14928,7 +14924,6 @@ rust_library(
         "//third-party:futures",
         "//third-party:serde_json",
         "//third-party:tracing",
-        "//third-party:url",
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
@@ -14985,7 +14980,6 @@ rust_test(
         "//third-party:serde_json",
         "//third-party:tokio",
         "//third-party:tracing",
-        "//third-party:url",
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",

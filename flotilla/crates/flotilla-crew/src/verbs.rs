@@ -12,9 +12,9 @@
 //! `convoy.artifacts`); a crew reads its project's artifacts (`project.artifacts`,
 //! `project.artifact`); the convoy's crew, a crew's card and address book are read through it
 //! (`convoy.crew`, `convoy.capabilities`, `convoy.contacts`); and a project's supervisor rules on a
-//! stalled seat (`convoy.supervise`) and reads its project (`project.explain`,
-//! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
-//! answers with a [`CommandValue`], as JSON, which a client prints as it prints a command's.
+//! stalled seat (`convoy.supervise`) and reads its project (`project.explain`, `project.fleet`,
+//! `project.stalls`). Each answers with a [`CommandValue`], as JSON, which a client prints as it
+//! prints a command's.
 //!
 //! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, `message.relaunch`, #5002) send and
 //! take messages as their caller, a crew as itself.
@@ -23,8 +23,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
 use flotilla_protocol::{
-    CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, DispatchBoardResponse, DispatchQueueResponse,
-    FleetListResponse, SessionLogListing, SessionLogPage, SessionLogUnsaved,
+    CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, FleetListResponse, SessionLogListing,
+    SessionLogPage, SessionLogUnsaved,
 };
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use futures::future::BoxFuture;
@@ -91,16 +91,6 @@ pub trait ConvoyCommands: Send + Sync {
     async fn explain_project(&self, name: &str) -> Result<Value, String> {
         let _ = name;
         unserved("projects are read")
-    }
-
-    async fn dispatch_board(&self, project: &str) -> Result<DispatchBoardResponse, String> {
-        let _ = project;
-        unserved("dispatch boards are read")
-    }
-
-    async fn dispatch_queue(&self, project: &str) -> Result<DispatchQueueResponse, String> {
-        let _ = project;
-        unserved("dispatch queues are read")
     }
 
     /// `project`'s convoys and their crews, or its `convoy`'s alone.

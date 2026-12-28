@@ -96,11 +96,11 @@ use self::seed::{own_kinds, own_unreadable, past_unreadable, register_startup_re
 use self::state::ControllerRuntimeState;
 use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
-    spawn_convoy_ensure_reconciler_task, spawn_dispatch_reconciler_task, spawn_environment_orphan_sweep_task,
-    spawn_heartbeat_task_with_credentials, spawn_host_description_projection_task, spawn_local_fulfilment_probe_task,
-    spawn_manifest_reconciler_task, spawn_named_controller, spawn_periodic_task, spawn_provisioned_environment_reconciliation_task,
-    spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task, spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot,
-    CheckoutArchiveSweep, PeriodicTaskStart, MANIFEST_RECONCILE_INTERVAL,
+    spawn_convoy_ensure_reconciler_task, spawn_environment_orphan_sweep_task, spawn_heartbeat_task_with_credentials,
+    spawn_host_description_projection_task, spawn_local_fulfilment_probe_task, spawn_manifest_reconciler_task, spawn_named_controller,
+    spawn_periodic_task, spawn_provisioned_environment_reconciliation_task, spawn_sleep_inhibitor_task, spawn_ssh_fulfilment_probe_task,
+    spawn_startup_restoration, spawn_vessel_requests, CheckoutArchiveRoot, CheckoutArchiveSweep, PeriodicTaskStart,
+    MANIFEST_RECONCILE_INTERVAL,
 };
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
@@ -798,7 +798,6 @@ impl StartupRestoration {
             daemon.finish_environment_adoption();
             return futures::future::pending::<Result<(), ResourceError>>().await;
         };
-        controller_tasks.push(AbortOnDropHandle::new(spawn_dispatch_reconciler_task(Arc::clone(daemon), options.namespace.clone())));
         controller_tasks.push(AbortOnDropHandle::new(spawn_convoy_ensure_reconciler_task(
             Arc::clone(state),
             options.namespace.clone(),
