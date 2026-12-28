@@ -7,7 +7,7 @@ use std::{collections::HashSet, time::Instant};
 use wgpu::*;
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalSize, Size},
     event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent},
     event_loop::{ActiveEventLoop, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
@@ -63,7 +63,7 @@ impl Stage {
         let attributes = Window::default_attributes()
             .with_active(show.mode != Mode::Unattended)
             .with_title(show.film.title)
-            .with_inner_size(LogicalSize::new(1280, 720));
+            .with_inner_size(show.initial_size);
         let window = events.create_window(attributes).expect("window");
         let host = block_on(WindowSurface::open(window, |_| DeviceDescriptor::default()))
             .expect("window surface");
@@ -100,6 +100,7 @@ impl Stage {
 }
 
 struct Show {
+    initial_size: Size,
     stage: Option<Stage>,
     seconds: f32,
     paused: bool,
@@ -132,7 +133,19 @@ impl Show {
             .find_map(|a| a.parse::<f32>().ok())
             .unwrap_or(0.);
         assert!(seconds.is_finite() && film.duration.is_finite() && film.duration > 0.);
+        let initial_size = args
+            .iter()
+            .find_map(|a| a.strip_prefix("window-pixels="))
+            .map(|size| {
+                let (width, height) = size.split_once('x').expect("window-pixels=WxH");
+                let width: u32 = width.parse().expect("physical width");
+                let height: u32 = height.parse().expect("physical height");
+                assert!(width > 0 && height > 0);
+                Size::Physical(PhysicalSize::new(width, height))
+            })
+            .unwrap_or_else(|| LogicalSize::new(1280, 720).into());
         Self {
+            initial_size,
             stage: None,
             seconds,
             paused: mode != Mode::Unattended && has("paused"),
@@ -304,6 +317,14 @@ impl Film {
             .expect("event loop")
             .run_app(&mut show)
             .expect("viewer");
+        #[cfg(all(feature = "display", target_os = "macos"))]
+        if let Some(probe) = show.stage.as_ref().and_then(|stage| stage.host.probe()) {
+            for n in 1..=probe.issued() {
+                let [start, acquired, callback, w, h] = probe.acquisition(n);
+                let shown = probe.stamp(n);
+                println!("present,{n},{start},{acquired},{callback},{shown},{w},{h}");
+            }
+        }
         if show.mode == Mode::Unattended {
             eprintln!(
                 "{} submitted {} frames completed={} focused={}",

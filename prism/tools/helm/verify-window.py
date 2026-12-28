@@ -111,9 +111,9 @@ def cover_rehearsal(step, enabled):
     print("Verified both lenses in Swell and the bench, depth enabled", enabled)
 
 
-def run(binary, reference, output):
+def run(binary, reference, output, exercise=None, diagnostics=None):
     with subprocess.Popen([binary, "--rehearse", output], stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True) as child:
+                          stdout=subprocess.PIPE, stderr=diagnostics, text=True) as child:
         try:
             def receive():
                 if not select.select([child.stdout], [], [], 15)[0]:
@@ -154,19 +154,32 @@ def run(binary, reference, output):
                 print(path.name, command, row[1:7], match or "", flush=True)
                 return row, image
 
-            if os.getenv("HELM_TEST_SPATIAL"):
-                path = Path(os.environ["HELM_BINDING"])
-                def swap(text):
+            def anchor(prefix):
+                print(prefix + "anchor", file=child.stdin, flush=True)
+                return receive().split()
+
+            if exercise:
+                exercise(step, anchor)
+            elif os.getenv("HELM_TEST_SPATIAL"):
+                def swap(key=None, *, covered=False):
+                    if os.getenv("HELM_EDIT_REPLAY"):
+                        return
+                    text = "null"
+                    if key:
+                        text = (Path(__file__).parent/'recipes/independent'/f'{key}.json').read_text()
+                        if covered:
+                            recipe = json.loads(text)
+                            recipe['follow'] = 'strip-2'
+                            recipe['spatial']['lift_mm'] = [12, 20]
+                            text = json.dumps(recipe)
+                    path = Path(os.environ["HELM_BINDING"])
                     tmp = path.with_suffix(".new")
                     tmp.write_text(text)
                     tmp.replace(path)
                     time.sleep(.75)
-                def anchor(prefix):
-                    print(prefix+"anchor",file=child.stdin,flush=True)
-                    return receive().split()
                 step("show")
                 for key, name in [('a','ember'),('b','tide')]:
-                    swap((Path(__file__).parent/'recipes/independent'/f'{key}.json').read_text())
+                    swap(key)
                     step('show')
                     for prefix in ('','other '):
                         _,before = step(prefix+"show")
@@ -182,10 +195,7 @@ def run(binary, reference, output):
                         _,again=step(prefix+'down '+' '.join(anchor(prefix)[2:]))
                         assert again==after,(key,prefix,'third tap did not restore on')
                         assert step(prefix+'reset')[1]==before
-                covered=json.loads((Path(__file__).parent/'recipes/independent/a.json').read_text())
-                covered['follow']='strip-2'
-                covered['spatial']['lift_mm']=[12,20]
-                swap(json.dumps(covered))
+                swap("a", covered=True)
                 _,clear=step("show")
                 _,blocked=step("cover")
                 assert blocked!=clear
@@ -194,7 +204,7 @@ def run(binary, reference, output):
                 assert step('cover')[1]==clear
                 assert step('down '+' '.join(anchor('')[2:]))[1]!=clear
                 step('reset')
-                swap("null")
+                swap()
                 step("show")
                 assert anchor("")==["none"]
             elif os.getenv('HELM_TEST_BINDING'):
@@ -293,7 +303,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if os.getenv('HELM_TEST_SPATIAL'):
         os.environ['HELM_PICK_DEPTH']='1'
-    if os.getenv('HELM_TEST_BINDING') or os.getenv('HELM_TEST_SPATIAL'):
+    if os.getenv('HELM_EDIT_REPLAY'):
+        os.environ.update(HELM_PAIR='1')
+        run(args.binary.resolve(), args.reference, args.output)
+    elif os.getenv('HELM_TEST_BINDING') or os.getenv('HELM_TEST_SPATIAL'):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'binding.json'
             path.write_text('null')

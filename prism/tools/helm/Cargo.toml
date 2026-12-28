@@ -25,10 +25,10 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06","x
 [features]
 suspension = ["dep:prism-dynamics"]
 window = ["prism-world/rehearsal", "dep:winit", "dep:arrayvec", "dep:half"]
-display = ["window", "dep:cc"]
+display = ["window", "dep:prism-native-surface"]
 
-[build-dependencies]
-cc = { version = "1", optional = true }
+[target.'cfg(target_os = "macos")'.dependencies]
+prism-native-surface = {path="../native-surface", features=["display"], optional=true}
 
 [dev-dependencies]
 prism-shot-viewer = { path = "../shot-viewer", features = ["offline"] }
