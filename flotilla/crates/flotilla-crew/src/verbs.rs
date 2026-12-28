@@ -16,7 +16,7 @@
 //! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
 //! answers with a [`CommandValue`], as JSON, which a client prints as it prints a command's.
 //!
-//! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, #5002) send and
+//! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, `message.relaunch`, #5002) send and
 //! take messages as their caller, a crew as itself.
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ mod message;
 mod session;
 mod wait;
 
-pub use message::{answered, sent, MessageCall, MessageSend};
+pub use message::{answered, relaunched, sent, MessageCall, MessageSend};
 pub use session::SessionSend;
 pub use wait::WaitReads;
 

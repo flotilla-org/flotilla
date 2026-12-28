@@ -6,6 +6,9 @@ fn main() {
     // The playback contract test, compiled with each platform's header smoke.
     println!("cargo:rerun-if-changed=include/jackstay_audio.h");
     println!("cargo:rerun-if-changed=src/native/c_playback_contract.c");
+    // The linked source in C, which needs POSIX threads.
+    println!("cargo:rerun-if-changed=include/jackstay_linked.h");
+    println!("cargo:rerun-if-changed=src/native/c_linked_source.c");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let backend_macos = std::env::var_os("CARGO_FEATURE_BACKEND_MACOS").is_some();
     let backend_linux = std::env::var_os("CARGO_FEATURE_BACKEND_LINUX").is_some();
@@ -66,6 +69,7 @@ fn build_macos_shim() {
         .include("include")
         .file("src/native/c_abi_header_smoke.c")
         .file("src/native/c_playback_contract.c")
+        .file("src/native/c_linked_source.c")
         .compile("porthole_capture_transfer_c_abi_header_smoke");
     cc::Build::new()
         .include("include")
@@ -98,6 +102,7 @@ fn build_linux_shim() {
         .include("include")
         .file("src/native/c_abi_header_smoke.c")
         .file("src/native/c_playback_contract.c")
+        .file("src/native/c_linked_source.c")
         .file("src/native/linux_drm_shim.c")
         .file("src/native/linux_vulkan_shim.c")
         .file("src/native/linux_pipewire_shim.c");

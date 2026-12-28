@@ -175,8 +175,8 @@ pub use convoy::{
     VesselPlacementPin, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
 pub use convoy_ensure::{
-    admission_changes, distinct_repositories, ensure_roll_command, generation_changes, membership_changes, standing_branch, ConvoyEnsure,
-    ConvoyEnsureSpec, ConvoyEnsureStatus,
+    admission_changes, distinct_repositories, drift_message, ensure_roll_command, generation_changes, membership_changes, standing_branch,
+    ConvoyEnsure, ConvoyEnsureSpec, ConvoyEnsureStatus,
 };
 pub use credential::{
     capped_github_app_permissions, permission_level_rank, read_only_github_app_permissions, validate_matching_grant_permissions,

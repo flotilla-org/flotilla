@@ -8,7 +8,6 @@ publish = false
 [dependencies]
 jackstay = { path = "../../../jackstay/crates/jackstay", features = ["backend-macos"] }
 jackstay-producer = { path = "../../../jackstay/crates/jackstay-producer" }
+jackstay-wgpu = { path = "../../../jackstay/crates/jackstay-wgpu" }
 prism-loom = { path = "../../crates/loom" }
 wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
-objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLDevice", "MTLTexture", "MTLPixelFormat", "MTLResource", "objc2-io-surface"] }
-objc2-io-surface = "0.3.2"

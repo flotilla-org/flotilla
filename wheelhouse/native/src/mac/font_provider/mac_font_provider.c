@@ -36,6 +36,8 @@ mac_fp_font_release(MAC_FP_Font *font)
 {
   if(font != 0)
   {
+    if(font->coverage_font) { CFRelease(font->coverage_font); }
+    if(font->raster_font) { CFRelease(font->raster_font); }
     if(font->colr != 0) { CFRelease(font->colr); }
     if(font->cblc != 0) { CFRelease(font->cblc); }
     if(font->cbdt != 0) { CFRelease(font->cbdt); }
@@ -250,7 +252,8 @@ fp_font_has_codepoint(FP_Handle handle, U32 codepoint)
   B32 result = 0;
   if(font != 0 && font->cg_font != 0)
   {
-    CTFontRef ct_font = CTFontCreateWithGraphicsFont(font->cg_font, 12.f, 0, 0);
+    if(!font->coverage_font) { font->coverage_font = CTFontCreateWithGraphicsFont(font->cg_font, 12.f, 0, 0); }
+    CTFontRef ct_font = font->coverage_font;
     if(ct_font != 0)
     {
       U16 buffer[2] = {0};
@@ -260,7 +263,6 @@ fp_font_has_codepoint(FP_Handle handle, U32 codepoint)
         CGGlyph glyphs[2] = {0};
         result = CTFontGetGlyphsForCharacters(ct_font, (UniChar *)buffer, glyphs, encoded_size);
       }
-      CFRelease(ct_font);
     }
   }
   return result;
@@ -276,7 +278,13 @@ fp_raster(Arena *arena, FP_Handle handle, F32 size, FP_RasterFlags flags, String
   if(font != 0 && font->cg_font != 0)
   {
     F32 pixel_size = (96.f/72.f) * size;
-    CTFontRef ct_font = CTFontCreateWithGraphicsFont(font->cg_font, pixel_size, 0, 0);
+    if(!font->raster_font || font->raster_size != pixel_size)
+    {
+      if(font->raster_font) { CFRelease(font->raster_font); }
+      font->raster_font = CTFontCreateWithGraphicsFont(font->cg_font, pixel_size, 0, 0);
+      font->raster_size = pixel_size;
+    }
+    CTFontRef ct_font = font->raster_font;
     if(ct_font != 0)
     {
       B32 tight_bounds = !!(flags & FP_RasterFlag_TightBounds);
@@ -446,7 +454,6 @@ fp_raster(Arena *arena, FP_Handle handle, F32 size, FP_RasterFlags flags, String
         }
         CFRelease(cf_string);
       }
-      CFRelease(ct_font);
     }
   }
   scratch_end(scratch);

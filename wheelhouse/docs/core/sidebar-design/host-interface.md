@@ -260,6 +260,12 @@ Address).
   with dirty marks and the sidebar sections it moved
   (`wheelhouse_dock_restore_free`).
 
+## From ABI 25
+
+ABI 26 gives a button (`WheelhouseActButton`) `asks` and `act`: an action that asks first is
+opened at `act` among the actions, where its question is, rather than pressed. A host built
+against ABI 25 must be rebuilt.
+
 ## From ABI 24
 
 ABI 25 makes the overview's frame the resolved visible scene
