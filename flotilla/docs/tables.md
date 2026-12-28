@@ -188,7 +188,7 @@ object
 address
 ```
 
-All but `address` are Frictionless types. `address` is a flotilla extension: the column holds canonical ADR 0066 addresses (`crates/flotilla-address`), as text. Address columns are the `interned` columns whose values are addresses; a condition shares their storage but is a `string`.
+All but `address` are Frictionless types. `address` is a flotilla extension: the column holds canonical ADR 0066 addresses (`crates/flotilla-address`, over the shared format in `rigging/crates/rigging-address`), as text. Address columns are the `interned` columns whose values are addresses; a condition shares their storage but is a `string`.
 
 ### Constraints
 

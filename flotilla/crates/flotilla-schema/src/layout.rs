@@ -18,6 +18,7 @@ use crate::{
         ColumnDef, ColumnType, Described, Expansion, FieldColumns, Guard, Index, SchemaMode, Subject, Table, TableRole, TableSet, When,
     },
     value::KindCode,
+    OpenKind,
 };
 
 /// The root column marking a record of a closed kind ([`Layout::closed`]) as holding a part this
@@ -229,17 +230,17 @@ impl Layout {
 
     /// Declares the current table's rows to be subjects of `kind`, whose canonical address is in
     /// the column `field` (#4199). The column must be declared, and hold addresses.
-    pub fn subject(&mut self, kind: flotilla_address::Kind, field: &str) {
+    pub fn subject(&mut self, kind: impl Into<OpenKind<'static>>, field: &str) {
         let table = self.frames.last().expect("layout has a current table").table;
-        self.set.tables[table].declare_subject(Some(kind), field);
+        self.set.tables[table].declare_subject(Some(kind.into()), field);
     }
 
     /// Declares that each record's name is the canonical address of a subject of `kind`: the root
     /// table's rows are those subjects, read with the name as their `address` field.
-    pub fn named_by_address(&mut self, kind: flotilla_address::Kind) {
+    pub fn named_by_address(&mut self, kind: impl Into<OpenKind<'static>>) {
         let root = &mut self.set.tables[0];
         root.described.push(Described::NamedByAddress { column: NAMED_ADDRESS });
-        root.subject = Some(Subject { kind: Some(kind), field: NAMED_ADDRESS.to_owned() });
+        root.subject = Some(Subject { kind: Some(kind.into()), field: NAMED_ADDRESS.to_owned() });
     }
 
     /// Declares the kind closed: its root gains the store's nullable `unread` column, which marks a

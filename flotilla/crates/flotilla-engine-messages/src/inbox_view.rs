@@ -755,7 +755,7 @@ pub(crate) fn description() -> TableSet {
     let mut set = <InboxRow as Describe>::table_set();
     let table = &mut set.tables[0];
     table.name = INBOX.to_owned();
-    table.declare_subject(Some(AddressKind::Message), "address");
+    table.declare_subject(Some(AddressKind::Message.token()), "address");
     table.described.extend([
         Described::Role { column: "title", role: "caption" },
         Described::Role { column: "place", role: "place" },
@@ -764,7 +764,11 @@ pub(crate) fn description() -> TableSet {
         Described::Role { column: "evidence", role: "links" },
         Described::Role { column: "state", role: "badge" },
         Described::Role { column: "kind", role: "badge" },
-        Described::About { column: "convoy", kind: AddressKind::Convoy, fills: &[("role", "subject", AddressKind::Role)] },
+        Described::About {
+            column: "convoy",
+            kind: AddressKind::Convoy.token(),
+            fills: const { &[("role", "subject", AddressKind::Role.token())] },
+        },
     ]);
     set
 }

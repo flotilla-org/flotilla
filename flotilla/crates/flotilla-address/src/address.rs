@@ -1,31 +1,94 @@
-use std::{fmt, hash, str::FromStr};
+use std::{fmt, str::FromStr};
 
-use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
+use rigging_address::{Grammar, Kind as OpenKind, Qualifier};
+use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::{
-    encoding::{decode_canonical, encode_into},
     forge::{validate_forge_id, Forge, ForgeKind, GITHUB_FORGE_ID},
     Error, Kind,
 };
 
-/// The reserved artifact subject segment token.
-pub(crate) const OF: &str = "of";
-
 /// One `kind:value` segment, holding the decoded value.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Segment {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Segment<'a> {
     kind: Kind,
-    value: String,
+    value: &'a str,
 }
 
-impl Segment {
+impl<'a> Segment<'a> {
     pub fn kind(&self) -> Kind {
         self.kind
     }
 
-    pub fn value(&self) -> &str {
-        &self.value
+    pub fn value(&self) -> &'a str {
+        self.value
     }
+}
+
+/// flotilla's rules about addresses (ADR 0066 §4), which every [`Address`] was built or parsed
+/// under.
+struct Shape;
+
+impl Grammar for Shape {
+    type Error = Error;
+
+    fn qualifier(&self) -> Qualifier {
+        Qualifier::Of
+    }
+
+    fn may_follow(&self, address: Option<&rigging_address::Address>, kind: OpenKind<'_>) -> Result<(), Error> {
+        let kind = Kind::try_from(kind)?;
+        let parent = address.map(kind_of);
+        if !kind.may_follow(parent) {
+            return Err(Error::Shape { kind, parent });
+        }
+        let above = || address.and_then(rigging_address::Address::parent).as_ref().map(kind_of);
+        // A host's role is one of its daemon's inboxes: messages, not artifacts, sit under it.
+        if kind == Kind::Artifact && above() == Some(Kind::Host) {
+            return Err(Error::ArtifactUnderHostRole);
+        }
+        // A role's session is reached by the role's inbox; only one with no role has its own.
+        if kind == Kind::Message && parent == Some(Kind::Session) && above() == Some(Kind::Role) {
+            return Err(Error::Shape { kind, parent });
+        }
+        Ok(())
+    }
+
+    fn check_value(&self, address: Option<&rigging_address::Address>, kind: OpenKind<'_>, value: &str) -> Result<(), Error> {
+        let kind = Kind::try_from(kind)?;
+        if kind == Kind::Account && address.map(kind_of) == Some(Kind::Usage) && normalise_usage(value) != value {
+            return Err(Error::InvalidValue { kind, value: value.to_string(), reason: "usage accounts are trimmed and lowercase" });
+        }
+        validate_value(kind, value)?;
+        if kind == Kind::Repo && address.is_some_and(|forge| forge.name() == GITHUB_FORGE_ID) {
+            validate_repository(ForgeKind::Github, value)?;
+            if !ForgeKind::Github.is_normal_repository(value) {
+                return Err(Error::InvalidValue { kind, value: value.to_string(), reason: "a GitHub repository is lowercase" });
+            }
+        }
+        Ok(())
+    }
+
+    /// Only an artifact is qualified, and only by `of:` (ADR 0066 §8).
+    fn may_qualify(&self, address: Option<&rigging_address::Address>, qualifier: Qualifier) -> Result<(), Error> {
+        match qualifier {
+            Qualifier::Of if address.map(kind_of) == Some(Kind::Artifact) => Ok(()),
+            Qualifier::Of => Err(Error::OfNotAfterArtifact),
+            Qualifier::About => Err(Error::UnknownKind(qualifier.to_string())),
+        }
+    }
+
+    fn check_whole(&self, address: &rigging_address::Address) -> Result<(), Error> {
+        if kind_of(address) == Kind::Artifact && address.about().is_none() {
+            return Err(Error::ArtifactWithoutSubject);
+        }
+        Ok(())
+    }
+}
+
+/// The kind of an address checked by [`Shape`].
+fn kind_of(address: &rigging_address::Address) -> Kind {
+    Kind::try_from(address.kind()).expect("flotilla's grammar admits only its own kinds")
 }
 
 /// The name of a thing by its natural key (ADR 0066).
@@ -36,12 +99,9 @@ impl Segment {
 /// the address is built, and is the address's identity: equality, ordering
 /// and hashing all use it, so ordering matches the byte order a stored prefix
 /// scan sees.
-#[derive(Clone)]
-pub struct Address {
-    segments: Vec<Segment>,
-    of: Option<String>,
-    text: String,
-}
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(transparent)]
+pub struct Address(rigging_address::Address);
 
 impl Address {
     /// A Project: `project:<name>`.
@@ -67,7 +127,7 @@ impl Address {
     /// A repository: `forge:<id>/repo:<owner/repo>`, in the forge kind's case.
     pub fn repository(forge: &Forge, repository: &str) -> Result<Self, Error> {
         validate_repository(forge.kind(), repository)?;
-        Self::forge(forge).push(Kind::Repo, forge.kind().normalise_repository(repository))
+        Self::forge(forge).extend(Kind::Repo, &forge.kind().normalise_repository(repository))
     }
 
     /// A change request in a repository.
@@ -94,7 +154,10 @@ impl Address {
 
     /// A one-segment address of a root kind.
     pub fn root(kind: Kind, value: &str) -> Result<Self, Error> {
-        Self::empty().child(kind, value)
+        if kind == Kind::Repo {
+            return Err(Error::RepositoryNeedsForge);
+        }
+        rigging_address::Address::root_with(kind.token(), value, &Shape).map(Self)
     }
 
     /// This address extended by one segment.
@@ -105,7 +168,7 @@ impl Address {
         if kind == Kind::Repo {
             return Err(Error::RepositoryNeedsForge);
         }
-        self.clone().push(kind, value.to_string())
+        self.extend(kind, value)
     }
 
     /// An artifact slot under this role: `…/artifact:<kind>/of:<subject>`.
@@ -113,82 +176,32 @@ impl Address {
     /// When the subject is itself an address, pass its canonical text; it is
     /// encoded as one value (ADR 0066 §8).
     pub fn artifact(&self, kind: &str, subject: &str) -> Result<Self, Error> {
-        let mut address = self.child(Kind::Artifact, kind)?;
-        validate_value(Kind::Artifact, subject)?;
-        address.text.push('/');
-        address.text.push_str(OF);
-        address.text.push(':');
-        encode_into(subject, &mut address.text);
-        address.of = Some(subject.to_string());
-        Ok(address)
+        self.child(Kind::Artifact, kind)?.0.qualified_with(subject, &Shape).map(Self)
     }
 
-    fn empty() -> Self {
-        Self { segments: Vec::new(), of: None, text: String::new() }
-    }
-
-    fn push(mut self, kind: Kind, value: String) -> Result<Self, Error> {
-        if self.of.is_some() {
-            return Err(Error::OfNotLast);
-        }
-        let parent = self.segments.last().map(Segment::kind);
-        if !kind.may_follow(parent) {
-            return Err(Error::Shape { kind, parent });
-        }
-        // A host's role is one of its daemon's inboxes: messages, not artifacts, sit under it.
-        if kind == Kind::Artifact && self.segments.len() >= 2 && self.segments[self.segments.len() - 2].kind == Kind::Host {
-            return Err(Error::ArtifactUnderHostRole);
-        }
-        // A role's session is reached by the role's inbox; only one with no role has its own.
-        if kind == Kind::Message && parent == Some(Kind::Session) && self.segments[self.segments.len() - 2].kind == Kind::Role {
-            return Err(Error::Shape { kind, parent });
-        }
-        if kind == Kind::Account && parent == Some(Kind::Usage) && normalise_usage(&value) != value {
-            return Err(Error::InvalidValue { kind, value, reason: "usage accounts are trimmed and lowercase" });
-        }
-        validate_value(kind, &value)?;
-        if kind == Kind::Repo && self.segments[0].value == GITHUB_FORGE_ID {
-            validate_repository(ForgeKind::Github, &value)?;
-            if !ForgeKind::Github.is_normal_repository(&value) {
-                return Err(Error::InvalidValue { kind, value, reason: "a GitHub repository is lowercase" });
-            }
-        }
-        if !self.text.is_empty() {
-            self.text.push('/');
-        }
-        self.text.push_str(kind.as_str());
-        self.text.push(':');
-        encode_into(&value, &mut self.text);
-        self.segments.push(Segment { kind, value });
-        Ok(self)
-    }
-
-    fn finish(self) -> Result<Self, Error> {
-        match self.segments.last() {
-            None => Err(Error::Empty),
-            Some(last) if last.kind == Kind::Artifact && self.of.is_none() => Err(Error::ArtifactWithoutSubject),
-            Some(_) => Ok(self),
-        }
+    fn extend(&self, kind: Kind, value: &str) -> Result<Self, Error> {
+        self.0.child_with(kind.token(), value, &Shape).map(Self)
     }
 
     /// The segments in order, excluding an artifact's `of` subject.
-    pub fn segments(&self) -> &[Segment] {
-        &self.segments
+    pub fn segments(&self) -> Vec<Segment<'_>> {
+        let typed = |kind| Kind::try_from(kind).expect("flotilla's grammar admits only its own kinds");
+        self.0.segments().into_iter().map(|segment| Segment { kind: typed(segment.kind()), value: segment.value() }).collect()
     }
 
     /// The kind of the last segment: what this address names.
     pub fn kind(&self) -> Kind {
-        self.segments.last().expect("an address has at least one segment").kind
+        kind_of(&self.0)
     }
 
     /// The value of the last segment.
     pub fn name(&self) -> &str {
-        &self.segments.last().expect("an address has at least one segment").value
+        self.0.name()
     }
 
     /// The value of the segment of `kind`, if the address has one.
     pub fn get(&self, kind: Kind) -> Option<&str> {
-        self.segments.iter().find(|segment| segment.kind == kind).map(Segment::value)
+        self.0.get(kind.token())
     }
 
     /// The number of a change request or issue address.
@@ -198,31 +211,24 @@ impl Address {
 
     /// An artifact address's subject, decoded.
     pub fn of(&self) -> Option<&str> {
-        self.of.as_deref()
+        self.0.about()
     }
 
     /// The canonical text.
     pub fn as_str(&self) -> &str {
-        &self.text
+        self.0.as_str()
     }
 
     /// The address one segment up, or `None` at a root. An artifact's parent
     /// is its role.
     pub fn parent(&self) -> Option<Self> {
-        let count = self.segments.len().checked_sub(1).filter(|count| *count > 0)?;
-        // No canonical value holds a bare `/`, so the parent's text ends at the
-        // `/` before the last segment (and before an artifact's `of:`).
-        let mut text = self.text.as_str();
-        for _ in 0..1 + usize::from(self.of.is_some()) {
-            text = text.rsplit_once('/').map(|(head, _)| head)?;
-        }
-        Some(Self { segments: self.segments[..count].to_vec(), of: None, text: text.to_string() })
+        self.0.parent().map(Self)
     }
 
     /// Whether this address is `prefix` or lies under it, on segment
     /// boundaries: `…/convoy:demo2` is not under `…/convoy:demo`.
     pub fn is_under(&self, prefix: &Address) -> bool {
-        self.text.strip_prefix(&prefix.text).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        self.0.is_under(&prefix.0)
     }
 
     /// Byte-wise bounds `[low, high)` that select, in canonical text, exactly
@@ -231,16 +237,13 @@ impl Address {
     /// `= P OR (>= P/ AND < P0)`, sound because `0` is the byte after `/`
     /// and no canonical value contains a bare `/`.
     pub fn descendant_bounds(&self) -> (String, String) {
-        (format!("{}/", self.text), format!("{}0", self.text))
+        self.0.descendant_bounds()
     }
 }
 
-/// Values are non-empty; numbers, forge ids and commits have stricter forms.
+/// Numbers, forge ids, usage names and commits have stricter forms than any text.
 fn validate_value(kind: Kind, value: &str) -> Result<(), Error> {
     let invalid = |reason| Err(Error::InvalidValue { kind, value: value.to_string(), reason });
-    if value.is_empty() {
-        return invalid("a segment value is non-empty");
-    }
     match kind {
         Kind::Forge => validate_forge_id(value),
         Kind::Usage if normalise_usage(value) != value => invalid("usage providers and accounts are trimmed and lowercase"),
@@ -291,72 +294,19 @@ impl FromStr for Address {
     /// exchange only printed addresses, and pass typed input through
     /// `resolve`, which applies every known forge's case rule.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let mut address = Self::empty();
-        for raw in text.split('/') {
-            if address.of.is_some() {
-                return Err(Error::OfNotLast);
-            }
-            let (token, encoded) = raw.split_once(':').ok_or_else(|| Error::MalformedSegment(raw.to_string()))?;
-            let value = decode_canonical(encoded)?;
-            if token == OF {
-                if address.segments.last().map(Segment::kind) != Some(Kind::Artifact) {
-                    return Err(Error::OfNotAfterArtifact);
-                }
-                validate_value(Kind::Artifact, &value)?;
-                address.text.push('/');
-                address.text.push_str(raw);
-                address.of = Some(value);
-            } else {
-                address = address.push(token.parse()?, value)?;
-            }
-        }
-        let address = address.finish()?;
-        debug_assert_eq!(address.text, text);
-        Ok(address)
+        rigging_address::Address::parse_with(text, &Shape).map(Self)
     }
 }
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        self.0.fmt(f)
     }
 }
 
 impl fmt::Debug for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Address({})", self.text)
-    }
-}
-
-impl PartialEq for Address {
-    fn eq(&self, other: &Self) -> bool {
-        self.text == other.text
-    }
-}
-
-impl Eq for Address {}
-
-impl hash::Hash for Address {
-    fn hash<H: hash::Hasher>(&self, state: &mut H) {
-        self.text.hash(state);
-    }
-}
-
-impl PartialOrd for Address {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Address {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.text.cmp(&other.text)
-    }
-}
-
-impl Serialize for Address {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.text)
+        fmt::Debug::fmt(&self.0, f)
     }
 }
 

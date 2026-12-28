@@ -1,24 +1,26 @@
-//! Canonical percent-encoding of one segment value (ADR 0066 §4).
+//! Canonical percent-encoding of one segment value.
 //!
 //! Only RFC 3986 unreserved bytes (`A–Z a–z 0–9 - . _ ~`) stay bare. Every
 //! other byte of the UTF-8 value is written `%XX` with uppercase hex, so one
 //! value has exactly one spelling and an encoded value never contains `/`,
 //! `:`, `@` or a space.
 
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-
 use crate::Error;
 
-/// Every ASCII byte but the unreserved ones; bytes past ASCII are always escaped.
-const RESERVED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
-
-pub(crate) fn is_unreserved(byte: u8) -> bool {
+fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
 }
 
 /// Appends the canonical encoding of `value` to `out`.
 pub(crate) fn encode_into(value: &str, out: &mut String) {
-    out.extend(utf8_percent_encode(value, RESERVED));
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for byte in value.bytes() {
+        if is_unreserved(byte) {
+            out.push(char::from(byte));
+        } else {
+            out.extend(['%', char::from(HEX[usize::from(byte >> 4)]), char::from(HEX[usize::from(byte & 15)])]);
+        }
+    }
 }
 
 /// The canonical encoding of `value`.
@@ -36,10 +38,10 @@ pub fn decode_canonical(encoded: &str) -> Result<String, Error> {
     decode(encoded, true)
 }
 
-/// Decodes a value typed by a person: escapes may use either hex case and may
-/// escape unreserved bytes. Bare reserved bytes other than `/` are kept as
-/// written, because the caller has already split on `/`.
-pub(crate) fn decode_lenient(encoded: &str) -> Result<String, Error> {
+/// Decodes a value typed by a person, or read without checking its address:
+/// escapes may use either hex case and may escape unreserved bytes. Bare
+/// reserved bytes are kept as written.
+pub fn decode_lenient(encoded: &str) -> Result<String, Error> {
     decode(encoded, false)
 }
 
@@ -53,11 +55,7 @@ fn decode(encoded: &str, canonical: bool) -> Result<String, Error> {
         if byte == b'%' {
             let digits = bytes.get(index + 1..index + 3).ok_or_else(|| Error::InvalidEscape(encoded.to_string()))?;
             let value = hex_pair(digits, canonical).ok_or_else(|| {
-                if hex_pair(digits, false).is_some() {
-                    non_canonical()
-                } else {
-                    Error::InvalidEscape(encoded.to_string())
-                }
+                if hex_pair(digits, false).is_some() { non_canonical() } else { Error::InvalidEscape(encoded.to_string()) }
             })?;
             if canonical && is_unreserved(value) {
                 return Err(non_canonical());
@@ -82,14 +80,14 @@ fn hex_pair(digits: &[u8], uppercase_only: bool) -> Option<u8> {
         b'a'..=b'f' if !uppercase_only => Some(byte - b'a' + 10),
         _ => None,
     };
-    Some(digit(digits[0])? << 4 | digit(digits[1])?)
+    Some((digit(digits[0])? << 4) | digit(digits[1])?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // ADR 0066 §4: only unreserved bytes stay bare; everything else is encoded with uppercase
+    // Only unreserved bytes stay bare; everything else is encoded with uppercase
     // hex. Addresses are stored, so this is fixed. All of ASCII, and characters of two to four
     // bytes.
     #[test]
@@ -104,7 +102,7 @@ mod tests {
         assert_eq!(encode("é中🚀"), "%C3%A9%E4%B8%AD%F0%9F%9A%80");
     }
 
-    // ADR 0066 §4: the parser refuses non-canonical input in stored data.
+    // The parser refuses non-canonical input in stored data.
     #[test]
     fn canonical_decode_refuses_every_other_spelling() {
         for spelling in ["a%2fb", "a%41", "a b", "a/b", "a:b", "%", "%2", "%G0", "%FF"] {
@@ -116,5 +114,8 @@ mod tests {
     #[test]
     fn lenient_decode_accepts_lowercase_hex_and_redundant_escapes() {
         assert_eq!(decode_lenient("a%2fb%41").as_deref(), Ok("a/bA"));
+        for malformed in ["a%+1", "a%2", "a%zz", "%ff"] {
+            assert!(decode_lenient(malformed).is_err(), "{malformed}");
+        }
     }
 }

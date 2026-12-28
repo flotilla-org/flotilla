@@ -1116,6 +1116,153 @@ rustfmt_check(
 )
 
 export_file(
+    name = "rigging-address.Cargo.toml",
+    src = "crates/rigging-address/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rigging-address",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**", "crates/rigging-address/tests/**", "crates/rigging-address/benches/**"]),
+    crate = "rigging_address",
+    crate_root = "crates/rigging-address/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_address",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-address.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-address",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:serde",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = True,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-address-unittest",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**"]),
+    crate = "rigging_address",
+    crate_root = "crates/rigging-address/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rigging_address",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-address.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-address",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:hegeltest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-address",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rigging-address-test-format",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**"]),
+    crate = "format",
+    crate_root = "crates/rigging-address/tests/format.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "format",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-address.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-address",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:hegeltest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        ":rigging-address",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-address",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rigging-address-rustfmt",
+    srcs = glob(["crates/rigging-address/**"], exclude = ["crates/rigging-address/target/**", "crates/rigging-address/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/rigging-address/src/lib.rs", "crates/rigging-address/tests/format.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "rigging-condition.Cargo.toml",
     src = "crates/rigging-condition/Cargo.toml",
     mode = "reference",
@@ -1150,6 +1297,7 @@ rust_library(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:serde",
         "//third-party:thiserror",
     ],
@@ -1189,6 +1337,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:cel",
         "//third-party:chrono",
         "//third-party:hegeltest",
@@ -1240,6 +1389,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:cel",
         "//third-party:chrono",
         "//third-party:hegeltest",
@@ -1291,6 +1441,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-address",
         "//third-party:cel",
         "//third-party:chrono",
         "//third-party:hegeltest",
@@ -5659,6 +5810,12 @@ filegroup(
 filegroup(
     name = "purser-types-srcs",
     srcs = glob(["crates/purser-types/Cargo.toml", "crates/purser-types/build.rs", "crates/purser-types/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "rigging-address-srcs",
+    srcs = glob(["crates/rigging-address/Cargo.toml", "crates/rigging-address/build.rs", "crates/rigging-address/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

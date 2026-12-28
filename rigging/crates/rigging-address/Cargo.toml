@@ -1,0 +1,20 @@
+[package]
+name = "rigging-address"
+version = "0.1.0"
+publish = false
+description = "Addresses: the shared kind:value format, its canonical percent-encoding, open kinds and a grammar hook"
+
+# No I/O and no project dependencies (ADR 0068 §3): serde alone, so anything that names a person,
+# an agent or a thing can take it, wasm32 included.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+serde = {workspace = true}
+
+[dev-dependencies]
+hegeltest.workspace = true
+serde_json = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

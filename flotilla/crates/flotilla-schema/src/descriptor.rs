@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeSet, ops::Range};
 
-use crate::{code::Code, value::KindCode};
+use crate::{code::Code, value::KindCode, OpenKind};
 
 /// Reserved suffix of the backend's readable views.
 pub const VIEW_SUFFIX: &str = "_view";
@@ -133,7 +133,7 @@ pub enum Described {
     /// the name of the `segment` segment of the address in that column, where it lies within the
     /// address in `column`. A surface doesn't ask for a parameter named here, nor offer a verb
     /// that requires one the row can't give.
-    About { column: &'static str, kind: flotilla_address::Kind, fills: &'static [(&'static str, &'static str, flotilla_address::Kind)] },
+    About { column: &'static str, kind: OpenKind<'static>, fills: &'static [(&'static str, &'static str, OpenKind<'static>)] },
     /// The reference column names the row this row is a way to open.
     FacetOf(&'static str),
     /// A way to open the row: `recipe`, read by a surface from the table alone.
@@ -251,7 +251,7 @@ pub enum Part {
 /// last segment's (binnacle#422).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
-    pub kind: Option<flotilla_address::Kind>,
+    pub kind: Option<OpenKind<'static>>,
     pub field: String,
 }
 

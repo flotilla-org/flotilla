@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use flotilla_address::{Address, Kind};
+use flotilla_address::Address;
 use flotilla_schema::Table;
+use flotilla_verbs::Kind;
 
 use super::catalog::Subjects;
 use crate::server::tables::{Catalog, Held, TableSource};
@@ -14,7 +15,7 @@ use crate::server::tables::{Catalog, Held, TableSource};
 /// Subject rows read from the stores behind `catalog`.
 pub(crate) struct StoredSubjects {
     catalog: Catalog,
-    tables: BTreeMap<Kind, Table>,
+    tables: BTreeMap<Kind<'static>, Table>,
 }
 
 impl StoredSubjects {
@@ -37,12 +38,14 @@ impl StoredSubjects {
 
 #[async_trait]
 impl Subjects for StoredSubjects {
-    fn table(&self, kind: Kind) -> Option<Table> {
+    fn table(&self, kind: Kind<'static>) -> Option<Table> {
         self.tables.get(&kind).cloned()
     }
 
     async fn held(&self, namespace: &str, address: &Address) -> Result<Held, String> {
-        let Some(table) = self.tables.get(&address.kind()) else { return Err(format!("no table serves `{}` subjects", address.kind())) };
+        let Some(table) = self.tables.get(&address.kind().token()) else {
+            return Err(format!("no table serves `{}` subjects", address.kind()));
+        };
         self.catalog.subject_held(table, namespace, address).await
     }
 }

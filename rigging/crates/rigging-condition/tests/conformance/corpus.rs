@@ -55,19 +55,6 @@ pub fn parse_type(json: &Json) -> Type {
     }
 }
 
-/// The corpus's address check: `/`-separated `kind:value` segments, the kind
-/// lowercase. It stands in for flotilla's canonical-address validation.
-pub fn canonical_address(text: &str) -> Result<(), String> {
-    let ok = text.split('/').all(|segment| {
-        segment.split_once(':').is_some_and(|(kind, value)| {
-            kind.starts_with(|c: char| c.is_ascii_lowercase())
-                && kind.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-                && !value.is_empty()
-        })
-    });
-    if ok { Ok(()) } else { Err(format!("{text:?} is not a canonical address")) }
-}
-
 pub fn schema(json: &Json) -> Schema {
     let mut schema = Schema::new();
     for (path, decl) in json["fields"].as_object().into_iter().flatten() {
@@ -76,9 +63,6 @@ pub fn schema(json: &Json) -> Schema {
     }
     for (path, ty) in json["variables"].as_object().into_iter().flatten() {
         schema.insert_variable(Variable::new(path.parse().unwrap()).unwrap(), parse_type(ty)).unwrap();
-    }
-    if json.get("addresses").and_then(Json::as_str) == Some("canonical") {
-        schema.validate_addresses(canonical_address);
     }
     schema
 }
