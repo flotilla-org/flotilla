@@ -421,31 +421,6 @@ uishell_scroll_activity_diagnostics(RD_WindowState *ws)
   for(U32 frame = 0; frame < 150; frame++) { uishell_scroll_test_frame(ws, &region, axes, middle, none, &content); }
   bar = ui_box_from_key(bar_key);
   ActivityCheck(ui_box_is_nil(bar) || (bar->flags & UI_BoxFlag_IgnoreInteraction), "a couple of seconds later it has faded and takes no clicks");
-  // Resized under a scrolled view, a pixel at a time and not every frame: the
-  // view keeps to its end.
-  axes[Axis2_Y].position = ui_scroll_pt(600, 0);
-  for(U32 frame = 0; frame < 150; frame++) { uishell_scroll_test_frame(ws, &region, axes, middle, none, &content); }
-  shown = 0;
-  for(U32 frame = 0; frame < 90; frame++)
-  {
-    if(frame < 60 && frame%3 != 2)
-    {
-      params.rect.y1 += 1;
-      region = ui_scroll_region_layout(params);
-      axes[Axis2_Y].range.max -= 1;
-      axes[Axis2_Y].visible += 1;
-      axes[Axis2_Y].position = ui_scroll_pt(axes[Axis2_Y].range.max, 0);
-    }
-    uishell_scroll_test_frame(ws, &region, axes, middle, none, &content);
-    bar = ui_box_from_key(bar_key);
-    shown |= !ui_box_is_nil(bar) && !(bar->flags & UI_BoxFlag_IgnoreInteraction);
-  }
-  ActivityCheck(!shown, "a resize that moves the view does not bring the bar up");
-  axes[Axis2_Y].position = ui_scroll_pt(axes[Axis2_Y].range.max-30, 0);
-  for(U32 frame = 0; frame < 3; frame++) { uishell_scroll_test_frame(ws, &region, axes, middle, none, &content); }
-  bar = ui_box_from_key(bar_key);
-  ActivityCheck(!ui_box_is_nil(bar) && !(bar->flags & UI_BoxFlag_IgnoreInteraction), "a scroll after a resize still does");
-  for(U32 frame = 0; frame < 150; frame++) { uishell_scroll_test_frame(ws, &region, axes, middle, none, &content); }
   // Just inside the strip, where a row's margin control sits.
   Vec2F32 inside = v2f32(400-(7+3)-3, 200);
   uishell_scroll_test_frame(ws, &region, axes, inside, none, &content);

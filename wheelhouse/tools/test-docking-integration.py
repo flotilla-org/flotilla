@@ -2,13 +2,13 @@
 """Compile real shell command/drag/restore code with an OS fault boundary.
 
 Pass the built the core and Cleat library directories; no display is required.
-The interception boundary is the WM client rectangle. Review new production
-call sites at it; parser, settings, mounts, renderer, commands and checker
+The fault boundary is the stub window manager's window size; parser, settings, mounts, renderer, commands and checker
 remain real linked collaborators.
 Debug assertions stay enabled. Only the debug arena inspection table is
 excluded: its 256 GiB virtual reservation exceeds the native 8 GiB cap.
 Buck builds the same harness (//wheelhouse:docking-integration); this compiles
-it after native/build.sh.
+it after native/build.sh. --harness frame_loop runs the frame loop's rules
+(//wheelhouse:frame-loop) instead.
 """
 import argparse
 import os
@@ -30,11 +30,12 @@ parser.add_argument('--core-include', type=Path,
                     default=ROOT/'crates/wheelhouse-ffi/include')
 parser.add_argument('--cleat-include', type=Path,
                     default=Path(os.environ.get('WHEELHOUSE_CLEAT_DIR', ROOT.parent/'cleat'))/'crates/cleat/include')
+parser.add_argument('--harness', choices=['docking_integration', 'frame_loop'], default='docking_integration')
 args = parser.parse_args()
 andamento = args.core_lib.resolve()
 cleat = args.cleat_lib.resolve()
-source = BUILD / 'docking_integration.c'
-source.write_text(harness_source('docking_integration'))
+source = BUILD / f'{args.harness}.c'
+source.write_text(harness_source(args.harness))
 # binnacle.h, for the table View (#506).
 BINNACLE_INCLUDE = subprocess.check_output([sys.executable, str(ROOT/'tools/binnacle-include.py')], text=True).strip()
 compiler = shlex.split(os.environ.get('CC', 'clang'))
@@ -48,7 +49,7 @@ command = compiler + [
     '-I'+str(args.cleat_include.resolve()), str(source), str(shell_embed_object(compiler)),
     '-L'+str(andamento), '-lwheelhouse_ffi', '-lwheelhouse_ingress', '-Wl,-rpath,'+str(andamento),
     '-L'+str(cleat), '-lcleat', '-Wl,-rpath,'+str(cleat), '-lpthread', '-lm', '-ldl',
-    '-Wl,--gc-sections', '-o', str(BUILD/'docking_integration')]
+    '-Wl,--gc-sections', '-o', str(BUILD/args.harness)]
 subprocess.run(command, check=True)
-for look in 'cards', 'classic':
-    subprocess.run([str(BUILD/'docking_integration'), '--async_thread_count:1', '--look:' + look], cwd=ROOT, check=True, timeout=45)
+for look in ('cards', 'classic') if args.harness == 'docking_integration' else ('cards',):
+    subprocess.run([str(BUILD/args.harness), '--async_thread_count:1', '--look:' + look], cwd=ROOT, check=True, timeout=45)

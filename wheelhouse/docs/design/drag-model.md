@@ -121,7 +121,6 @@ Dragging a chip drags the chip's own subject (an issue or PR), not the row it si
   - tabs are unchanged.
 - **Spring-loading.** Hovering a drag over a collapsed section, project or group for about 0.6s expands it. A title-bar overview (home) target opens the overview so you can drop into it, then drag back out. Leaving a target re-collapses only what the drag itself opened.
 - **Invalid targets never highlight.** They come from the same declared validity checker used for docking.
-- **An insertion line marks the nearest gap.** The middles of the items, each with the rows under it, divide the gaps, so a drag down a list passes each gap once, and the line slides from one to the next. It never shows together with a refusal.
 - **A refused drop says so.** Over a target that can't take the drag, a line in the refusal colour (the theme's `bad_pop`, as Close Panel's) marks where it would have gone, and the dragged item carries a "Not allowed" badge with the reason, for example "rows stay in their project" (#282).
 - **Groups go between groups.** A drag carrying groups (a group's header, or one of your sections) claims the gap between another section's groups. A section showing one group has a gap above and below it: dropped there, it becomes a list of groups (#282).
 - **Cancelling.** Esc cancels the drag. Releasing over nothing valid snaps the item back.

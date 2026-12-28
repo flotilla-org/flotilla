@@ -1155,7 +1155,7 @@ rd_help_label(String8 string)
       ui_set_next_text_alignment(UI_TextAlign_Center);
       UI_Box *help_hoverer = ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawHotEffects, "###help_hoverer_%S", string);
       ui_box_equip_display_string(help_hoverer, rd_icon_kind_text_table[RD_IconKind_QuestionMark]);
-      if(!ui_pointed_at(help_hoverer))
+      if(!contains_2f32(help_hoverer->rect, ui_mouse()))
       {
         result = 0;
       }

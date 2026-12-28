@@ -18,12 +18,15 @@
 # include "window_manager_stub.h"
 #elif OS_WINDOWS
 # include "win32/window_manager/win32_window_manager.h"
+# include "win32/window_manager/win32_wm_test.h"
 #elif OS_LINUX
 # include "linux/window_manager/linux_wm_shared.h"
 # include "linux/window_manager/linux_window_manager.h"
+# include "linux/window_manager/linux_wm_test.h"
 # include "linux/window_manager/wayland/linux_wayland_window_manager.h"
 #elif OS_MAC
 # include "mac/window_manager/mac_window_manager.h"
+# include "mac/window_manager/mac_wm_test.h"
 #else
 # error Window manager layer not implemented for this operating system.
 #endif

@@ -7,6 +7,7 @@
 # include "window_manager_stub.c"
 #elif OS_WINDOWS
 # include "win32/window_manager/win32_window_manager.c"
+# include "win32/window_manager/win32_wm_test.c"
 #elif OS_LINUX
 // Each backend's wm_* functions compile as wm_<backend>_*.
 # undef WM_HOOK_NAME
@@ -20,9 +21,11 @@ WM_HookDecls
 # undef WM_HOOK_NAME
 # define WM_HOOK_NAME(name) wm_##name
 # include "linux/window_manager/linux_wm_shared.c"
+# include "linux/window_manager/linux_wm_test.c"
 #elif OS_MAC
 # include "mac/window_manager/mac_window_manager.c"
 # include "mac/window_manager/mac_touch.c"
+# include "mac/window_manager/mac_wm_test.c"
 #else
 # error Window manager layer not implemented for this operating system.
 #endif

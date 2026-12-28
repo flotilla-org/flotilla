@@ -168,12 +168,14 @@ ui_scroll_region_build_thumbs(UI_Box *parent, UI_Key key, UI_ScrollRegion *regio
         UI_Box *content = ui_box_from_key(key);
         Rng2F32 hover_rect = content->rect;
         Axis2 cross = axis2_flip(axis);
+        B32 hovered = contains_2f32(hover_rect, ui_mouse());
         // The bar shows while it is dragged, while the pointer is on its own
         // strip at the edge (so controls just inside it stay reachable), and
         // for about a second after the view scrolls; or always, reserved.
         F32 strip = region->params.overlay_rest_px + region->params.overlay_inset_px;
         // Once up (and widened), the bar's own rect keeps it up.
-        B32 on_strip = (ui_mouse().v[cross] >= hover_rect.p1.v[cross] - strip && ui_pointed_at(content)) || ui_pointed_at(previous_bar);
+        B32 on_strip = (hovered && ui_mouse().v[cross] >= hover_rect.p1.v[cross] - strip) ||
+          (!ui_box_is_nil(previous_bar) && contains_2f32(previous_bar->rect, ui_mouse()));
         // Scrolled: the view is still moving to its target, or the target
         // changed since last frame (instant scrolling never lags it).
         F32 target = content->view_off_target.v[axis];
@@ -184,17 +186,6 @@ ui_scroll_region_build_thumbs(UI_Box *parent, UI_Key key, UI_ScrollRegion *regio
         F32 position_before = ui_scroll_region_previous(ui_key_from_string(bar_key, str8_lit("position")), position, fresh);
         B32 moving = !fresh && (abs_f32(target - content->view_off.v[axis]) > 0.5f || abs_f32(target - target_before) > 0.5f ||
                                 abs_f32(position - position_before) > 0.001f);
-        // A view that moves because its viewport was resized isn't scrolled,
-        // from the resize until it comes to rest.
-        UI_Key settling_key = ui_key_from_string(bar_key, str8_lit("settling"));
-        B32 settling = ui_scroll_region_previous(settling_key, 0, fresh) > 0.5f && moving;
-        for EachEnumVal(Axis2, a)
-        {
-          F32 length = dim_2f32(region->viewport).v[a];
-          settling |= abs_f32(length - ui_scroll_region_previous(ui_key_from_stringf(bar_key, "length_%i", a), length, fresh)) > 0.01f;
-        }
-        ui_scroll_region_previous(settling_key, (F32)settling, fresh);
-        moving = moving && !settling;
         F32 recent = ui_anim(ui_key_from_string(bar_key, str8_lit("activity")), 0.f, .initial = moving ? 1.f : 0.f, .reset = moving,
                              .rate = 1 - pow_f32(2, -1.5f*ui_state->animation_dt), .epsilon = 0.01f);
         showing = region->params.overlay_reserve || on_strip || dragging || recent > 0.35f;

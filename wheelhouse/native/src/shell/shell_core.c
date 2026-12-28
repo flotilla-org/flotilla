@@ -372,8 +372,6 @@ rd_drag_begin(UIShell_ContextRegSlot slot)
     rd_state->drag_drop_commit = 0;
     rd_state->drag_drop_whole_panel = 0;
     rd_state->drag_drop_regs_slot = slot;
-    // Build counts are each window's own, so the last drag's may not have lapsed.
-    rd_drag_refusal_build = 0;
     rd_state->drag_drop_state = RD_DragDropState_Dragging;
   }
 }
@@ -2381,7 +2379,7 @@ rd_workspace_preview_demand_width(RD_WindowState *ws, U64 workspace_id)
 internal Vec2S32
 rd_workspace_surface_size(RD_WindowState *ws, RD_WorkspaceSurfaceEntry *ws_entry, Rng2F32 surface_rect)
 {
-  F32 backing_scale = wm_backing_scale_from_window(ws->os);
+  F32 backing_scale = wm_window_facts(ws->os)->backing_scale;
   // non-visible workspace surfaces render at reduced resolution: they're
   // only ever consumed as previews, & this quarters their memory
   if(ws_entry != 0 && !ws_entry->composite && !ws_entry->full_res)
@@ -2819,8 +2817,8 @@ rd_window_state_from_cfg(CFG_Node *cfg)
     ws->drop_completion_arena = arena_alloc();
     ws->query_arena = arena_alloc();
     ws->completion_arena = arena_alloc();
-    ws->last_layout_scale = wm_layout_scale_from_window(ws->os);
-    ws->last_backing_scale = wm_backing_scale_from_window(ws->os);
+    ws->last_layout_scale = wm_window_facts(ws->os)->layout_scale;
+    ws->last_backing_scale = wm_window_facts(ws->os)->backing_scale;
     WM_Monitor zero_monitor = {0};
     if(!wm_monitor_match(zero_monitor, preferred_monitor))
     {
@@ -4160,12 +4158,6 @@ rd_panel_tab_edge_set(RD_PanelAddress panel, RD_TabEdge edge)
   rd_panel_value_set(panel, str8_lit("tab_edge"), edge == RD_TabEdge_Top ? str8_zero() : rd_tab_edge_names[edge]);
 }
 
-internal UI_Key
-rd_tab_strip_divider_key(RD_PanelAddress panel)
-{
-  return ui_key_from_stringf(rd_panel_ui_key(panel), "tab_strip_divider");
-}
-
 // A side strip's width, in ems; 0 goes back to the style's default.
 internal void
 rd_panel_tab_strip_set(RD_PanelAddress panel, F32 em)
@@ -4750,9 +4742,8 @@ rd_autosave(void)
 // each idle poll. A frame can change config, or Presentation State only
 // rd_autosave sees, after its own autosave: one is always due after it.
 internal void
-rd_autosave_when_due(B32 built)
+rd_autosave_when_due(B32 built, U64 now_us)
 {
-  U64 now_us = now_time_us();
   if(rd_state->autosave_due_us != 0 && now_us >= rd_state->autosave_due_us)
   {
     rd_autosave();
@@ -4925,33 +4916,13 @@ uishell_controlled_split_workspace_rect(UIShell_ControlledSplit *split, Rng2F32 
   return result;
 }
 
-internal UI_Key
-uishell_controlled_split_boundary_key(UIShell_ControlledSplit *split)
-{
-  return ui_key_from_stringf(ui_key_zero(), "###control_split_boundary_%I64u", split->owner_cfg->id);
-}
-
-// Moves a boundary being dragged to the pointer. Call it before anything is
-// laid out by the boundary: the title bar, the sidebar, the workspace and the
-// boundary's own line are built at different times, and all go by its width.
-internal B32
-uishell_controlled_split_boundary_drag(UIShell_ControlledSplit *split, Rng2F32 rect)
-{
-  F32 rect_width = dim_2f32(rect).x;
-  if(rect_width <= 0 || !ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], uishell_controlled_split_boundary_key(split))) { return 0; }
-  Rng1F32 range = uishell_controlled_split_control_width_range_px(split, rect, ui_top_font_size());
-  F32 width = Clamp(range.min, *ui_get_drag_struct(F32) + ui_drag_delta().x, range.max);
-  CFG_Node *pct_cfg = cfg_node_child_from_string_or_alloc(rd_state->cfg, split->owner_cfg, str8_lit("control_split_pct"));
-  cfg_node_new_replacef(rd_state->cfg, pct_cfg, "%f", width/rect_width);
-  return 1;
-}
-
 internal B32
 uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rect)
 {
   B32 is_changing = 0;
   F32 rect_width = dim_2f32(rect).x;
   F32 control_width = uishell_controlled_split_control_width_px(split, rect);
+  Rng1F32 width_range = uishell_controlled_split_control_width_range_px(split, rect, ui_top_font_size());
   if(control_width != 0 && rect_width > 0)
   {
     F32 hit_radius = ui_top_font_size()/3.f;
@@ -4960,7 +4931,7 @@ uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rec
     UI_Rect(boundary_rect)
     {
       ui_set_next_hover_cursor(WM_Cursor_LeftRight);
-      UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable, uishell_controlled_split_boundary_key(split));
+      UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###control_split_boundary_%I64u", split->owner_cfg->id);
       UI_Signal sig = ui_signal_from_box(box);
       rd_boundary_highlight(sig, Axis2_X, boundary_rect);
       if(ui_double_clicked(sig))
@@ -4972,6 +4943,14 @@ uishell_controlled_split_boundary_ui(UIShell_ControlledSplit *split, Rng2F32 rec
       else if(ui_pressed(sig))
       {
         ui_store_drag_struct(&control_width);
+      }
+      else if(ui_dragging(sig))
+      {
+        F32 start_width = *ui_get_drag_struct(F32);
+        F32 new_width = Clamp(width_range.min, start_width + ui_drag_delta().x, width_range.max);
+        CFG_Node *pct_cfg = cfg_node_child_from_string_or_alloc(rd_state->cfg, split->owner_cfg, str8_lit("control_split_pct"));
+        cfg_node_new_replacef(rd_state->cfg, pct_cfg, "%f", new_width/rect_width);
+        is_changing = 1;
       }
     }
   }
@@ -5471,9 +5450,8 @@ rd_accent_color(void)
 }
 
 // A resize boundary's line in the accent colour, shown while a press there
-// would start a drag and while it drags. Build it after the boundary's box and
-// before what the boundary sits over, so it draws on top, but at where a drag
-// has moved the boundary this frame, as what it divides is.
+// would start a drag and while it drags. Build it straight after the
+// boundary's box, before what the boundary sits over, so it draws on top.
 internal void
 rd_boundary_highlight(UI_Signal sig, Axis2 split_axis, Rng2F32 hit_rect)
 {
@@ -5488,19 +5466,7 @@ rd_boundary_highlight(UI_Signal sig, Axis2 split_axis, Rng2F32 hit_rect)
   Vec4F32 color = rd_accent_color();
   color.w = t;
   UI_Rect(line) UI_BackgroundColor(color)
-  { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_from_stringf(sig.box->key, "highlight")); }
-}
-
-// Where the boundary between two of `panel`'s children takes a press.
-internal Rng2F32
-rd_boundary_rect_from_panel_children(Rng2F32 panel_rect, RD_PanelNode *panel, RD_PanelNode *min_child, RD_PanelNode *max_child)
-{
-  Axis2 axis = panel->split_axis;
-  F32 radius = ui_top_font_size()/3;
-  Rng2F32 rect = panel_rect;
-  rect.p0.v[axis] = rd_target_rect_from_panel_node_child(panel_rect, panel, min_child).p1.v[axis] - radius;
-  rect.p1.v[axis] = rd_target_rect_from_panel_node_child(panel_rect, panel, max_child).p0.v[axis] + radius;
-  return rect;
+  { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
 }
 
 internal Vec4F32
@@ -5709,7 +5675,7 @@ rd_drop_pill_ui(UI_Key key, Rng2F32 rect, Dir2 dir)
 internal F32
 rd_window_edge_inset_px(RD_WindowState *ws)
 {
-  return 96.f*wm_layout_scale_from_window(ws->os)*0.035f;
+  return 96.f*wm_window_facts(ws->os)->layout_scale*0.035f;
 }
 
 internal F32
@@ -5756,7 +5722,7 @@ rd_dock_geometry_from_mount(UIShell_WorkspaceMount *mount)
     // Window build pushes this same window-level rd_font_size before control
     // chrome/panel layout; per-View font scopes start inside those panel bodies.
     F32 font_size = rd_font_size();
-    result.area = pad_2f32(wm_client_rect_from_window(ws->os), -rd_window_edge_inset_px(ws));
+    result.area = pad_2f32(wm_window_facts(ws->os)->client_rect, -rd_window_edge_inset_px(ws));
     UIShell_ControlledSplit split = {.owner_cfg = mount->window_cfg};
     F32 control_width = uishell_controlled_split_settled_control_width(&split, result.area, font_size);
     if(cfg_node_child_from_string(split.owner_cfg, str8_lit("control_split_collapsed")) != &cfg_nil_node) { control_width = 0; }
@@ -6215,13 +6181,22 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           max_child = rd_panel_node_boundary_partner(panel, min_child);
           if(max_child == &rd_nil_panel_node) { continue; }
         }
-        Rng2F32 boundary_rect = rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child);
+        Rng2F32 min_child_rect = rd_target_rect_from_panel_node_child(panel_rect, panel, min_child);
+        Rng2F32 max_child_rect = rd_target_rect_from_panel_node_child(panel_rect, panel, max_child);
+        Rng2F32 boundary_rect = {0};
+        {
+          boundary_rect.p0.v[split_axis] = min_child_rect.p1.v[split_axis] - ui_top_font_size()/3;
+          boundary_rect.p1.v[split_axis] = max_child_rect.p0.v[split_axis] + ui_top_font_size()/3;
+          boundary_rect.p0.v[axis2_flip(split_axis)] = panel_rect.p0.v[axis2_flip(split_axis)];
+          boundary_rect.p1.v[axis2_flip(split_axis)] = panel_rect.p1.v[axis2_flip(split_axis)];
+        }
         
         UI_Rect(boundary_rect)
         {
           ui_set_next_hover_cursor(split_axis == Axis2_X ? WM_Cursor_LeftRight : WM_Cursor_UpDown);
           UI_Box *box = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(rd_panel_ui_key(min_child->address), "boundary_%I64u", max_child->address.id));
           UI_Signal sig = ui_signal_from_box(box);
+          rd_boundary_highlight(sig, split_axis, boundary_rect);
           B32 sidebar_boundary = rd_dock_host_kind_from_panel_owner(panel->address.owner) == RD_DockHostKind_Sidebar;
           RD_BoundaryResize *resize = rd_boundary_resize_from_key(box->key);
           if(ui_double_clicked(sig))
@@ -6244,21 +6219,18 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             F32 min_pct__before      = resize->laid_out.v[0];
             F32 min_pixels__before   = min_pct__before * total_size;
             F32 min_pixels__after    = min_pixels__before + mouse_delta.v[split_axis];
-            // Neither side gets smaller than this, or than it began: one that
-            // is smaller already mustn't jump as the drag starts.
-            F32 floor_px = Min(50.f, Min(resize->laid_out.v[0], resize->laid_out.v[1])*total_size);
-            if(min_pixels__after < floor_px)
+            if(min_pixels__after < 50.f)
             {
-              min_pixels__after = floor_px;
+              min_pixels__after = 50.f;
             }
             F32 min_pct__after       = min_pixels__after / total_size;
             F32 pct_delta            = min_pct__after - min_pct__before;
             F32 max_pct__before      = resize->laid_out.v[1];
             F32 max_pct__after       = max_pct__before - pct_delta;
             F32 max_pixels__after    = max_pct__after * total_size;
-            if(max_pixels__after < floor_px)
+            if(max_pixels__after < 50.f)
             {
-              max_pixels__after = floor_px;
+              max_pixels__after = 50.f;
               max_pct__after = max_pixels__after / total_size;
               pct_delta = -(max_pct__after - max_pct__before);
               min_pct__after = min_pct__before + pct_delta;
@@ -6269,21 +6241,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             // later still shows its header. Later frames lay out from the
             // resized copy (rd_boundary_resize_show).
             if(sidebar_boundary && !resize->moved && mouse_delta.v[split_axis] != 0 && uishell_sidebar_boundary_moved(mount, min_child, max_child, total_size)) { resize->base = 0; }
-            // A sidebar's absent section has a saved share, which the shown ones
-            // divide between them: of all the shares, the drag moves less.
-            F32 shown_share = 1;
-            if(sidebar_boundary)
-            {
-              F32 shown = 0, all = 0;
-              for(RD_PanelNode *p = panel->first; p != &rd_nil_panel_node; p = p->next)
-              {
-                F32 saved = Max(0.f, rd_arrangement_panel_from_id(rd_arrangement_live(mount->owner), p->address.id)->weight);
-                all += saved;
-                if(p->pct_of_parent > 0) { shown += saved; }
-              }
-              if(shown > 0) { shown_share = shown/all; }
-            }
-            rd_boundary_resize_move(pct_delta*shown_share, floor_px/Max(1.f, total_size)*shown_share, mouse_delta.v[split_axis] != 0);
+            rd_boundary_resize_move(pct_delta, 50.f/Max(1.f, total_size), mouse_delta.v[split_axis] != 0);
             is_changing_panel_boundaries = 1;
           }
           else if(ui_released(sig) && resize != 0)
@@ -6293,7 +6251,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             if(sidebar_boundary) { uishell_sidebar_manual_sizing(mount->window_cfg, 1); }
             rd_boundary_resize_commit();
           }
-          rd_boundary_highlight(sig, split_axis, rd_boundary_rect_from_panel_children(panel_rect, panel, min_child, max_child));
         }
       }
     }
@@ -6399,15 +6356,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         B32 strip_dragged = rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address);
         RD_PanelStrip strip = rd_panel_strip(panel, plan->presentation, title_row, tab_style, dim_2f32(plan->panel_rect).x,
                                              strip_dragged ? rd_state->tab_strip_drag.em : panel->tab_strip_em);
-        if(rd_tab_edge_is_side(strip.edge) && ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], rd_tab_strip_divider_key(panel->address)))
-        {
-          F32 em = ui_top_font_size();
-          F32 width = *ui_get_drag_struct(F32) + (strip.edge == RD_TabEdge_Left ? 1.f : -1.f)*ui_drag_delta().x;
-          rd_state->tab_strip_drag.active = strip_dragged = 1;
-          rd_state->tab_strip_drag.panel = panel->address;
-          rd_state->tab_strip_drag.em = Max(1.f, Clamp(em, width, Max(em, floor_f32(dim_2f32(plan->panel_rect).x*0.7f)))/em);
-          strip = rd_panel_strip(panel, plan->presentation, title_row, tab_style, dim_2f32(plan->panel_rect).x, rd_state->tab_strip_drag.em);
-        }
         if(strip_dragged && !rd_tab_edge_is_side(strip.edge)) { rd_state->tab_strip_drag.active = 0; }
         RD_TabEdge tab_edge = plan->tab_edge = strip.edge;
         plan->tab_bar_vheight = strip.vheight;
@@ -6430,7 +6378,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           RD_ViewAddress host = panel->selected_tab;
           if(rd_view_has_dock(host))
           {
-            rd_view_dock_seam_drag(host, dim_2f32(plan->content_rect).x);
             B32 seam_dragged = rd_state->dock_seam_drag.active && rd_view_address_match(rd_state->dock_seam_drag.host, host);
             F32 share = rd_view_dock_share(host);
             plan->laid_out_dock_width = rd_view_dock_width(host, dim_2f32(plan->laid_out_rect).x, share);
@@ -6899,9 +6846,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           // is over its header, or the panel has focus.
           B32 bare = chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0;
           B32 actions_shown = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive) ||
-            ui_ctx_menu_is_open(menu_key) || panel_tree.focused == panel;
-          UI_Key header_parts[] = {chrome_plan->tab_list.key, ui_key_from_stringf(chrome_plan->tab_list.key, "more"), ui_key_from_stringf(menu_key, "button")};
-          for EachElement(i, header_parts) { actions_shown = actions_shown || ui_engaged(ui_box_from_key(header_parts[i])); }
+            ui_ctx_menu_is_open(menu_key) || panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse());
           F32 actions_shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!actions_shown, .rate = rd_state->menu_animation_rate);
           Rng2F32 placed_rect = arranging ? uishell_arrange_fit(content_rect, chrome_plan->shown_rect) : content_rect;
           B32 scaled = arranging && !MemoryMatchStruct(&placed_rect, &content_rect);
@@ -6992,7 +6937,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               }
               else
               {
-                rd_view_dock_seam_drag(selected_tab, dim_2f32(view_rect).x);
                 view_rect.x1 -= rd_view_dock_width(selected_tab, dim_2f32(view_rect).x, rd_view_dock_share(selected_tab));
                 rd_view_dock_ui(selected_tab, laid_out, shown);
               }
@@ -7134,15 +7078,24 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               ui_set_next_hover_cursor(WM_Cursor_LeftRight);
               UI_Rect(grab)
               {
-                UI_Box *divider = ui_build_box_from_key(UI_BoxFlag_Clickable, rd_tab_strip_divider_key(panel->address));
+                UI_Box *divider = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(rd_panel_ui_key(panel->address), "tab_strip_divider"));
                 UI_Signal dsig = ui_signal_from_box(divider);
+                F32 em = ui_top_font_size();
                 if(ui_pressed(dsig))
                 {
                   F32 initial = dim_2f32(header).x;
                   ui_store_drag_struct(&initial);
                 }
-                // The drag moves it as the strip is laid out, above.
-                if(!ui_dragging(dsig) && rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address))
+                if(ui_dragging(dsig))
+                {
+                  F32 w = *ui_get_drag_struct(F32) + (left ? 1.f : -1.f)*ui_drag_delta().x;
+                  w = Clamp(em, w, Max(em, floor_f32(dim_2f32(panel_rect).x*0.7f)));
+                  rd_state->tab_strip_drag.active = 1;
+                  rd_state->tab_strip_drag.panel = panel->address;
+                  rd_state->tab_strip_drag.em = Max(1.f, w/em);
+                  rd_request_frame();
+                }
+                else if(rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address))
                 {
                   rd_panel_tab_strip_set(panel->address, rd_state->tab_strip_drag.em);
                   rd_state->tab_strip_drag.active = 0;
@@ -7496,22 +7449,13 @@ rd_view_dock_share(RD_ViewAddress host)
   return share > 0 && share < 1 ? share : 0.3f;
 }
 
-// The widths an open dock can have in a View `width` wide. Its host keeps 20
-// ems, unless that leaves the dock less than its 14.
-internal Rng1F32
-rd_view_dock_width_range(F32 width)
-{
-  F32 em = rd_font_size();
-  return r1f32(em*14, Max(em*14, width - em*20));
-}
-
 // The width an open dock takes of a View `width` wide, or 0 where there is no
 // room for one.
 internal F32
 rd_view_dock_open_width(F32 width, F32 share)
 {
-  Rng1F32 range = rd_view_dock_width_range(width);
-  return width < rd_font_size()*24 ? 0 : floor_f32(Clamp(range.min, share*width, range.max));
+  F32 em = rd_font_size();
+  return width < em*24 ? 0 : floor_f32(Clamp(em*14, share*width, width - em*20));
 }
 
 internal B32
@@ -7595,34 +7539,6 @@ rd_view_dock_edge_drop_ui(RD_ViewAddress host, Rng2F32 rect)
   if(rd_view_dock_drop_site(owner, edge, r2f32p(rect.x1 - width, rect.y0, rect.x1, rect.y1))) { rd_view_dock_set_collapsed(host, 0); }
 }
 
-internal UI_Key
-rd_view_dock_key(RD_PanelOwner owner)
-{
-  return ui_key_from_stringf(ui_key_zero(), "view_dock_%I64x_%I64x", *(U64 *)owner.id.v, *(U64 *)(owner.id.v+8));
-}
-
-// Moves the seam of `host`'s dock to the pointer while it is dragged, before
-// the View, `width` wide, and its dock are laid out. While arranging, the drag
-// is only shown until it is let go.
-internal void
-rd_view_dock_seam_drag(RD_ViewAddress host, F32 width)
-{
-  UI_Key seam = ui_key_from_stringf(rd_view_dock_key(rd_dock_owner_from_view(host)), "seam");
-  if(width <= 0 || !ui_key_match(ui_state->active_box_key[UI_MouseButtonKind_Left], seam)) { return; }
-  Temp scratch = scratch_begin(0, 0);
-  RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window));
-  Rng1F32 range = rd_view_dock_width_range(width);
-  F32 share = Clamp(range.min, *ui_get_drag_struct(F32) - ui_drag_delta().x, range.max)/width;
-  if(!ws->arrange_state.arranging) { rd_view_setting_set(host, str8_lit("dock_width"), push_str8f(scratch.arena, "%f", share)); }
-  else if(ui_drag_delta().x != 0)
-  {
-    rd_state->dock_seam_drag.active = 1;
-    rd_state->dock_seam_drag.host = host;
-    rd_state->dock_seam_drag.share = share;
-  }
-  scratch_end(scratch);
-}
-
 // Builds `host`'s open dock at the right of `shown`. Its Views are laid out
 // as for `laid_out`, which differs only while arranging.
 internal void
@@ -7644,7 +7560,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
   Rng2F32 column = r2f32p(shown.x1 - width, shown.y0, shown.x1, shown.y1);
   RD_DockHostNode *node = rd_dock_host_node(owner);
   if(node) { node->rect = column; }
-  UI_Key key = rd_view_dock_key(owner);
+  UI_Key key = ui_key_from_stringf(ui_key_zero(), "view_dock_%I64x_%I64x", *(U64 *)owner.id.v, *(U64 *)(owner.id.v+8));
   UIShell_RegsScope(.view = rd_nil_view_address, .tab = rd_nil_view_address)
   {
     // The toggle, at the column's foot.
@@ -7685,17 +7601,32 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
       if(ui_clicked(sig) && !current) { uishell_store_switch_facet(rd_cfg_from_view(host), n->string); }
     }
     // The seam: drag to resize; a double-click gives the default share back.
+    // While arranging, the drag is only shown until it is let go.
     F32 hit = Max(2.f, floor_f32(em*0.25f));
     Rng2F32 seam_rect = r2f32p(column.x0 - hit, column.y0, column.x0 + hit, column.y1 - strip);
     UI_Rect(seam_rect)
     {
       ui_set_next_hover_cursor(WM_Cursor_LeftRight);
-      UI_Box *seam = ui_build_box_from_key(UI_BoxFlag_Clickable, ui_key_from_stringf(key, "seam"));
+      UI_Box *seam = ui_build_box_from_stringf(UI_BoxFlag_Clickable, "###view_dock_seam_%I64x", key.u64[0]);
       UI_Signal sig = ui_signal_from_box(seam);
       rd_boundary_highlight(sig, Axis2_X, seam_rect);
       if(ui_double_clicked(sig)) { ui_kill_action(); rd_view_setting_clear(host, str8_lit("dock_width")); }
       else if(ui_pressed(sig)) { ui_store_drag_struct(&width); }
-      else if(seam_dragged && !ui_dragging(sig))
+      else if(ui_dragging(sig))
+      {
+        F32 next = Clamp(em*14, *ui_get_drag_struct(F32) - ui_drag_delta().x, dim.x - em*20);
+        if(arranging)
+        {
+          if(ui_drag_delta().x != 0)
+          {
+            rd_state->dock_seam_drag.active = 1;
+            rd_state->dock_seam_drag.host = host;
+            rd_state->dock_seam_drag.share = next/dim.x;
+          }
+        }
+        else { rd_view_setting_set(host, str8_lit("dock_width"), push_str8f(scratch.arena, "%f", next/dim.x)); }
+      }
+      else if(seam_dragged)
       {
         rd_view_setting_set(host, str8_lit("dock_width"), push_str8f(scratch.arena, "%f", rd_state->dock_seam_drag.share));
         rd_state->dock_seam_drag.active = 0;
@@ -7712,7 +7643,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
     }
     rd_state->dock_style = rd_view_dock_style();
     if(mount.panel_tree.root != &rd_nil_panel_node)
-    { rd_panel_area_ui(scratch, panels, panels, ws, &mount, wm_window_is_focused(ws->os), 0, 0, 0, 0); }
+    { rd_panel_area_ui(scratch, panels, panels, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0); }
     rd_state->dock_style = 0;
     Rng2F32 preview = panels;
     if(rd_view_dock_has_views(owner)) { preview.y0 = panels.y1 - dim_2f32(panels).y*0.3f; }
@@ -7750,7 +7681,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
       }
     }
     uishell_sidebar_size_panels(split, &mount, panels_rect);
-    rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_is_focused(ws->os), 0, 0, 0, 0);
+    rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0);
   }
   uishell_sidebar_footer_ui(r2f32p(rect.x0, panels_rect.y1, rect.x1, rect.y1), split);
   // These are control-surface edges, not outer workspace edges. The panel
@@ -7959,7 +7890,7 @@ rd_chrome_build_workspace_path(CFG_Node *owner_cfg, F32 width_px)
     rd_workspace_path_renaming = workspace->id;
     rd_request_frame();
   }
-  if(!renaming && ui_pointed_at(sig.box) && workspace) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(!renaming && ui_mouse_over(sig) && workspace) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
     if(shortened) { ui_label(path); }
@@ -8052,7 +7983,7 @@ rd_window_frame(void)
   ws->tool_strip_shown = rd_setting_b32_from_name(str8_lit("show_tool_strip")) &&
     uishell_store_strip_shown(root_controlled_split.inventory.selected ? cfg_node_from_id(root_controlled_split.inventory.selected->id) : &cfg_nil_node);
   uishell_arrange_frame(ws, workspace_mount, now_time_us());
-  B32 window_is_focused   = (wm_window_is_focused(ws->os) || ws->window_temporarily_focused_ipc);
+  B32 window_is_focused   = (wm_window_facts(ws->os)->focused || ws->window_temporarily_focused_ipc);
   B32 popup_is_open       = (rd_state->popup_active);
   B32 query_is_open       = (ws->query_is_active);
   if(!window_is_focused || popup_is_open)
@@ -8096,7 +8027,7 @@ rd_window_frame(void)
   if(rd_state->first_window_state == ws && rd_state->last_window_state == ws && ws->frames_alive == 0)
   {
     F32 font_size = rd_font_size();
-    F32 raster_scale = wm_backing_scale_from_window(ws->os);
+    F32 raster_scale = wm_window_facts(ws->os)->backing_scale;
     RD_FontSlot english_font_slots[] = {RD_FontSlot_Main, RD_FontSlot_Code};
     RD_FontSlot icon_font_slot = RD_FontSlot_Icons;
     for(U64 idx = 0; idx < ArrayCount(english_font_slots); idx += 1)
@@ -8143,9 +8074,9 @@ rd_window_frame(void)
   //
   {
     Temp scratch = scratch_begin(0, 0);
-    B32 is_fullscreen = wm_window_is_fullscreen(ws->os);
-    B32 is_maximized = wm_window_is_maximized(ws->os);
-    B32 is_minimized = wm_window_is_minimized(ws->os);
+    B32 is_fullscreen = wm_window_facts(ws->os)->fullscreen;
+    B32 is_maximized = wm_window_facts(ws->os)->maximized;
+    B32 is_minimized = wm_window_facts(ws->os)->minimized;
     if(is_fullscreen)
     {
       cfg_node_child_from_string_or_alloc(rd_state->cfg, window, str8_lit("fullscreen"));
@@ -8164,8 +8095,8 @@ rd_window_frame(void)
     }
     
     //- rjf: scale changes -> xform layout font size and refresh raster caches
-    F32 layout_scale = wm_layout_scale_from_window(ws->os);
-    F32 backing_scale = wm_backing_scale_from_window(ws->os);
+    F32 layout_scale = wm_window_facts(ws->os)->layout_scale;
+    F32 backing_scale = wm_window_facts(ws->os)->backing_scale;
     if(layout_scale != ws->last_layout_scale)
     {
       fnt_reset();
@@ -8186,7 +8117,7 @@ rd_window_frame(void)
     }
     
     //- rjf: commit position
-    Rng2F32 window_rect = wm_rect_from_window(ws->os);
+    Rng2F32 window_rect = wm_window_facts(ws->os)->window_rect;
     if(!is_fullscreen && !is_maximized && !is_minimized)
     {
       Vec2F32 pos = window_rect.p0;
@@ -8239,7 +8170,7 @@ rd_window_frame(void)
     //- rjf: commit monitor
     if(!is_minimized)
     {
-      WM_Monitor monitor = wm_monitor_from_window(ws->os);
+      WM_Monitor monitor = wm_window_facts(ws->os)->monitor;
       String8 monitor_name = wm_name_from_monitor(scratch.arena, monitor);
       CFG_Node *monitor_root = cfg_node_child_from_string_or_alloc(rd_state->cfg, window, str8_lit("monitor"));
       if(!str8_match(monitor_root->first->string, monitor_name, 0))
@@ -8316,7 +8247,6 @@ rd_window_frame(void)
       if(rd_state->frame_replay.suppress_input) { MemoryZeroStruct(&ws->ui_events); }
       if(rd_state->frame_replay.inject_input) { ws->ui_events = rd_state->frame_replay.events; }
       ui_begin_build(ws->os, &ws->ui_events, &icon_info, ws->theme, &animation_info, rd_state->frame_dt, rd_state->frame_dt);
-      ui_state->pointer_carries = rd_drag_is_active();
       uishell_placement_annotate_window(ui_state->root, ws);
       ui_state->scroll_bars_reserved = wm_get_system_info()->scroll_bars_always_shown;
       // With popup windows, menus, tooltips and cards may
@@ -8359,7 +8289,7 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part calculate top-level rectangles/sizes
     //
-    Rng2F32 window_rect = wm_client_rect_from_window(ws->os);
+    Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     Vec2F32 window_rect_dim = dim_2f32(window_rect);
     F32 top_bar_dim_px = floor_f32(ui_top_font_size()*3.f);
     // status bar is optional (default off): when hidden it occupies no height &
@@ -8377,7 +8307,6 @@ rd_window_frame(void)
     // the panel layout.
     content_rect.y0 = top_bar_rect.y1;
     if(show_status_bar) { content_rect.y1 = bottom_bar_rect.y0; }
-    B32 control_split_is_changing = uishell_controlled_split_boundary_drag(&root_controlled_split, content_rect);
     Rng2F32 control_surface_rect = uishell_controlled_split_control_rect(&root_controlled_split, content_rect);
     F32 control_surface_border = floor_f32(Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_border_px")), 4.f));
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
@@ -8908,7 +8837,7 @@ rd_window_frame(void)
         if(t->force_inside_window_x || t->force_inside_window_y)
         {
           B32 axis_mask[] = {t->force_inside_window_x, t->force_inside_window_y};
-          Rng2F32 window_rect = wm_client_rect_from_window(ws->os);
+          Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
           for EachEnumVal(Axis2, axis)
           {
             if(!axis_mask[axis]) { continue; }
@@ -9116,8 +9045,8 @@ rd_window_frame(void)
     ProfScope("build top bar")
     {
       F32 workspace_path_w = 0;
-      B32 draw_custom_title_bar_controls = wm_window_should_draw_custom_title_bar_controls(ws->os);
-      F32 native_title_bar_left_padding = wm_window_native_title_bar_left_padding(ws->os);
+      B32 draw_custom_title_bar_controls = wm_window_facts(ws->os)->draw_title_bar_controls;
+      F32 native_title_bar_left_padding = wm_window_facts(ws->os)->title_bar_left_padding;
       B32 draw_self_menu_bar = !wm_application_menu_bar_is_native();
 
       //- rjf: chrome placement resolution (ADR-0006). resolves the title-bar &
@@ -9271,9 +9200,7 @@ rd_window_frame(void)
         // Its border is the line under the bar; where the OS rounds the window
         // and draws its edge, the bar's left and top border sit just off it.
         Rng2F32 top_bar_box_rect = top_bar_rect;
-#if OS_MAC
-        if(mac_wm_window_corner_radius(ws->os) > 0.f) { top_bar_box_rect.x0 -= 1.f; top_bar_box_rect.y0 -= 1.f; }
-#endif
+        if(wm_window_facts(ws->os)->corner_radius > 0.f) { top_bar_box_rect.x0 -= 1.f; top_bar_box_rect.y0 -= 1.f; }
         ui_set_next_rect(top_bar_box_rect);
         UI_Box *top_bar_pane = ui_build_box_from_string(top_bar_flags, str8_lit("###top_bar"));
         UI_Parent(top_bar_pane) UI_PrefWidth(ui_pct(1, 0)) UI_WidthFill UI_Row UI_Focus(UI_FocusKind_Null)
@@ -9629,7 +9556,7 @@ rd_window_frame(void)
               UI_FontSize(ui_top_font_size()*0.75f)
             {
               min_sig = rd_icon_buttonf(RD_IconKind_WindowMinimize,  0, "##minimize");
-              max_sig = rd_icon_buttonf(wm_window_is_maximized(ws->os) ? RD_IconKind_WindowRestore : RD_IconKind_Window, 0, "##maximize");
+              max_sig = rd_icon_buttonf(wm_window_facts(ws->os)->maximized ? RD_IconKind_WindowRestore : RD_IconKind_Window, 0, "##maximize");
             }
             UI_PrefWidth(ui_px(button_dim, 1.f))
               UI_FontSize(ui_top_font_size()*0.75f)
@@ -9642,7 +9569,7 @@ rd_window_frame(void)
             }
             if(ui_clicked(max_sig))
             {
-              wm_window_set_maximized(ws->os, !wm_window_is_maximized(ws->os));
+              wm_window_set_maximized(ws->os, !wm_window_facts(ws->os)->maximized);
             }
             if(ui_clicked(cls_sig))
             {
@@ -9781,7 +9708,7 @@ rd_window_frame(void)
 
     // The boundary first: the first box under the pointer takes a press, and
     // the sidebar's rows and the tool strip's buttons run under its edges.
-    control_split_is_changing |= uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
+    B32 control_split_is_changing = uishell_controlled_split_boundary_ui(&root_controlled_split, content_rect);
     UI_TagF(on_ground ? "ground" : "")
     {
       uishell_control_surface_ui(control_surface_rect, &root_controlled_split);
@@ -10423,7 +10350,7 @@ rd_window_frame(void)
   {
     Temp scratch = scratch_begin(0, 0);
     F32 box_squish_epsilon = 0.001f;
-    Rng2F32 window_rect = wm_client_rect_from_window(ws->os);
+    Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     
     //- rjf: unpack settings
     F32 rounded_corner_amount = rd_setting_f32_from_name(str8_lit("rounded_corner_amount"));
@@ -10431,7 +10358,7 @@ rd_window_frame(void)
     // Thin outlines need a one-backing-pixel antialiasing transition. Keep
     // background softness independent: using its two-point transition for a
     // one-point stroke spreads both edges together and weakens the border.
-    F32 stroke_softness = 0.5f/Max(1.f, wm_backing_scale_from_window(ws->os));
+    F32 stroke_softness = 0.5f/Max(1.f, wm_window_facts(ws->os)->backing_scale);
     // `liquid` draws as `blur` until the lens lands.
     B32 do_background_blur = (glass.glass >= RD_Glass_Blur);
     B32 do_drop_shadows = 
@@ -10447,7 +10374,7 @@ rd_window_frame(void)
     U64 heatmap_bucket_count = 0;
     if(DEV_draw_ui_box_heatmap)
     {
-      Rng2F32 rect = wm_client_rect_from_window(ws->os);
+      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
       Vec2F32 size = dim_2f32(rect);
       Vec2S32 buckets_dim = v2s32((S32)(size.x/heatmap_bucket_size), (S32)(size.y/heatmap_bucket_size));
       heatmap_bucket_pitch = buckets_dim.x;
@@ -10458,12 +10385,9 @@ rd_window_frame(void)
     //- rjf: draw background color
     // The border follows the corners the OS rounds the window to: square, it
     // runs off where they curve and the window is clipped.
-    F32 window_corner_radius = 0.f;
-#if OS_MAC
-    window_corner_radius = mac_wm_window_corner_radius(ws->os);
-#endif
+    F32 window_corner_radius = wm_window_facts(ws->os)->corner_radius;
     {
-      dr_rect(wm_client_rect_from_window(ws->os), base_background_color, window_corner_radius, 0, 0);
+      dr_rect(wm_window_facts(ws->os)->client_rect, base_background_color, window_corner_radius, 0, 0);
     }
     
     //- rjf: draw window border
@@ -10471,7 +10395,7 @@ rd_window_frame(void)
     // own just inside it doubles the edge.
     if(window_corner_radius == 0.f)
     {
-      dr_rect(wm_client_rect_from_window(ws->os), base_border_color, 0, 1.f, border_softness*0.5f);
+      dr_rect(wm_window_facts(ws->os)->client_rect, base_border_color, 0, 1.f, border_softness*0.5f);
     }
     
     //- rjf: recurse & draw
@@ -11067,7 +10991,7 @@ rd_window_frame(void)
                                           full_dim.y*(content_uv.y1 - content_uv.y0));
               if(content_dim.x > 1 && content_dim.y > 1)
               {
-                F32 backing_scale = wm_backing_scale_from_window(ws->os);
+                F32 backing_scale = wm_window_facts(ws->os)->backing_scale;
                 F32 mini_w_pt = rd_workspace_preview_demand_width(ws, ws_entry->workspace_id);
                 F32 mini_h_pt = floor_f32(mini_w_pt*content_dim.y/content_dim.x);
                 Vec2S32 mini_px = v2s32((S32)ceil_f32(mini_w_pt*backing_scale),
@@ -11333,7 +11257,7 @@ rd_window_frame(void)
     {
       Vec4F32 color = ui_color_from_name(str8_lit("text"));
       color.w *= ws->error_t;
-      Rng2F32 rect = wm_client_rect_from_window(ws->os);
+      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
       dr_rect(pad_2f32(rect, 24.f), color, 0, 16.f, 12.f);
       dr_rect(rect, v4f32(color.x, color.y, color.z, color.w*0.025f), 0, 0, 0);
     }
@@ -11342,7 +11266,7 @@ rd_window_frame(void)
     if(rd_state->bind_change_active) UI_TagF("pop")
     {
       Vec4F32 color = ui_color_from_name(str8_lit("background"));
-      Rng2F32 rect = wm_client_rect_from_window(ws->os);
+      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
       dr_rect(pad_2f32(rect, 24.f), color, 0, 16.f, 12.f);
       dr_rect(rect, v4f32(color.x, color.y, color.z, color.w*0.025f), 0, 0, 0);
     }
@@ -11354,7 +11278,7 @@ rd_window_frame(void)
   //- rjf: @window_frame_part update per-window frame counters/info
   //
   ws->frames_alive += 1;
-  ws->last_window_rect = wm_client_rect_from_window(ws->os);
+  ws->last_window_rect = wm_window_facts(ws->os)->client_rect;
   uishell_sidebar_store_frame_end(ws);
 
   ProfEnd();
@@ -12076,7 +12000,7 @@ rd_wm_set_main_menu(void)
   B32 native = wm_application_menu_bar_is_native();
   RD_WindowState *menu_ws = &rd_nil_window_state;
   for(RD_WindowState *ws = rd_state->first_window_state; ws && ws != &rd_nil_window_state; ws = ws->order_next)
-  { if(wm_window_is_focused(ws->os)) { menu_ws = ws; break; } }
+  { if(wm_window_facts(ws->os)->focused) { menu_ws = ws; break; } }
   RD_AppMenuSpecList specs = rd_app_menu_specs();
   WM_MenuArray menu_array = {0};
   menu_array.count = specs.count;
@@ -12627,7 +12551,7 @@ uishell_route_command_activation(Arena *arena, RD_WindowState *ws, WM_Event *eve
             cmd_name = RD_APP_BINDING_VERSION_REMAP_NEW_NAME_TABLE[idx];
           }
         }
-        // rd_frame derives focused_view from this same current view register.
+        // rd_frame_build derives focused_view from this same current view register.
         if(terminal)
         { uishell_terminal_page_binding_accept(ws, event->key, cmd_name, uishell_regs()->view); }
         uishell_cmd("run_command", .cmd_name = cmd_name);
@@ -12709,13 +12633,41 @@ rd_window_state_release(RD_WindowState *ws)
   SLLStackPush_N(rd_state->free_window_state, ws, order_next);
 }
 
+// Runs the command that asked for a file, now that there is one.
 internal void
-rd_frame(void)
+rd_take_request_results(void)
+{
+  Temp scratch = scratch_begin(0, 0);
+  for(WM_RequestResult result = {0}; wm_take_request_result(scratch.arena, &result);)
+  {
+    if(result.id != rd_state->file_request) { continue; }
+    UIShell_Regs *regs = rd_state->file_request_regs;
+    String8 path = path_normalized_from_string(scratch.arena, result.path);
+    // Its window may have closed meanwhile.
+    if(result.accepted && path.size != 0 && cfg_node_from_id(regs->window) != &cfg_nil_node)
+    {
+      UIShell_Regs *asked = uishell_push_regs_(regs);
+      String8 cmd_name = asked->cmd_name;
+      asked->cmd_name = str8_zero();
+      asked->file_path = push_str8_copy(rd_frame_arena(), path);
+      uishell_push_cmd_current(cmd_name);
+      asked->file_path = str8_chop_last_slash(asked->file_path);
+      uishell_push_cmd_current(str8_lit("set_current_path"));
+      uishell_pop_regs();
+    }
+    rd_state->file_request = 0;
+    rd_state->file_request_regs = 0;
+    arena_clear(rd_state->file_request_arena);
+  }
+  scratch_end(scratch);
+}
+
+internal void
+rd_frame_begin(RD_Turn *turn)
 {
   ProfBeginFunction();
-  Temp scratch = scratch_begin(0, 0);
+  // Ends with the build, so what a wait's callbacks log is the frame's.
   log_scope_begin();
-  rd_state->frame_depth += 1;
   
   //////////////////////////////
   //- rjf: (DEBUG) take top-level cfg roots, stringize them, and store them to hash store
@@ -12768,20 +12720,21 @@ rd_frame(void)
     rd_state->hover_regs = push_array(rd_frame_arena(), UIShell_Regs, 1);
     rd_state->hover_regs_slot = UIShell_ContextRegSlot_Null;
   }
-  B32 allow_text_hotkeys = !rd_state->text_edit_mode;
+  turn->allow_text_hotkeys = !rd_state->text_edit_mode;
+  turn->was_idle = 1;
   rd_state->text_edit_mode = 0;
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     arena_clear(rd_state->cmd_output_arena);
     MemoryZeroStruct(&rd_state->cmd_outputs);
   }
   
-  if(rd_state->frame_depth == 1) { rd_dock_restore_layouts(); }
+  if(!turn->live) { rd_dock_restore_layouts(); }
 
   //////////////////////////////
   //- rjf: select a shown tab in each of the Visible Workspace's panels that has none
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     Temp scratch = scratch_begin(0, 0);
     CFG_NodePtrList windows = cfg_node_top_level_list_from_string(scratch.arena, str8_lit("window"));
@@ -12807,7 +12760,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: garbage collect untouched immediate cfg trees
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     CFG_Node *transient = cfg_node_child_from_string(cfg_node_root(), str8_lit("transient"));
     B32 keep_all = rd_state->hot_immediates_count > ArrayCount(rd_state->hot_immediates);
@@ -12834,7 +12787,7 @@ rd_frame(void)
   //- release the states of Views that left a live place, and the
   // arrangements of owners that went
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     rd_view_states_release_unowned();
     rd_arrangements_release_unowned();
@@ -12843,12 +12796,12 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: animate all views
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     B32 any_window_is_focused = 0;
     for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
     {
-      if(wm_window_is_focused(w->os))
+      if(wm_window_facts(w->os)->focused)
       {
         any_window_is_focused = 1;
         break;
@@ -12894,81 +12847,92 @@ rd_frame(void)
       }
     }
   }
-  
-  //////////////////////////////
-  //- rjf: get events from the OS
-  //
-  WM_EventList events = {0};
-  B32 frame_was_idle = 1;
-  if(rd_state->frame_depth == 1)
+  ProfEnd();
+}
+
+internal B32
+rd_frame_due(RD_Turn *turn, WM_EventList *batch, U64 now_us, WM_Wait *wait)
+{
+  if(batch != 0)
   {
-    // One build per presented frame. Input that arrives between display
-    // opportunities waits, with whatever follows it, for the next one: a
-    // build that is never presented still advances caches as if it had drawn.
-    for(B32 pumped = 0;;)
+    B32 timed_out = turn->polls_next;
+    turn->events.frame_ready |= batch->frame_ready;
+    wm_event_list_concat_in_place(&turn->events, batch);
+    turn->pumped = 1;
+    // Windows' timed waits can end up to a timer tick early.
+    if(timed_out && turn->events.count == 0 && !turn->events.frame_ready && wm_wakeups_sent() == rd_state->wakeups_built &&
+       now_us + RD_IDLE_POLL_EARLY_US >= rd_state->idle_poll_due_us)
     {
-      // No window state exists before the first frame makes one.
-      B32 any_ready = 0, any_pending = 0, any_requested = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
-      if(rd_state->frame_deadline_us != 0 && now_time_us() >= rd_state->frame_deadline_us)
-      {
-        rd_state->frame_deadline_us = 0;
-        rd_state->num_frames_requested = Max(rd_state->num_frames_requested, 1);
-      }
-      for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
-      {
-        B32 requested = rd_state->num_frames_requested != 0 || DEV_always_refresh || w->render_pending || events.count != 0;
-        r_window_request_frame(w->os, w->r, requested);
-        if(!pumped) { frame_was_idle &= !requested; }
-        any_requested |= requested;
-        B32 presentable = !rd_state->frame_replay.no_presentation;
-        any_ready |= requested && presentable && r_window_frame_ready(w->os, w->r);
-        any_pending |= presentable && r_window_frame_pending(w->os, w->r);
-        any_unshown |= w->frames_alive == 0;
-      }
-      if(pumped && (any_ready || !any_pending)) { break; }
-      // Presentation callbacks wake the same pump as input.
-      B32 wait = pumped || (rd_state->num_frames_requested == 0 && !DEV_always_refresh) || (any_pending && !any_ready);
-      // A timed request bounds the wait; when it comes due the next pass
-      // requests its frame.
-      U64 wait_deadline_us = wait ? rd_state->frame_deadline_us : 0;
-      // A request no window can present (each one covered or its display
-      // asleep, with no drawable coming) builds unseen, and an unseen build
-      // doesn't use up the request. Pace those builds rather than pumping
-      // without a wait: input still wakes the pump at once. A window is shown
-      // after its first build, so that one comes at once.
-      if(!wait && !any_ready && !any_pending && !any_unshown)
-      {
-        wait = 1;
-        U64 unseen_due_us = now_time_us() + RD_UNSEEN_FRAME_INTERVAL_US;
-        wait_deadline_us = rd_state->frame_deadline_us != 0 ? Min(rd_state->frame_deadline_us, unseen_due_us) : unseen_due_us;
-      }
-      // With no frame coming, the idle poll bounds the wait as well. When the
-      // wait ends at its time with nothing to show for it (no event, no wake,
-      // no display callback), it runs and the pump waits again: nothing asks
-      // for a frame because time passed, only the poll if what it polled
-      // changed. With a frame coming, the app polls before building it.
-      B32 poll_bounds_wait = wait && !any_requested && rd_state->idle_poll_due_us != 0 &&
-                             (wait_deadline_us == 0 || rd_state->idle_poll_due_us < wait_deadline_us);
-      if(poll_bounds_wait) { wait_deadline_us = rd_state->idle_poll_due_us; }
-      if(wait && wait_deadline_us != 0) { wm_set_wait_deadline(wait_deadline_us); }
-      WM_EventList batch = wm_get_events(scratch.arena, wait);
-      events.frame_ready |= batch.frame_ready;
-      wm_event_list_concat_in_place(&events, &batch);
-      pumped = 1;
-      // Windows' timed waits can end up to a timer tick early.
-      if(poll_bounds_wait && events.count == 0 && !events.frame_ready && wm_wakeups_sent() == rd_state->wakeups_built &&
-         now_time_us() + RD_IDLE_POLL_EARLY_US >= rd_state->idle_poll_due_us)
-      {
-        rd_state->idle_poll_due_us = 0;
-        if(rd_state->idle_poll != 0) { rd_state->idle_poll(); }
-        rd_autosave_when_due(0);
-        pumped = 0;
-      }
+      rd_state->idle_poll_due_us = 0;
+      if(rd_state->idle_poll != 0) { rd_state->idle_poll(); }
+      rd_autosave_when_due(0, now_us);
+      turn->pumped = 0;
     }
-    rd_state->wakeups_built = wm_wakeups_sent();
-    if(rd_state->frame_metrics != 0) { rd_state->frame_metrics->event_wait_us += events.wait_time_us; }
   }
-  
+  // One build per presented frame. Input that arrives between display
+  // opportunities waits, with whatever follows it, for the next one: a
+  // build that is never presented still advances caches as if it had drawn.
+  // No window state exists before the first frame makes one.
+  B32 any_ready = 0, any_pending = 0, any_requested = 0, any_unshown = rd_state->first_window_state == &rd_nil_window_state;
+  if(rd_state->frame_deadline_us != 0 && now_us >= rd_state->frame_deadline_us)
+  {
+    rd_state->frame_deadline_us = 0;
+    rd_state->num_frames_requested = Max(rd_state->num_frames_requested, 1);
+  }
+  for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
+  {
+    B32 requested = rd_state->num_frames_requested != 0 || DEV_always_refresh || w->render_pending || turn->events.count != 0;
+    r_window_request_frame(w->os, w->r, requested);
+    if(!turn->pumped) { turn->was_idle &= !requested; }
+    any_requested |= requested;
+    B32 presentable = !rd_state->frame_replay.no_presentation;
+    any_ready |= requested && presentable && r_window_frame_ready(w->os, w->r);
+    any_pending |= presentable && r_window_frame_pending(w->os, w->r);
+    any_unshown |= w->frames_alive == 0;
+  }
+  if(turn->pumped && (any_ready || !any_pending))
+  {
+    rd_state->wakeups_built = wm_wakeups_sent();
+    if(rd_state->frame_metrics != 0) { rd_state->frame_metrics->event_wait_us += turn->events.wait_time_us; }
+    return 1;
+  }
+  // Presentation callbacks wake the same wait as input.
+  B32 waits = turn->pumped || (rd_state->num_frames_requested == 0 && !DEV_always_refresh) || (any_pending && !any_ready);
+  // A timed request bounds the wait; when it comes due the next call
+  // requests its frame.
+  U64 until_us = waits ? rd_state->frame_deadline_us : 0;
+  // A request no window can present (each one covered or its display
+  // asleep, with no drawable coming) builds unseen, and an unseen build
+  // doesn't use up the request. Pace those builds rather than calling
+  // without a wait: input still wakes the loop at once. A window is shown
+  // after its first build, so that one comes at once.
+  if(!waits && !any_ready && !any_pending && !any_unshown)
+  {
+    waits = 1;
+    U64 unseen_due_us = now_us + RD_UNSEEN_FRAME_INTERVAL_US;
+    until_us = rd_state->frame_deadline_us != 0 ? Min(rd_state->frame_deadline_us, unseen_due_us) : unseen_due_us;
+  }
+  // With no frame coming, the idle poll bounds the wait as well. When the
+  // wait ends at its time with nothing to show for it (no event, no wake,
+  // no display callback), it runs and the frame waits again: nothing asks
+  // for a frame because time passed, only the poll if what it polled
+  // changed. With a frame coming, the app polls before building it.
+  turn->polls_next = waits && !any_requested && rd_state->idle_poll_due_us != 0 &&
+                     (until_us == 0 || rd_state->idle_poll_due_us < until_us);
+  if(turn->polls_next) { until_us = rd_state->idle_poll_due_us; }
+  wait->kind = !waits ? WM_WaitKind_Now : until_us != 0 ? WM_WaitKind_Time : WM_WaitKind_Event;
+  wait->until_us = until_us;
+  return 0;
+}
+
+internal void
+rd_frame_build(RD_Turn *turn)
+{
+  ProfBeginFunction();
+  Temp scratch = scratch_begin(0, 0);
+  WM_EventList events = turn->events;
+  B32 allow_text_hotkeys = turn->allow_text_hotkeys;
+
   //////////////////////////////
   //- rjf: push frame scopes
   //
@@ -13028,7 +12992,7 @@ rd_frame(void)
   //- rjf: target Hz -> delta time
   //
   U64 frame_now_us = now_time_us();
-  F32 elapsed_dt = !frame_was_idle && rd_state->frame_last_time_us ? (F32)(frame_now_us-rd_state->frame_last_time_us)/1000000.f : 1.f/target_hz;
+  F32 elapsed_dt = !turn->was_idle && rd_state->frame_last_time_us ? (F32)(frame_now_us-rd_state->frame_last_time_us)/1000000.f : 1.f/target_hz;
   rd_state->frame_last_time_us = frame_now_us;
   rd_state->frame_dt = rd_state->frame_replay.fixed_dt > 0 ? rd_state->frame_replay.fixed_dt : Clamp(0.f, elapsed_dt, 0.1f);
   
@@ -13283,6 +13247,9 @@ rd_frame(void)
   }
   
   //////////////////////////////
+  //- commands whose file has been picked
+  if(!turn->live) { rd_take_request_results(); }
+
   //- rjf: loop - consume events in core, tick engine, and repeat
   //
   UIShell_Cmd *cmd = 0;
@@ -13296,7 +13263,7 @@ rd_frame(void)
     ////////////////////////////
     //- rjf: process top-level graphical commands
     //
-    if(rd_state->frame_depth == 1) ProfScope("process top-level graphical commands")
+    if(!turn->live) ProfScope("process top-level graphical commands")
     {
       for(;uishell_next_cmd(&cmd);) UIShell_RegsScope()
       {
@@ -13345,18 +13312,18 @@ rd_frame(void)
     }
   }
   
-  if(rd_state->frame_depth == 1) { rd_dock_restore_layouts(); }
+  if(!turn->live) { rd_dock_restore_layouts(); }
 
   //////////////////////////////
   //- rjf: autosave if needed
   //
   // After the frame's commands, so it saves what they changed.
-  if(rd_state->frame_depth == 1) { rd_autosave_when_due(1); }
+  if(!turn->live) { rd_autosave_when_due(1, now_time_us()); }
 
   //////////////////////////////
   //- rjf: update window titles
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     Temp scratch = scratch_begin(0, 0);
     String8 window_title = rd_push_window_title(scratch.arena);
@@ -13391,7 +13358,7 @@ rd_frame(void)
   // the commands pushed by the view will be in the queue, and the core can
   // treat that queue as r/w again.
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     // rjf: rotate
     {
@@ -13525,13 +13492,13 @@ rd_frame(void)
     {
       CFG_Node *window = n->v;
       RD_WindowState *w = rd_window_state_from_cfg(window);
-      Rng2F32 client_rect = wm_client_rect_from_window(w->os);
+      Rng2F32 client_rect = wm_window_facts(w->os)->client_rect;
       B32 geometry_changed = client_rect.x1 != w->last_window_rect.x1 || client_rect.y1 != w->last_window_rect.y1;
       if(rd_state->num_frames_requested != 0 || DEV_always_refresh || events.count != 0 || w->frames_alive == 0 || geometry_changed)
       { w->render_pending = 1; }
       r_window_request_frame(w->os, w->r, w->render_pending);
       w->render_ready = w->render_pending && !rd_state->frame_replay.no_presentation && r_window_frame_ready(w->os, w->r);
-      B32 window_is_focused = wm_window_is_focused(w->os);
+      B32 window_is_focused = wm_window_facts(w->os)->focused;
       if(window_is_focused)
       {
         rd_state->last_focused_window = w->cfg_id;
@@ -13668,7 +13635,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: show windows after first frame
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     CFG_IDList windows_to_show = {0};
     for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
@@ -13713,7 +13680,7 @@ rd_frame(void)
   //////////////////////////////
   //- rjf: bump command batch ring buffer generation
   //
-  if(rd_state->frame_depth == 1)
+  if(!turn->live)
   {
     rd_state->cmds_gen += 1;
   }
@@ -13741,7 +13708,6 @@ rd_frame(void)
     }
   }
   
-  rd_state->frame_depth -= 1;
   scratch_end(scratch);
   ProfEnd();
 }

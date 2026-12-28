@@ -9,7 +9,7 @@ uishell_tooltip_diagnostics(RD_WindowState *ws)
   UI_State *saved = ui_state, *test = ui_state_alloc();
   ui_select_state(test);
   U32 failures = 0;
-  Rng2F32 window = wm_client_rect_from_window(ws->os);
+  Rng2F32 window = wm_window_facts(ws->os)->client_rect;
   Vec2F32 size = dim_2f32(window);
   for(U32 scenario = 0; scenario < 5; scenario++)
   {

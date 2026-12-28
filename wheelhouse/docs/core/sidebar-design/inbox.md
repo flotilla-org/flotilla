@@ -92,10 +92,11 @@ the only one there is. The core parses and checks both and gives them with
 the section.
 
 Its heading carries how many rows there are, and no number when there are
-none; it is then the heading alone. Its rows are the table's, each its
-`caption`, and scroll like any section's when there are more than its height
-holds. Choosing the heading's text opens the workspace, and choosing a row
-opens it at that item. The heading's indicator collapses the section.
+none; it is then the heading alone. Its rows are the table's first, each its
+`caption`, as many as its height holds, and when there are more the last says
+how many. Choosing the heading's text opens the workspace, choosing a row
+opens it at that item, and **N more** opens the workspace. The heading's
+indicator collapses the section.
 
-Only the lines near the view are read, and again only when the table or the
-view changed (`wheelhouse-tables/src/summary.rs`).
+The lines and the count are read again only when the table changed
+(`wheelhouse-tables/src/summary.rs`).

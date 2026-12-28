@@ -857,7 +857,7 @@ uishell_button_icon(UIShell_Look *l, Rng2F32 rect, RD_IconKind icon, String8 tex
   }
   uishell_focus_ring(l, button);
   UI_Signal sig = ui_signal_from_box(button);
-  if(ui_pointed_at(button) && about.size) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(ui_hovering(sig) && about.size && !rd_drag_is_active()) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = button->key;
     ui_label(about);

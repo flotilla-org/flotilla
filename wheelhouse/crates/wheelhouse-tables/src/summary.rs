@@ -1,8 +1,6 @@
 //! A list in a few lines, for a sidebar
-//! (docs/core/sidebar-design/inbox.md): how many rows it has, and what those
-//! in view say.
-use std::ops::Range;
-
+//! (docs/core/sidebar-design/inbox.md): how many rows it has, and what the
+//! first ones say.
 use binnacle_core::Axis;
 
 use crate::{Kind, Table};
@@ -16,7 +14,7 @@ pub struct Line {
 
 #[derive(Debug, Default)]
 pub(crate) struct Lines {
-    of: Option<(u64, Range<u64>)>,
+    of: Option<(u64, usize, u64)>,
     lines: Vec<Line>,
 }
 
@@ -29,13 +27,15 @@ impl Table {
         }
     }
 
-    /// The rows at `range`, fewer where they end before it does. Read again only when the table or
-    /// `range` changed.
-    pub fn lines(&mut self, range: Range<u64>) -> &[Line] {
-        let of = Some((self.revision, range.clone()));
+    /// The first rows, as many as `room` lines hold: when there are more than that, the last line
+    /// is left to say how many. Read again only when the table or `room` changed.
+    pub fn lines(&mut self, room: usize) -> &[Line] {
+        let total = self.total();
+        let of = Some((self.revision, room, total));
         if self.summary.of != of {
+            let most = if total > room as u64 { room.saturating_sub(1) } else { room };
             let mut summary = std::mem::take(&mut self.summary);
-            let (rows, _) = self.window(Axis::Rows, range);
+            let (rows, _) = self.window(Axis::Rows, 0..most as u64);
             summary.lines.resize_with(rows.len(), Line::default);
             if let Kind::Described(d) = &self.kind {
                 for (line, &row) in summary.lines.iter_mut().zip(rows.iter()) {

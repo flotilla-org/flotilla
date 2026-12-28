@@ -287,12 +287,12 @@ uishell_capture_begin(RD_WindowState *ws, Vec4F32 background)
   // One try a frame: Rust answers, or asks again next frame.
   uishell_capture.wanted = 0;
   Temp scratch = scratch_begin(0, 0);
-  F32 layout = wm_layout_scale_from_window(ws->os);
+  F32 layout = wm_window_facts(ws->os)->layout_scale;
   layout = layout > 0 ? layout : 1.f;
   UI_AnnotatedNodeArray walked = window ? ui_annotated_nodes_from_root(scratch.arena, root) : ui_annotated_nodes_from_subtree(scratch.arena, root);
   WheelhouseIngressPlacementNode *nodes = uishell_placement_records(scratch.arena, walked, layout);
   WheelhouseIngressCaptureCrop crop = {0};
-  F32 backing = wm_backing_scale_from_window(ws->os);
+  F32 backing = wm_window_facts(ws->os)->backing_scale;
   backing = backing > 0 ? backing : 1.f;
   B32 located = wheelhouse_ingress_capture_locate(uishell_ingress, nodes, walked.count, layout*backing, &crop);
   scratch_end(scratch);

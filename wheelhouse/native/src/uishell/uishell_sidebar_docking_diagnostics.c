@@ -78,7 +78,7 @@ uishell_sidebar_restore_menu_diagnostics(RD_WindowState *ws, UIShell_ControlledS
       }
     }
   }
-  Rng2F32 bounds = wm_client_rect_from_window(short_window);
+  Rng2F32 bounds = wm_window_facts(short_window)->client_rect;
   restore = ui_box_from_key(ui_key_from_stringf(short_test->ctx_menu_root->key, "###restore_%S", state->titles[0].key));
   if(!short_test->ctx_menu_open || ui_box_is_nil(restore) || short_test->ctx_menu_root->rect.y0 < bounds.y0 ||
      short_test->ctx_menu_root->rect.x0 < bounds.x0 || restore->rect.y0 < bounds.y0 ||
