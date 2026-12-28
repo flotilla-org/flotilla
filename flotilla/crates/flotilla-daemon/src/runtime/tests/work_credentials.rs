@@ -151,8 +151,58 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
         create_credential_test_session(&engine(&daemon).terminals, "unavailable-work-session", &unavailable_vessel, "aaa-unavailable");
     // The start pass stages the target environment, and leaves the one not registered here yet to be
     // delivered to once it is.
+    // A vessel a provider made, which this daemon has yet to take up again (#5559).
+    let kept_launch = admit_convoy(
+        &daemon,
+        convoy(
+            "kept-credential-work",
+            ConvoySpec::builder()
+                .project_ref(NAMESPACE.into())
+                .workflow_ref("test".to_string())
+                .placement_policy("missing-policy".to_string())
+                .build(),
+            credential_work(
+                VesselRequirement::builder()
+                    .name("kept".to_string())
+                    .credential_refs(BTreeSet::from(["work-token".to_string()]))
+                    .credential_scopes(BTreeMap::from([("work-token".to_string(), BTreeSet::from([RepositoryKey("repo".to_string())]))]))
+                    .crew(vec![agent("coder")])
+                    .build(),
+            ),
+        ),
+    )
+    .await;
+    let kept_vessel = vessels.request(&kept_launch, "kept", &host);
+    engine_environments(&daemon).request(
+        "aab-kept",
+        &EnvironmentSpec {
+            docker: Some(flotilla_resources::DockerEnvironmentSpec {
+                image_build_ref: None,
+                host_ref: "local".into(),
+                image: "test".into(),
+                declared_agent_adapters: BTreeSet::new(),
+                required_agent_adapters: BTreeSet::new(),
+                pull_policy: Default::default(),
+                mounts: Vec::new(),
+                devices: Vec::new(),
+                env: BTreeMap::new(),
+            }),
+            ..Default::default()
+        },
+        None,
+    );
+    vessels.ready(&kept_vessel, "aab-kept");
+    let kept = create_credential_test_session(&engine(&daemon).terminals, "kept-work-session", &kept_vessel, "aab-kept");
     let mut delivery = CredentialDelivery::new(Arc::clone(&state)).expect("a credential store");
     delivery.start().await.expect("an environment not registered here yet fails no start");
+    // A request for it is answered, and its delivery stays owed through a pass that delivers
+    // nothing there: a turn waits for it.
+    state.credential_events.deliver("aab-kept").await.expect("a request before the vessel is taken up again is answered");
+    delivery.start().await.expect("a later pass");
+    let waits = state.credential_events.deliver_owed("aab-kept").await.expect_err("a turn waits for the owed delivery");
+    assert!(waits.contains("not taken up"), "{waits}");
+    vessels.step(&kept_vessel, VesselStep::Released);
+    engine(&daemon).terminals.release(&kept);
     assert!(can_fill_git_credential().await, "unavailable placement must not block another environment's delivery");
     let _controller = AbortOnDropHandle::new(tokio::spawn(delivery.run(state.controller_metrics.for_kind("CredentialDelivery"))));
     let deliver = |environment: &'static str| {
@@ -551,12 +601,14 @@ async fn a_handoffs_credential_delivery_does_not_wait_behind_other_environments(
     const STUCK: usize = 8;
     let fixture = KeyedDelivery::new("credential-keyed-handoff").await;
     fixture.work("handoff-work", "env-a").await;
+    // The start pass comes before the stuck environments: it would wait behind them.
+    let mut delivery = CredentialDelivery::new(Arc::clone(&fixture.state)).expect("a credential store");
+    delivery.start().await.expect("the handoff's environment is delivered at the start");
     for index in 0..STUCK {
         let environment = format!("env-stuck-{index}");
         fixture.register(&environment, fixture.stuck.clone());
         fixture.work(&format!("stuck-work-{index}"), &environment).await;
     }
-    let delivery = CredentialDelivery::new(Arc::clone(&fixture.state)).expect("a credential store");
     let _controller = AbortOnDropHandle::new(tokio::spawn(delivery.run(fixture.state.controller_metrics.for_kind("CredentialDelivery"))));
     let reconciler = fixture.reconciler();
     // Deliveries fail until the grant watch opens and holds the grants.
