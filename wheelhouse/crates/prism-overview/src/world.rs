@@ -67,6 +67,9 @@ pub(super) struct Stage {
     platforms: Vec<cast::Platform>,
     #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
     rehearsal: Option<Rehearsal<Accent>>,
+    #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
+    cue: Option<u64>,
+    pub(super) accent_pose: Option<u64>,
     recolor: bool,
     fixed_layout: bool,
     resident_backdrop: bool,
@@ -92,6 +95,13 @@ impl Stage {
     pub fn start_rehearsal(&mut self) {
         #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
         if let Some(path) = std::env::var_os("WH_PRISM_RECIPE") {
+            if let Some(raw) = std::env::var_os("WH_PRISM_RECIPE_POSE") {
+                let Some(pose) = raw.to_str().and_then(|s| s.parse().ok()).filter(|&n| n > 0) else {
+                    eprintln!("Invalid WH_PRISM_RECIPE_POSE, expected a positive pose number");
+                    return;
+                };
+                self.cue = Some(pose);
+            }
             self.rehearsal =
                 Rehearsal::watch(path.into(), Accent::compile).map_err(|e| eprintln!("Overview recipe worker unavailable: {e}")).ok();
         }
@@ -376,22 +386,28 @@ impl SharedPose {
         let p = s.pose;
         // Revision and generation belong to a window. Verify actual
         // content and all simulation inputs before reusing a pose.
+        let same = self.last.as_ref().is_some_and(|f| {
+            let old = f.pose;
+            old.mode == p.mode
+                && old.target == p.target
+                && old.branch == p.branch
+                && old.previous == p.previous
+                && old.blend == p.blend
+                && f.departure == s.departure
+                && stage.tiles == s.spatial()
+                && stage.branches == s.branches
+        });
         #[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
         if let Some(source) = &stage.rehearsal {
-            stage.recolor |= source.adopt(&mut stage.scratch.accent);
+            // The first preparation owns the decision, including a missed cue.
+            // Camera-only projections of the same pose cannot retry it.
+            let next = self.advances + 1;
+            if stage.cue.is_none_or(|at| !same && at == next) && source.adopt(&mut stage.scratch.accent) {
+                stage.recolor = true;
+                stage.accent_pose = Some(next);
+            }
         }
-        let reuse = !stage.recolor
-            && self.last.as_ref().is_some_and(|f| {
-                let old = f.pose;
-                old.mode == p.mode
-                    && old.target == p.target
-                    && old.branch == p.branch
-                    && old.previous == p.previous
-                    && old.blend == p.blend
-                    && f.departure == s.departure
-                    && stage.tiles == s.spatial()
-                    && stage.branches == s.branches
-            });
+        let reuse = same && !stage.recolor;
         if !reuse {
             self.last = Some(stage.advance(mesh, s));
             self.advances += 1;
@@ -611,15 +627,23 @@ mod tests {
 
     on_each_host!(one_projection_survives_pressure_resize_and_held_input);
     fn one_projection_survives_pressure_resize_and_held_input<H: TestHost>() {
-        use crate::layer::{LayerOptions, Step};
+        exercise_held_input::<H>(false);
+        exercise_held_input::<H>(true);
+    }
+    fn exercise_held_input<H: TestHost>(shared: bool) {
+        use crate::layer::{LayerOptions, ObserverGroup, Step};
         use std::time::{Duration, Instant};
         use wheelhouse_core::overview::navigation::{Navigation, SpatialPick};
 
-        fn view<H: TestHost>() -> Layer<H> {
-            let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap();
+        let group = Arc::new(ObserverGroup::default());
+        let view = || {
+            let options = LayerOptions { pooled: true, models: false };
+            let mut layer =
+                if shared { Layer::observe(H::host(), options, None, group.clone()) } else { Layer::open(H::host(), options, None) }
+                    .unwrap();
             assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
             layer
-        }
+        };
         fn present<H: TestHost>(layer: &mut Layer<H>, source: &SpatialInputs, width: u32, yaw: f32) {
             let start = Instant::now();
             let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
@@ -643,7 +667,7 @@ mod tests {
 
         let (mut window, mut source) = cargo();
         let id = window.current().unwrap();
-        let (mut a, mut b) = (view::<H>(), view::<H>());
+        let (mut a, mut b) = (view(), view());
         let mut held = Vec::new();
         for i in 0..6 {
             present(&mut a, &source, 256, i as f32 * 0.01);

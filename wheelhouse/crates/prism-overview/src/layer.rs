@@ -275,6 +275,14 @@ fn worker<H: Host>(
             let mut scene = group.prepared.lock().map_err(|_| "pose worker failed")?;
             let frame = scene.project(&s, options.models);
             if trace {
+                if let Some(at) = scene.stage.accent_pose {
+                    eprintln!(
+                        "Prism accent worker={:?} recipe={} pose={} adopted={at}",
+                        thread::current().id(),
+                        scene.recipe_id,
+                        scene.pose.advances
+                    );
+                }
                 eprintln!(
                     "Prism pose worker={:?} recipe={} pose={} version={} revision={} yaw={} upload={}",
                     thread::current().id(),
