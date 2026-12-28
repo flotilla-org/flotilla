@@ -13,7 +13,10 @@ use flotilla_resources::{
     WorkflowTemplate,
 };
 
-use crate::host_direct_kind;
+use crate::{
+    host_direct_kind,
+    inbox_view::{invoke, offered, verbs},
+};
 
 const ENSURE: &str = "standing-coder";
 pub(crate) const TERMINAL: &str = "coding=dummy";
@@ -449,7 +452,7 @@ async fn a_roll_onto_another_harness_keeps_the_convoy_and_starts_a_new_thread() 
     standing.declare(vec![standing.repository.key()], FEEDER).await;
     let rolled = standing.roll().await;
     assert!(rolled.starts_with(&format!("ConvoyEnsure/{ENSURE} relaunched convoy {convoy} in place as launch ")), "{rolled}");
-    assert!(rolled.contains("agents: "), "the roll says what changed: {rolled}");
+    assert!(rolled.contains("agent for coding: was dummy, now dummy with shape feeder"), "the roll says what changed: {rolled}");
 
     let (relaunched, thread) = standing.identified_launch(&[]).await;
     let sessions = standing.fleet.rows("agent_session", "").await;
@@ -514,4 +517,85 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
         set.rows.as_standing_roles().into_iter().flatten().any(|row| row.resource.name == ENSURE && row.strikes >= 1)
     };
     standing.fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, struck).await;
+}
+
+/// What waits on the person.
+const WAITING: &str = r#"to == "operator" && state == "waiting""#;
+
+// Behaviour: a standing role whose settings changed while it runs is told to a person in words: which
+// role of which project, and each setting before and after. They relaunch it from the message, which
+// asks first, naming it, and the message goes once the role runs with its new settings. Nothing is
+// offered to type.
+#[tokio::test(start_paused = true)]
+async fn a_person_relaunches_a_role_with_old_settings_from_its_message() {
+    let standing = Standing::start().await;
+    let fleet = &standing.fleet;
+    standing.declare(vec![standing.repository.key()], FEEDER).await;
+    let convoy = standing.active_convoy().await;
+    let (first, _) = standing.identified_launch(&[]).await;
+
+    standing.declare_as(vec![standing.repository.key()], TERMINAL, Some("project")).await;
+    let drifted = fleet.wait_row("the drift told", "inbox", WAITING, |row| text(row, "kind") == "fault").await;
+    assert_eq!(text(&drifted, "title"), "The fleet governor is running with old settings");
+    assert_eq!(
+        text(&drifted, "body"),
+        "The fleet governor is running with old settings\n\n\
+         What changed since it started:\n\n\
+         - Agent for coding: was dummy with shape feeder, now dummy\n\
+         - Presentation: was not set, now project\n\n\
+         Relaunch it to use the new settings, or acknowledge this to leave it as it is. \
+         `flotilla ensure roll standing-coder` relaunches it from a terminal."
+    );
+    assert_eq!(offered(fleet, &drifted).await, ["message.acknowledge", "message.relaunch"]);
+    let verb = verbs(fleet).await.into_iter().find(|verb| text(verb, "name") == "message.relaunch").expect("the verb");
+    assert!(verb["broken"].is_null(), "{verb:?}");
+    let asks = text(&verb, "confirm").replace("{relaunches}", text(&drifted, "relaunches"));
+    assert_eq!(asks, "Relaunch the fleet governor with the new settings? Its agent stops where it is and starts again.");
+
+    let address = text(&drifted, "address");
+    let relaunched = invoke(fleet, "message.relaunch", address, serde_json::json!({})).await;
+    assert_eq!(relaunched["status"], serde_json::json!("done"), "{relaunched}");
+    let its = format!("address == {}", drifted["address"]);
+    let over = fleet.wait_row("the message gone", "inbox", &its, |row| text(row, "state") == "over").await;
+    assert_eq!(offered(fleet, &over).await, ["message.acknowledge"], "there is nothing left to relaunch");
+    assert!(fleet.rows("inbox", WAITING).await.is_empty(), "nothing waits");
+    fleet
+        .wait_row("the crew launched again", "agent_session", "", |row| {
+            text(row, "convoy") == convoy && text(row, "resource.name") != first && !text(row, "thread_id").is_empty()
+        })
+        .await;
+    standing.one_open_convoy(&convoy).await;
+}
+
+// Behaviour: a repository added to the role is told by its address, not by its key.
+#[tokio::test(start_paused = true)]
+async fn a_drift_names_a_repository_by_its_address() {
+    let standing = Standing::start().await;
+    standing.declare(vec![standing.repository.key()], FEEDER).await;
+    standing.active_convoy().await;
+    let added = standing.second_repository().await;
+    standing.declare(vec![standing.repository.key(), added.key()], FEEDER).await;
+    let drifted = standing.fleet.wait_row("the drift told", "inbox", WAITING, |row| text(row, "kind") == "fault").await;
+    let told = format!("\n- Repository added: {}\n", added.live_remote().expect("its address"));
+    assert!(text(&drifted, "body").contains(&told), "{drifted:?}");
+}
+
+// Behaviour: acknowledging the message leaves the role as it runs: it is not told again.
+#[tokio::test(start_paused = true)]
+async fn an_acknowledged_drift_leaves_the_role_as_it_is() {
+    let standing = Standing::start().await;
+    let fleet = &standing.fleet;
+    standing.declare(vec![standing.repository.key()], FEEDER).await;
+    let convoy = standing.active_convoy().await;
+    standing.declare_as(vec![standing.repository.key()], FEEDER, Some("project")).await;
+    let drifted = fleet.wait_row("the drift told", "inbox", WAITING, |row| text(row, "kind") == "fault").await;
+    let launches = standing.launches(&convoy).await;
+    let taken = invoke(fleet, "message.acknowledge", text(&drifted, "address"), serde_json::json!({})).await;
+    assert_eq!(taken["status"], serde_json::json!("done"), "{taken}");
+    tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+    assert!(fleet.rows("inbox", WAITING).await.is_empty(), "it is not told again");
+    assert_eq!(standing.launches(&convoy).await, launches, "its crew runs on");
+    // A message that tells of no such role relaunches nothing.
+    let other = invoke(fleet, "message.relaunch", "fleet:lab/role:operator/message:none", serde_json::json!({})).await;
+    assert_ne!(other["status"], serde_json::json!("done"), "{other}");
 }

@@ -41,7 +41,7 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use crate::{
-    attention::convoy_of,
+    attention::{answer_receiver, convoy_of, drifted_convoy},
     line::{self, Stop},
     moot,
     roles::{FleetRoles, TURN_RULES},
@@ -100,6 +100,12 @@ struct InboxRow {
     to: String,
     /// Whether it is in a person's inbox, so that a person can take it.
     to_person: bool,
+    /// Whether someone reads an answer to it: its sender, or the crew whose stop it tells of. A
+    /// fleet role reads none.
+    answerable: bool,
+    /// The standing role acting on it relaunches, such as `the porthole governor`, for a message
+    /// that the role runs with old settings.
+    relaunches: Option<String>,
     /// Whom it waits on, while it waits.
     waits_on: Option<String>,
     /// What settles it: `nothing` but a receipt, `a reply`, or an outcome.
@@ -170,6 +176,8 @@ struct Entry {
     from: String,
     to: String,
     to_person: bool,
+    answerable: bool,
+    relaunches: Option<String>,
     evidence: Option<Value>,
     /// The records of the convoy whose stall it tells of.
     stalled: Vec<String>,
@@ -180,6 +188,7 @@ impl Entry {
     fn serves(&self, other: &Entry) -> bool {
         (self.state, self.kind, self.to_person) == (other.state, other.kind, other.to_person)
             && (&self.title, &self.called) == (&other.title, &other.called)
+            && (self.answerable, &self.relaunches) == (other.answerable, &other.relaunches)
             && (&self.from, &self.to, &self.evidence) == (&other.from, &other.to, &other.evidence)
     }
 
@@ -220,6 +229,8 @@ impl Entry {
             from: self.from.clone(),
             to: self.to.clone(),
             to_person: self.to_person,
+            answerable: self.answerable,
+            relaunches: self.relaunches.clone(),
             waits_on: (self.state == State::Waiting).then(|| self.to.clone()),
             expects: match &spec.expectation {
                 Expectation::Nothing => "nothing".to_owned(),
@@ -256,6 +267,12 @@ fn about(spec: &MessageSpec, stall: Option<&Address>) -> (Option<Address>, Optio
     (subject, convoy)
 }
 
+/// The standing role a message is about, as a person names it.
+fn standing_role(spec: &MessageSpec) -> Option<String> {
+    let role = &spec.subject()?.address;
+    Some(format!("the {} {}", role.get(AddressKind::Project)?, role.name()))
+}
+
 /// The name `convoy` was given, before its title, which may be the first words of its brief.
 fn started_as(convoy: &Address, launch: Option<&ConvoySpec>) -> String {
     launch.and_then(|spec| spec.role.as_ref().or(spec.title.as_ref())).map_or_else(|| convoy.name().to_owned(), |name| name.to_string())
@@ -290,6 +307,7 @@ impl Judge<'_> {
         let to_whom = |address: &Address| if self.people.contains(address) { PERSON.to_owned() } else { address.to_string() };
         let stalled = stall.as_ref().map(convoy_records).unwrap_or_default();
         let title = self.title(&found.name, spec, stall.as_ref());
+        let withdrawn = matches!(message.state(), MessageState::Dropped { .. });
         Ok(Some(Entry {
             state: self.state(&message, &found.home, tells.as_ref())?,
             kind: self.kind(&found.name, spec, stall.is_some()),
@@ -303,6 +321,8 @@ impl Judge<'_> {
             from: to_whom(&spec.sender),
             to: to_whom(&spec.inbox),
             to_person: self.people.contains(&spec.inbox),
+            answerable: !withdrawn && answer_receiver(self.roles, spec).is_ok(),
+            relaunches: drifted_convoy(self.roles, spec).filter(|_| !withdrawn).and_then(|_| standing_role(spec)),
             stalled,
             message,
         }))
@@ -730,24 +750,29 @@ fn placed(values: &[Value]) -> Option<(usize, Place)> {
     Some((part, Place { at: Reverse(CreatedAt::from_datetime(&at).nanos()), id }))
 }
 
+/// The inbox table: messages, each row's subject the message itself.
+pub(crate) fn description() -> TableSet {
+    let mut set = <InboxRow as Describe>::table_set();
+    let table = &mut set.tables[0];
+    table.name = INBOX.to_owned();
+    table.declare_subject(Some(AddressKind::Message), "address");
+    table.described.extend([
+        Described::Role { column: "title", role: "caption" },
+        Described::Role { column: "place", role: "place" },
+        Described::Role { column: "body", role: "body" },
+        Described::Role { column: "at", role: "past" },
+        Described::Role { column: "evidence", role: "links" },
+        Described::Role { column: "state", role: "badge" },
+        Described::Role { column: "kind", role: "badge" },
+        Described::About { column: "convoy", kind: AddressKind::Convoy, fills: &[("role", "subject", AddressKind::Role)] },
+    ]);
+    set
+}
+
 #[async_trait]
 impl KeyedTable for InboxView {
     fn description(&self) -> TableSet {
-        let mut set = <InboxRow as Describe>::table_set();
-        let table = &mut set.tables[0];
-        table.name = INBOX.to_owned();
-        table.declare_subject(Some(AddressKind::Message), "address");
-        table.described.extend([
-            Described::Role { column: "title", role: "caption" },
-            Described::Role { column: "place", role: "place" },
-            Described::Role { column: "body", role: "body" },
-            Described::Role { column: "at", role: "past" },
-            Described::Role { column: "evidence", role: "links" },
-            Described::Role { column: "state", role: "badge" },
-            Described::Role { column: "kind", role: "badge" },
-            Described::About { column: "convoy", kind: AddressKind::Convoy, fills: &[("role", "subject", AddressKind::Role)] },
-        ]);
-        set
+        description()
     }
 
     fn shape(&self) -> KeyedShape {

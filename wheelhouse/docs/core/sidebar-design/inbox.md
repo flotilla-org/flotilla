@@ -40,6 +40,9 @@ The buttons and forms are built from the catalogue
   other rows than this. The catalogue says which: `crew_only` and
   `person_when` (`flotilla/docs/tables.md`).
 - What needs at most one text goes under the reply box, the likeliest last.
+  Where no verb offered takes text there is no box, only the buttons.
+- A verb that asks first and needs nothing typed is a button too. It opens the
+  verb's form, which shows the question and the button that runs it.
   **More…** has every verb, each with a form of its described parameters.
 - A verb that only reads, or that takes a set of rows, is left out: the page
   has nowhere to show the one's answer, and one row to give the other.

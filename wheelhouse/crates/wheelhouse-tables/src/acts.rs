@@ -55,6 +55,8 @@ pub struct Button {
     pub text: Option<usize>,
     /// It can't run without text.
     pub needs_text: bool,
+    /// Its act asks first, so it opens the act's form, which holds the question.
+    pub asks: bool,
 }
 
 /// The selected row's acts, in the catalogue's order, and those that fit
@@ -135,6 +137,9 @@ impl Acts {
     pub(crate) fn pressed(&self, button: usize, text: &str) -> Result<(usize, Vec<String>), String> {
         let button = self.buttons.get(button).ok_or("no such button")?;
         let act = &self.acts[button.act];
+        if button.asks {
+            return Err(act.confirm.clone());
+        }
         let mut given = vec![String::new(); act.fields.len()];
         if let Some((field, option)) = button.option {
             given[field].clone_from(&act.fields[field].options[option]);
@@ -297,7 +302,8 @@ fn field(param: &Param) -> Field {
 }
 
 /// `act` as buttons under a text box, where that is all it needs: one, or
-/// one for each option of the choice it needs, its first last.
+/// one for each option of the choice it needs, its first last. One that asks
+/// first is a button only where its question is all there is to answer.
 pub(crate) fn buttons(at: usize, act: &Act) -> Vec<Button> {
     let of = |kind: FieldKind| act.fields.iter().enumerate().filter(move |(_, field)| field.kind == kind);
     let mut choices = of(FieldKind::Choice).filter(|(_, field)| field.required);
@@ -305,7 +311,8 @@ pub(crate) fn buttons(at: usize, act: &Act) -> Vec<Button> {
     let (choice, text) = (choices.next(), texts.next());
     let more = choices.next().is_some() || texts.next().is_some();
     let other = act.fields.iter().any(|field| field.required && matches!(field.kind, FieldKind::Line | FieldKind::Number));
-    if more || other || !act.confirm.is_empty() {
+    let asks = !act.confirm.is_empty();
+    if more || other || (asks && !act.fields.is_empty()) {
         return Vec::new();
     }
     let button = |label: String, option| Button {
@@ -314,6 +321,7 @@ pub(crate) fn buttons(at: usize, act: &Act) -> Vec<Button> {
         option,
         text: text.map(|(at, _)| at),
         needs_text: text.is_some_and(|(_, field)| field.required),
+        asks,
     };
     match choice {
         None => vec![button(act.label.clone(), None)],

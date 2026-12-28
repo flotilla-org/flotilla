@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use flotilla_protocol::AgentOverride;
 use serde::{Deserialize, Serialize};
 
@@ -55,7 +57,7 @@ pub fn standing_branch(project: &str, role: &str) -> String {
 /// `repositories` in order, each named once: aliases bound at subpaths of one repository resolve
 /// to it once (#4847).
 pub fn distinct_repositories(repositories: Vec<RepositoryKey>) -> Vec<RepositoryKey> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     repositories.into_iter().filter(|repository| seen.insert(repository.clone())).collect()
 }
 
@@ -68,7 +70,7 @@ pub fn membership_changes(
     project: &crate::ProjectSpec,
     workflow: Option<(&str, &crate::WorkflowTemplateSpec)>,
 ) -> Vec<String> {
-    let members = project.repositories.iter().map(|member| &member.repo).collect::<std::collections::BTreeSet<_>>();
+    let members = project.repositories.iter().map(|member| &member.repo).collect::<BTreeSet<_>>();
     let mut changes = declared
         .repositories
         .iter()
@@ -82,7 +84,7 @@ pub fn membership_changes(
             .flatten()
             .chain(workflow.vessels.iter().flat_map(|vessel| vessel.repository_refs.iter().flatten()))
             .filter(|repository| !members.contains(repository))
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         changes.extend(named.into_iter().map(|repository| {
             format!("workflow template {name} names repository {repository}, no longer a member of project {}", declared.project_ref)
         }));
@@ -102,7 +104,7 @@ pub fn admission_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEn
     let worked = branch.unwrap_or_default();
     let branch = standing_branch(&declared.project_ref, &declared.role);
     if worked != branch {
-        changes.push(format!("branch: {worked} -> {branch}"));
+        changes.push(was_now("branch", Some(worked).filter(|worked| !worked.is_empty()), Some(&branch)));
     }
     changes
 }
@@ -119,7 +121,7 @@ fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpe
     let Some(old) = admitted else {
         // Never infer a previous generation's admission baseline from the
         // latest observed declaration: it may already have silently drifted.
-        return vec!["admission configuration unknown; explicitly roll to establish a baseline".into()];
+        return vec!["the settings it was started with were not recorded".into()];
     };
     let mut changes = Vec::new();
     for repo in declared.repositories.iter().filter(|repo| !old.repositories.contains(repo)) {
@@ -132,27 +134,90 @@ fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpe
         changes.push("repository order changed".into());
     }
     if old.workflow_ref != declared.workflow_ref {
-        changes.push(format!("workflow: {} -> {}", old.workflow_ref, declared.workflow_ref));
+        // An empty one is the workflow the role's parent chain gives.
+        let named = |workflow| Some(workflow).filter(|workflow: &&str| !workflow.is_empty()).or(Some("the role's own"));
+        changes.push(was_now("workflow", named(&old.workflow_ref), named(&declared.workflow_ref)));
     }
     if old.placement_policy != declared.placement_policy {
-        changes.push(format!("placement: {:?} -> {:?}", old.placement_policy, declared.placement_policy));
+        changes.push(was_now("placement", old.placement_policy.as_deref(), declared.placement_policy.as_deref()));
     }
     if old.agent_overrides != declared.agent_overrides {
-        changes.push(format!("agents: {:?} -> {:?}", old.agent_overrides, declared.agent_overrides));
+        changes.extend(agent_changes(&old.agent_overrides, &declared.agent_overrides));
     }
     if old.presents_as != declared.presents_as {
-        changes.push(format!("presentation: {:?} -> {:?}", old.presents_as, declared.presents_as));
+        changes.push(was_now("presentation", old.presents_as.as_deref(), declared.presents_as.as_deref()));
     }
     if old.escalation_reason != declared.escalation_reason {
-        changes.push("placement escalation reason changed".into());
+        changes.push(was_now("reason for its placement", old.escalation_reason.as_deref(), declared.escalation_reason.as_deref()));
     }
     if old.project_ref != declared.project_ref {
-        changes.push(format!("project: {} -> {}", old.project_ref, declared.project_ref));
+        changes.push(was_now("project", Some(&old.project_ref), Some(&declared.project_ref)));
     }
     if old.role != declared.role {
-        changes.push(format!("role: {} -> {}", old.role, declared.role));
+        changes.push(was_now("role", Some(&old.role), Some(&declared.role)));
     }
     changes
+}
+
+/// One changed setting, before and after, as a person reads it.
+fn was_now(setting: &str, was: Option<&str>, now: Option<&str>) -> String {
+    format!("{setting}: was {}, now {}", was.unwrap_or("not set"), now.unwrap_or("not set"))
+}
+
+/// What a role's crew is run by, before and after, a line for each capability it changed for.
+fn agent_changes(old: &[AgentOverride], declared: &[AgentOverride]) -> Vec<String> {
+    let run_by = |overrides: &[AgentOverride], capability: &str| {
+        let chosen = overrides.iter().filter(|agent| agent.capability == capability).map(chosen).collect::<Vec<_>>();
+        if chosen.is_empty() {
+            DRAWN.to_owned()
+        } else {
+            chosen.join(" or ")
+        }
+    };
+    let capabilities = old.iter().chain(declared).map(|agent| agent.capability.as_str()).collect::<BTreeSet<_>>();
+    let changes = capabilities
+        .into_iter()
+        .map(|capability| (capability, run_by(old, capability), run_by(declared, capability)))
+        .filter(|(_, was, now)| was != now)
+        .map(|(capability, was, now)| was_now(&format!("agent for {capability}"), Some(&was), Some(&now)))
+        .collect::<Vec<_>>();
+    if changes.is_empty() {
+        return vec!["the order of its agents changed".into()];
+    }
+    changes
+}
+
+/// What an agent choice leaves out, or a capability with none, is drawn from.
+const DRAWN: &str = "picked by the fleet's dispatch weights";
+
+/// The harness, model and shape `agent` names, such as `claude-code with model claude-opus-5-5`.
+fn chosen(agent: &AgentOverride) -> String {
+    let with = [("model", &agent.model), ("shape", &agent.shape)];
+    let with = with.iter().filter_map(|(name, value)| Some(format!("{name} {}", value.as_ref()?))).collect::<Vec<_>>().join(" and ");
+    match (agent.adapter.as_deref(), with.is_empty()) {
+        (Some(adapter), true) => adapter.to_owned(),
+        (Some(adapter), false) => format!("{adapter} with {with}"),
+        (None, true) => DRAWN.to_owned(),
+        (None, false) => format!("any harness with {with}"),
+    }
+}
+
+/// What a person is told of standing role `declared` running with settings changed since, as
+/// `changes` lists: what is running in the first line, then each change.
+pub fn drift_message(declared: &ConvoyEnsureSpec, ensure: &str, changes: &[String]) -> String {
+    let capitalized = |line: &String| {
+        let mut chars = line.chars();
+        chars.next().map(|first| first.to_uppercase().chain(chars).collect::<String>()).unwrap_or_default()
+    };
+    let changes = changes.iter().map(|change| format!("- {}", capitalized(change))).collect::<Vec<_>>().join("\n");
+    format!(
+        "The {} {} is running with old settings\n\nWhat changed since it started:\n\n{changes}\n\n\
+         Relaunch it to use the new settings, or acknowledge this to leave it as it is. \
+         `{}` relaunches it from a terminal.",
+        declared.project_ref,
+        declared.role,
+        ensure_roll_command(ensure)
+    )
 }
 
 /// A ConvoyEnsure holds no status: a standing role's state is derived from its generations
@@ -174,6 +239,46 @@ mod tests {
             let status: ConvoyEnsureStatus = serde_json::from_value(value).expect("decode status");
             assert_eq!(status, ConvoyEnsureStatus {});
         }
+    }
+
+    // Behaviour: a person reads each changed setting in words, before and after, and nothing of how
+    // the record holds it.
+    #[test]
+    fn a_drift_is_told_in_words() {
+        let declared = |change: serde_json::Value| -> ConvoyEnsureSpec {
+            let mut spec = json!({ "project_ref": "porthole", "role": "governor", "workflow_ref": "govern", "repositories": [] });
+            spec.as_object_mut().expect("a spec").extend(change.as_object().expect("a change").clone());
+            serde_json::from_value(spec).expect("decode ensure")
+        };
+        let coding = |rest: serde_json::Value| {
+            let mut agent = json!({ "capability": "coding" });
+            agent.as_object_mut().expect("an agent").extend(rest.as_object().expect("its choice").clone());
+            json!({ "agent_overrides": [agent] })
+        };
+        let cases = [
+            (
+                coding(json!({ "adapter": "claude-code", "model": "claude-opus-5-5" })),
+                coding(json!({ "adapter": "codex", "model": "gpt", "shape": "feeder" })),
+                "agent for coding: was claude-code with model claude-opus-5-5, now codex with model gpt and shape feeder",
+            ),
+            (
+                json!({}),
+                coding(json!({ "model": "gpt" })),
+                "agent for coding: was picked by the fleet's dispatch weights, now any harness with model gpt",
+            ),
+            (json!({}), json!({ "placement_policy": "docker" }), "placement: was not set, now docker"),
+            (json!({ "presents_as": "project" }), json!({}), "presentation: was project, now not set"),
+            (json!({}), json!({ "workflow_ref": "" }), "workflow: was govern, now the role's own"),
+        ];
+        for (old, new, says) in cases {
+            assert_eq!(config_changes(&declared(new), Some(&declared(old))), [says]);
+        }
+        let told = drift_message(&declared(json!({})), "porthole-governor", &["placement: was not set, now docker".into()]);
+        assert_eq!(told.lines().next(), Some("The porthole governor is running with old settings"));
+        assert!(
+            told.contains("\n- Placement: was not set, now docker\n") && told.contains("`flotilla ensure roll porthole-governor`"),
+            "{told}"
+        );
     }
 
     #[test]
