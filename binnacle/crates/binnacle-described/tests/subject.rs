@@ -153,6 +153,10 @@ fn an_address_kind_is_its_last_segments() {
         ("convoy:c", Some("convoy")),
         ("repo:org%2Frepo", Some("repo")),
         ("project:p/issue:a:b", Some("issue")),
+        // A trailing qualifier, in either spelling, is no kind (rigging#91).
+        ("convoy:c/role:r/artifact:k/about:demo", Some("artifact")),
+        ("convoy:c/role:r/artifact:k/of:demo", Some("artifact")),
+        ("about:demo", None),
         ("wheelhouse/c1", None),
         ("project:p/", None),
         ("project:p/:c", None),

@@ -1138,7 +1138,7 @@ impl SessionLogTable {
 impl MemoryTable for SessionLogTable {
     fn description(&self) -> TableSet {
         let mut set = <SessionLogs as Describe>::table_set();
-        set.tables[0].declare_subject(Some(AddressKind::Session), "address");
+        set.tables[0].declare_subject(Some(AddressKind::Session.token()), "address");
         set
     }
 

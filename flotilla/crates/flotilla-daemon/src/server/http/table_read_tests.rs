@@ -293,7 +293,7 @@ fn synthetic_tables_read_enum_names() {
 /// A subject's forge reference as a forge writes it, from its parsed address: `owner/repo!N` for
 /// a change request, `owner/repo#N` for an issue, else the address.
 fn forge_reference(address: &Address) -> String {
-    match address.segments() {
+    match address.segments().as_slice() {
         [forge, repo, last] if forge.kind() == AddressKind::Forge && repo.kind() == AddressKind::Repo => match last.kind() {
             AddressKind::ChangeRequest => format!("{}!{}", repo.value(), last.value()),
             AddressKind::Issue => format!("{}#{}", repo.value(), last.value()),

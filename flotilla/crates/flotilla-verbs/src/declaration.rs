@@ -19,7 +19,7 @@
 //! }
 //!
 //! let declaration = Abandon::declaration();
-//! assert_eq!((declaration.name, declaration.subject), ("convoy.abandon", Kind::Convoy));
+//! assert_eq!((declaration.name, declaration.subject), ("convoy.abandon", Kind::new("convoy")));
 //! assert_eq!(declaration.effect, VerbEffect::Destructive);
 //! assert!(declaration.invocation && !declaration.idempotent && !declaration.set);
 //! assert_eq!(declaration.result, None);
@@ -34,7 +34,7 @@
 //! assert_eq!(declaration.params[1].help, None);
 //! ```
 
-use flotilla_address::Kind;
+use rigging_address::Kind;
 
 /// What a verb does to its subjects (#4182 ruling 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -118,7 +118,7 @@ pub enum ParamType {
     /// A subject of this ADR 0066 kind, as its address or a lenient name. The route checks only
     /// that an address names this kind; the verb resolves the text and answers when it names no
     /// such subject.
-    Subject(Kind),
+    Subject(Kind<'static>),
 }
 
 impl ParamType {
@@ -159,7 +159,7 @@ pub struct VerbDeclaration {
     /// `<subject kind>.<verb>` (a create verb: `<result kind>.<verb>`), stable across wire changes.
     pub name: &'static str,
     /// The ADR 0066 address kind the verb acts on.
-    pub subject: Kind,
+    pub subject: Kind<'static>,
     pub effect: VerbEffect,
     /// Whether the verb takes the caller's invocation id into its effect, so a repeat with the
     /// same id runs again and changes nothing new (#4182 ruling 7).
@@ -171,7 +171,7 @@ pub struct VerbDeclaration {
     /// `picks: set`.
     pub set: bool,
     /// The address kind of the subject the verb creates, for a create verb on a parent.
-    pub result: Option<Kind>,
+    pub result: Option<Kind<'static>>,
     /// The ways a crew caller may reach the verb's subjects; empty for a verb only the user runs.
     pub crew: Vec<CrewGrant>,
     /// Whether the verb acts as the crew that calls it, so nobody else can run it: its handler

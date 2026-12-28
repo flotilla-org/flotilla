@@ -206,7 +206,7 @@ fn first_unbound(condition: &Condition) -> Option<&Variable> {
 
 /// §4.6: `f` is `p`, or starts with `p` followed by `/`.
 pub fn under(value: &str, prefix: &str) -> bool {
-    value.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    rigging_address::below(value, prefix).is_some()
 }
 
 fn literal(operand: &Operand) -> &Literal {

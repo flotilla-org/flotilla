@@ -642,7 +642,7 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
 pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
     inbox_view::description().tables.into_iter().for_each(|table| registry.register_listing(table));
     registry.register_subject(SubjectTable {
-        kind: AddressKind::Session,
+        kind: AddressKind::Session.token(),
         table: "agent_session",
         address: |row| {
             let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty());
@@ -656,7 +656,7 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
         parent: None,
     })?;
     registry.register_subject(SubjectTable {
-        kind: AddressKind::Message,
+        kind: AddressKind::Message.token(),
         table: "message",
         address: |row| row["resource.name"].as_str()?.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message),
         described: &[],

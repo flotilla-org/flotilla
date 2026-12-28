@@ -2392,7 +2392,7 @@ use flotilla_address::Address;
 fn crew_verb(name: &'static str, subject: flotilla_address::Kind, grants: &[flotilla_verbs::CrewGrant]) -> flotilla_verbs::VerbDeclaration {
     flotilla_verbs::VerbDeclaration {
         name,
-        subject,
+        subject: subject.token(),
         effect: flotilla_verbs::VerbEffect::Write,
         invocation: false,
         idempotent: false,
