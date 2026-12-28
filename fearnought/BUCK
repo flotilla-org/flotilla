@@ -1267,6 +1267,7 @@ rust_test(
     deps = [
         "//fearnought:conversation-events",
         "//fearnought:surface",
+        "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:hegeltest",
         "//third-party:insta",
