@@ -49,6 +49,8 @@ struct Decision {
     input: Sample,
     fader: Option<f32>,
     fallback: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation: Option<observation::Stamp>,
     requested: Option<Route>,
     manual: bool,
 }
@@ -102,16 +104,95 @@ impl Work {
     }
 }
 
+enum Source {
+    Replay,
+    Observed(observation::Input),
+    Predicted {
+        producer: Option<Poses>,
+        prefetch: bool,
+    },
+}
+impl Source {
+    fn open(mode: Mode) -> Self {
+        if mode == Mode::Replay {
+            return Self::Replay;
+        }
+        if mode == Mode::Live {
+            if let Some(path) = std::env::var_os("HELM_OBSERVATIONS") {
+                return Self::Observed(observation::Input::open(path.into()));
+            }
+        }
+        let mut poses = Poses::new().unwrap();
+        poses.prefetch(1, 114);
+        Self::Predicted {
+            producer: Some(poses),
+            prefetch: std::env::var_os("HELM_UNPLANNED").is_none(),
+        }
+    }
+
+    fn sample(
+        &mut self,
+        score: &Score,
+        frame: usize,
+        epoch: u64,
+        tick: u64,
+        previous: Option<Sample>,
+    ) -> (Option<observation::Stamp>, bool, Sample) {
+        match self {
+            Self::Replay => unreachable!("recorded decisions bypass sampling"),
+            Self::Observed(source) => match source.read(frame).1 {
+                Some((stamp, input)) => (Some(stamp), false, input),
+                None => (
+                    None,
+                    true,
+                    Sample {
+                        faders: [0.; 6],
+                        pads: [0.; 15],
+                    },
+                ),
+            },
+            Self::Predicted { producer, prefetch } => {
+                let [lost, restored] = score.lost_observation;
+                if frame == lost {
+                    producer.take();
+                }
+                if frame + 1 == restored {
+                    *producer = Poses::new().ok();
+                    if let Some(poses) = producer.as_mut() {
+                        poses.prefetch(epoch, tick + 1);
+                    }
+                }
+                let holding = (lost..restored).contains(&frame);
+                let observation = producer.as_mut().filter(|_| !holding).and_then(|poses| {
+                    let sample = poses.sample(epoch, tick);
+                    if *prefetch && frame + 1 == score.loop_at {
+                        poses.prefetch(2, score.return_tick);
+                    }
+                    sample
+                });
+                let input = observation.unwrap_or_else(|| {
+                    if holding {
+                        previous.unwrap_or_else(|| signal(tick))
+                    } else {
+                        signal(tick)
+                    }
+                });
+
+                (None, observation.is_none(), input)
+            }
+        }
+    }
+}
+
 pub(super) struct Performance {
     mode: Mode,
     score: Option<Score>,
-    prefetch: bool,
     gestures: Option<Vec<Option<f32>>>,
     scripted_drag: bool,
     work: Option<Work>,
     inbox: Option<admission::Inbox>,
     additions: Vec<Option<Relationship>>,
-    producer: Option<Poses>,
+    source: Source,
     recording: Recording,
     routes: [Option<Relationship>; 2],
     active: Route,
@@ -132,7 +213,6 @@ impl Performance {
             _ => panic!("unknown HELM_SHOW"),
         };
         let mut routes = [None, None];
-        let mut producer = None;
         let recording = if mode == Mode::Replay {
             let data = fs::read(std::env::var_os("HELM_RECORD").unwrap()).unwrap();
             let take: Recording = serde_json::from_slice(&data).unwrap();
@@ -148,9 +228,6 @@ impl Performance {
             }
             take
         } else {
-            let mut poses = Poses::new().unwrap();
-            poses.prefetch(1, 114);
-            producer = Some(poses);
             Recording {
                 recipes: if mode == Mode::Live && std::env::var_os("HELM_BINDING").is_some() {
                     Default::default()
@@ -190,9 +267,9 @@ impl Performance {
             work,
             inbox,
             additions,
-            producer,
+            source: Source::open(mode),
             score,
-            prefetch: std::env::var_os("HELM_UNPLANNED").is_none(),
+
             scripted_drag: mode != Mode::Replay
                 && ["HELM_BINDING", "HELM_RECIPES", "HELM_CUES"]
                     .iter()
@@ -273,35 +350,13 @@ impl Performance {
         } else {
             (2, score.return_tick + (frame - score.loop_at) as u64)
         };
-        let [lost, restored] = score.lost_observation;
-        if frame == lost {
-            self.producer.take();
-        }
-        if frame + 1 == restored {
-            self.producer = Poses::new().ok();
-            if let Some(poses) = self.producer.as_mut() {
-                poses.prefetch(epoch, tick + 1);
-            }
-        }
-        let holding = (lost..restored).contains(&frame);
-        let observation = self
-            .producer
-            .as_mut()
-            .filter(|_| !holding)
-            .and_then(|poses| {
-                let sample = poses.sample(epoch, tick);
-                if self.prefetch && frame + 1 == score.loop_at {
-                    poses.prefetch(2, score.return_tick);
-                }
-                sample
-            });
-        let input = observation.unwrap_or_else(|| {
-            if holding && frame > 0 {
-                self.recording.frames[frame - 1].input
-            } else {
-                signal(tick)
-            }
-        });
+        let (stamp, fallback, input) = self.source.sample(
+            score,
+            frame,
+            epoch,
+            tick,
+            self.recording.frames.last().map(|d| d.input),
+        );
         let requested = if let Some(inbox) = &mut self.inbox {
             inbox
                 .due(admission::Boundary::Frame(frame as u64))
@@ -357,7 +412,8 @@ impl Performance {
             },
             input: stage.panel.with_input(input),
             fader: stage.panel.overrides[1],
-            fallback: observation.is_none(),
+            fallback,
+            observation: stamp,
         };
         self.recording.frames.push(d);
         d
@@ -371,7 +427,12 @@ impl Performance {
             stage.command(&mut views[0], "camera");
         }
         if self.active != d.route
-            || (frame > 0 && self.recording.frames[frame - 1].epoch != d.epoch)
+            || (frame > 0 && {
+                let prior = self.recording.frames[frame - 1];
+                prior.epoch != d.epoch
+                    || prior.observation.map(|s| s.generation)
+                        != d.observation.map(|s| s.generation)
+            })
         {
             stage.panel.invalidate();
             let v = &views[0];

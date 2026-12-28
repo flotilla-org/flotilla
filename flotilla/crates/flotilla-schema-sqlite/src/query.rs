@@ -25,8 +25,8 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    pub(crate) fn after(kind: KindCode, index: &'static str, eq: &[Value], key: &[Value], id: i64) -> Cursor {
-        Cursor { kind, index, eq: eq.to_vec(), key: key.to_vec(), id: ResourceId(id) }
+    pub(crate) fn after(kind: KindCode, index: &'static str, eq: &[Value], key: Vec<Value>, id: i64) -> Cursor {
+        Cursor { kind, index, eq: eq.to_vec(), key, id: ResourceId(id) }
     }
 
     /// The key and id it is after, for the query it was made by.

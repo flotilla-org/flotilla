@@ -79,3 +79,37 @@ Available inputs are activity (working), attention and current per placement.
 The body uses print.dye for strength and palette.cool for temperature.
 Profile layout, picking and the status cap are independent. See the
 [replay and limits](../../../prism/docs/live-contributions.md#first-result--one-data-document-in-two-hosts).
+
+### Cueing an activity mapping
+
+With the native rehearsal build, set WH_PRISM_RECIPE_POSE alongside
+WH_PRISM_RECIPE to a positive decimal number. This counts shared spatial
+preparations from one within a group. Camera-only changes and another window
+observing the same preparation do not advance it. At that preparation the
+group takes the ready mapping once. A missing or invalid candidate misses the
+cue, even if the file is fixed later. Omit the pose to keep watching normally.
+A new group starts again. This local counter cannot identify a revision across
+processes or substitute for a source timestamp.
+
+From wheelhouse with a signed Prism release built, run
+`python3 tools/prism-overview/verify-cue.py /tmp/overview-cue` in a fresh
+output directory. Pass --audit after the directory to recheck the recordings.
+Two windows view a seeded hierarchy with different camera movements.
+The check compares both images at eight phases against stock and an early
+activation. It replaces a bad document after a missed cue in the fourth run.
+
+On Apple M4 the second series matched all 16 view/phase comparisons for
+both scheduled and late cases. After 100 startup frames, the next 700
+frame_us samples had p99 of 12.62 ms stock, 11.95 early, 11.98 scheduled
+and 12.52 late. These are host loop times from single runs, without
+display timestamps. The separate Metal pressure test holds leases through
+resize and validates stale picks with both shared and independent groups.
+
+Run `python3 -B tools/prism-overview/verify-cue-pick.py /tmp/cue-pick`
+from wheelhouse with a new directory and the same signed release.
+One window holds a press while Binnacle regroups the seeded workspaces
+and both observers adopt the mapping at pose 2. The pointer stays put.
+Release must not activate the replacement cluster. A new click must
+activate it. The parent project and producer generation stay the same.
+This exercises occurrence identity separately from generation expiry.
+Pass `--audit` to repeat the assertions against the saved log.

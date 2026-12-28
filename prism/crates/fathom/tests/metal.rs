@@ -1149,3 +1149,186 @@ fn visible_school_pose() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Metal"]
+fn guest_samples_once_across_lenses_and_detaches_between_snapshots() {
+    #[derive(Default)]
+    struct Probe(u32);
+    impl Layer for Probe {
+        fn snapshot(&mut self, _: &Queue, _: &mut prism_world::LayerEncoder<'_>) {
+            self.0 += 1;
+        }
+    }
+    let (d, q) = gpu();
+    let mut scene = Fathom::new(&d, &q, 4096);
+    let mut renderer = Renderer::with_options(&d, FORMAT, Fathom::options());
+    let mut probe = Probe::default();
+    scene.advance(&d, &q, 21.);
+    let cameras = [scene.camera, scene.lens_at(69.)];
+    let mut reference = Vec::new();
+    for (i, active) in [false, true, false, true].into_iter().enumerate() {
+        let mut views = if active {
+            scene.views_with_layer(&mut renderer, &d, &q, &mut probe)
+        } else {
+            scene.views(&mut renderer, &d, &q)
+        };
+        for (index, camera) in cameras.into_iter().enumerate() {
+            let image = pixels(&d, &q, |e, view| {
+                assert!(!views.draw(e, view, [0, 0], camera, ViewRole::Observer));
+                assert!(views.draw(e, view, SIZE, camera, ViewRole::Observer));
+            });
+            if i == 0 {
+                reference.push(image);
+            } else {
+                check_view(21., index, &reference[index], &image);
+            }
+        }
+        drop(views);
+        assert_eq!(probe.0, i.div_ceil(2) as u32);
+    }
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn contributed_lamps_freeze_with_the_first_lens_and_expire_with_the_views() {
+    let (d, q) = gpu();
+    let mut scene = Fathom::new(&d, &q, 4096);
+    let mut renderer = Renderer::with_options(&d, FORMAT, Fathom::options());
+    scene.advance(&d, &q, 21.);
+    let water = scene.ocean.water;
+    let director = scene.camera;
+    let side = Camera {
+        eye: director.eye + Vec3::X,
+        ..director
+    };
+    let point = director.eye + (director.target - director.eye).normalize() * 3.;
+    let mut images = Vec::new();
+    for on in [false, true, false] {
+        let mut views = scene.views(&mut renderer, &d, &q);
+        if on {
+            assert!(!views.add_light(point, 0., Vec3::ONE));
+            assert!(!views.add_light(point, 1., Vec3::NAN));
+            assert!(!views.add_light(point, 1., -Vec3::X));
+            assert!(views.add_light(point, 0.5, Vec3::ONE));
+        }
+        for (role, camera) in [(ViewRole::Observer, side), (ViewRole::Primary, director)] {
+            images.push(pixels(&d, &q, |e, view| {
+                assert!(views.draw(e, view, SIZE, camera, role));
+            }));
+            assert!(!views.add_light(point, 1., Vec3::ONE));
+            assert_eq!(views.water().focus[2], if on { 1. } else { 0. });
+        }
+    }
+    for lens in 0..2 {
+        assert_ne!(images[lens], images[2 + lens]);
+        check_view(21., lens, &images[lens], &images[4 + lens]);
+    }
+    assert_eq!(
+        bytemuck::bytes_of(&scene.ocean.water),
+        bytemuck::bytes_of(&water)
+    );
+}
+
+/// A filter change may alter shadow rounding. It must leave the same
+/// simulation resident and allow returning to the original picture.
+#[test]
+#[ignore = "requires GPU readback"]
+fn paired_shafts_restore_without_advancing() {
+    use prism_world::DepthPolicy;
+    let (d, q) = gpu();
+    for depth in [DepthPolicy::Forward, DepthPolicy::All] {
+        let mut options = Fathom::options();
+        options.depth = depth;
+        let mut scene = Fathom::with_school_depth(&d, &q, 4096, Default::default(), depth);
+        let mut renderer = Renderer::with_options(&d, FORMAT, options);
+        let size = [640, 360];
+        for t in [5., 21., 21.25, 46., 95.] {
+            scene.advance(&d, &q, t);
+            let before = school(&d, &q, &scene);
+            let camera = scene.camera;
+            let mut draw = |paired| {
+                scene.medium.set_paired_shadows(&d, paired);
+                let mut views = scene.views(&mut renderer, &d, &q);
+                pixels_at(&d, &q, size, |e, view| {
+                    assert!(views.draw(e, view, size, camera, ViewRole::Primary));
+                })
+            };
+            let a = draw(false);
+            let b = draw(true);
+            let restored = draw(false);
+            assert!(before == school(&d, &q, &scene));
+            check_view(t, 0, &a, &restored);
+            let delta: usize = a
+                .iter()
+                .zip(&b)
+                .map(|(x, y)| usize::from(x.abs_diff(*y)))
+                .sum();
+            eprintln!("{depth:?} {t} paired absolute sum={delta}");
+            // Same broad silhouette guard as the mixed-depth check. Visual
+            // acceptance still uses matched native captures and motion.
+            assert!(delta < (size[0] * size[1]) as usize * 3);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn school_replays_external_encounters_at_both_rates() {
+    use prism_fathom::{
+        scene::SchoolRate,
+        shoal::{Threat, Threats},
+    };
+    let (d, q) = gpu();
+    for rate in [SchoolRate::Hz60, SchoolRate::Hz30] {
+        let mut scene = Fathom::with_school(&d, &q, 1024, rate);
+        let end = 30.;
+        scene.advance(&d, &q, end);
+        let baseline = school(&d, &q, &scene);
+        let mut peak_slots = 0;
+        let mut changed = vec![];
+        for uneven in [false, true] {
+            scene.advance(&d, &q, 26.);
+            let mut supply = |t: f32, contacts: &mut Threats| {
+                assert!(!contacts.push(Threat {
+                    reach: f32::NAN,
+                    ..Default::default()
+                }));
+                let contact = Threat {
+                    at: Vec3::new(3., -9.5, 9. + (t - 28.)),
+                    velocity: Vec3::Z,
+                    reach: 3.,
+                };
+                let mut admitted = 0;
+                while contacts.push(contact) {
+                    admitted += 1;
+                    assert!(admitted <= 4);
+                }
+                peak_slots = peak_slots.max(admitted);
+                // All three authored strikes are active at 29 seconds.
+                if t > 29. {
+                    assert_eq!(admitted, 1);
+                }
+            };
+            if uneven {
+                for t in [26.2, 27.125, 29.35] {
+                    scene.advance_with_threats(&d, &q, t, &mut supply);
+                }
+            }
+            scene.advance_with_threats(&d, &q, end, &mut supply);
+            assert_eq!(scene.advance_with_threats(&d, &q, end, |_, _| panic!()), 0);
+            let observed = school(&d, &q, &scene);
+            assert!(observed.iter().all(|v| v.is_finite()));
+            assert!(observed != baseline);
+            if uneven {
+                assert!(observed == changed);
+            } else {
+                changed = observed;
+            }
+        }
+        assert_eq!(peak_slots, 4);
+        scene.advance(&d, &q, 26.);
+        scene.advance(&d, &q, end);
+        assert!(school(&d, &q, &scene) == baseline);
+    }
+}

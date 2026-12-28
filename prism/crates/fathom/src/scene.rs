@@ -5,14 +5,14 @@ use crate::{
     body,
     living::{Medusa, Thread},
     ocean::{refracted, Dice, Lamp, LAMPS},
-    shoal::{Mill, Threat, STEP},
+    shoal::{Mill, Threat, Threats, STEP},
     track::{level, Track},
     Living, Medium, Ocean, Optics, Shoal,
 };
 use glam::{Mat3, Vec2, Vec3};
 use prism_world::{
-    Camera, Composition, DepthPolicy, Material, Mesh, Renderer, RendererOptions, ShadowVolume, Sky,
-    Sun, Vertex, ViewRole,
+    Camera, Composition, DepthPolicy, Layer, Material, Mesh, Renderer, RendererOptions,
+    ShadowVolume, Sky, Sun, Vertex, ViewRole,
 };
 use std::{array, f32::consts::TAU};
 use wgpu::*;
@@ -419,7 +419,7 @@ impl Fathom {
         seconds: f32,
         meter: Option<&mut prism_world::meter::GpuMeter>,
     ) {
-        self.advance_inner(d, q, seconds, meter, false);
+        self.advance_inner(d, q, seconds, meter, false, &mut |_, _| {});
     }
 
     /// Time from the first due school pass through the last, including
@@ -432,7 +432,22 @@ impl Fathom {
         seconds: f32,
         meter: &mut prism_world::meter::GpuMeter,
     ) -> u32 {
-        self.advance_inner(d, q, seconds, Some(meter), true)
+        self.advance_inner(d, q, seconds, Some(meter), true, &mut |_, _| {})
+    }
+
+    /// Sample external encounters at each due simulation step, before any view.
+    /// The source receives film seconds, including negative preroll and repeated
+    /// times on rewind. Supply reproducible history for deterministic seeking.
+    /// Authored strikes are admitted first. Calling again at the same time
+    /// neither samples inputs nor advances the school.
+    pub fn advance_with_threats(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        seconds: f32,
+        mut sample: impl FnMut(f32, &mut Threats),
+    ) -> u32 {
+        self.advance_inner(d, q, seconds, None, false, &mut sample)
     }
 
     fn advance_inner(
@@ -442,13 +457,14 @@ impl Fathom {
         seconds: f32,
         meter: Option<&mut prism_world::meter::GpuMeter>,
         whole: bool,
+        sample: &mut dyn FnMut(f32, &mut Threats),
     ) -> u32 {
         self.camera = self.lens_at(seconds);
         self.diver_eye = self.camera.eye;
-        let steps = self.school(d, q, seconds, meter, whole);
+        let steps = self.school(d, q, seconds, meter, whole, sample);
         self.pose(seconds);
         self.lighting_at(seconds);
-        self.light(self.diver_eye);
+        self.light(self.diver_eye, &[]);
         self.sun.time = seconds;
         self.living.cast = crate::Cast {
             snow: seconds > PLUNGE - 0.5,
@@ -466,6 +482,7 @@ impl Fathom {
         seconds: f32,
         mut meter: Option<&mut prism_world::meter::GpuMeter>,
         whole: bool,
+        sample: &mut dyn FnMut(f32, &mut Threats),
     ) -> u32 {
         let interval = self.school_interval;
         self.shoal.visible = seconds > 2. && seconds < DISPERSED;
@@ -478,16 +495,17 @@ impl Fathom {
         let first = self.ticks;
         while self.ticks < due {
             let t = self.ticks as f32 * interval - PREROLL;
-            let threats: Vec<Threat> = self
-                .strikes
-                .iter()
-                .filter(|s| t > s.span[0] && t < s.span[1])
-                .map(|s| Threat {
-                    at: s.at(t),
-                    velocity: s.velocity(t),
-                    reach: 2.7,
-                })
-                .collect();
+            let mut threats = Threats::default();
+            for strike in &self.strikes {
+                if t > strike.span[0] && t < strike.span[1] {
+                    threats.push(Threat {
+                        at: strike.at(t),
+                        velocity: strike.velocity(t),
+                        reach: 2.7,
+                    });
+                }
+            }
+            sample(t, &mut threats);
             let diver = (t > PLUNGE).then(|| Threat {
                 at: self.lens_at(t).eye,
                 velocity: Vec3::ZERO,
@@ -503,7 +521,7 @@ impl Fathom {
                 seconds: self.ticks as f32 * interval,
                 interval,
                 mill,
-                threats: &threats,
+                threats: threats.active(),
                 diver,
             };
             self.shoal.tick(
@@ -718,7 +736,7 @@ impl Fathom {
         ];
     }
 
-    fn light(&mut self, eye: Vec3) {
+    fn light(&mut self, eye: Vec3, extra: &[Lamp]) {
         let day = level(&[(-88., 0.), (-54., 1.)], eye.y);
         let deep = level(&[(-90., 1.), (-45., 0.)], eye.y);
         let w = &mut self.ocean.water;
@@ -734,6 +752,8 @@ impl Fathom {
         ];
         // Sort a copy so equidistant lamps always start in script order.
         let mut lamps = self.lamps.clone();
+        lamps.extend_from_slice(extra);
+        w.focus[2] = lamps.len().min(LAMPS) as f32;
         let reach = |l: &Lamp| Vec3::from_slice(&l.at).distance(eye);
         lamps.sort_by(|a, b| reach(a).total_cmp(&reach(b)));
         // The last ones kept fade with the distance of the first one dropped.
@@ -767,7 +787,25 @@ impl Fathom {
             d,
             q,
             first: true,
+            guest: None,
+            lights: Vec::new(),
         }
+    }
+
+    /// Include an independently prepared layer in all lenses of this snapshot.
+    /// The renderer samples it once and shares depth
+    /// and lighting. Fathom still supplies the sky, medium and final optics.
+    /// The caller owns the layer's animation clock and temporal resets.
+    pub fn views_with_layer<'a>(
+        &'a mut self,
+        renderer: &'a mut Renderer,
+        d: &'a Device,
+        q: &'a Queue,
+        layer: &'a mut dyn Layer,
+    ) -> Views<'a> {
+        let mut views = self.views(renderer, d, q);
+        views.guest = Some(layer);
+        views
     }
 
     /// Encode the lens at [Self::camera] into `target`.
@@ -788,6 +826,8 @@ impl Fathom {
 
 /// A serial set of lenses over a single simulation snapshot.
 pub struct Views<'a> {
+    guest: Option<&'a mut dyn Layer>,
+    lights: Vec<Lamp>,
     scene: &'a mut Fathom,
     renderer: &'a mut Renderer,
     d: &'a Device,
@@ -807,6 +847,29 @@ impl Drop for Views<'_> {
 }
 
 impl Views<'_> {
+    /// Add a point emitter before the first lens. Its position and softening
+    /// radius are in metres. Linear RGB joins the same per-eye selection
+    /// and extinction as the director's cast. Contributions expire on drop.
+    /// Returns false for invalid input, a full guest budget or a frozen shot.
+    pub fn add_light(&mut self, position: Vec3, radius: f32, rgb: Vec3) -> bool {
+        if !self.first
+            || self.lights.len() >= LAMPS
+            || !position.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.
+            || !rgb.is_finite()
+            || rgb.min_element() < 0.
+            || rgb.max_element() == 0.
+        {
+            return false;
+        }
+        self.lights.push(Lamp {
+            at: position.extend(radius).to_array(),
+            glow: rgb.extend(0.).to_array(),
+        });
+        true
+    }
+
     /// Lighting selected for the last successful draw.
     pub fn water(&self) -> &crate::Water {
         &self.scene.ocean.water
@@ -833,10 +896,10 @@ impl Views<'_> {
         let prepare = std::mem::take(&mut self.first);
         let scene = &mut *self.scene;
         let t = scene.sun.time;
-        if camera.eye == scene.diver_eye {
+        if self.lights.is_empty() && camera.eye == scene.diver_eye {
             scene.ocean.water = self.water;
         } else {
-            scene.light(camera.eye);
+            scene.light(camera.eye, &self.lights);
         }
         // Prepare with the director's cast before the first observer
         // selects a visible mesh, even when that observer is off script.
@@ -865,26 +928,33 @@ impl Views<'_> {
                 self.renderer.select_rigid_detail(self.d, &scene.mesh);
             }
         }
-        self.renderer.compose_layered(
-            self.d,
-            self.q,
-            e,
-            target,
-            size,
-            None,
-            Composition::Single {
-                camera,
-                original: false,
-            },
-            role,
-            &mut [
-                &mut scene.ocean,
-                &mut scene.shoal,
-                &mut scene.medium,
-                &mut scene.living,
-                &mut scene.optics,
-            ],
-        )
+        let mut compose = |layers: &mut [&mut dyn Layer]| {
+            self.renderer.compose_layered(
+                self.d,
+                self.q,
+                e,
+                target,
+                size,
+                None,
+                Composition::Single {
+                    camera,
+                    original: false,
+                },
+                role,
+                layers,
+            )
+        };
+        let [ocean, school, medium, living, optics]: [&mut dyn Layer; 5] = [
+            &mut scene.ocean,
+            &mut scene.shoal,
+            &mut scene.medium,
+            &mut scene.living,
+            &mut scene.optics,
+        ];
+        match self.guest.as_deref_mut() {
+            Some(guest) => compose(&mut [ocean, school, guest, medium, living, optics]),
+            None => compose(&mut [ocean, school, medium, living, optics]),
+        }
     }
 }
 

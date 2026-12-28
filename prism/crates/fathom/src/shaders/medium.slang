@@ -19,8 +19,7 @@ float phase(float c,float g) { return (1.-g*g)/(4.*3.14159*pow(max(1.+g*g-2.*g*c
 
 [shader("vertex")] ScreenPoint cover(uint id:SV_VertexID) { return fullscreen(id,.5); }
 
-[shader("fragment")]
-float4 gather(ScreenPoint s):SV_Target {
+float4 integrateShafts(ScreenPoint s,bool paired) {
     int2 pixel=int2(s.clip.xy);
     float invw=lit.Load(int3(pixel*2+(pixel&1),0)).a;
     float3 ray=viewRay(s.ndc);
@@ -53,7 +52,9 @@ float4 gather(ScreenPoint s):SV_Target {
             float3 beam=causticLight(p,lod);
             // Shafts read by contrast. Keep the mean and stretch around it.
             beam=max(lerp(float3(1.),beam,1.65),0.);
-            float shade=visibility(p,float3(0.));
+            float shade;
+            if(paired) shade=filteredVisibility(p);
+            else shade=visibility(p,float3(0.));
             sum+=sunAt(p.y)*beam*shade*exp(-water.extinction.xyz*t)*width;
         }
         sum*=lobe*water.scattering.xyz*3.1*day;
@@ -71,6 +72,9 @@ float4 gather(ScreenPoint s):SV_Target {
     sum+=glow*water.scattering.xyz;
     return float4(sum,invw);
 }
+
+[shader("fragment")] float4 gather(ScreenPoint s):SV_Target { return integrateShafts(s,false); }
+[shader("fragment")] float4 gatherPaired(ScreenPoint s):SV_Target { return integrateShafts(s,true); }
 
 [shader("fragment")]
 float4 settle(ScreenPoint s):SV_Target {

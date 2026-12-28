@@ -1,96 +1,5 @@
-//! Optional per-window Metal probe. Serial zero is never an image.
 use super::*;
-use std::ffi::c_void;
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-
-unsafe extern "C" {
-    fn helm_acquisition(layer: *mut c_void, n: u64, out: *mut u64);
-    fn helm_completed(layer: *mut c_void) -> u64;
-    fn helm_now() -> u64;
-    fn helm_layer(view: *mut c_void) -> *mut c_void;
-    fn helm_drop(layer: *mut c_void);
-    fn helm_serial(layer: *mut c_void) -> u64;
-    fn helm_latest(layer: *mut c_void) -> u64;
-    fn helm_residency(layer: *mut c_void, out: *mut u64);
-    fn helm_receipts(layer: *mut c_void) -> *mut c_void;
-    fn helm_retired_stamp(log: *mut c_void, n: u64) -> u64;
-    fn helm_stamp(layer: *mut c_void, n: u64) -> u64;
-}
-
-pub(super) fn now_ns() -> u64 {
-    unsafe { helm_now() }
-}
-
-pub(super) struct Display(*mut c_void);
-
-pub(super) struct Receipts(*mut c_void);
-impl Receipts {
-    pub(super) fn stamp(&self, n: u64) -> u64 {
-        unsafe { helm_retired_stamp(self.0, n) }
-    }
-}
-impl Drop for Receipts {
-    fn drop(&mut self) {
-        unsafe {
-            helm_drop(self.0);
-        }
-    }
-}
-impl Display {
-    pub(super) fn receipts(&self) -> Receipts {
-        Receipts(unsafe { helm_receipts(self.0) })
-    }
-    pub(super) fn open(instance: &Instance, window: &Window) -> (Self, Surface<'static>) {
-        let RawWindowHandle::AppKit(view) = window.window_handle().unwrap().as_raw() else {
-            unreachable!()
-        };
-        // The NSView belongs to the live winit window on its main thread.
-        // The bridge returns a +1 CAMetalLayer. wgpu Metal retains its own reference.
-        let layer = Self(unsafe { helm_layer(view.ns_view.as_ptr()) });
-        let surface = unsafe {
-            instance.create_surface_unsafe(SurfaceTargetUnsafe::CoreAnimationLayer(layer.0))
-        }
-        .unwrap();
-        (layer, surface)
-    }
-    pub(super) fn trace(&self, index: usize, view: usize, n: u64) {
-        let mut trace = [0_u64; 5];
-        unsafe {
-            helm_acquisition(self.0, n, trace.as_mut_ptr());
-        }
-        let [requested, acquired, callback, width, height] = trace;
-        if requested > 0 {
-            println!(
-                "acquire,{index},{view},{n},{requested},{acquired},{callback},{width},{height}"
-            );
-        }
-    }
-    pub(super) fn residency(&self) -> [u64; 2] {
-        let mut out = [0; 2];
-        unsafe {
-            helm_residency(self.0, out.as_mut_ptr());
-        }
-        out
-    }
-    pub(super) fn issued(&self) -> u64 {
-        unsafe { helm_serial(self.0) }
-    }
-    fn outstanding(&self) -> u64 {
-        self.issued()
-            .saturating_sub(unsafe { helm_completed(self.0) })
-    }
-    pub(super) fn latest(&self) -> u64 {
-        unsafe { helm_latest(self.0) }
-    }
-    pub(super) fn stamp(&self, n: u64) -> u64 {
-        unsafe { helm_stamp(self.0, n) }
-    }
-}
-impl Drop for Display {
-    fn drop(&mut self) {
-        unsafe { helm_drop(self.0) }
-    }
-}
+pub(super) use prism_native_surface::receipts::{now_ns, Display, Receipts};
 
 #[derive(Default)]
 pub(super) struct InputTrial {
@@ -191,5 +100,11 @@ impl Balance {
         } else {
             self.trailing = 0;
         }
+    }
+}
+pub(super) fn trace(display: &Display, index: usize, view: usize, n: u64) {
+    let [requested, acquired, callback, width, height] = display.acquisition(n);
+    if requested > 0 {
+        println!("acquire,{index},{view},{n},{requested},{acquired},{callback},{width},{height}");
     }
 }

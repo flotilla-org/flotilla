@@ -295,3 +295,166 @@ This localises the synchronous delay to the window call. A trace inside
 the platform window implementation is still needed to distinguish AppKit
 work from a wait triggered by closing the window. Do not retain a hidden
 window indefinitely to move the delay outside the measurement.
+
+### Window release and missing presentation timestamps
+
+With the display feature, verify-show.py enables HELM_TRACE. Run
+`python3 window-report.py /path/to/trace.csv` on a new live cadence CSV.
+The window row gives the host nanoseconds just before dropping the window,
+the NSWindowWillCloseNotification receipt (zero if absent), the return
+time and the two counts of nil nextDrawable results. Measurement retains
+only the timeline. A nil drawable, a pending receipt and a completed
+callback without a positive display time are distinct outcomes.
+
+Four process runs with the standard close, twice with HELM_DIRECT_CLOSE=1,
+then standard again took 20.68, 16.54, 15.29 and 19.28 ms respectively.
+The notification arrived within 0.038–0.048 ms of the drop starting.
+Both views had zero nil drawables and zero duplicate positive stamps.
+Primary tick 0 and peer ticks 0 and 240 had callbacks without display
+times every run. One primary tick 367 was pending at report time.
+Those are startup and return effects, separate from closing at 319.
+These 1280×720 runs overlapped a CPU build. They locate the delay after
+the notification in this observer, without identifying the waiting
+operation or justifying a new close policy. Repeat with idle CPU and
+record a native call stack before attributing it to animation.
+
+Repeating without our build in flight gave a 25.68 ms median window
+release and 0.08 ms median surface release. A separate macOS sample of
+the synthetic Helm PID during a 21.86 ms release found the winit Window
+drop calling NSWindow close. Eight samples reached AppKit window
+ordering, seven reached the main-window candidate search and six reached
+a SkyLight query waiting in mach_msg. This suggests a focus cost. Sample
+counts do not time each function.
+
+For a diagnostic comparison run verify-show.py's process mode with
+HELM_FLOAT_PEER=1 for both arms and HELM_PASSIVE_PEER=1 for only the
+second arm. The latter requests creation without taking focus. A plain
+passive peer can disappear behind the main window. One such trial failed
+to draw, and another returned no positive peer stamps despite a 2.49 ms
+window drop. Exclude those trials. Check the display receipts every time.
+
+With both arms floated, active/passive/passive/active gave 37 positive
+peer receipts each. Window drops were 21.65/5.07/2.72/24.20 ms. Including
+the surface and remaining releases gave 21.74/6.58/5.59/24.28 ms.
+Surface release rose to 1.51 and 2.87 ms on the passive launches.
+Key-window policy is a useful lever for a monitor. A floating window
+changes stacking and focus behaviour, so keep the standard launch intact.
+Test a separated second display and actual focus transfers before adoption.
+
+### Adoptions with no advance notice
+
+Run the following from prism/tools/helm with the display build. Use a
+new local directory per run. The paired windows become visible.
+
+```sh
+B=${CARGO_TARGET_DIR:-target}/release/prism-helm
+D=$(mktemp -d)
+python3 verify-contribution.py "$B" "$D/show" --unscheduled
+export HELM_TEST_SPATIAL=1 HELM_SHARE=1
+HELM_EDIT_RECORD="$D/edit.json" python3 verify-window.py "$B" "$D" "$D/live"
+HELM_EDIT_REPLAY="$D/edit.json" python3 verify-window.py "$B" "$D" "$D/replay"
+diff -qr "$D/live" "$D/replay"
+```
+
+The first trial delivers raw recipes during a moving show. A and B have
+no authored cue. The verifier learns adoption frames from decisions and
+compares against the denied run. In the Metal run those frames were
+59 and 214 with withdrawal at 319. An invalid offer left A in place.
+B remained active while the pose child exited, input held for frames
+278–287, and new observations arrived by 294. Both lenses sampled B
+on both sides and during the outage. All 24 images matched authorless
+replay. The replacement child still computes a predictable signal. This
+doesn't establish arrival handling for unplanned live observations.
+
+The second trial exercises the native --rehearse command window. The
+operator driver repeats the actions independently. The record stores
+the accepted changes and verifies command order and source ticks.
+Receipt polls are read-only in this mode. Replay preflights the edits
+before returning ready and never watches a binding or executes commands
+from the record. All 30 captures matched, including hit tests in both
+lenses, a moving contact, occlusion and withdrawal. This is a trusted
+short local rehearsal. Recording holds the commands until normal exit,
+and preflight loads the entire take. Neither option captures arbitrary
+desktop events, a physical device or unscripted wall time.
+
+### Unknown observations and retirement
+
+Run `python3 verify-observations.py "$B" "$D/input"` with the display build
+and fresh directory parent above. Each publication comes from a new short
+process drawing random values after the preceding capture. A trusted local
+HELM_OBSERVATIONS file selects this source instead of the pose predictor
+in live show mode. Use atomic rename. The existing rehearsal worker reads
+and parses off the render path. This is a low-rate test input, independent
+of any eventual Jackstay channel design.
+
+An observation has a stamp (generation, sequence, frame, until) and a sample
+(six faders and fifteen pads in [0,1]). Frame and exclusive until use the
+monotone show clock. The source may restart without a transport seek, and
+a seek needn't restart the source. Future samples are dropped. Out-of-order
+or repeated samples cannot extend the last lease. On expiry the observed
+controls go neutral, manual overrides remain local, and a new generation
+or a loss invalidates old grabs. Recording preserves the stamp and the
+actual resolved input. Replay never opens the producer.
+
+The trial retires generation seven, admits eight, then sends a late seven
+with a longer lease. Eight expires on schedule. Nine restores the same
+occurrence. All 24 images matched replay, and replacing every reading with
+zero changed every sampled valid image and none during loss. This checks
+the published imagery and input lifetime. The control images are local
+renders. A finished-frame receiver under the same demand remains separate.
+
+## Losing a drawable during live edits
+
+Use the display build above. Keep both windows visible. Use new output
+directories. If the OS obscures a lens, its receipt can legitimately be
+missing. The proof still requires every promised reference.
+
+```sh
+python3 -B verify-replacements.py "$B" "$D/revisions"
+python3 -B verify-observations.py "$B" "$D/inputs"
+python3 -B verify-observer.py "$B" "$D/inputs"
+python3 -B verify-observer.py "$B" "$D/revisions" --combined
+python3 -B measure-observer.py "$B" "$D/inputs"
+```
+
+The replacement run waits for an actual capture before offering each
+edit. Seven revisions, two withdrawals and a malformed document crossed
+the loop. The bad edit left revision 2 intact. All 24 captures matched
+after removing the publisher. Two genuine foreground occlusions occurred
+away from the reference frames. A missed acquisition now records the
+frame, view and last successful serial. The trial continues. A capture
+directory collision returns an ordinary error before opening a window.
+
+The observer trial injects eight transient acquisition results into the
+real handling path. Both runs retained all 368 foreground draws and 31
+observer draws, with no extra preparation, simulation or geometry writes
+for the observer. All 19 surviving references matched. These injected
+results did not block the event loop.
+
+The timing trial adds a two-period wait before four actual peer requests,
+without screenshots. Next primary starts were 21.68–24.62 ms late against
+0.14–1.09 ms at the six comparable stock samples. The remaining two stock
+samples were occluded. Counts of missed primary requests in order were
+2, 27, 2 and 147. Do not use these contaminated peak gaps to infer GPU
+cost. A slow synchronous acquire can delay every window. An independent
+delivery path still needs to prove isolation under equivalent demand.
+
+### Re-entry after an independent author quits
+
+Run `python3 verify-reentry.py "$B" "$D/reentry"` with the display build
+and a fresh directory. An optional final integer repeats the random choices.
+Timing of worker adoption can still differ. The driver chooses a lens order,
+recipe order and variable source ticks. It learns the locations to press
+from the displayed projections. Each publisher is a separate short-lived
+process. Between valid revisions the file disappears and a fresh publisher
+offers an invalid replacement. The test waits for the rejection diagnostic,
+then checks both untouched images and anchors. Explicit withdrawal must
+clear both views.
+
+The replay starts after removing the file. The driver reissues its in-memory
+actions and compares all replies and hashes. The host takes adoption timing
+and accepted geometry from the recording alone. One M4 run matched 47
+commands including 28 readbacks with two confirmed malformed restarts.
+This checks live decisions and picking in two real windows with generated
+operator actions. It does not record arbitrary desktop events or prove
+continuous motion of a disconnected producer.

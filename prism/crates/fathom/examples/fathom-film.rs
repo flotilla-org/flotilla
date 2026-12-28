@@ -51,6 +51,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         get("school", "60").parse()?,
         render.depth,
     );
+    match get("shafts", "reference").as_str() {
+        "reference" => (),
+        "paired" => scene.medium.set_paired_shadows(&d, true),
+        _ => return Err("shafts must be reference or paired".into()),
+    }
     scene.whale_pixels = options.get("whale_pixels").map(|n| n.parse()).transpose()?;
     scene.medium.set_sample_lighting(
         &d,
