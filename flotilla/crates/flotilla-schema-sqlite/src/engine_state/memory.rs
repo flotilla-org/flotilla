@@ -76,6 +76,8 @@ pub struct MemoryState {
     indexes: OrdMap<KindCode, OrdSet<IndexRow>>,
     /// How many held records' rows name each record.
     references: Names<usize>,
+    /// The newest change of this host's own log naming each record.
+    naming: Names<Arc<Noted>>,
 }
 
 /// A record's key in an index, and its id.
@@ -95,8 +97,6 @@ struct LogState {
     unknown: OrdMap<String, Arc<Vec<u8>>>,
     /// Its newest changes, by position.
     changes: OrdMap<u64, Arc<ChangeHeader>>,
-    /// The newest change naming each record; kept for this host's own log.
-    naming: Names<Arc<Noted>>,
 }
 
 /// A change of this host's own log, kept by the records it names.
@@ -204,6 +204,7 @@ impl MemoryState {
             next_id: 1,
             indexes: OrdMap::new(),
             references: Names::default(),
+            naming: Names::default(),
         }
     }
 
@@ -313,7 +314,7 @@ impl MemoryState {
     /// The newest change of this host's own naming `record`.
     pub(crate) fn naming(&self, record: &Identity) -> Option<ChangeHeader> {
         let own = self.own.as_deref()?;
-        let Noted { seq, why } = &**self.logs.get(own)?.naming.get(record.into())?;
+        let Noted { seq, why } = &**self.naming.get(record.into())?;
         let Why { writer, at, items } = why.why()?;
         Some(ChangeHeader { home: own.to_owned(), seq: *seq, writer, at, items })
     }
@@ -335,12 +336,10 @@ impl MemoryState {
 
     /// Keeps `noted`, of this host's own log, by each record it names no newer change names.
     fn note_naming(&mut self, noted: &Arc<Noted>) {
-        let Some(own) = self.own.clone() else { return };
         for record in noted.why.items() {
-            let newest = self.logs.get(&own).and_then(|log| log.naming.get(record));
-            if newest.is_none_or(|held| held.seq < noted.seq) {
+            if self.naming.get(record).is_none_or(|held| held.seq < noted.seq) {
                 let name = self.name(record);
-                self.log_mut(&own).naming.insert(record.kind, record.home, name, Arc::clone(noted));
+                self.naming.insert(record.kind, record.home, name, Arc::clone(noted));
             }
         }
     }
@@ -351,7 +350,7 @@ impl MemoryState {
             let held = kind.records.get_key_value(record.name).map(|(name, _)| name);
             held.or_else(|| kind.deleted.get_key_value(record.name).map(|(name, _)| name))
         });
-        let named = of_kind.or_else(|| self.references.name(record)).or_else(|| self.logs.get(self.own.as_deref()?)?.naming.name(record));
+        let named = of_kind.or_else(|| self.references.name(record)).or_else(|| self.naming.name(record));
         named.map_or_else(|| Arc::from(record.name), Arc::clone)
     }
 
@@ -491,7 +490,7 @@ impl MemoryState {
         }
         self.ids.remove(&id.0);
         if self.own.as_deref() == Some(identity.home.as_str()) {
-            self.log_mut(&identity.home).naming.remove(identity.into());
+            self.naming.remove(identity.into());
         }
     }
 
@@ -579,9 +578,7 @@ impl MemoryState {
         for (home, kind) in order.iter().map(|(_, _, home, kind, _)| (home, *kind)).collect::<BTreeSet<_>>() {
             self.kind_mut(home, kind).ids = OrdSet::new();
         }
-        if let Some(own) = self.own.clone() {
-            self.log_mut(&own).naming = Names::default();
-        }
+        self.naming = Names::default();
         // One change can have written several records.
         let mut noted: HashMap<u64, Arc<Noted>> = HashMap::new();
         for (_, _, home, kind, name) in order {
@@ -669,7 +666,10 @@ impl MemoryState {
         {
             let state = self.log_mut(log);
             (state.position, state.unknown) = (position, unknown);
-            (state.changes, state.naming) = (OrdMap::new(), Names::default());
+            state.changes = OrdMap::new();
+        }
+        if self.own.as_deref() == Some(log) {
+            self.naming = Names::default();
         }
         let mut held = BTreeSet::new();
         for (kind, part) in known {
