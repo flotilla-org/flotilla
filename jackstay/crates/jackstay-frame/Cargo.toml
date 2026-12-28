@@ -1,0 +1,19 @@
+[package]
+name = "jackstay-frame"
+version = "0.1.0"
+description = "What a Jackstay viewer needs to know of a frame, and the table a source linked into its program shares with Jackstay"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/jackstay"
+
+# No dependencies: this builds wherever a source or a viewer does, the browser
+# and the iOS simulator included.
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy.all]
+level = "warn"
+priority = -1
