@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { drawn, HELLO, message, open, rest, scroller, wheel } from "./demo";
+import { drawn, HELLO, message, open, rest, scroller, top, wheel } from "./demo";
 
 test.use({ viewport: { width: 700, height: 420 } });
 
@@ -69,6 +69,30 @@ test("a view that is laid out higher for a moment still follows", async ({ page 
     main.style.flex = flex;
   });
   await stillFollowed(page);
+});
+
+test("a conversation hidden by its host is where it was when it shows again", async ({ page }) => {
+  await running(page);
+  const main = page.locator("main");
+  const hide = (hidden: boolean) => main.evaluate((el, hidden) => (el.style.display = hidden ? "none" : ""), hidden);
+  await hide(true);
+  await append(page, messages(31, 35));
+  await hide(false);
+  await stillFollowed(page);
+
+  await wheel(page, -300);
+  const inView = await scroller(page).evaluate((el) => {
+    const { top } = el.getBoundingClientRect();
+    return [...el.querySelectorAll(".fn-block")].find((e) => e.getBoundingClientRect().top > top + 100)!.textContent!;
+  });
+  const read = page.getByText(inView, { exact: true });
+  const at = await top(read);
+  await hide(true);
+  await append(page, messages(70, 75));
+  await hide(false);
+  await drawn(page);
+  expect(Math.abs((await top(read)) - at)).toBeLessThan(1.5);
+  await expect(latest(page)).toHaveText("↓ 6 new");
 });
 
 test("a reader who scrolls up stops following while the view changes height and events come", async ({ page }) => {
