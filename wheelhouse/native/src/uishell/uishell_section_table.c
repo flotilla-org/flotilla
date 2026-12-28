@@ -13,17 +13,14 @@ struct UIShell_SectionTable
   // The daemon the table is read from, and when it was last read.
   U64 of;
   U64 frame;
-  // The most rows a section has had room for.
-  U64 room;
 };
 
 global Arena *uishell_section_tables_arena = 0;
 global UIShell_SectionTable *uishell_section_tables = 0;
 
-// The table of `link`, holding at least `room` rows, once its daemon has said who
-// is here; NULL before.
+// The table of `link`, once its daemon has said who is here; NULL before.
 internal WheelhouseTable *
-uishell_section_table(String8 link, U64 room)
+uishell_section_table(String8 link)
 {
   UIShell_Subscription *s = uishell_subscriptions.first;
   if(!s || !s->tables) { return 0; }
@@ -36,7 +33,6 @@ uishell_section_table(String8 link, U64 room)
     t->link = push_str8_copy(uishell_section_tables_arena, link);
     SLLStackPush(uishell_section_tables, t);
   }
-  if(room > t->room) { t->room = room; rd_request_frame(); }
   F32 line = uishell_sidebar_row_height();
   U64 of = u64_hash_from_str8(s->id) ^ u64_hash_from_str8(s->daemon) ^ (U64)s->tables;
   if(t->table && t->of != of)
@@ -53,20 +49,43 @@ uishell_section_table(String8 link, U64 room)
   {
     t->frame = rd_state->frame_index;
     U64 now = now_time_us();
-    // Its header, and one row beyond those shown.
-    U64 wake = wheelhouse_table_frame(t->table, line, line*(t->room + 2), now);
+    // Its sections read their lines themselves, so the Grid shows none.
+    U64 wake = wheelhouse_table_frame(t->table, line, line, now);
     for(BinnacleEffect effect; binnacle_grid_poll_effect(wheelhouse_table_grid(t->table), &effect);) {}
     if(wake != WHEELHOUSE_TABLE_NEVER) { rd_request_frame_at(now + wake); }
   }
   return t->table;
 }
 
+// A diagnostic's rows, in place of a daemon's: this many, each `message:N`.
+global U64 uishell_section_table_canned;
+
+// Up to `room` rows of the table of `link` from row `first`, `*count` of them.
+internal WheelhouseTableLine *
+uishell_section_table_lines(Arena *arena, String8 link, U64 first, U64 room, U64 *count)
+{
+  WheelhouseTableLine *lines = push_array(arena, WheelhouseTableLine, room+1);
+  if(uishell_section_table_canned)
+  {
+    for(*count = 0; *count < room && first+*count < uishell_section_table_canned; *count += 1)
+    {
+      lines[*count].address = uishell_sidebar_text(push_str8f(arena, "message:%I64u", first+*count));
+      lines[*count].text = uishell_sidebar_text(push_str8f(arena, "Question %I64u about the harbour wall", first+*count+1));
+    }
+    return lines;
+  }
+  U64 total = 0;
+  *count = wheelhouse_table_lines(uishell_section_table(link), first, lines, room, &total);
+  return lines;
+}
+
 // How many rows the table of `link` has.
 internal U64
 uishell_section_table_total(String8 link)
 {
+  if(uishell_section_table_canned) { return uishell_section_table_canned; }
   U64 total = 0;
-  wheelhouse_table_lines(uishell_section_table(link, 0), 0, 0, &total);
+  wheelhouse_table_lines(uishell_section_table(link), 0, 0, 0, &total);
   return total;
 }
 
