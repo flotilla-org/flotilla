@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use flotilla_crew::ports::{Suspendable, VesselSuspension};
 use flotilla_environment::environment::{ObservationState, ProvisionedEnvironment, StoppedCause};
 use flotilla_protocol::EnvironmentId;
-use flotilla_resources::{convoy::vessel_fulfilment_kind, convoy_reads, vessel_reads::VesselRead, FulfilmentCostClass};
+use flotilla_resources::{
+    convoy::vessel_fulfilment_kind, convoy_reads, vessel_reads::VesselRead, FulfilmentCostClass, VesselPower, VesselPowerState,
+};
 
 use super::state::ControllerRuntimeState;
 use crate::kind_reads::card_records;
@@ -50,8 +52,25 @@ pub(super) async fn handle(state: &Arc<ControllerRuntimeState>, name: &str) -> R
     }
 }
 
-/// Whether `handle`, observed as `observed`, is suspended at its home's request with its memory
-/// kept, to be resumed: not lost.
-pub(super) fn suspended(handle: &dyn ProvisionedEnvironment, observed: &ObservationState) -> bool {
-    handle.power().is_some() && matches!(observed, ObservationState::Stopped { cause: StoppedCause::SuspendedByRequest })
+/// What a vessel that can be suspended is, where it is seen stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    /// Suspended at its home's request with its memory kept, to be resumed: not lost.
+    Suspended,
+    /// Its provider states no cause, and its home has not `recorded` it suspended: a suspend under
+    /// way looks the same as a loss.
+    Unexplained,
+}
+
+/// What `handle`'s stop, observed as `observed`, is; none for one that is not stopped, cannot be
+/// suspended, or stopped for another cause.
+pub(super) fn stop(handle: &dyn ProvisionedEnvironment, recorded: Option<&VesselPower>, observed: &ObservationState) -> Option<Stop> {
+    let ObservationState::Stopped { cause } = observed else { return None };
+    handle.power()?;
+    match cause {
+        Some(StoppedCause::SuspendedByRequest) => Some(Stop::Suspended),
+        Some(_) => None,
+        None if recorded.is_some_and(|power| power.state == VesselPowerState::Suspended) => Some(Stop::Suspended),
+        None => Some(Stop::Unexplained),
+    }
 }

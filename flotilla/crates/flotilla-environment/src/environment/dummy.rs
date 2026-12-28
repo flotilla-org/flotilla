@@ -1079,12 +1079,12 @@ impl ProvisionedEnvironment for DummyEnvironment {
     async fn observe(&self) -> super::ProviderObservation {
         let vendor = self.vendor.load(Ordering::Acquire);
         let state = if self.destroyed.load(Ordering::Acquire) {
-            super::ObservationState::Gone { cause: super::GoneCause::DestroyedByRequest }
+            super::ObservationState::Gone { cause: Some(super::GoneCause::DestroyedByRequest) }
         } else {
             match vendor {
-                VANISHED => super::ObservationState::Gone { cause: super::GoneCause::EvictedByProvider },
-                STOPPED => super::ObservationState::Stopped { cause: super::StoppedCause::PausedByProvider },
-                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: super::StoppedCause::GuestHalted },
+                VANISHED => super::ObservationState::Gone { cause: Some(super::GoneCause::EvictedByProvider) },
+                STOPPED => super::ObservationState::Stopped { cause: Some(super::StoppedCause::PausedByProvider) },
+                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: Some(super::StoppedCause::GuestHalted) },
                 _ => super::ObservationState::Running,
             }
         };
@@ -1564,7 +1564,10 @@ mod tests {
         let one = provision(&provider, "one").await.expect("one");
         provision(&provider, "two").await.expect("two");
         one.destroy().await.expect("destroy active handle");
-        assert_eq!(one.observe().await.state, super::super::ObservationState::Gone { cause: super::super::GoneCause::DestroyedByRequest });
+        assert_eq!(
+            one.observe().await.state,
+            super::super::ObservationState::Gone { cause: Some(super::super::GoneCause::DestroyedByRequest) }
+        );
         provider.destroy("flotilla-dummy-one").await.expect("destroy one");
         provider.destroy("one").await.expect("idempotent destroy");
         assert_eq!(*removed.lock().expect("removed"), vec!["one"]);
@@ -1585,14 +1588,17 @@ mod tests {
         let paused = provision(&provider, "paused").await.expect("paused");
         assert!(provider.vanish("flotilla-dummy-gone"), "addressed by backing name");
         assert!(!provider.vanish("gone"), "a vanished backing is no longer held");
-        assert_eq!(gone.observe().await.state, super::super::ObservationState::Gone { cause: super::super::GoneCause::EvictedByProvider });
+        assert_eq!(
+            gone.observe().await.state,
+            super::super::ObservationState::Gone { cause: Some(super::super::GoneCause::EvictedByProvider) }
+        );
         assert!(EnvironmentProvider::inspect(&provider, &EnvironmentId::new("gone")).await.expect("inspect").is_none());
         assert_eq!(*removed.lock().expect("removed"), vec!["gone"]);
 
         assert!(provider.stop("paused"));
         assert_eq!(
             paused.observe().await.state,
-            super::super::ObservationState::Stopped { cause: super::super::StoppedCause::PausedByProvider }
+            super::super::ObservationState::Stopped { cause: Some(super::super::StoppedCause::PausedByProvider) }
         );
         assert_eq!(provider.list().await.expect("list").len(), 1, "a stopped backing stays in the inventory");
         assert!(!provider.stop("paused"), "a stopped backing stops once");

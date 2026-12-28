@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
+use super::suspension::{stop, Stop};
 use crate::environment_tools::RUSTC_LINKER_WRAPPER;
 
 pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base: &Path) -> Result<PathBuf, String> {
@@ -475,10 +476,15 @@ async fn judge_cloud_environment(
     // How it ended, by what its provider last stated: the backing's own evidence goes with it.
     let ending = || known_ending(state, &id);
     match handle.zip(observed.map(|observed| observed.state)) {
-        Some((handle, observed)) => match observed {
+        Some((handle, observed)) => match (stop(handle.as_ref(), environment.power.as_ref(), &observed), observed) {
             // Suspended while its crew waits: a delivery resumes it.
-            observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
-            ObservationState::Running => {
+            (Some(Stop::Suspended), _) => Ok(()),
+            (Some(Stop::Unexplained), _) => {
+                let message = "cloud sandbox stopped: its provider stated no cause, and no suspend of it is recorded".to_owned();
+                warn!(environment = %environment.name, %message, "cloud sandbox liveness unknown; will retry");
+                Err(message)
+            }
+            (None, ObservationState::Running) => {
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
                     match handle.reach_agent().await {
@@ -509,14 +515,15 @@ async fn judge_cloud_environment(
                 }
                 Ok(())
             }
-            ObservationState::Gone { cause } => {
-                let message = format!("cloud sandbox gone: {cause:?}{}", ending());
+            (None, ObservationState::Gone { cause }) => {
+                let message = format!("cloud sandbox gone: {}{}", stated(cause.as_ref()), ending());
                 mark_lost_environment(state, &id, &message).await
             }
-            ObservationState::Stopped { cause } => {
-                mark_lost_environment(state, &id, &format!("cloud sandbox stopped and resume is unavailable: {cause:?}{}", ending())).await
+            (None, ObservationState::Stopped { cause }) => {
+                let message = format!("cloud sandbox stopped and resume is unavailable: {}{}", stated(cause.as_ref()), ending());
+                mark_lost_environment(state, &id, &message).await
             }
-            ObservationState::Unknown { reason } => {
+            (None, ObservationState::Unknown { reason }) => {
                 let message = format!("cloud sandbox observation unknown: {reason:?}");
                 warn!(environment = %environment.name, %message, "cloud sandbox liveness unknown; will retry");
                 Err(message)
@@ -526,6 +533,11 @@ async fn judge_cloud_environment(
             mark_lost_environment(state, &id, &format!("cloud sandbox missing from authoritative provider inventory{}", ending())).await
         }
     }
+}
+
+/// A provider's `cause` for an ending, or that it stated none.
+fn stated(cause: Option<&impl std::fmt::Debug>) -> String {
+    cause.map_or_else(|| "its provider stated no cause".to_owned(), |cause| format!("{cause:?}"))
 }
 
 /// What this home has observed of how environment `env_id` ended, to follow a loss's reason; empty
@@ -582,7 +594,8 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
         None => format!("environment {env_ref} is gone from its provider's inventory"),
         Some(handle) => {
             let observed = handle.observe().await;
-            if super::suspension::suspended(handle.as_ref(), &observed.state) {
+            // Suspended, or perhaps so: the provisioned-environments pass judges it.
+            if stop(handle.as_ref(), None, &observed.state).is_some() {
                 return None;
             }
             if let Some(runtime) = &observed.runtime {

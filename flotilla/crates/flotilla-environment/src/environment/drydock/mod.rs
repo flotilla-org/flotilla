@@ -708,7 +708,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let cached = self.watch.state.read().expect("observation lock").clone();
         // A snapshot may have been collected before this handle was created.
         // Confirm snapshot-derived absence directly before declaring work lost.
-        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: GoneCause::MissingOnList }));
+        let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: Some(GoneCause::MissingOnList) }));
         let inspected = match cached.is_none() || self.states_resources.load(Ordering::Acquire) {
             true => Some(self.api.inspect(&self.instance, &self.backing).await),
             false => None,
@@ -724,7 +724,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         let state = match (cached, inspected) {
             (Some(state), _) => state,
             (None, Some(Ok(environment))) => observation(environment.state),
-            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: GoneCause::MissingOnList },
+            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: Some(GoneCause::MissingOnList) },
             (None, Some(Err(error))) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
             (None, None) => unreachable!("an uncached state is inspected"),
         };
@@ -802,14 +802,14 @@ fn observation(o: wire::Observation) -> ObservationState {
     match o {
         wire::Observation::Running => ObservationState::Running,
         wire::Observation::Stopped { cause } => ObservationState::Stopped {
-            cause: match cause {
+            cause: cause.map(|cause| match cause {
                 wire::StopCause::SuspendedByRequest => StoppedCause::SuspendedByRequest,
                 wire::StopCause::PausedByProvider => StoppedCause::PausedByProvider,
                 wire::StopCause::GuestHalted => StoppedCause::GuestHalted,
-            },
+            }),
         },
         wire::Observation::Gone { cause } => ObservationState::Gone {
-            cause: match cause {
+            cause: cause.map(|cause| match cause {
                 wire::GoneCause::LifetimeCapReached => GoneCause::LifetimeCapReached,
                 wire::GoneCause::EvictedByProvider | wire::GoneCause::DestroyedAtProvider | wire::GoneCause::ParentGone { .. } => {
                     GoneCause::EvictedByProvider
@@ -819,7 +819,7 @@ fn observation(o: wire::Observation) -> ObservationState {
                 wire::GoneCause::GuestPoweredOff => GoneCause::GuestPoweredOff,
                 wire::GoneCause::MissingOnList => GoneCause::MissingOnList,
                 wire::GoneCause::DestroyedByRequest => GoneCause::DestroyedByRequest,
-            },
+            }),
         },
         wire::Observation::Transitioning { .. } => {
             ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: "provider transitioning".into() } }
