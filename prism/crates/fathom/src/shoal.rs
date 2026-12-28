@@ -28,11 +28,38 @@ struct Swim {
 }
 
 /// Something the school flees from.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Threat {
     pub at: Vec3,
     pub velocity: Vec3,
     pub reach: f32,
+}
+
+/// A single simulation step's avoidance sources, in priority order.
+/// The diver has a separate slot. A full list never displaces an earlier input.
+#[derive(Default)]
+pub struct Threats {
+    items: [Threat; 4],
+    len: usize,
+}
+
+impl Threats {
+    /// Position and reach in metres, velocity in metres per second.
+    pub fn push(&mut self, t: Threat) -> bool {
+        if !t.at.is_finite() || !t.velocity.is_finite() || !t.reach.is_finite() || t.reach <= 0. {
+            return false;
+        }
+        let Some(slot) = self.items.get_mut(self.len) else {
+            return false;
+        };
+        *slot = t;
+        self.len += 1;
+        true
+    }
+
+    pub(crate) fn active(&self) -> &[Threat] {
+        &self.items[..self.len]
+    }
 }
 
 /// A hollow mill around a vertical axis.
