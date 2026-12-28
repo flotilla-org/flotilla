@@ -47,13 +47,14 @@ fn write_view<S: Serializer>(written: Written<'_>, serializer: S) -> Result<S::O
         View::Text(text) => serializer.serialize_str(&text),
         View::Bytes(bytes) => serializer.serialize_bytes(bytes),
         View::Uuid(id) => id.serialize(serializer),
+        View::Time(time) => time.serialize(serializer),
         View::Json(value) => value.serialize(serializer),
         View::List(items) => {
             let mut list = serializer.serialize_seq(Some(items.len()))?;
             let (mut result, mut index) = (Ok(()), 0);
             items.items(&mut |view| {
                 let body = match body {
-                    Body::List(item) => item.body,
+                    Body::List(item) | Body::Set(item) => item.body,
                     Body::Tuple(places) => places.get(index).map_or(Body::Any, |place| place.body),
                     _ => Body::Any,
                 };
@@ -65,11 +66,11 @@ fn write_view<S: Serializer>(written: Written<'_>, serializer: S) -> Result<S::O
             list.end()
         }
         View::Map(entries) => {
-            let body = if let Body::Map(value) = body { value.body } else { Body::Any };
+            let (keys, body) = if let Body::Map(key, value) = body { (key.body, value.body) } else { (Body::Any, Body::Any) };
             let mut map = serializer.serialize_map(Some(entries.len()))?;
             let mut result = Ok(());
             entries.entries(&mut |key, value| {
-                result = map.serialize_entry(&Written { body: Body::Text, view: key }, &Written { body, view: value });
+                result = map.serialize_entry(&Written { body: keys, view: key }, &Written { body, view: value });
                 result.is_ok()
             });
             result?;

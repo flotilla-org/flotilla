@@ -306,7 +306,7 @@ flotilla_schema::shaped_as_text!(
     ViewAddress,
     flotilla_schema::shape::Meaning::Plain,
     |address| Cow::Owned(address.to_string()),
-    |text: String| text.parse::<ViewAddress>()
+    |text: &str| text.parse::<ViewAddress>()
 );
 
 #[cfg(test)]
