@@ -366,8 +366,7 @@ pub(super) async fn reconcile_provisioned_environment(
         let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
         // Preparing published this release's tools where a container made since #5626 mounts them.
-        // One made before has no such mount and is sent them. Retires, with this push, once no
-        // container made before #5626 runs.
+        // Shim `container-without-tools-mount`: one made before has no such mount and is sent them.
         let mounted = handle.provisioned_mounts();
         let mut shared = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
         if !shared.any(|asset| mounted.iter().any(|mount| mount.environment_path == asset.environment_path)) {
