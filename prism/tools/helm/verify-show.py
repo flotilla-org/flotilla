@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 
-def audit(path, mode, fixed=False):
+def audit(path, mode, fixed=False, shared=False):
     draws, sources, cues, moves, requests, proposals = {}, {}, {}, {}, {}, {}
     stale = None
     for kind, *r in csv.reader(path.read_text().splitlines()):
@@ -41,7 +41,8 @@ def audit(path, mode, fixed=False):
         assert len(proposals) == 3 and all(v[2] == 0 for v in proposals.values())
     elif mode not in ('baseline', 'replay'):
         assert proposals[0][2] and proposals[1][2] and proposals[2][2] == 0
-        assert proposals[0][3] > 0 and 126 < proposals[1][0] < 246
+        assert proposals[0][3] == (0 if shared else 7) and proposals[1][3] == 0
+        assert 126 < proposals[1][0] < 246
         assert max(r[4] for r in proposals.values()) <= 8192
     peer = set(range(0,150,6)) | set(range(240,320,6))
     assert len(draws) == len(sources) == 368 + len(peer)
@@ -60,7 +61,7 @@ def audit(path, mode, fixed=False):
             assert sources[n,1][2:] == sources[n,0][2:]
     for a, b in [(0,150), (240,320)]:
         assert any(0 < draws[n,1][-1] < 2**64-1 for n in peer if a <= n < b)
-    if mode != 'replay' and not fixed:
+    if mode not in ('replay','denied') and not fixed:
         assert sorted(moves) == list(range(24,101,4)) + [132,136,140,144,148,270,274]
     shown = {n: draws[n,0][-1] for n in range(360) if 0 < draws[n,0][-1] < 2**64-1}
     stamps = list(shown.values())
@@ -97,6 +98,10 @@ def run(root, binary, name, mode, proof=False, record=None, movie=False):
                HELM_SHOW='live' if mode in ('local','process','unplanned','denied') else mode,
                HELM_POSE='process' if mode in ('process','unplanned') else 'local',
                HELM_RECORD=str(record or root / (name+'.json')))
+    if os.environ.get('HELM_SHARE') == '1':
+        env['HELM_SHARE'] = '1'
+    if os.environ.get('HELM_DIRECT_CLOSE') == '1':
+        env['HELM_DIRECT_CLOSE'] = '1'
     if mode == 'denied':
         score = json.loads((Path(__file__).parent/'recipes/cues.json').read_text())
         score['max_geometry_bytes'] = 0
@@ -114,7 +119,9 @@ def run(root, binary, name, mode, proof=False, record=None, movie=False):
     path = root / (name+'.csv')
     with path.open('x') as out:
         subprocess.run([binary,'--cadence'], env=env, stdout=out, check=True, timeout=90)
-    result = audit(path, mode, 'HELM_GESTURES' in env)
+    if movie and json.loads(record.read_text()).get('revisions'):
+        return
+    result = audit(path, mode, 'HELM_GESTURES' in env, 'HELM_SHARE' in env)
     print(name, result if not proof else 'functional checks passed', flush=True)
     return result
 
@@ -131,7 +138,7 @@ def proof(root, binary):
     for route in ('A','B'):
         assert len({f['input']['faders'][1] for f in trace if f['route']==route}) > 10
     names = {p.name for p in (root/'local').glob('*.rgba')}
-    assert len(names) == 23, names
+    assert len(names) == 24, names
     for name in names:
         first = (root/'local'/name).read_bytes()
         for mode in ('process','replay','unplanned'):

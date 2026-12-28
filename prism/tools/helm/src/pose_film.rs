@@ -1,6 +1,10 @@
 //! A second host. Shot Viewer supplies the device, lens overrides, time and target.
 mod dawn;
 mod instrument;
+#[allow(
+    dead_code,
+    reason = "Film export has no pointer events or depth picking"
+)]
 mod relationship;
 mod transport;
 use glam::{vec3, Mat3, Vec3};

@@ -219,3 +219,83 @@ teardown and display ordering, then reduce preview residency and repeat
 under prolonged load. Keep broader lighting, character and device work
 independent. These experiments require neither a plugin runtime decision
 nor changes to the public Jackstay protocol.
+
+## Integrated wave review
+
+This local stack starts at Flotilla 711a591b. Orbit b9267ef3 pins the
+four crate trees at b4d75ee6. Run Orbit's
+`python3 orbit/tools/prism/flotilla.py --check --checkout /path/to/flotilla`
+to verify those trees and the packaged snapshot. The remaining Helm work
+changes neither engine trees nor the Orbit pin. Wheelhouse without the
+optional renderer has no Prism or wgpu in its wheelhouse-ffi dependency
+tree. The mapping code also checks on wasm32-unknown-unknown.
+
+### A · Host integration
+
+* Signed macOS Wheelhouse ran the 111-row 3D Scatter fixture in stock,
+  recipe, recipe, stock order. Of 630 warm host iterations per run, none
+  exceeded 16.67 ms. The four p95 times were 11.31, 11.37, 11.21 and
+  11.23 ms. Subtracting each event wait before computing p95 gave 3.35,
+  3.40, 3.29 and 3.34 ms. These are host loop measurements. Cold phase
+  peaks reached 180 ms. The first comparison with the previous release
+  missed one of eight frames while the older scene was starting. The
+  repeat matched all eight full frames. Invalid replacement retained the
+  active recipe and withdrawal restored stock.
+* Signed Orbit ran silent synthetic two-deck trials at 1135×464 on a
+  100 Hz display. Four held views matched. Moving comparisons were at
+  different source times. Stock/music/music/stock p99 positive display
+  intervals were 80/80/70/50 ms and 70/100/60/80 ms on repeat. Peak was
+  170 ms. The VM remained busy even with project builds paused. Keep
+  the toggle experimental and repeat on a quiet host. Orbit 933eb73f,
+  orbit/tools/prism/MAPPINGS.md, records counts including zero stamps.
+  The Mix crop and physical mixer calibration remain unresolved.
+
+### B–D · What a third author can actually supply
+
+[Helm's timed run](../tools/helm/SHOW.md#live-file-offers-in-the-scheduled-host)
+uses the interactive rehearsal checks. A file created after launch
+supplied new geometry. Recorded commits replayed without the author,
+matching all 24 sampled views. A zero time allowance kept the original.
+All 23 earlier reference captures matched the new binary. A separate
+concurrent run failed to acquire a drawable. The serial rerun passed.
+A disappearing surface still needs a recovery test.
+
+The [cost comparison](../tools/helm/SHOW.md#repeated-native-measurements-on-m4)
+supports reusing compiled work for rehearsal. It leaves startup ordering
+and window destruction open. Keep both experiments opt-in.
+
+[Independent objects](../tools/helm/SPATIAL.md) use the host's moving
+mount, shared mesh lighting, depth and picking. They passed two-lens
+interaction and cover checks. Shot Viewer reproduced ten sampled views
+across two cameras with local and child poses. The host still knows the
+model and material vocabulary. No arbitrary shader or plugin crosses
+a process boundary. Shadow and reflection quality need dedicated image
+tests. Wheelhouse and Orbit exercise their own mappings. Neither imports
+Helm's scene or its scheduled director.
+
+## Intake and remaining work
+
+Record an experiment's consumer, replacement boundary and acceptance
+check before considering it integrated. These are separate decisions.
+
+| Consumer | Usable today on this branch | Next acceptance check |
+| --- | --- | --- |
+| Wheelhouse overview | Optional activity tint via a private file. The host supplies placement identity. | Hold a validated alternative until a named overview revision. Prove two different observers adopt together and stale taps stay invalid. |
+| Orbit Stage | The companion player has deck estimates, camera focus and a canvas mapping. Its next pin must explicitly enable the World rehearsal feature for native Stage. | In the redesigned signed player compare held and moving inputs. Check silence, seek and a real crossfade. Preserve the UI branch's placement of controls. |
+| Helm and Shot Viewer | Local rendering with replaceable geometry, private pose pipe and recorded decisions in the scheduled host. | Record unscripted interactive edits, replay without the author, and hold the same visible object across a source restart. |
+| Linked Nightbloom, Loom and Tide | Finished frames have their own delivery paths. Helm sends predictable pose blocks. | Feed unpredictable observations with source epoch and validity. Compare complete frames with local pose rendering under the same demand. |
+| Shared renderer | Companion pipeline reuse and native window teardown are measured separately. | Trace the native close, failed acquisitions and duplicate startup stamps. Repeat on a quiet host with a slow second observer and repeated replacements. |
+| Creative integration | Racing and the moth have separate authors. | Place a new moving object on either car by named anchor. Verify occlusion and reflected light from two lenses, then hand off one camera on sustained dominance. Exercise withdrawal mid-transition and loss of either input. |
+| Renderer programme | Prior scenes and isolated extensions remain available. | Try Fathom and Resonance through one pass contract. Document depth, sky, history and lighting ownership. Recheck the empty path and evaluate intentional changes in motion. |
+
+The shared worker now watches a directory and rechecks the candidate
+after preparation. A newer observed revision invalidates pending work,
+including when its replacement fails. Active state belongs to the host.
+An edit is a replacement request, not proof that a cue fired. Only the
+host can record that. Keep replayable decisions separate from file events.
+
+For a future spatial trial, first share just one epoch, a local transform,
+a stable occurrence and its validity. The producer owns motion and the host
+owns placement, input and optional camera direction. Request a richer
+representation only when the shot needs one. Do not make every background
+depend on a physics solver or every host on Prism.
