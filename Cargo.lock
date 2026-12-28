@@ -3129,6 +3129,7 @@ dependencies = [
  "flotilla-paths",
  "flotilla-protocol",
  "flotilla-resources",
+ "flotilla-tracing",
  "futures",
  "http-body-util",
  "humantime",
@@ -3584,6 +3585,7 @@ dependencies = [
  "flotilla-cbor",
  "flotilla-change-request",
  "flotilla-charter",
+ "flotilla-cli",
  "flotilla-client",
  "flotilla-config",
  "flotilla-connector-codex",
@@ -3662,6 +3664,7 @@ dependencies = [
  "purser",
  "purser-types",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-condition",
  "rigging-http-serve",
  "rigging-http-wire",
@@ -5032,6 +5035,7 @@ dependencies = [
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-base",
+ "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-cbor",
  "flotilla-schema-derive",
@@ -5045,6 +5049,7 @@ dependencies = [
  "sha2",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
  "trybuild",
 ]
 
@@ -5315,10 +5320,12 @@ dependencies = [
  "flotilla-build-features-async",
  "flotilla-build-features-base",
  "flotilla-build-features-logging",
+ "flotilla-schema",
  "hegeltest 0.49.2",
  "opentelemetry",
  "opentelemetry_sdk",
  "rand 0.9.5",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -5520,6 +5527,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "libc",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -9374,6 +9382,13 @@ dependencies = [
  "hegeltest 0.49.2",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "rigging-alloc"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

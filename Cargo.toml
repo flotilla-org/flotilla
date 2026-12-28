@@ -423,6 +423,7 @@ regex-syntax = "0.8"
 reqwest = {version = "0.13.2", default-features = false}
 rich-text = {path = "fearnought/crates/rich-text"}
 rigging-address = {path = "rigging/crates/rigging-address"}
+rigging-alloc = {path = "rigging/crates/rigging-alloc"}
 rigging-condition = {path = "rigging/crates/rigging-condition"}
 rigging-http-client = {path = "rigging/crates/rigging-http-client", default-features = false}
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}

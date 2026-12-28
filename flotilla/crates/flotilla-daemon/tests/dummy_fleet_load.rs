@@ -31,6 +31,8 @@
 //! crews does. Give each run names of its own with `FLOTILLA_LOAD_NAMES`. `FLOTILLA_LOAD_CLIENTS=true` has
 //! clients follow every home's queries and, every 15 s, read its `FLOTILLA_LOAD_TABLES`
 //! (comma separated), and the process's memory is printed: in use, freed but held, resident.
+//! `FLOTILLA_LOAD_ALLOCATIONS=1` runs under the subscriber `flotillad` installs, its log thrown
+//! away, and prints what each operation allocated, as `flotilla allocations` does.
 //!
 //! Each home seeds the designated fleet project its roles live under. Turn
 //! delivery is timed from each engine Message's creation entry to the
@@ -98,6 +100,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::task::AbortOnDropHandle;
 
 const NAMESPACE: &str = "flotilla";
+
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 /// What each home's watches maintain: the driver's convoys by name, and the
 /// latencies of turn delivery and of convoys replicated here.
@@ -898,6 +903,16 @@ async fn load_baseline() {
             .try_init()
             .expect("load tracing");
     }
+    let allocations = std::env::var_os("FLOTILLA_LOAD_ALLOCATIONS").is_some();
+    if allocations {
+        let traces = flotilla_tracing::SdkTracerProvider::builder().build();
+        tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber(
+            "debug,h2=info,hyper=info,reqwest=info,rustls=info".into(),
+            &traces,
+            std::io::sink,
+        ))
+        .expect("the daemon's subscriber");
+    }
     let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
     // Production heartbeat, controller resync and probe cadences.
     let fleet = InProcessFleet::start(homes, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
@@ -978,6 +993,9 @@ async fn load_baseline() {
     };
     let mut report = flotilla_load_driver::run(&*fleet, &plan).await.expect("load report");
     progress.abort();
+    if allocations {
+        println!("{}", flotilla_cli::frontend::allocations::ranking(&flotilla_tracing::allocations::report(), usize::MAX));
+    }
     report.metadata.insert("started_utc".into(), started.to_string());
     report.metadata.insert("commit".into(), revision);
     report.metadata.insert("source_status".into(), source_status);
