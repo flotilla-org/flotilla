@@ -87,7 +87,7 @@ async fn prepare_reports_drydocks_refusal() {
     let fixture = Fixture::new();
     fixture.api.declaration.lock().unwrap().readiness = wire::Readiness::MissingCredential { reason: "no key".into() };
     let error = fixture.provider().prepare(&spec(), &Default::default()).await.err().expect("drydock refuses");
-    assert_eq!(error, "drydock provider not ready: no key");
+    assert_eq!(error, EnvironmentProvisionError::Failed("drydock provider not ready: no key".into()));
     assert_eq!(fixture.api.prepares.lock().unwrap().len(), 1, "the refusal is drydock's, not a local check");
 }
 
@@ -479,7 +479,7 @@ async fn a_zero_disk_is_refused() {
     spec.cloud_sandbox.as_mut().unwrap().size.disk_bytes = Some(0);
     let fixture = Fixture::new();
     let error = fixture.provider().prepare(&spec, &Default::default()).await.err().expect("refused");
-    assert_eq!(error, "cloud sandbox size must be positive");
+    assert_eq!(error, EnvironmentProvisionError::Failed("cloud sandbox size must be positive".into()));
     assert!(fixture.api.prepares.lock().unwrap().is_empty());
 }
 

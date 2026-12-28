@@ -217,6 +217,64 @@ async fn version_mismatch_refused() {
     assert_eq!(http.calls.lock().unwrap().len(), 1);
 }
 
+/// A server that declares `limits` and answers a prepare or a list only after `takes`.
+struct Slow {
+    limits: serde_json::Value,
+    takes: Duration,
+}
+#[async_trait::async_trait]
+impl rigging_http_client::HttpClient for Slow {
+    async fn execute(
+        &self,
+        request: reqwest::Request,
+        _: &rigging_http_client::ChannelLabel,
+    ) -> Result<http::Response<bytes::Bytes>, String> {
+        let body = match request.url().path().rsplit('/').next().unwrap() {
+            "a" => {
+                let mut declaration = serde_json::json!({"provider":"a","module":"memory","capabilities":{"workspace_root":"/","suspend_resume":false,"export":false,"egress":{"routes":[],"model":{"shapes":[],"enforced":"none","mutable_while_running":false}},"fallback_runner":false,"bootstrap":"bake","usage":false,"quota":false},"readiness":{"status":"ready"},"rate_limits":[],"ports":{"exec":false,"suspend_resume":false,"export":false,"usage":false,"quota":false}});
+                if !self.limits.is_null() {
+                    declaration["time_limits"] = self.limits.clone();
+                }
+                declaration
+            }
+            "prepare" => {
+                tokio::time::sleep(self.takes).await;
+                serde_json::json!({"provider":"a","id":"i","platform":{"os":"linux","architecture":"amd64"},"image_digest":"i","tools_digest":"t"})
+            }
+            _ => {
+                tokio::time::sleep(self.takes).await;
+                serde_json::json!([])
+            }
+        };
+        Ok(http::Response::new(bytes::Bytes::from(body.to_string())))
+    }
+}
+// #5666: a client waits for a long operation as long as the server says it may take, and for a
+// call that only reads as long as ever. A server too old to say has the time it always kept.
+#[tokio::test(start_paused = true)]
+async fn a_client_waits_as_long_as_the_operation_may_take() {
+    let request: PrepareRequest =
+        serde_json::from_value(serde_json::json!({"image_digest":"i","tools_digest":"t","size":{"cpus":1.0,"memory_bytes":1024}})).unwrap();
+    let declared = serde_json::json!([{"operation":"prepare","seconds":930}]);
+    for (limits, waits) in [(serde_json::Value::Null, 630), (declared, 960)] {
+        for (takes, own, answered) in [(waits - 1, None, Ok(())), (waits + 1, None, Err(waits)), (10, Some(5), Err(5))] {
+            let slow = Slow { limits: limits.clone(), takes: Duration::from_secs(takes) };
+            let mut client = Client::local("/unused").unwrap().with_http(Arc::new(slow));
+            if let Some(own) = own {
+                client = client.with_request_timeout(Duration::from_secs(own));
+            }
+            match (client.prepare("a", &request).await, answered) {
+                (Ok(_), Ok(())) => {}
+                (Err(Error::Timeout(waited)), Err(expected)) => assert_eq!(waited, Duration::from_secs(expected)),
+                (result, expected) => panic!("{result:?}, not {expected:?}"),
+            }
+        }
+        let slow = Slow { limits, takes: Duration::from_secs(31) };
+        let client = Client::local("/unused").unwrap().with_http(Arc::new(slow));
+        assert!(matches!(client.list("a").await, Err(Error::Timeout(waited)) if waited == Duration::from_secs(30)));
+    }
+}
+
 // The rate-limit cache must coalesce concurrent reads and allow another call
 // exactly at the declared boundary. This uses the real host over a Unix socket.
 #[tokio::test]

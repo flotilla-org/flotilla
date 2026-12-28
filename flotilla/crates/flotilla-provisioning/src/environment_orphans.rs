@@ -313,7 +313,8 @@ mod tests {
             &self,
             _spec: &flotilla_resources::EnvironmentSpec,
             _opts: &flotilla_environment::environment::PrepareOpts,
-        ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+        ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError>
+        {
             Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
         }
 

@@ -354,6 +354,9 @@ impl Provider for Added {
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.inner.rate_limits()
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        self.inner.time_limits()
+    }
     async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
         self.inner.prepare(r, c).await
     }

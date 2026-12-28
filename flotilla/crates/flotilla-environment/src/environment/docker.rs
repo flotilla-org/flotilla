@@ -334,7 +334,11 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
         Some(self)
     }
 
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, opts: &PrepareOpts) -> Result<super::PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        opts: &PrepareOpts,
+    ) -> Result<super::PreparedEnvironment, super::EnvironmentProvisionError> {
         #[cfg(all(unix, not(target_os = "linux")))]
         if self.inner.connector.is_none() {
             return Err("guest platform linux/amd64: Docker requires a Linux daemon-adjacent socket transport".into());
@@ -344,7 +348,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
             return Err(format!(
                 "unsupported guest platform {}; Docker admits linux/amd64",
                 opts.platform.as_ref().expect("requested platform")
-            ));
+            )
+            .into());
         }
         if Some(super::EnvironmentInput::of(spec)?) != self.legacy_input() {
             return Err("Docker provider requires a Docker environment spec".into());
@@ -1390,7 +1395,7 @@ mod seam_tests {
 }
 
 impl DockerEnvironmentProvider {
-    async fn prepare_agent_image(&self, original: ImageId) -> Result<super::PreparedEnvironment, String> {
+    async fn prepare_agent_image(&self, original: ImageId) -> Result<super::PreparedEnvironment, super::EnvironmentProvisionError> {
         #[cfg(not(unix))]
         {
             let _ = original;

@@ -228,11 +228,11 @@ impl ProviderApi for Client {
         }))
     }
     async fn prepare(&self, provider: &str, request: &PrepareRequest) -> Result<Prepared, Error> {
-        self.call(Method::POST, &["v1", "providers", provider, "prepare"], Some(request)).await
+        self.operate(provider, "prepare", Method::POST, &["prepare"], Some(request)).await
     }
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned<Environment>, ProvisionError> {
         let request = self.request(Method::POST, &["v1", "providers", provider, "environments"])?.json(request);
-        let (status, environment) = self.execute_provision(request).await?;
+        let (status, environment) = self.execute_provision(self.wait_for(provider, "provision").await?, request).await?;
         Ok(Provisioned::new(status == 201, environment))
     }
     async fn list(&self, provider: &str) -> Result<Vec<Environment>, Error> {
@@ -242,22 +242,22 @@ impl ProviderApi for Client {
         self.call::<_, ()>(Method::GET, &["v1", "providers", provider, "environments", id], None).await
     }
     async fn destroy(&self, provider: &str, id: &str) -> Result<(), Error> {
-        self.call::<_, ()>(Method::DELETE, &["v1", "providers", provider, "environments", id], None).await
+        self.operate::<_, ()>(provider, "destroy", Method::DELETE, &["environments", id], None).await
     }
     async fn reach(&self, provider: &str, id: &str) -> Result<Reach, Error> {
-        self.call::<_, ()>(Method::POST, &["v1", "providers", provider, "environments", id, "reach"], None).await
+        self.operate::<_, ()>(provider, "reach", Method::POST, &["environments", id, "reach"], None).await
     }
     async fn suspend(&self, provider: &str, id: &str) -> Result<ResumeToken, Error> {
-        self.call::<_, ()>(Method::POST, &["v1", "providers", provider, "environments", id, "suspend"], None).await
+        self.operate::<_, ()>(provider, "suspend", Method::POST, &["environments", id, "suspend"], None).await
     }
     async fn pause(&self, provider: &str, id: &str) -> Result<ResumeToken, Error> {
-        self.call::<_, ()>(Method::POST, &["v1", "providers", provider, "environments", id, "pause"], None).await
+        self.operate::<_, ()>(provider, "pause", Method::POST, &["environments", id, "pause"], None).await
     }
     async fn resume(&self, provider: &str, id: &str, token: &ResumeToken) -> Result<(), Error> {
-        self.call(Method::POST, &["v1", "providers", provider, "environments", id, "resume"], Some(token)).await
+        self.operate(provider, "resume", Method::POST, &["environments", id, "resume"], Some(token)).await
     }
     async fn export(&self, provider: &str, id: &str) -> Result<Export, Error> {
-        self.call::<_, ()>(Method::POST, &["v1", "providers", provider, "environments", id, "export"], None).await
+        self.operate::<_, ()>(provider, "export", Method::POST, &["environments", id, "export"], None).await
     }
     async fn quota(&self, provider: &str) -> Result<Quota, Error> {
         self.call::<_, ()>(Method::GET, &["v1", "providers", provider, "quota"], None).await
@@ -290,7 +290,7 @@ impl ProviderApi for Client {
             .query(file)
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .body(bytes);
-        self.execute_response::<()>(request).await?;
+        self.execute_within::<()>(self.wait_for(provider, "files").await?, request).await?;
         Ok(())
     }
     async fn push_access(&self, provider: &str) -> Result<PushAccess, Error> {
@@ -304,7 +304,9 @@ impl ProviderApi for Client {
     }
     async fn put_provider(&self, provider: &str, carry: &Carry) -> Result<Provisioned<ProviderDeclaration>, ProvisionError> {
         let request = self.request(Method::PUT, &["v1", "providers", provider])?.json(carry);
-        let (status, declaration) = self.execute_provision(request).await?;
+        // There is no declaration to read yet: a carry may wait for its parent to
+        // run, as a provision there would.
+        let (status, declaration) = self.execute_provision(crate::allowing(time_limit(&[], "provision")), request).await?;
         Ok(Provisioned::new(status == 201, declaration))
     }
     async fn put_service(&self, provider: &str, id: &str, name: &str, service: &Service) -> Result<Provisioned<ServiceInfo>, Error> {
@@ -320,7 +322,9 @@ impl ProviderApi for Client {
     }
     async fn remove_service(&self, provider: &str, id: &str, name: &str, grace_ms: Option<u64>) -> Result<ServiceInfo, Error> {
         let request = self.request(Method::DELETE, &["v1", "providers", provider, "environments", id, "services", name])?;
-        Ok(self.execute_response(request.query(&Grace { grace_ms })).await?.1)
+        // The service has its grace to end in before the answer.
+        let limit = crate::allowing(grace_ms.map(std::time::Duration::from_millis));
+        Ok(self.execute_within(limit, request.query(&Grace { grace_ms })).await?.1)
     }
     async fn remove_provider(&self, provider: &str) -> Result<(), Error> {
         self.call::<_, ()>(Method::DELETE, &["v1", "providers", provider], None).await

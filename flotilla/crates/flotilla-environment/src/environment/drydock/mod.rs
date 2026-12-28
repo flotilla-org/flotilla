@@ -128,15 +128,15 @@ impl DrydockEnvironmentProvider {
     }
     /// The instance as drydock declares it. A daemon reports an instance its
     /// host cannot serve with the reason, and conservative capabilities.
-    async fn declaration(&self) -> Result<wire::ProviderDeclaration, String> {
-        let hello = self.api.hello().await.map_err(api_error)?;
+    async fn declaration(&self) -> Result<wire::ProviderDeclaration, ApiError> {
+        let hello = self.api.hello().await?;
         if !hello.compatible {
-            return Err("drydock protocol version mismatch".into());
+            return Err(ApiError::Other("drydock protocol version mismatch".into()));
         }
         let declaration = match self.api.provider(&self.instance).await {
             Ok(declaration) => declaration,
-            Err(error) if error.is_not_found() => return Err("instance absent from drydock".into()),
-            Err(error) => return Err(api_error(error)),
+            Err(error) if error.is_not_found() => return Err(ApiError::Other("instance absent from drydock".into())),
+            Err(error) => return Err(error),
         };
         let module_version = hello.loadable_modules.iter().find(|m| m.name == declaration.module).map(|m| m.version.clone());
         *self.declared.write().expect("declaration lock") =
@@ -229,7 +229,7 @@ impl DrydockEnvironmentProvider {
             {
                 Err(EnvironmentProvisionError::RetryAdoption(format!("drydock refused to adopt the existing backing: {reason}")))
             }
-            Err(error) => Err(error.to_string().into()),
+            Err(error) => Err(provision_error(&error.error, error.to_string())),
         }
     }
 
@@ -368,16 +368,20 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     async fn detect_readiness(&self) -> ProviderReadiness {
         match self.declaration().await {
             Ok(p) => readiness(p.readiness),
-            Err(reason) => ProviderReadiness::Unknown { reason },
+            Err(error) => ProviderReadiness::Unknown { reason: api_error(error) },
         }
     }
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, EnvironmentProvisionError> {
         if spec.docker.is_some() || spec.host_direct.is_some() {
             return Err("cloud sandbox must be the only environment input".into());
         }
         let platform = opts.platform.clone().unwrap_or_else(crate::guest_tools::linux_amd64);
         if platform != crate::guest_tools::linux_amd64() {
-            return Err(format!("unsupported guest platform {platform}"));
+            return Err(format!("unsupported guest platform {platform}").into());
         }
         let spec = spec.cloud_sandbox.as_ref().ok_or("missing cloud sandbox input")?;
         if spec.size.cpus == 0 || spec.size.memory_bytes == 0 || spec.size.disk_bytes == Some(0) {
@@ -412,10 +416,9 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                     size: size(&spec.size),
                 },
             )
-            .await
-            .map_err(api_error)?;
+            .await?;
         if prepared.platform != platform {
-            return Err(format!("unsupported guest platform {}", prepared.platform));
+            return Err(format!("unsupported guest platform {}", prepared.platform).into());
         }
         Ok(PreparedEnvironment::new(&self.owner, Prepared { prepared, spec: spec.clone() }))
     }
@@ -460,7 +463,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 request.mounts.clear();
                 // A vessel made earlier keeps its work, whatever it was given.
                 if created {
-                    self.api.destroy(&self.instance, &environment.id).await.map_err(api_error)?;
+                    self.api.destroy(&self.instance, &environment.id).await?;
                     (created, environment) = self.provision_backing(&id, &request).await?;
                 }
                 None
@@ -508,7 +511,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         let lock = self.set_up_lock(id);
         let _guard = lock.lock().await;
         let spec = spec.cloud_sandbox.as_ref().ok_or("missing cloud sandbox input")?;
-        let remaps_users = self.declaration().await?.capabilities.remaps_users;
+        let remaps_users = self.declaration().await.map_err(api_error)?.capabilities.remaps_users;
         let listed = self.api.list(&self.instance).await.map_err(api_error)?;
         let environment =
             listed.into_iter().find(|listed| listed.label.as_deref() == Some(id.as_str())).ok_or("drydock holds no such environment")?;
@@ -529,7 +532,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
     }
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
         // Each handle carries drydock's declaration, read now rather than left empty.
-        self.declaration().await?;
+        self.declaration().await.map_err(api_error)?;
         let items = self.api.list(&self.instance).await.map_err(api_error)?;
         items
             .into_iter()
@@ -845,6 +848,24 @@ impl CommandRunner for InventoryRunner {
     }
     async fn exists(&self, _: &str, _: &[&str]) -> bool {
         false
+    }
+}
+
+/// Whether a call that failed so may have been done all the same, or may be once it is asked again.
+fn unanswered(error: &ApiError) -> bool {
+    matches!(error, ApiError::Unanswered(_) | ApiError::Protocol { kind: wire::ProtocolErrorKind::Unavailable, .. })
+}
+/// `error`, described by `message`, as a step of a provision.
+fn provision_error(error: &ApiError, message: String) -> EnvironmentProvisionError {
+    match unanswered(error) {
+        true => EnvironmentProvisionError::Unanswered(message),
+        false => EnvironmentProvisionError::Failed(message),
+    }
+}
+impl From<ApiError> for EnvironmentProvisionError {
+    fn from(error: ApiError) -> Self {
+        let message = api_error(error.clone());
+        provision_error(&error, message)
     }
 }
 

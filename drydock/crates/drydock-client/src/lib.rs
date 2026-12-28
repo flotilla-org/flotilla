@@ -108,6 +108,9 @@ pub struct WireResponse {
     pub headers: http::HeaderMap,
     pub body: serde_json::Value,
 }
+/// How long an ordinary call is waited for, and how long past a declared limit
+/// an operation's answer has to arrive.
+const ORDINARY: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Client {
     base: Url,
@@ -115,7 +118,8 @@ pub struct Client {
     credential: Option<Secret>,
     transport: reqwest::Client,
     http: Arc<dyn HttpClient>,
-    request_timeout: Duration,
+    /// The caller's own limit on every call; without one each call has its operation's.
+    request_timeout: Option<Duration>,
 }
 impl Client {
     /// The host at a Local Endpoint: a Unix socket, or on Windows the named
@@ -133,7 +137,7 @@ impl Client {
             base: Url::parse("http://localhost/").expect("constant URL"),
             bearer: None,
             credential: None,
-            request_timeout: Duration::from_secs(30),
+            request_timeout: None,
             http: Arc::new(SocketHttp(transport.clone())),
             transport,
         })
@@ -157,15 +161,24 @@ impl Client {
         }
         let transport = Self::builder().build().map_err(|e| Error::transport(&e))?;
         let http = rigging_http_client::ReqwestHttpClient::restricted(None, None).map_err(|e| Error::Transport(e.to_string()))?;
-        Ok(Self { base, bearer: Some(bearer), credential: None, transport, http: Arc::new(http), request_timeout: Duration::from_secs(30) })
+        Ok(Self { base, bearer: Some(bearer), credential: None, transport, http: Arc::new(http), request_timeout: None })
     }
-    /// Bound buffered calls and upgrade setup independently of stream lifetimes.
-    /// The 30-second default is shorter than the server's 600-second deadline
-    /// for prepare, provision, reach, suspend, resume and export. Callers of
-    /// those raise it, as the CLI does, or treat a `Timeout` as an unknown outcome.
+    /// Bound every buffered call and upgrade setup by `timeout`, independently
+    /// of stream lifetimes. Without it an ordinary call has 30 seconds, and an
+    /// operation the provider declares a [`TimeLimit`] of has that long and 30
+    /// seconds more, so that the server's own answer is what ends it. Either
+    /// way a `Timeout` leaves an operation's outcome unknown.
     pub fn with_request_timeout(mut self, timeout: Duration) -> Self {
-        self.request_timeout = timeout;
+        self.request_timeout = Some(timeout);
         self
+    }
+    /// How long `operation` is waited for, as `provider` declares its limits now.
+    pub async fn wait_for(&self, provider: &str, operation: &str) -> Result<Duration> {
+        if let Some(timeout) = self.request_timeout {
+            return Ok(timeout);
+        }
+        let declaration = api::ProviderApi::provider(self, provider).await?;
+        Ok(allowing(time_limit(&declaration.time_limits, operation)))
     }
     /// Replace the buffered execution port for recording or deterministic tests.
     pub fn with_http(mut self, http: Arc<dyn HttpClient>) -> Self {
@@ -194,9 +207,14 @@ impl Client {
         }
         Ok(request)
     }
-    /// The one caller deadline for buffered calls and stream upgrades.
+    /// An ordinary buffered call or stream upgrade.
     async fn bounded<T>(&self, call: impl Future<Output = Result<T>>) -> Result<T> {
-        tokio::time::timeout(self.request_timeout, call).await.map_err(|_| Error::Timeout(self.request_timeout))?
+        self.within(ORDINARY, call).await
+    }
+    /// The one caller deadline: `limit`, unless the caller set its own.
+    async fn within<T>(&self, limit: Duration, call: impl Future<Output = Result<T>>) -> Result<T> {
+        let limit = self.request_timeout.unwrap_or(limit);
+        tokio::time::timeout(limit, call).await.map_err(|_| Error::Timeout(limit))?
     }
     async fn execute_buffered(&self, request: reqwest::RequestBuilder) -> Result<http::Response<bytes::Bytes>> {
         let request = request.build().map_err(|e| Error::InvalidRequest(chain(&e)))?;
@@ -209,14 +227,34 @@ impl Client {
         }
         Ok(self.execute_response(request).await?.1)
     }
+    /// One operation on `provider`, waited for as long as it may take there.
+    async fn operate<T: DeserializeOwned, B: Serialize + ?Sized>(
+        &self,
+        provider: &str,
+        operation: &str,
+        method: Method,
+        route: &[&str],
+        body: Option<&B>,
+    ) -> Result<T> {
+        let mut request = self.request(method, &[&["v1", "providers", provider], route].concat())?;
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let limit = self.wait_for(provider, operation).await?;
+        Ok(self.execute_within(limit, request).await?.1)
+    }
     async fn execute_provision<T: DeserializeOwned>(
         &self,
+        limit: Duration,
         request: reqwest::RequestBuilder,
     ) -> std::result::Result<(u16, T), ProvisionError> {
-        provisioned(self.bounded(self.execute_buffered(request)).await)
+        provisioned(self.within(limit, self.execute_buffered(request)).await)
     }
     async fn execute_response<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<(u16, T)> {
-        decode(self.bounded(self.execute_buffered(request)).await?)
+        self.execute_within(ORDINARY, request).await
+    }
+    async fn execute_within<T: DeserializeOwned>(&self, limit: Duration, request: reqwest::RequestBuilder) -> Result<(u16, T)> {
+        decode(self.within(limit, self.execute_buffered(request)).await?)
     }
     /// Replace the bearer credential while preserving the endpoint and HTTP port.
     pub fn with_bearer(mut self, bearer: Option<Secret>) -> Self {
@@ -295,6 +333,10 @@ impl Client {
         let response = request.send().await.map_err(|e| Error::transport(&e))?;
         Ok(Records::new(success(response).await?))
     }
+}
+/// How long an answer due within `limit` is waited for.
+fn allowing(limit: Option<Duration>) -> Duration {
+    limit.unwrap_or_default().saturating_add(ORDINARY)
 }
 /// A refusal must be the protocol error its status declares.
 fn protocol_error(status: http::StatusCode, body: &[u8]) -> Error {

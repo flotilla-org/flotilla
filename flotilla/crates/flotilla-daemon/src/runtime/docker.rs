@@ -419,7 +419,7 @@ impl DockerControllerRuntime {
         let handle = match provider.provision(env_id.clone(), &prepared, opts.into()).await {
             Ok(handle) => handle,
             // Retained backing may still use staged credentials and harness homes.
-            Err(error @ EnvironmentProvisionError::RetryAdoption(_)) => return Err(error),
+            Err(error @ (EnvironmentProvisionError::RetryAdoption(_) | EnvironmentProvisionError::Unanswered(_))) => return Err(error),
             Err(error) => {
                 let cleanup_errors =
                     forget_environment_state(self.state.credential_store.as_deref(), self.state.agent_material.as_deref(), name).await;
@@ -770,11 +770,12 @@ pub(super) async fn discard_uncreated_environment(
     credential_store: Option<&CredentialStore>,
     agent_material: Option<&AgentMaterialRegistry>,
     environment_ref: &str,
-    error: String,
+    error: impl Into<EnvironmentProvisionError>,
 ) -> EnvironmentProvisionError {
+    let error = error.into();
     let cleanup_errors = forget_environment_state(credential_store, agent_material, environment_ref).await;
     if cleanup_errors.is_empty() {
-        error.into()
+        error
     } else {
         format!("{error}; additionally failed to {}", cleanup_errors.join("; ")).into()
     }
