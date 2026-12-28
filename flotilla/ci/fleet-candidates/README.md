@@ -693,11 +693,12 @@ that job builds in `/Users/Shared/fleet-candidate`.
 The server is bazel-remote 2.6.4, the version `buck2/cache.sh` pins:
 
 ```sh
-bazel-remote --dir DIR --max_size GIB --grpc_address 0.0.0.0:9092 --http_address 127.0.0.1:9093 \
+bazel-remote --dir DIR --max_size 40 --grpc_address 0.0.0.0:9092 --http_address 127.0.0.1:9093 \
   --tls_cert_file CERT --tls_key_file KEY --htpasswd_file FILE --allow_unauthenticated_reads
 ```
 
-Its certificate must be one the workers trust. The password's hash must be a cheap one
+A full Linux candidate stores 1.6 GiB, and a later one only what its change rebuilds, so 40 GiB holds
+well over a week of both platforms. Its certificate must be one the workers trust. The password's hash must be a cheap one
 (`htpasswd -nB -C 5 writer`): `buck2/README.md` says why.
 
 Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
