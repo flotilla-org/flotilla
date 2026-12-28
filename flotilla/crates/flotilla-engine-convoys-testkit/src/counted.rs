@@ -220,6 +220,14 @@ impl VesselRecords for CountedVessels {
         self.port().every()
     }
 
+    fn readable_at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.port().readable_at(home)
+    }
+
+    fn every_of(&self, convoys: &std::collections::HashSet<String>) -> Result<Vec<VesselRecord>, String> {
+        self.port().every_of(convoys)
+    }
+
     fn find(&self, name: &str) -> Result<Option<VesselRecord>, String> {
         Meter::count(&self.meter.vessels);
         self.port().find(name)

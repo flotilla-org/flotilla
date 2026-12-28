@@ -8,16 +8,19 @@ use std::future::Future;
 
 use flotilla_address::Address;
 use flotilla_engine_convoys_testkit::EngineHome;
-use flotilla_engine_messages::inbox_view::{waiting_on, InboxView};
+use flotilla_engine_messages::{
+    inbox_view::{waiting_on, InboxView},
+    records::MessageRecords,
+};
 use flotilla_engine_messages_testkit::{designate_fleet, party};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::Intent;
-use flotilla_resources::{Clock, MessageRelation};
+use flotilla_resources::{engine_records::KindRecords as _, Clock, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{machines::message::Deliver, Transport};
 use flotilla_store::load_metrics::{measure, measure_now, ReadCounts};
 use flotilla_store_testkit::PausedClock;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 const NAMESPACE: &str = "flotilla";
 const BUSY: &str = "flotilla/coder";
@@ -99,6 +102,14 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let (settled, cost) = measured(primitives.view_to(NAMESPACE, BUSY, "settled-17")).await;
     assert_eq!(settled.expect("by-name read").expect("held").object.metadata.name, "settled-17");
     assert_eq!(cost, (1, 1), "a by-name read loads and converts one message");
+
+    let records = MessageRecords::new(Arc::clone(primitives), Arc::new(RwLock::new(NAMESPACE.to_owned())));
+    let (bare, cost) = measured(records.get("settled-17")).await;
+    assert_eq!(bare.expect("bare-name read").expect("held").name, "settled-17");
+    assert_eq!(cost, (1, 1), "a read by a bare record name, as a watch reads each change, loads and converts one message");
+    let (missing, cost) = measured(records.get("17")).await;
+    assert!(missing.expect("bare-name read").is_none(), "part of a name names none");
+    assert_eq!(cost, (0, 0), "a miss by a bare name loads nothing");
 
     let quiet_inbox = party(QUIET);
     let (named, cost) = measured_now(|| primitives.admitted(&quiet_inbox, "quiet-1"));

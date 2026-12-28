@@ -174,9 +174,11 @@ impl AgentStateStoreApi for AgentStateStore {
         if let Some(parent) = self.path.as_path().parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("failed to create agent state dir: {e}"))?;
         }
-        let json = serde_json::to_string_pretty(self.state.registry()).map_err(|e| format!("failed to serialize agent state: {e}"))?;
-        std::fs::write(self.path.as_path(), json).map_err(|e| format!("failed to write agent state: {e}"))?;
-        Ok(())
+        // Written as it is serialised: every hook saves the whole registry.
+        let file = std::fs::File::create(self.path.as_path()).map_err(|e| format!("failed to write agent state: {e}"))?;
+        let mut file = std::io::BufWriter::with_capacity(64 * 1024, file);
+        serde_json::to_writer_pretty(&mut file, self.state.registry()).map_err(|e| format!("failed to write agent state: {e}"))?;
+        std::io::Write::flush(&mut file).map_err(|e| format!("failed to write agent state: {e}"))
     }
 }
 

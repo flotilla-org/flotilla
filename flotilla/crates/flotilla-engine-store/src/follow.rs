@@ -63,10 +63,11 @@ pub fn since(
         while after < last {
             let page = read.changes_since(home, after, PAGE)?;
             let Some(end) = page.last().map(|event| event.home_seq) else {
-                // This home's own sequence moves without entries only for an empty change (a
-                // launch number reserved), which wrote nothing, unless an expunge passed the
-                // cursor. Another home's moves so by a snapshot, which wrote what it holds.
-                if home == read.home() && read.resume_floor(home)? <= after {
+                // A home's sequence moves without entries for an empty change (a launch number
+                // reserved), which wrote nothing, unless an expunge passed the cursor. Another
+                // home's moves so by a snapshot too, which wrote what it holds.
+                let empty = home == read.home() || flotilla_schema_sqlite::stream::wrote_nothing(read, home, after, last)?;
+                if empty && read.resume_floor(home)? <= after {
                     after = last;
                     break;
                 }
