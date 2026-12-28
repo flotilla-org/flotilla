@@ -692,6 +692,36 @@ entry_point(CmdLine *cmdline)
     }
   }
 
+  //- With the system's file dialog, a command that needs a file runs once one
+  // is picked, with the registers it was asked with; cancelled, never.
+  {
+    CFG_Node *setting = cfg_node_new(rd_state->cfg, user, str8_lit("use_native_file_system_dialog"));
+    cfg_node_new(rd_state->cfg, setting, str8_lit("1"));
+    for(B32 pick = 0; pick <= 1; pick++)
+    {
+      UIShell_RegsScope(.window = window->id, .cmd_name = str8_lit("open_user"), .string = str8_lit("asked"))
+      { uishell_dispatch_command_palette_command(str8_lit("run_command")); }
+      U64 id = rd_state->file_request;
+      IntegrationCheck(id != 0);
+      UIShell_CmdNode *before = rd_state->cmds[0].last;
+      rd_take_request_results();
+      IntegrationCheck(rd_state->file_request == id && rd_state->cmds[0].last == before);
+      wm_request_end(id, pick, pick ? str8_lit("/tmp/dir/picked") : str8_zero());
+      rd_take_request_results();
+      IntegrationCheck(rd_state->file_request == 0);
+      UIShell_CmdNode *ran = before ? before->next : rd_state->cmds[0].first;
+      IntegrationCheck(!!ran == pick);
+      if(ran)
+      {
+        IntegrationCheck(str8_match(ran->cmd.name, str8_lit("open_user"), 0) && ran->cmd.regs->window == window->id);
+        IntegrationCheck(str8_match(ran->cmd.regs->file_path, str8_lit("/tmp/dir/picked"), 0) && str8_match(ran->cmd.regs->string, str8_lit("asked"), 0));
+        IntegrationCheck(ran->next && str8_match(ran->next->cmd.name, str8_lit("set_current_path"), 0) &&
+                         str8_match(ran->next->cmd.regs->file_path, str8_lit("/tmp/dir"), 0));
+      }
+    }
+    cfg_node_release(rd_state->cfg, setting);
+  }
+
   //- The Renderer registry: docking's entries are its own, and View Spec
   // content routes to the Renderer that shows it.
   for(U64 i = 0; i < WH_RendererIndex_COUNT; i++)

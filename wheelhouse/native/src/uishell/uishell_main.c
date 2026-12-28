@@ -175,54 +175,134 @@ ExecMode;
 ////////////////////////////////
 //~ rjf: Per-Frame Entry Point
 
+typedef struct UIShell_Turn UIShell_Turn;
+struct UIShell_Turn
+{
+  RD_Turn rd;
+  B32 begun;      // and not yet built
+  B32 closing;    // the app quit before it began: only cleanup is left
+  B32 accessible;
+  U64 first_frame;
+};
+
+global UIShell_Turn uishell_turn_state;
+global B32 uishell_turn_running;  // on the stack, not waiting for events
+global B32 uishell_live_frame_due; // asked for while one ran
+
+// The one way into a frame: begins one, takes its events, and builds it when
+// it is due. Answers when to call next; it never waits itself.
+internal WM_Wait
+uishell_turn(UIShell_Turn *turn, WM_EventList *events)
+{
+  WM_Wait wait = {0};
+  uishell_turn_running = 1;
+  if(!turn->begun)
+  {
+    B32 live = turn->rd.live;
+    MemoryZeroStruct(turn);
+    turn->rd.live = live;
+    turn->begun = 1;
+    turn->first_frame = rd_state->frame_index;
+    update_tick();
+    // SIGTERM, SIGINT or SIGHUP quit as Exit does, so the Dashboard's
+    // connectors are stopped below entry_point's loop (quit.rs).
+    local_persist B32 quit_signalled = 0;
+    if(!rd_state->quit && !quit_signalled && wheelhouse_quit_signalled())
+    {
+      quit_signalled = 1;
+      uishell_cmd("exit");
+      // An idle Wheelhouse waits for an event: the frame that runs it is one.
+      rd_request_frame();
+    }
+    // A frame's build destroys window/UI state on quit. Keep turning for
+    // asynchronous session cleanup without building another from that
+    // retired state.
+    turn->closing = rd_state->quit;
+    if(!turn->closing)
+    {
+      uishell_sidebar_poll_live();
+      uishell_picker_tick();
+      uishell_jackstay_tick(1,0);
+      uishell_overview_benchmark_begin();
+      uishell_terminal_retire_gestures(0);
+      // Boxes are annotated for the Placement Tree only while a client, or an
+      // assistive tool, wants it.
+      turn->accessible = uishell_accesskit_frame_begin();
+      uishell_placement_annotating = (turn->accessible || (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress)));
+#if WH_PRISM
+      if(uishell_overview_benchmark.enabled && getenv("WH_BENCH_PLACEMENT")) {uishell_placement_annotating=1;}
+#endif
+      // Forgotten at frame end too; here as well, so no path that skipped
+      // that end leaves walks into an arena since cleared.
+      uishell_placement_walks = 0;
+      // A read is answered by a built frame, and a bare wake builds none.
+      if(uishell_ingress != 0 && wheelhouse_ingress_automation_read_pending(uishell_ingress)) { rd_request_frame(); }
+      uishell_capture_frame_begin();
+      rd_frame_begin(&turn->rd);
+    }
+  }
+  if(turn->closing || turn->rd.live || rd_frame_due(&turn->rd, events, now_time_us(), &wait))
+  {
+    if(!turn->closing)
+    {
+      rd_frame_build(&turn->rd);
+      uishell_terminal_retire_gestures(1);
+      uishell_cleat_attachments_end_frame();
+      uishell_automation_frame_end();
+      uishell_accesskit_frame_end(uishell_placement_annotating);
+      // The walks point into this frame's arena: none outlives the frame.
+      uishell_placement_walks = 0;
+      uishell_overview_benchmark_end();
+    }
+    uishell_jackstay_tick(0,rd_state->quit);
+    B32 ambient_pending = uishell_ambient_end(turn->first_frame, rd_state->quit);
+    turn->begun = 0;
+    B32 done = rd_state->quit && !ambient_pending && !uishell_jackstay_pending();
+    wait = (WM_Wait){done ? WM_WaitKind_Stop : WM_WaitKind_Now};
+  }
+  uishell_turn_running = 0;
+  return wait;
+}
+
+internal void
+frame_live(void)
+{
+  // A frame that changes a window can be called back for one before it is
+  // done (Windows sends WM_SIZE inside the call): it comes right after.
+  if(uishell_turn_running) { uishell_live_frame_due = 1; return; }
+  UIShell_Turn turn = {.rd = {.live = 1}};
+  uishell_turn(&turn, 0);
+  // Asked for again by this one: frame() builds it once its wait ends.
+  if(uishell_live_frame_due) { wm_send_wakeup_event(); }
+}
+
+internal void
+uishell_live_frame_when_due(void)
+{
+  if(!uishell_live_frame_due) { return; }
+  uishell_live_frame_due = 0;
+  if(!rd_state->quit) { update_live(); }
+}
+
+// The app's loop, and all of it that waits. One call builds one frame, so
+// the entry point's diagnostics can look between two.
 internal B32
 frame(void)
 {
-  // rd_frame destroys window/UI state on quit. Keep pumping asynchronous
-  // session cleanup without building another frame from that retired state.
-  // SIGTERM, SIGINT or SIGHUP quit as Exit does, so the Dashboard's
-  // connectors are stopped below entry_point's loop (quit.rs).
-  U64 ambient_frame = rd_state->frame_index;
-  local_persist B32 quit_signalled = 0;
-  if(!rd_state->quit && !quit_signalled && wheelhouse_quit_signalled())
+  // A frame's events live until it is built.
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_Turn *turn = &uishell_turn_state;
+  WM_Wait wait = uishell_turn(turn, 0);
+  uishell_live_frame_when_due();
+  for(;turn->begun;)
   {
-    quit_signalled = 1;
-    uishell_cmd("exit");
-    // An idle Wheelhouse waits for an event: the frame that runs it is one.
-    rd_request_frame();
+    WM_EventList events = wm_next_events(scratch.arena, wait);
+    uishell_live_frame_when_due();
+    wait = uishell_turn(turn, &events);
+    uishell_live_frame_when_due();
   }
-  if(!rd_state->quit)
-  {
-    uishell_sidebar_poll_live();
-    uishell_picker_tick();
-    uishell_jackstay_tick(1,0);
-    uishell_overview_benchmark_begin();
-    uishell_terminal_retire_gestures(0);
-    // Boxes are annotated for the Placement Tree only while a client, or an
-    // assistive tool, wants it.
-    B32 accessible = uishell_accesskit_frame_begin();
-    uishell_placement_annotating = (accessible || (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress)));
-#if WH_PRISM
-    if(uishell_overview_benchmark.enabled && getenv("WH_BENCH_PLACEMENT")) {uishell_placement_annotating=1;}
-#endif
-    // Forgotten at frame end too; here as well, so no path that skipped
-    // that end leaves walks into an arena since cleared.
-    uishell_placement_walks = 0;
-    // A read is answered by a built frame, and a bare wake builds none.
-    if(uishell_ingress != 0 && wheelhouse_ingress_automation_read_pending(uishell_ingress)) { rd_request_frame(); }
-    uishell_capture_frame_begin();
-    rd_frame();
-    uishell_terminal_retire_gestures(1);
-    uishell_cleat_attachments_end_frame();
-    uishell_automation_frame_end();
-    uishell_accesskit_frame_end(uishell_placement_annotating);
-    // The walks point into this frame's arena: none outlives the frame.
-    uishell_placement_walks = 0;
-    uishell_overview_benchmark_end();
-  }
-  uishell_jackstay_tick(0,rd_state->quit);
-  B32 ambient_pending = uishell_ambient_end(ambient_frame, rd_state->quit);
-  return rd_state->quit && !ambient_pending && !uishell_jackstay_pending();
+  scratch_end(scratch);
+  return wait.kind == WM_WaitKind_Stop;
 }
 
 // The user's automation setting (`automation: off | observe | full`),

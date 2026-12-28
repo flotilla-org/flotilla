@@ -231,7 +231,7 @@ def native_checks(build):
     # The production amalgamation with a test's entry point, headless (WM,
     # renderer and fonts stubbed), against the real core and Cleat:
     # tools/shell_harness.py writes its source.
-    for name, script_name in [("docking-integration", "docking_integration"), ("state-behaviour", "state_behaviour")]:
+    for name, script_name in [("docking-integration", "docking_integration"), ("state-behaviour", "state_behaviour"), ("frame-loop", "frame_loop")]:
         native.genrule(
             name = name + "-source",
             srcs = ["tools/shell_harness.py", "native/src/uishell/uishell_main.c"],
@@ -269,6 +269,13 @@ def native_checks(build):
     _run(
         "docking-integration-classic",
         ["$(location :docking-integration-harness)", "--async_thread_count:1", "--look:classic"],
+        LINUX,
+        srcs = native.glob(["native/src/shell/tests/**"]),
+    )
+    # When a frame builds, with a fake clock and events.
+    _run(
+        "frame-loop",
+        ["$(location :frame-loop-harness)", "--async_thread_count:1"],
         LINUX,
         srcs = native.glob(["native/src/shell/tests/**"]),
     )

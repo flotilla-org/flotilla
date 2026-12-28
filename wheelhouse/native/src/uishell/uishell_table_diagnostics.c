@@ -1241,13 +1241,12 @@ uishell_table_diagnostics(RD_WindowState *ws)
   // A timed frame request bounds the event wait: a blocking wait returns by
   // its deadline, and the bound applies to one wait.
   {
-    wm_get_events(scratch.arena, 0);
+    wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
     U64 begin = now_time_us(), deadline = begin + 40000;
     U64 waits = 0, empty = 0;
     while(now_time_us() < deadline && now_time_us() < begin + 1000000)
     {
-      wm_set_wait_deadline(deadline);
-      WM_EventList got = wm_get_events(scratch.arena, 1);
+      WM_EventList got = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Time, deadline});
       waits += 1; empty += got.count == 0;
     }
     U64 end = now_time_us();

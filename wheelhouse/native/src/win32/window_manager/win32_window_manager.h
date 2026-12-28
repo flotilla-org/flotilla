@@ -113,6 +113,20 @@ global WM_EventList w32_wm_event_list = {0};
 global Arena *w32_wm_event_arena = 0;
 global WM_Win32GetObject *w32_wm_get_object = 0; // wm_win32_set_get_object
 global B32 w32_wm_resizing = 0;
+// Dialogs asked for, opened by the next wm_get_events.
+typedef struct W32_WM_Request W32_WM_Request;
+struct W32_WM_Request
+{
+  W32_WM_Request *next;
+  U64 id;
+  B32 file; // else a message
+  B32 error;
+  String16 title;
+  String16 text; // or the file's first folder
+};
+global Arena *w32_wm_request_arena = 0;
+global W32_WM_Request *w32_wm_first_request = 0;
+global W32_WM_Request *w32_wm_last_request = 0;
 global B32 w32_wm_new_window_custom_border = 0;
 global Arena *w32_wm_selection_arena = 0;
 global String8 w32_wm_selection_text = {0};

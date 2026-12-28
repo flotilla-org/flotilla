@@ -205,7 +205,8 @@ WM_Key_COUNT,
 #define wm_set_preferred_native_menu_bar WM_HOOK_NAME(set_preferred_native_menu_bar)
 #define wm_set_cursor WM_HOOK_NAME(set_cursor)
 #define wm_graphical_message WM_HOOK_NAME(graphical_message)
-#define wm_graphical_pick_file WM_HOOK_NAME(graphical_pick_file)
+#define wm_request_message WM_HOOK_NAME(request_message)
+#define wm_request_file WM_HOOK_NAME(request_file)
 #define wm_show_in_filesystem_ui WM_HOOK_NAME(show_in_filesystem_ui)
 #define wm_open_in_browser WM_HOOK_NAME(open_in_browser)
 #define wm_quit_finished WM_HOOK_NAME(quit_finished)
@@ -262,7 +263,8 @@ internal B32 wm_set_preferred_window_decorations(B32 enabled);\
 internal B32 wm_set_preferred_native_menu_bar(B32 enabled);\
 internal void wm_set_cursor(WM_Cursor cursor);\
 internal void wm_graphical_message(B32 error, String8 title, String8 message);\
-internal String8 wm_graphical_pick_file(Arena *arena, String8 initial_path);\
+internal U64 wm_request_message(WM_Window window, B32 error, String8 title, String8 message);\
+internal U64 wm_request_file(WM_Window window, String8 initial_path);\
 internal B32 wm_show_in_filesystem_ui(String8 path);\
 internal B32 wm_open_in_browser(String8 url);\
 internal B32 wm_quit_finished(void);\
@@ -319,7 +321,8 @@ B32 (*set_preferred_window_decorations)(B32 enabled);\
 B32 (*set_preferred_native_menu_bar)(B32 enabled);\
 void (*set_cursor)(WM_Cursor cursor);\
 void (*graphical_message)(B32 error, String8 title, String8 message);\
-String8 (*graphical_pick_file)(Arena *arena, String8 initial_path);\
+U64 (*request_message)(WM_Window window, B32 error, String8 title, String8 message);\
+U64 (*request_file)(WM_Window window, String8 initial_path);\
 B32 (*show_in_filesystem_ui)(String8 path);\
 B32 (*open_in_browser)(String8 url);\
 B32 (*quit_finished)(void);\
@@ -376,7 +379,8 @@ wm_##prefix##_set_preferred_window_decorations,\
 wm_##prefix##_set_preferred_native_menu_bar,\
 wm_##prefix##_set_cursor,\
 wm_##prefix##_graphical_message,\
-wm_##prefix##_graphical_pick_file,\
+wm_##prefix##_request_message,\
+wm_##prefix##_request_file,\
 wm_##prefix##_show_in_filesystem_ui,\
 wm_##prefix##_open_in_browser,\
 wm_##prefix##_quit_finished,\
