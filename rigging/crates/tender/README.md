@@ -174,9 +174,8 @@ the caller sent.
   `needs_caller` in `PublishEndpoint`; flotillad and drydockd do. Tender then
   refuses each connection it can't name the caller of, rather than carry it
   with no record. The publication is unavailable, and its `unnamed` says why:
-  `no_room` (the runtime directory's path is too long for a client socket),
-  `platform` (Windows) or `failed` (a client socket could not be made, which
-  Tender keeps trying). Every `BindingEntry` of it carries the same, and
+  `no_room` (the runtime directory's path is too long for a client socket) or
+  `platform` (Windows). Every `BindingEntry` of it carries the same, and
   `tender-client` gives it as `Reason::Unnamed`, whose words say what to do.
   A service that doesn't say so is connected to all the same, with no caller
   recorded. `tender publish` and `config.toml` don't say so.

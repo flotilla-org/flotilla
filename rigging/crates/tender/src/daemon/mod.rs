@@ -44,7 +44,7 @@ use tokio::{
 pub use self::config::{Config, ConfiguredGrant, ConfiguredPublication, TrustedFile};
 use self::{
     bindings::{BINDING_GRACE, Bindings, Endpoints},
-    callers::{Callers, Entry},
+    callers::{Callers, Entry, can_name},
     events::Snapshot,
 };
 #[cfg(target_os = "linux")]
@@ -138,24 +138,18 @@ fn private_directory(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
-/// What a runtime directory of this length has no room for among the names
-/// this instance makes in it, for a person to act on.
-fn no_room(runtime: &Path) -> Vec<String> {
+/// What a runtime directory's path is too long for among the names this
+/// instance makes in it.
+fn no_room(runtime: &Path) -> Vec<&'static str> {
     let mut lacking = Vec::new();
-    let mut check = |longest: PathBuf, what: &str| {
-        let over = longest.as_os_str().len().saturating_sub(paths::MAX_ENDPOINT);
-        if over > 0 {
-            lacking.push(format!("{what}. Shorten it by {over} bytes with TENDER_ROOT or XDG_RUNTIME_DIR"));
-        }
-    };
-    #[cfg(unix)]
-    check(
-        paths::callers_dir(runtime).join("0".repeat(16)),
-        "no caller can be named, so services that need their callers named are refused",
-    );
+    if can_name(runtime) == Err(Unnamed::NoRoom) {
+        lacking.push("no caller can be named, so services that need their callers named are refused");
+    }
     // The name every Binding too long to be readable has.
     let hashed = PublicationId::new("vessel/x", "x".repeat(paths::MAX_ENDPOINT));
-    check(paths::binding_path(runtime, &hashed), "Bindings with long names cannot be placed");
+    if paths::binding_path(runtime, &hashed).as_os_str().len() > paths::MAX_ENDPOINT {
+        lacking.push("Bindings with long names cannot be placed");
+    }
     lacking
 }
 
@@ -217,6 +211,11 @@ impl Daemon {
         // Pipes have no directory to make.
         #[cfg(unix)]
         private_directory(&paths.runtime)?;
+        // Said at the start, not at the first connection that needs the room,
+        // and before the daemon's own sockets, which a longer one still can't hold.
+        for lacking in no_room(&paths.runtime) {
+            tracing::warn!(runtime = %paths.runtime.display(), "the path of the runtime directory is too long: {lacking}. Set a shorter XDG_RUNTIME_DIR, or move TENDER_ROOT where that is set");
+        }
         let config = Config::load(&paths.config_file())?;
         let trusted = TrustedFile::load(&paths.trusted_file())?;
         for member in &trusted.instances {
@@ -230,10 +229,6 @@ impl Daemon {
         let control = UnixServer::bind(paths.control_socket(), 0o600).await?;
         #[cfg(windows)]
         let control = PipeServer::bind(paths.control_socket())?;
-        // Said at the start, not at the first connection that needs the room.
-        for lacking in no_room(&paths.runtime) {
-            tracing::warn!(runtime = %paths.runtime.display(), "the path of the runtime directory is too long: {lacking}");
-        }
         let state = State { trusted: trusted.instances, grants: config.grants, local: BTreeMap::new() };
         apply_trust(&server.policy, &fingerprint, &state).map_err(io::Error::other)?;
         let endpoints = Endpoints::default();
@@ -444,7 +439,7 @@ impl Inner {
             display: request.display.clone(),
             audience: request.audience.clone(),
         };
-        let unnamed = if live { self.unnamed(&request) } else { None };
+        let unnamed = self.unnamed(&request);
         if let Some(cause) = unnamed {
             tracing::warn!(id = %request.id, "refusing every connection to a service that needs its callers named: {cause}");
         }
@@ -482,7 +477,7 @@ impl Inner {
 
     /// Why the callers of a service that needs them named can't be.
     fn unnamed(&self, request: &PublishEndpoint) -> Option<Unnamed> {
-        request.needs_caller.then(|| self.callers.check().err()).flatten()
+        request.needs_caller.then(|| self.callers.named().err()).flatten()
     }
 
     /// At start: the publications this instance made earlier and no longer
@@ -622,9 +617,8 @@ impl Inner {
     /// forget one that another publisher has taken over or that has gone.
     /// The authority is read under the state lock, so a publish cannot land
     /// between the two; endpoints are probed outside it. True while an own
-    /// publication is still waiting for its endpoint, or for a client socket
-    /// that failed. One refused for good, for the runtime directory or the
-    /// platform, waits for nothing.
+    /// publication is still waiting for its endpoint. One refused as its
+    /// callers can't be named waits for nothing.
     async fn maintain(&self) -> bool {
         let mut waiting = false;
         let mut recovering = Vec::new();
@@ -640,11 +634,10 @@ impl Inner {
                 });
                 if let Some(record) = ours
                     && record.availability == Availability::Unavailable
+                    // Nothing ends that refusal while this runs.
+                    && record.unnamed.is_none()
                 {
-                    match record.unnamed {
-                        Some(cause) if self.unnamed(&local.request) == Some(cause) => waiting |= cause == Unnamed::Failed,
-                        _ => recovering.push((local.lease.clone(), local.request.endpoint.clone())),
-                    }
+                    recovering.push((local.lease.clone(), local.request.endpoint.clone()));
                 }
                 ours.is_some()
             });
@@ -737,9 +730,8 @@ async fn pump(mut incoming: mpsc::UnboundedReceiver<Incoming>, carrier: Carrier)
 
 impl Carrier {
     /// From a client socket that names its caller for as long as it is open.
-    /// A failed open, or a client socket that can't be made for a service that
-    /// needs its callers named, marks the publication unavailable; maintenance
-    /// publishes it again once it answers, or says why it is refused.
+    /// A failed open marks the publication unavailable; maintenance publishes
+    /// it again once it answers.
     async fn carry(self, Incoming { caller, via, carried, mut stream }: Incoming) {
         let protection = Some(Protection::arriving(&self.policy.host(), &caller, via.as_ref(), carried));
         let caller = Caller { instance: caller, via, publication: self.lease.id.clone(), protection };
@@ -904,41 +896,5 @@ mod tests {
             (said.iter().any(|said| said.contains("no caller can be named")), said.iter().any(|said| said.contains("Bindings")))
         };
         assert_eq!([67, 68, 84, 85].map(lacking), [(false, false), (false, true), (false, true), (true, true)]);
-    }
-
-    // A client socket that can't be made any more refuses the service that
-    // needs it, saying why, and opens it again once it can, with nothing else
-    // happening.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_lost_client_socket_directory_refuses_until_it_returns() {
-        let (_root, paths) = root();
-        let (endpoint, callers) = (endpoint(&paths), paths::callers_dir(&paths.runtime));
-        let daemon = Daemon::start(paths).await.expect("start");
-        let _listener = LocalListener::bind(&endpoint).expect("service");
-        let id = PublicationId::new("vessel/scope", "service");
-        let request = PublishEndpoint {
-            id: id.clone(),
-            label: Label("echo".into()),
-            display: String::new(),
-            endpoint,
-            audience: None,
-            needs_caller: true,
-        };
-        let inner = &daemon.inner;
-        assert_eq!(inner.publish(request).await.expect("publish").availability, Availability::Available);
-        let mut watch = inner.policy().watch(&inner.session).await.expect("watch");
-        fs::remove_dir(&callers).expect("no client socket is open");
-        let _stream = inner.policy().connect(&inner.session, &id).await.expect("opens before its caller is recorded");
-        let mut stands = async |availability, unnamed| {
-            let stands = |publication: &Publication| (publication.availability, publication.unnamed) == (availability, unnamed);
-            timeout(RECOVERY_LONGEST * 2, async { while !watch.recv().await.expect("watch open").iter().any(stands) {} })
-                .await
-                .expect("it stands so")
-        };
-        stands(Availability::Unavailable, Some(Unnamed::Failed)).await;
-        fs::create_dir(&callers).expect("restored");
-        stands(Availability::Available, None).await;
-        daemon.shutdown().await;
     }
 }

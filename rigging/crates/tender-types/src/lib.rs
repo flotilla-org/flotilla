@@ -152,10 +152,9 @@ pub enum Unnamed {
     NoRoom,
     /// No caller can be named on its platform.
     Platform,
-    /// It could not make a caller's socket, or gave a cause newer than this
-    /// version.
+    /// A cause newer than this version.
     #[serde(other)]
-    Failed,
+    Unknown,
 }
 
 /// Said of the instance: "it can't name its callers: ".
@@ -163,10 +162,11 @@ impl fmt::Display for Unnamed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NoRoom => {
-                "the path of its runtime directory is too long. Set a shorter TENDER_ROOT or XDG_RUNTIME_DIR there, and start that Tender again"
+                "the path of its runtime directory is too long. There, set a shorter XDG_RUNTIME_DIR, or move TENDER_ROOT where that is \
+                 set, for Tender and the programs that use it, and start them again"
             }
             Self::Platform => "Tender names no callers on its platform, such as Windows. Publish the service from a Unix machine",
-            Self::Failed => "it can't make their sockets in its runtime directory. That Tender's log says why",
+            Self::Unknown => "that Tender is newer than this one, which can't read why. Its log says",
         })
     }
 }
@@ -214,11 +214,11 @@ mod tests {
     // reads as one.
     #[test]
     fn a_newer_cause_of_unnamed_callers_still_reads() {
-        for (written, cause) in [("no_room", Unnamed::NoRoom), ("platform", Unnamed::Platform), ("failed", Unnamed::Failed)] {
+        for (written, cause) in [("no_room", Unnamed::NoRoom), ("platform", Unnamed::Platform)] {
             assert_eq!(serde_json::to_value(cause).expect("written"), written);
             assert_eq!(serde_json::from_value::<Unnamed>(written.into()).expect("read"), cause);
         }
-        assert_eq!(serde_json::from_value::<Unnamed>("not_yet_known".into()).expect("read"), Unnamed::Failed);
+        assert_eq!(serde_json::from_value::<Unnamed>("not_yet_known".into()).expect("read"), Unnamed::Unknown);
     }
 
     // Only `tender/<fingerprint>` names an instance.

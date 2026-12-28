@@ -312,6 +312,13 @@ async fn hello_says_how_the_publication_stands() {
     let PublicationState::Failed { reason } = refused.state else { unreachable!() };
     assert!(reason.contains("runtime directory is too long"), "{reason}");
     assert!(deep.published().await.is_none());
+    // Another look at the same publication says the same.
+    use std::os::unix::fs::PermissionsExt;
+    let control = tender_types::paths::control_socket(&deep.paths.runtime);
+    std::fs::set_permissions(control, std::fs::Permissions::from_mode(0o600)).unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let state = unnamed.local().hello().await.unwrap().publication.unwrap().state;
+    assert!(matches!(state, PublicationState::Failed { .. }), "{state:?}");
 }
 
 #[derive(Clone)]

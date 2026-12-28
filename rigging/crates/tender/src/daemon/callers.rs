@@ -43,8 +43,27 @@ fn open(open: &Open) -> MutexGuard<'_, BTreeMap<PathBuf, Caller>> {
     open.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether the daemon at `runtime` can name the callers of what it publishes.
+#[cfg(unix)]
+pub(super) fn can_name(runtime: &Path) -> Result<(), Unnamed> {
+    // Every client socket's path is as long.
+    let fits = client_socket(&paths::callers_dir(runtime), [0; 8]).as_os_str().len() <= MAX_SOCKET_PATH;
+    if fits { Ok(()) } else { Err(Unnamed::NoRoom) }
+}
+
+#[cfg(windows)]
+pub(super) fn can_name(_: &Path) -> Result<(), Unnamed> {
+    Err(Unnamed::Platform)
+}
+
+#[cfg(unix)]
+fn client_socket(directory: &Path, token: [u8; 8]) -> PathBuf {
+    directory.join(token.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+}
+
 #[derive(Clone)]
 pub(super) struct Callers {
+    named: Result<(), Unnamed>,
     #[cfg(unix)]
     directory: PathBuf,
     open: Open,
@@ -70,7 +89,6 @@ impl Callers {
     /// Client sockets belong to a running daemon; a previous run's are stale.
     /// The daemon has already checked that the runtime directory is this
     /// user's own and private.
-    #[cfg_attr(windows, allow(unused_variables))]
     pub(super) fn start(runtime: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         {
@@ -81,44 +99,15 @@ impl Callers {
             }
             fs::create_dir(&directory)?;
             fs::set_permissions(&directory, Permissions::from_mode(0o700))?;
-            Ok(Self { directory, open: Open::default() })
+            Ok(Self { named: can_name(runtime), directory, open: Open::default() })
         }
         #[cfg(windows)]
-        Ok(Self { open: Open::default() })
+        Ok(Self { named: can_name(runtime), open: Open::default() })
     }
 
-    /// Whether a client socket's path fits: every one is as long.
-    #[cfg(unix)]
-    fn fits(&self) -> bool {
-        self.socket([0; 8]).as_os_str().len() <= MAX_SOCKET_PATH
-    }
-
-    #[cfg(unix)]
-    fn socket(&self, token: [u8; 8]) -> PathBuf {
-        self.directory.join(token.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
-    }
-
-    /// Whether a caller could be named now, by binding a socket as
-    /// [`Self::connect`] does.
-    #[cfg(unix)]
-    pub(super) fn check(&self) -> Result<(), Unnamed> {
-        if !self.fits() {
-            return Err(Unnamed::NoRoom);
-        }
-        // Shorter than any client socket's name, and so never one of them.
-        let trial = self.directory.join("trial");
-        let _ = fs::remove_file(&trial);
-        let bound = UnixSocket::new_stream().and_then(|socket| socket.bind(&trial));
-        let _ = fs::remove_file(&trial);
-        bound.map_err(|error| {
-            tracing::warn!(directory = %self.directory.display(), %error, "cannot make a client socket, so no caller can be named");
-            Unnamed::Failed
-        })
-    }
-
-    #[cfg(windows)]
-    pub(super) fn check(&self) -> Result<(), Unnamed> {
-        Err(Unnamed::Platform)
+    /// Whether callers can be named, which nothing changes while this runs.
+    pub(super) fn named(&self) -> Result<(), Unnamed> {
+        self.named
     }
 
     /// The caller behind an open connection, by its client socket.
@@ -133,9 +122,9 @@ impl Callers {
     #[cfg(unix)]
     pub(super) async fn connect(&self, endpoint: &Path, caller: Caller, needs_caller: bool) -> io::Result<(ByteStream, Option<Entry>)> {
         let client = UnixSocket::new_stream()?;
-        if !self.fits() {
+        if let Err(cause) = self.named {
             if needs_caller {
-                return Err(io::Error::other(Unnamed::NoRoom.to_string()));
+                return Err(io::Error::other(cause.to_string()));
             }
             tracing::warn!(directory = %self.directory.display(), "client socket path too long; this connection's caller is not recorded");
             return Ok((Box::new(client.connect(endpoint).await?), None));
@@ -150,7 +139,7 @@ impl Callers {
             loop {
                 let mut token = [0; 8];
                 OsRng.fill_bytes(&mut token);
-                if let btree_map::Entry::Vacant(vacant) = open.entry(self.socket(token)) {
+                if let btree_map::Entry::Vacant(vacant) = open.entry(client_socket(&self.directory, token)) {
                     let socket = vacant.key().clone();
                     vacant.insert(caller);
                     break socket;
@@ -164,8 +153,10 @@ impl Callers {
 
     #[cfg(windows)]
     pub(super) async fn connect(&self, endpoint: &Path, _: Caller, needs_caller: bool) -> io::Result<(ByteStream, Option<Entry>)> {
-        if needs_caller {
-            return Err(io::Error::other(Unnamed::Platform.to_string()));
+        if let Err(cause) = self.named
+            && needs_caller
+        {
+            return Err(io::Error::other(cause.to_string()));
         }
         Ok((local::connect(endpoint).await?, None))
     }
@@ -190,7 +181,7 @@ mod tests {
         let runtime = directory.path().join("r".repeat(MAX_SOCKET_PATH));
         fs::create_dir(&runtime).expect("runtime");
         let callers = Callers::start(&runtime).expect("callers");
-        assert_eq!(callers.check(), Err(Unnamed::NoRoom));
+        assert_eq!(callers.named(), Err(Unnamed::NoRoom));
         let endpoint = directory.path().join("service");
         let listener = UnixListener::bind(&endpoint).expect("service");
         let caller =
@@ -202,19 +193,5 @@ mod tests {
         assert!(entry.is_none() && peer.as_pathname().is_none());
         assert!(timeout(Duration::from_millis(100), listener.accept()).await.is_err(), "the refused connection reached the service");
         assert!(open(&callers.open).is_empty());
-    }
-
-    // Client sockets that can't be made are found out without a connection,
-    // and so is their return.
-    #[tokio::test]
-    async fn a_check_says_whether_a_caller_can_be_named_now() {
-        let runtime = Builder::new().prefix("tk-").tempdir().expect("runtime");
-        let callers = Callers::start(runtime.path()).expect("callers");
-        assert_eq!(callers.check(), Ok(()));
-        let directory = paths::callers_dir(runtime.path());
-        fs::remove_dir(&directory).expect("the check leaves nothing behind");
-        assert_eq!(callers.check(), Err(Unnamed::Failed));
-        fs::create_dir(&directory).expect("restored");
-        assert_eq!(callers.check(), Ok(()));
     }
 }
