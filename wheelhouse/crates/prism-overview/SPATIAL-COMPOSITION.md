@@ -69,3 +69,13 @@ depends on those branches.
 The combined rehearsal 747f088f also contains unrelated scheduling and
 terminal work. Recover each experiment against the current crate layout
 and preserve the existing late-frame fallback when changing rendering.
+
+### Rehearsing an accent
+
+Set WH_PRISM_RECIPE to the absolute path of a private copy of
+[activity.json](../../../prism/examples/activity.json). The optional native
+worker supplies validated colour mappings to the next shared pose update.
+Available inputs are activity (working), attention and current per placement.
+The body uses print.dye for strength and palette.cool for temperature.
+Profile layout, picking and the status cap are independent. See the
+[replay and limits](../../../prism/docs/live-contributions.md#first-result--one-data-document-in-two-hosts).

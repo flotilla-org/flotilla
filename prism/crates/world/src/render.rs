@@ -149,6 +149,7 @@ impl Pass {
 }
 
 struct Pass {
+    entry: pipeline::Entry,
     reverse: Option<RenderPipeline>,
     shadow_group: Option<usize>,
     pipeline: pipeline::Pipeline,
@@ -632,7 +633,8 @@ pub struct Renderer {
     views: Views,
     pub study_coverage_alpha: bool,
     display_linear_output: bool,
-    srgb: bool,
+    device: Device,
+    output_format: TextureFormat,
 }
 
 struct Views {
@@ -806,7 +808,7 @@ impl RendererStartup {
     /// Prepare both pipelines on the host's compiler thread. Standard builds
     /// continue to allocate only the full world surface.
     pub fn build_with_rigid_surface(self, device: &Device, format: TextureFormat) -> Renderer {
-        Renderer::build_passes(device, format, self, None, true)
+        Renderer::build_passes(device, format, self, None, true, None)
     }
 
     pub fn build(self, device: &Device, format: TextureFormat) -> Renderer {
@@ -1018,7 +1020,7 @@ impl Renderer {
         startup: RendererStartup,
         display: Option<TextureView>,
     ) -> Self {
-        Self::build_passes(device, format, startup, display, false)
+        Self::build_passes(device, format, startup, display, false, None)
     }
 
     fn build_passes(
@@ -1027,22 +1029,29 @@ impl Renderer {
         startup: RendererStartup,
         display: Option<TextureView>,
         rigid: bool,
+        shared: Option<&pipeline::Programs>,
     ) -> Self {
         let options = startup.options;
         let depth = options.depth;
         let start = startup.trace.then(std::time::Instant::now);
-        let module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Prism world"),
-            source: ShaderSource::Wgsl(world_shader!("").into()),
+        let module = shared.is_none().then(|| {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Prism world"),
+                source: ShaderSource::Wgsl(world_shader!("").into()),
+            })
         });
         #[cfg(feature = "water")]
-        let spray_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Prism fluid effects"),
-            source: ShaderSource::Wgsl(include_str!("spray.wgsl").into()),
+        let spray_module = shared.is_none().then(|| {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Prism fluid effects"),
+                source: ShaderSource::Wgsl(include_str!("spray.wgsl").into()),
+            })
         });
-        let guide_module = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Prism tutorial"),
-            source: ShaderSource::Wgsl(include_str!("guide.wgsl").into()),
+        let guide_module = shared.is_none().then(|| {
+            device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Prism tutorial"),
+                source: ShaderSource::Wgsl(include_str!("guide.wgsl").into()),
+            })
         });
         if let Some(start) = start {
             pipeline::trace(format!(
@@ -1113,12 +1122,13 @@ impl Renderer {
         let mut factory = pipeline::Factory {
             shadow_layouts: &mut shadow_layouts,
             device,
-            world: &module,
+            shared,
+            world: module.as_ref(),
             world_source: world_shader!(""),
-            guide: &guide_module,
+            guide: guide_module.as_ref(),
             guide_source: include_str!("guide.wgsl"),
             #[cfg(feature = "water")]
-            spray: &spray_module,
+            spray: spray_module.as_ref(),
             #[cfg(feature = "water")]
             spray_source: include_str!("spray.wgsl"),
             depth,
@@ -1170,12 +1180,14 @@ impl Renderer {
         };
         let (surface, ([reveal, finish], shadow)) = initial;
         let rigid = rigid.then(|| {
-            let module = device.create_shader_module(ShaderModuleDescriptor {
-                label: Some("Prism rigid surface"),
-                source: ShaderSource::Wgsl(include_str!("rigid.wgsl").into()),
+            let module = shared.is_none().then(|| {
+                device.create_shader_module(ShaderModuleDescriptor {
+                    label: Some("Prism rigid surface"),
+                    source: ShaderSource::Wgsl(include_str!("rigid.wgsl").into()),
+                })
             });
             let mut variant = pipeline::Factory {
-                world: &module,
+                world: module.as_ref(),
                 world_source: include_str!("rigid.wgsl"),
                 shadow_layouts: &mut *factory.shadow_layouts,
                 ..factory
@@ -1366,7 +1378,8 @@ impl Renderer {
             indices: buffer(device, 4, BufferUsages::INDEX),
             study_coverage_alpha: false,
             display_linear_output: false,
-            srgb: format.has_srgb_suffix(),
+            device: device.clone(),
+            output_format: format,
         }
     }
 
@@ -2143,7 +2156,10 @@ impl Renderer {
             camera: view.to_cols_array_2d(),
             inverse_camera: view.inverse().to_cols_array_2d(),
             light: light.to_cols_array_2d(),
-            eye: camera.eye.extend(self.srgb as u8 as f32).to_array(),
+            eye: camera
+                .eye
+                .extend(self.output_format.has_srgb_suffix() as u8 as f32)
+                .to_array(),
             motion: [lighting.time, lighting.speed, 1. / w as f32, 1. / h as f32],
             sun: sun.extend(1. / shadow_size as f32).to_array(),
         };
