@@ -3167,7 +3167,7 @@ uishell_rt_note_page(UIShell_RtBucket *b, U64 page)
 // Returns 0 if a glyph couldn't be placed this frame.
 internal B32
 uishell_rt_draw_glyphs(UIShell_RtBucket *b, UIShell_RtTheme *t, WhTextLayout *l, UIShell_RtStyleInk *inks, U64 ink_count,
-                       Vec2F32 origin, Vec4F32 *color)
+                       Vec2F32 origin, Vec4F32 *color, FNT_GlyphSynthesis synthesis)
 {
   B32 complete = 1;
   F32 scale = dr_raster_scale();
@@ -3180,7 +3180,7 @@ uishell_rt_draw_glyphs(UIShell_RtBucket *b, UIShell_RtTheme *t, WhTextLayout *l,
     FNT_GlyphParams params = {0};
     params.tag = uishell_rt_tag_from_font(run->font);
     params.size_px = run->size*scale;
-    params.synthesis = run->embolden ? FNT_GlyphSynthesis_Embolden : 0;
+    params.synthesis = synthesis | (run->embolden ? FNT_GlyphSynthesis_Embolden : 0);
     params.skew = run->skew;
     params.hinting = FNT_GlyphHinting_Vertical;
     const int16_t *coords = 0;
@@ -3202,7 +3202,7 @@ uishell_rt_draw_glyphs(UIShell_RtBucket *b, UIShell_RtTheme *t, WhTextLayout *l,
       Rng2F32 dst = r2f32p((whole + d.glyph.left)/scale, (baseline - d.glyph.top)/scale,
                            (whole + d.glyph.left + dim.x)/scale, (baseline - d.glyph.top + dim.y)/scale);
       Rng2F32 src = r2f32p(d.glyph.region.x0, d.glyph.region.y0, d.glyph.region.x1, d.glyph.region.y1);
-      Vec4F32 glyph_color = d.glyph.kind == FNT_GlyphKind_Color ? v4f32(1, 1, 1, run_color.w) : run_color;
+      Vec4F32 glyph_color = d.glyph.kind == FNT_GlyphKind_Color && !d.glyph.inked ? v4f32(1, 1, 1, run_color.w) : run_color;
       dr_img(dst, src, d.texture, glyph_color, 0, 0, 0);
     }
   }
@@ -3287,7 +3287,7 @@ uishell_rt_table_cell_text(void *user, UI_Box *box, Rng2F32 cell, Rng2F32 clip, 
   UIShell_RtBucket pages = {0};
   DR_ClipScope(intersect_2f32(dr_top_clip(), visible))
   {
-    if(!uishell_rt_draw_glyphs(&pages, t, l, 0, 0, origin, &color)) { rd_request_frame(); }
+    if(!uishell_rt_draw_glyphs(&pages, t, l, 0, 0, origin, &color, 0)) { rd_request_frame(); }
   }
 }
 
@@ -3392,7 +3392,7 @@ uishell_rt_build_bucket(UIShell_RichTextState *s, UIShell_RtBucket *b, UIShell_R
       UIShell_RtLayout *l = e->layout;
       Vec2F32 origin = v2f32(f.indent + f.inset_x, f.pad_top + f.inset_y);
       uishell_rt_draw_run_marks(t, &l->text, l->inks, l->style_count, origin, 1);
-      complete &= uishell_rt_draw_glyphs(b, t, &l->text, l->inks, l->style_count, origin, 0);
+      complete &= uishell_rt_draw_glyphs(b, t, &l->text, l->inks, l->style_count, origin, 0, 0);
       uishell_rt_draw_run_marks(t, &l->text, l->inks, l->style_count, origin, 0);
       if(l->label.line_count != 0 && l->text.line_count != 0)
       {
@@ -3406,7 +3406,7 @@ uishell_rt_build_bucket(UIShell_RichTextState *s, UIShell_RtBucket *b, UIShell_R
           F32 gap = floor_f32(uishell_rt_px(t)*0.45f);
           at = v2f32(origin.x - gap - l->label.width, origin.y + l->text.lines[0].baseline - l->label.lines[0].baseline);
         }
-        complete &= uishell_rt_draw_glyphs(b, t, &l->label, 0, 0, at, &t->weak);
+        complete &= uishell_rt_draw_glyphs(b, t, &l->label, 0, 0, at, &t->weak, 0);
       }
     }
   }
