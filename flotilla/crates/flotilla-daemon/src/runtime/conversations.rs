@@ -159,11 +159,13 @@ fn seat(
     }
     let name = address.name();
     let held = read.named::<Sessions>(name);
-    let session = held.found.into_iter().find(|session| {
+    let named = held.found.into_iter().filter(|session| {
         let spec = session.value.spec();
         let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return false };
         flotilla_engine_messages::session_address(&convoy.home, &convoy.name, role, name).as_ref() == Some(address)
     });
+    // Launch numbers are a home's own: a crew that moved may have one of the same name at each.
+    let session = named.max_by_key(|session| (session.value.state().end_reason().is_none(), session.arrival));
     let Some(session) = session else {
         return Err(match held.unreadable.first() {
             Some(_) => Unserved::Unreadable(format!("session {name}'s record cannot be read by this build")),
@@ -541,7 +543,11 @@ fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], 
             // A state is said again where a reading begins, so another reading's may be only in its line's own.
             let line = lines.iter().rfind(|(at, _)| conversation.seq_at(*at) <= after);
             let own = line.map(|(at, line)| conversation.translate(thread).line(*at, line)).unwrap_or_default();
-            if !events.iter().chain(&own).any(|event| event.seq() == after) {
+            // A turn's line, or the conversation's end, first ends the run before, which a reading begun
+            // since that started does not know.
+            let turn = line.is_some_and(|(at, line)| conversation.seq_at(*at) == after && conversation.start(line) == Some(Start::Turn));
+            let ends_run = turn || (ended && conversation.seq_at(end) == after);
+            if !ends_run && !events.iter().chain(&own).any(|event| event.seq() == after) {
                 return Translated::Absent;
             }
             events.retain(|event| event.seq() > after);

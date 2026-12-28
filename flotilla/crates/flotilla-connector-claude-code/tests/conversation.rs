@@ -123,7 +123,7 @@ fn a_seq_grows_and_names_its_line() {
             for event in claude().translate(&case.thread).line(at, line) {
                 let byte = claude().byte_of(event.seq());
                 assert!((at..at + line.len() as u64).contains(&byte), "{}: {event:?}", case.name);
-                assert!(event.seq() > claude().seq_at(at) && event.seq() < claude().seq_at(at + line.len() as u64 + 1), "{event:?}");
+                assert!(event.seq() >= claude().seq_at(at) && event.seq() < claude().seq_at(at + line.len() as u64 + 1), "{event:?}");
             }
         }
     }

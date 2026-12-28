@@ -12,8 +12,8 @@ pub trait Conversation: Send + Sync {
     fn translate(&self, thread: &ThreadId) -> Box<dyn Translate>;
     /// The byte of the transcript an event with `seq` is from: one within its line.
     fn byte_of(&self, seq: u64) -> u64;
-    /// A `seq` before every event of the line that starts at `offset`, and after every one of the
-    /// lines before it. The transcript's first line's is 1.
+    /// The least `seq` an event of the line that starts at `offset` can have, after every one of the
+    /// lines before it: a turn's line's is the end of the run before. The transcript's first line's is 1.
     fn seq_at(&self, offset: u64) -> u64;
 }
 
