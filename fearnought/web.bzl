@@ -16,7 +16,7 @@ load("//fearnought/web:pnpm-lock.bzl", "PACKAGES")
 def web():
     project = pnpm_project(name = "web", dir = "web", packages = PACKAGES, pnpm = "10.29.3", workspace = ["consumer"])
 
-    wasm_bindgen_package(name = "web-wasm", crate = ":fearnought-wasm", out_name = "fearnought_wasm")
+    wasm_bindgen_package(name = "web-wasm", crate = ":fearnought-wasm", out_name = "fearnought_wasm", visibility = ["PUBLIC"])
     wasm_bindgen_package(name = "web-wasm-host", crate = ":fearnought-wasm-host", out_name = "fearnought_wasm_host")
 
     # The package, its consumer fixture, and the recordings the demo plays.
@@ -32,6 +32,13 @@ def web():
         ],
     )
     wasm = {"web/wasm": ":web-wasm"}
+
+    # The goldens as one directory, for the tests of what shows conversations.
+    native.filegroup(
+        name = "claude-code-events",
+        srcs = {path.split("/")[-1]: path for path in native.glob(["crates/conversation-events/fixtures/claude-code/*.events.jsonl"])},
+        visibility = ["PUBLIC"],
+    )
 
     pnpm_build(
         name = "web-dist",

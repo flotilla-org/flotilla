@@ -7,7 +7,10 @@
     "skipLibCheck": true,
     "noEmit": true,
     "types": ["vite/client"],
-    "paths": { "@flotilla-org/binnacle": ["./binnacle/dist/index.d.ts"] }
+    "paths": {
+      "@flotilla-org/binnacle": ["./binnacle/dist/index.d.ts"],
+      "@flotilla-org/fearnought/component": ["./fearnought/dist/component.d.ts"]
+    }
   },
   "include": ["src", "tests", "*.ts"]
 }

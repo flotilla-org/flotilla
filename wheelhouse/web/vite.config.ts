@@ -46,6 +46,7 @@ const proxy: Record<string, ProxyOptions> = {
   "/tables": proxied,
   "/verbs": proxied,
   "/v1/commands": proxied,
+  "/v1/conversations": proxied,
   "/v1/surface": { ...proxied, ws: true },
 };
 
@@ -57,6 +58,7 @@ export default defineConfig({
     alias: [
       { find: /^.*\/wasm\/binnacle_wasm\.js$/, replacement: here("src/core/wheelhouse_wasm.js") },
       { find: "@flotilla-org/binnacle", replacement: here("binnacle/dist/index.js") },
+      { find: "@flotilla-org/fearnought/component", replacement: here("fearnought/dist/component.js") },
     ],
   },
   build: { target: "es2022" },

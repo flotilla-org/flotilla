@@ -31,6 +31,8 @@ pub struct Conversation {
     /// own place in the file orders it.
     watched: Option<Lines>,
     started: bool,
+    /// The newest `seq` the stream gave.
+    seen: u64,
     /// The page of older items last asked for.
     asked: Option<Asked>,
     asks: u32,
@@ -84,6 +86,7 @@ impl Conversation {
             window: blank(),
             watched,
             started: false,
+            seen: 0,
             asked: None,
             asks: 0,
             sent: vec![],
@@ -114,10 +117,24 @@ impl Conversation {
                     }
                 }
                 self.started = true;
+                if hello.snapshot.is_some() {
+                    self.seen = 0;
+                }
             }
+            self.seen = self.seen.max(event.seq());
             batch.push(event);
         }
         self.rich.receive(batch);
+    }
+
+    /// The watched stream ended, or its connection was lost: gives the `seq`
+    /// to resume `after`, if it gave any, and drops the line it was cut in,
+    /// which the next stream sends whole.
+    pub fn dropped(&mut self) -> Option<f64> {
+        if let Some(lines) = &mut self.watched {
+            *lines = Lines::default();
+        }
+        (self.seen > 0).then_some(self.seen as f64)
     }
 
     /// The page of older items asked for as `id`: `{"events",

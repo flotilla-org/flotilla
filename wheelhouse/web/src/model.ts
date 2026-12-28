@@ -1,11 +1,11 @@
 // The page's model of the sidebar, built only from the core's deltas
 // (docs/design/change-stream.md): sections in order, each with its nodes by
 // key and its child lists by parent key ("" for the section's own).
-import type { ActivationError, Delta, ListOp, Node, Section, Variable, View } from "./core/wheelhouse_wasm";
+import type { ActivationError, Delta, ListOp, Section, SidebarNode, Variable, View } from "./core/wheelhouse_wasm";
 
 export interface SectionModel {
   section: Section;
-  nodes: Record<string, Node>;
+  nodes: Record<string, SidebarNode>;
   children: Record<string, string[]>;
 }
 
