@@ -203,6 +203,7 @@ impl Preparation {
                 self.stage.enable_models();
             }
             self.stage.set_provider(s.provider);
+            self.stage.start_rehearsal();
             self.recipe = Some((models, s.provider));
             self.recipe_id = next_generation();
             self.pose = world::SharedPose::default();

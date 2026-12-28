@@ -11,11 +11,15 @@ wgpu = { version = "=31.0.1", default-features = false, features = ["metal","vul
 glam = { version = "0.33", features = ["bytemuck"] }
 bytemuck = {version="1",features=["derive"]}
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+notify = { version = "8", default-features = false, features = ["macos_kqueue"], optional = true }
+
 [dev-dependencies]
 log = "0.4"
 png.workspace = true
 
 [features]
+rehearsal = ["dep:notify"]
 lakeside-shaders = ["opaque-terrain"]
 opaque-terrain = []
 single-sample = []

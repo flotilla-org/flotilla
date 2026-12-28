@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
-prism = ["dep:prism-overview"]
+prism = ["dep:prism-overview", "prism-overview/rehearsal"]
 world-pages = ["prism", "prism-overview/world-pages"]
 prism-controls = ["prism", "prism-overview/control-study"]
 default = ["json"]
