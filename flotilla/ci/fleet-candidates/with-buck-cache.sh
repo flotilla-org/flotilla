@@ -24,8 +24,9 @@ salted=(--host --salt "$tree" --salt-file "$tree/rust-toolchain.toml")
 case "$command" in
   salt) "$cache" salt "${salted[@]}" ;;
   run)
-    # LRU: a build's own entries are its newest, so the cap evicts older candidates' first.
-    "$cache" start --dir "$dir" --max-size "${FLEET_BUCK_CACHE_GIB:-8}" "${salted[@]}"
+    # A candidate is about 1.7 GiB and each later one adds 0.1 to 0.3, so the cap holds several. The
+    # least recently used go first, and a build's own entries are the newest.
+    "$cache" start --dir "$dir" --max-size 3 "${salted[@]}"
     trap '"$cache" stop --dir "$dir"' EXIT
     since=$(date +%s)
     "$@"
