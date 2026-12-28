@@ -13,6 +13,9 @@ interface Control {
   show(item: Item): void;
 }
 
+/** The Button that rich-text's forms send their fields with; any other is a choice. */
+const SUBMIT = "submit";
+
 let forms = 0;
 
 const element = <K extends keyof HTMLElementTagNameMap>(tag: K, className: string): HTMLElementTagNameMap[K] => {
@@ -27,7 +30,10 @@ export class FormView {
   private controls: Control[] = [];
   private sent = false;
 
-  constructor(private readonly input: (id: string, input: FormInput, value: string) => void) {
+  constructor(
+    private readonly input: (id: string, input: FormInput, value: string) => void,
+    private answerable: boolean,
+  ) {
     this.el.addEventListener("submit", (event) => event.preventDefault());
   }
 
@@ -44,14 +50,23 @@ export class FormView {
       control.item = item;
       control.show(item);
     });
-    if (this.sent) this.disable(true);
+    if (this.sent || !this.answerable) this.disable(true);
+  }
+
+  /** Whether the host takes answers: without that the form only shows what is asked. */
+  takes(answers: boolean) {
+    if (answers === this.answerable) return;
+    this.answerable = answers;
+    const items = this.controls.map(({ item }) => item);
+    this.build(items);
+    this.update(items);
   }
 
   /** Takes no input while its answer is on its way. */
   answered(sent: boolean) {
     if (sent === this.sent) return;
     this.sent = sent;
-    this.disable(sent);
+    this.disable(sent || !this.answerable);
     // A button may have been disabled before.
     if (!sent) for (const control of this.controls) control.show(control.item);
   }
@@ -84,6 +99,11 @@ export class FormView {
       case "divider":
         return { item, el: element("hr", ""), show: () => {} };
       case "button": {
+        if (!this.answerable) {
+          const el = element("span", id === SUBMIT ? "" : "fn-choice");
+          el.hidden = id === SUBMIT;
+          return { item, el, show: ({ text }) => void (el.textContent = text) };
+        }
         const el = element("button", `fn-button ${variant ? `fn-${variant}` : ""}`);
         el.type = "button";
         el.addEventListener("click", () => this.input(id, "press", ""));
