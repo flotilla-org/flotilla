@@ -33,7 +33,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"control-study\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"control-study\",\"rehearsal\",\"world-pages\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -79,7 +79,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"control-study\",\"world-pages\"))",
+        "--check-cfg=cfg(feature,values(\"control-study\",\"rehearsal\",\"world-pages\"))",
     ],
     deps = [
         "//prism:prism-core",

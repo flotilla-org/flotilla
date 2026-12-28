@@ -8674,6 +8674,7 @@ dependencies = [
  "bytemuck",
  "glam",
  "log",
+ "notify",
  "png 0.18.1",
  "prism-core",
  "wgpu",

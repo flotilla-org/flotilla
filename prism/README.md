@@ -41,6 +41,9 @@ input and presentation targets.
   Replay a steering tape in a window or render it offline. SDL2 is only
   required for the live build.
 
+See [Adding to a running world](docs/live-contributions.md) for the proposed
+composition roadmap, from a local rehearsal to audience contributions.
+
 ## Verify from the repository root
 
 ```sh

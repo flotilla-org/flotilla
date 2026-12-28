@@ -1,5 +1,5 @@
 //! Shared Scatter and terrain platforms. See SPATIAL-COMPOSITION.md.
-use crate::{motion::Motion, quad, slab, world::HitBox};
+use crate::{accent::Accent, motion::Motion, quad, slab, world::HitBox};
 use glam::{vec3 as v, Quat, Vec3};
 use prism_world::{Assemblies, Assembly, Mesh};
 use std::fmt::Write;
@@ -111,13 +111,15 @@ fn bounds(p: Vec3, w: f32, d: f32, h: f32, group: u64, cluster: u64, item: u64) 
     HitBox { cap_radius: 0., rotation: Quat::IDENTITY, min: p - half, max: p + half + Vec3::Y * h, group, cluster, item }
 }
 
-fn beacon(mesh: &mut Mesh, p: Vec3, size: f32, tile: &Tile, hue: Vec3) -> f32 {
+fn beacon(mesh: &mut Mesh, p: Vec3, size: f32, tile: &Tile, hue: Vec3, accent: &mut Option<Accent>) -> f32 {
     let (signal, height, tip) = match tile.status {
         1 => (MINT, 1.48, 0.27),
         2 => (v(1., 0.037, 0.075), 1.21, 0.9),
         3 => (AMBER, 0.94, 0.68),
         _ => (hue.lerp(SILVER, 0.44), 0.68, 0.46),
     };
+    // The status cap, attention rim and pick bounds stay authoritative.
+    let body = accent.as_mut().map_or(signal, |mapping| mapping.tint(tile, signal));
     let rim = if tile.current != 0 {
         Vec3::ONE
     } else if tile.attention != 0 {
@@ -135,7 +137,7 @@ fn beacon(mesh: &mut Mesh, p: Vec3, size: f32, tile: &Tile, hue: Vec3) -> f32 {
         &[
             (h * 0.16, 0.95, HULL, 0.),
             (h * 0.26, 0.84, rim, 1.2),
-            (h * 0.74, 0.73, signal * 0.27 + HULL, 0.06),
+            (h * 0.74, 0.73, body * 0.27 + HULL, 0.06),
             (h, tip, signal, if tile.status == 0 { 0.3 } else { 1.35 }),
         ],
     );
@@ -154,6 +156,7 @@ struct Deck {
 
 #[derive(Default)]
 pub(super) struct Scratch {
+    pub accent: Option<Accent>,
     pub models: Option<Models>,
     pub motion: Option<Motion>,
     decks: Vec<Deck>,
@@ -306,12 +309,12 @@ pub(super) struct Beacon {
 impl Beacon {
     // Beacon topology is fixed. Keep the exact authored origin (recovering
     // it from min/max loses precision for small nested placements).
-    pub fn refresh(&self, tile: &Tile, mesh: &mut Mesh, patch: &mut Mesh) -> Option<(usize, f32)> {
+    pub fn refresh(&self, tile: &Tile, mesh: &mut Mesh, patch: &mut Mesh, accent: &mut Option<Accent>) -> Option<(usize, f32)> {
         patch.vertices.clear();
         patch.indices.clear();
         let color = tint(tile.cluster);
         let h = if self.hit.is_some() {
-            beacon(patch, self.center, self.size, tile, color)
+            beacon(patch, self.center, self.size, tile, color, accent)
         } else {
             stack(patch, self.center, self.size, tile, color)
         };
@@ -401,7 +404,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
                 boxes[parent].max.y = center.y + stack(mesh, center, size, tile, color);
                 None
             } else {
-                let height = beacon(mesh, center, size, tile, color);
+                let height = beacon(mesh, center, size, tile, color, &mut scratch.accent);
                 boxes.push(HitBox { rotation, ..bounds(center, size, size, height, group, branch.id, tile.item) });
                 Some(boxes.len() - 1)
             };
