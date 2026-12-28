@@ -17,7 +17,7 @@ use conversation_events::{
     StateSnapshot, TextMessageContent, TextMessageEnd, TextMessageStart, ToolCallArgs, ToolCallEnd, ToolCallResult, ToolCallStart,
     ToolKind, ToolStatus, Truncated, ANSI, COMPACTION, DIFF, PLAIN, STATUS, STATUS_IDLE, STATUS_RUNNING,
 };
-use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
+use flotilla_agent_connector::{shorten, Conversation, Start, ThreadId, Translate, OUTPUT_CAP};
 use serde::{
     de::{MapAccess, Visitor},
     Deserialize, Deserializer,
@@ -31,10 +31,8 @@ const RUN_STARTED: u64 = 2;
 const ITEM: u64 = 3;
 const STATUS_CHANGED: u64 = 6;
 
-const OUTPUT_CAP: usize = 64 * 1024;
 /// Base64 cut short does not decode: an image is whole, or replaced by a marker.
 const IMAGE_CAP: usize = 4 * 1024 * 1024;
-const TITLE_CAP: usize = 120;
 
 /// The names of [`Custom`] events a view draws.
 const COMMAND: &str = "command";
@@ -630,14 +628,6 @@ fn title_of(tool: &str, input: &[(String, Value)]) -> String {
         };
     }
     input.iter().find_map(|(_, value)| value.as_str().filter(written)).map_or_else(|| tool.to_owned(), shorten)
-}
-
-fn shorten(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= TITLE_CAP {
-        return text;
-    }
-    text.chars().take(TITLE_CAP - 1).chain(['…']).collect()
 }
 
 fn unified_diff(path: &str, hunks: &[Value]) -> String {

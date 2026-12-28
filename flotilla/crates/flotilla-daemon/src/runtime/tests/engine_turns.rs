@@ -410,7 +410,7 @@ async fn a_turn_from_two_inboxes_is_typed_in_admission_order() {
     }
     passes(&mut crew.delivery(), 20).await;
     let inputs = pool.inputs.lock().expect("typed inputs").clone();
-    let framed = sent.map(|(name, _)| format!("[from the operator (supervisor)]\n\n{name}"));
+    let framed = sent.map(|(name, _)| format!("[from the operator (supervisor) · until end]\n\n{name}\n\n[end]"));
     assert_eq!(inputs, [framed.join("\n\n")]);
 }
 

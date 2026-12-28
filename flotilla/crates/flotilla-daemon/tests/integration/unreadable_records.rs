@@ -168,12 +168,28 @@ pub(crate) fn session_state(dir: &std::path::Path, name: &str, state: &str) -> S
 /// store of the stopped daemon under `dir`: flotilla then reads there what the crew takes up, as it
 /// does not of a dummy.
 pub(crate) fn ran_claude_code(dir: &std::path::Path, name: &str) {
+    ran(dir, name, "claude-code", "2.1.354");
+}
+
+/// Writes that terminal launch `name` ran `harness`'s `version`, in the store of the stopped daemon
+/// under `dir`.
+fn ran(dir: &std::path::Path, name: &str, harness: &str, version: &str) {
     let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('ad', 'claude-code')", []).expect("intern");
-    let ran = "UPDATE terminal_launch_facts SET agent_version = '2.1.354',
-         agent_adapter = (SELECT id FROM strings WHERE domain = 'ad' AND s = 'claude-code')
+    store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('ad', ?1)", [harness]).expect("intern");
+    let ran = "UPDATE terminal_launch_facts SET agent_version = ?2,
+         agent_adapter = (SELECT id FROM strings WHERE domain = 'ad' AND s = ?3)
          WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
-    assert_eq!(store.execute(ran, [name]), Ok(1));
+    assert_eq!(store.execute(ran, [name, version, harness]), Ok(1));
+}
+
+/// Writes that the crew of session `name`, whose terminal launch has that name too, ran Codex, in the
+/// store of the stopped daemon under `dir`.
+pub(crate) fn ran_codex(dir: &std::path::Path, name: &str) {
+    ran(dir, name, "codex", "0.179.0");
+    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
+    let session = "UPDATE agent_session SET harness = 'codex'
+         WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
+    assert_eq!(store.execute(session, [name]), Ok(1));
 }
 
 /// Writes that the process of terminal launch `name` was seen to end, in the store of the stopped

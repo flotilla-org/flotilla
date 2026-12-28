@@ -43,6 +43,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `vanish-cause-bare-lost` | `crates/flotilla-state-machines/src/machines/lifecycle.rs`, `VanishCauseRecord` | A bare `Lost` vanish cause | No log holds one |
 | `vessel-unstored-realisation` | `crates/flotilla-state-machines/src/machines/vessel.rs`, `VesselSpec::realisation`; `crates/flotilla-resources/src/vessel_records.rs`, `VesselRecord::realisation` and `VesselRecords::realise`; `crates/flotilla-admission/src/reconcilers/vessel_requests.rs`, each pass storing a live lease's work's realisation where it stores none | A lease placed before its realisation was stored | No live lease lacks a realisation |
 | `whole-log-topic-default` | `crates/flotilla-schema/src/event.rs`, `whole_log_topic` | Log entries stored before topics | No stored log entry lacks a topic |
+| `turn-without-endings` | `crates/flotilla-messaging/src/framing.rs`, `read_turn` and `without_endings`; `crates/flotilla-daemon/src/runtime/{typed_prompt,given_turns,primitives}.rs`, which match a typed turn's text in either framing | A crew turn typed by a build that did not mark where each message ends, in a transcript or typed and not yet confirmed as the daemon is replaced | No saved transcript holds such a turn |
 
 ## Ops entries and project-map manifests
 

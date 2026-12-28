@@ -1,4 +1,4 @@
-//! The words a crew turn's header is written in (`[from <sender> (<relation>) · <facts>]`).
+//! The words a crew turn's header is written in (`[from <sender> (<relation>) · <facts> · until end]`).
 //! The framer (`flotilla_messaging::frame_turn`) writes headers in them, and the crew brief's
 //! header legend is generated from them, so the legend names what crews actually receive.
 use crate::MessageRelation;
@@ -19,6 +19,11 @@ pub const SUBJECT_PREFIX: &str = "re ";
 pub const REPLY_EXPECTED: &str = "reply expected";
 /// The fact of a turn that expects an outcome.
 pub const OUTCOME_EXPECTED: &str = "outcome expected";
+/// Prefixes the last fact, naming the line that ends the message.
+pub const ENDING_PREFIX: &str = "until ";
+/// What the line that ends a message says, in brackets; a number follows where the message itself
+/// has that line.
+pub const END: &str = "end";
 
 impl MessageRelation {
     /// Every relation, in the order a legend lists them.

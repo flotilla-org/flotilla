@@ -8,7 +8,7 @@
 //! observed is its writer's to say: it ends the session Lost when the process goes.
 
 use chrono::{DateTime, Utc};
-use flotilla_protocol::{AgentActivity, AgentSessionReading, CrewAttention};
+use flotilla_protocol::{agent_choice::kept, AgentActivity, AgentSessionReading, CrewAttention};
 
 /// The cause an activity read from the agent's screen records. A hook records its native event
 /// name instead.
@@ -50,7 +50,8 @@ pub struct Submission {
 /// harness may drop, reorder or join what was typed, so its place among the prompts does not tell.
 #[derive(Debug)]
 pub struct TypedText {
-    lines: Vec<String>,
+    /// Its lines, in each framing it may have been typed in.
+    spellings: Vec<Vec<String>>,
     seen: std::sync::Mutex<Seen>,
 }
 
@@ -72,10 +73,10 @@ impl TypedText {
     }
 }
 
-/// `text`'s lines, but for what a composer rewrites: whitespace, control characters, and the 8-bit
+/// `text`'s lines, but for what a composer rewrites: what [`kept`] leaves out, and the 8-bit
 /// control sequences and link marks Codex takes out of a paste, with all that follows one with no end.
 /// Those spelled with an escape stay: cleat types that as a space.
-fn lines(text: &str) -> Vec<String> {
+pub fn lines(text: &str) -> Vec<String> {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
     while let Some((before, after)) = rest.split_once(['\u{9b}', '\u{9d}']) {
@@ -88,7 +89,6 @@ fn lines(text: &str) -> Vec<String> {
         };
     }
     plain.push_str(rest);
-    let kept = |line: &str| line.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>();
     plain.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
 }
 
@@ -101,12 +101,13 @@ fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
     let prompt = lines(text);
     let mut rest = prompt.as_slice();
     while !rest.is_empty() {
-        let fits = |turn: &std::sync::Arc<TypedText>| !turn.lines.is_empty() && rest.starts_with(&turn.lines);
-        let held = (0..awaited.len()).rev().filter(|index| fits(awaited[*index])).max_by_key(|index| awaited[*index].lines.len());
-        let read = held.map_or(1, |index| {
-            let turn = awaited.remove(index);
-            turn.see(Seen::TakenUp);
-            turn.lines.len()
+        let fits = |turn: &std::sync::Arc<TypedText>| {
+            turn.spellings.iter().filter(|lines| !lines.is_empty() && rest.starts_with(lines)).map(Vec::len).max()
+        };
+        let held = (0..awaited.len()).rev().filter_map(|index| Some((index, fits(awaited[index])?))).max_by_key(|(_, lines)| *lines);
+        let read = held.map_or(1, |(index, lines)| {
+            awaited.remove(index).see(Seen::TakenUp);
+            lines
         });
         rest = &rest[read..];
     }
@@ -276,11 +277,11 @@ impl ProgressFacts {
     }
 
     /// Follows `text`, about to be typed to the agent, through its prompts for as long as it is held.
-    pub fn typed(&self, session: &str, text: &str) -> std::sync::Arc<TypedText> {
+    pub fn typed(&self, session: &str, spellings: &[&str]) -> std::sync::Arc<TypedText> {
         let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let held = sessions.entry(session.to_owned()).or_insert_with(|| self.empty());
         let seen = if held.prompts_tell { Seen::Awaited } else { Seen::Untold };
-        let typed = std::sync::Arc::new(TypedText { lines: lines(text), seen: seen.into() });
+        let typed = std::sync::Arc::new(TypedText { spellings: spellings.iter().map(|text| lines(text)).collect(), seen: seen.into() });
         held.typed.retain(|typed| typed.strong_count() > 0);
         held.typed.push(std::sync::Arc::downgrade(&typed));
         typed
@@ -612,7 +613,7 @@ mod tests {
                 Step::Type => {
                     let view = self.view();
                     let waiting = self.turns.iter().map(|(turn, _)| turn).filter(|turn| !view.took_up(turn)).map(|turn| turn.prompt).max();
-                    let text = self.facts.typed("launch", &Self::text(self.turns.len()));
+                    let text = self.facts.typed("launch", &[&Self::text(self.turns.len())]);
                     let turn = self.facts.get("launch").submission(Some(&view), self.now, Some(self.now), waiting, text);
                     self.given.push_back(vec![Some(self.turns.len())]);
                     self.turns.push((turn, false));

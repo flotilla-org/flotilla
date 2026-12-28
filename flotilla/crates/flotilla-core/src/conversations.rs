@@ -24,6 +24,9 @@ pub struct Watched {
     pub events: BoxStream<'static, Result<Event, String>>,
 }
 
+/// What is said of a session nothing here knows.
+pub const UNKNOWN_SESSION: &str = "There is no such crew here. One that ended over a week ago is no longer listed.";
+
 /// Why a conversation is not served, said for the person reading it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unserved {
@@ -34,6 +37,8 @@ pub enum Unserved {
     /// It could not be read now, and may be later.
     Unavailable(String),
     Unreadable(String),
+    /// What it was asked for by is a place in the conversation as it was numbered before its end.
+    Renumbered(String),
     /// It has ended, and nothing of it was kept.
     NotSaved(String),
     /// Its crew runs at this home, which can serve it.

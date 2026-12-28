@@ -35,3 +35,17 @@ pub trait Translate: Send {
     /// The end of the conversation, whose transcript is `len` bytes: what it left open is closed.
     fn end(&mut self, len: u64) -> Vec<Event>;
 }
+
+/// The most of a call's output that is shown, in bytes.
+pub const OUTPUT_CAP: usize = 64 * 1024;
+
+const TITLE_CAP: usize = 120;
+
+/// `text` as a call's title: on one line, and cut short.
+pub fn shorten(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= TITLE_CAP {
+        return text;
+    }
+    text.chars().take(TITLE_CAP - 1).chain(['…']).collect()
+}

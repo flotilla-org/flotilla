@@ -17,6 +17,8 @@ use std::{
 };
 
 use conversation_events::{Event, Page, Role, StateSnapshot, STATUS, STATUS_IDLE};
+use flotilla_agent_connector::kept;
+use flotilla_messaging::without_endings;
 use serde::Deserialize;
 
 use super::primitives::run_id;
@@ -69,8 +71,11 @@ pub(super) struct Asked {
 /// were admitted: its id, and those it carried.
 pub(super) fn turn(prompts: &[Prompt], due: &[(String, String)]) -> Option<(String, Vec<usize>)> {
     let names: Vec<String> = due.iter().map(|(name, _)| name.clone()).collect();
-    let due: Vec<_> = due.iter().map(|(name, text)| (name.as_str(), kept(text))).collect();
-    neighbours(prompts, &names).or_else(|| prompts.iter().find_map(|prompt| Some((prompt.id.clone(), carried(prompt, &due)?))))
+    let spelled = |spell: fn(&str) -> String| -> Vec<_> { due.iter().map(|(name, text)| (name.as_str(), kept(&spell(text)))).collect() };
+    // Framed as they are now, or as an earlier daemon framed them.
+    let spellings = [spelled(str::to_owned), spelled(without_endings)];
+    let by_text = |prompt: &Prompt| Some((prompt.id.clone(), spellings.iter().find_map(|due| carried(prompt, due))?));
+    neighbours(prompts, &names).or_else(|| prompts.iter().find_map(by_text))
 }
 
 /// The turn among `prompts` that carried neighbours of the messages `names`, as most do: a turn takes
@@ -85,10 +90,6 @@ fn neighbours(prompts: &[Prompt], names: &[String]) -> Option<(String, Vec<usize
         let id = run_id(&names[run.clone()]);
         ids.contains(id.as_str()).then(|| (id, run.collect()))
     })
-}
-
-fn kept(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect()
 }
 
 /// Which of `due` the turn `prompt` carried: the text says which it may be, equal messages among
@@ -204,16 +205,22 @@ mod tests {
     use super::*;
 
     // Behaviour (#5561): the messages a turn carried are found by its id among those due, whichever
-    // came due since, whatever texts they share, and however its harness kept its whitespace; a turn
+    // came due since, whatever texts they share, however its harness kept its whitespace, and though an
+    // earlier daemon framed them; a turn
     // of other messages is none of them, equal texts or not.
     // Covers turns of one to four of up to eight messages, whose texts are equal, begin one another
     // or differ, and a turn none of whose messages is due.
     #[hegel::test(test_cases = 1000)]
     fn a_turns_messages_are_found_among_those_due(tc: hegel::TestCase) {
         let texts = ["wake", "wake", "wake up", "done"];
+        let framed = tc.draw(generators::booleans());
+        let spelled = |text: &str| match framed {
+            true => format!("[from the operator (supervisor) · until end]\n\n{text}\n\n[end]"),
+            false => text.to_owned(),
+        };
         let count = tc.draw(generators::integers::<usize>().min_value(1).max_value(8));
         let due: Vec<(String, String)> = (0..count)
-            .map(|index| (format!("m{index}"), texts[tc.draw(generators::integers::<usize>().max_value(texts.len() - 1))].to_owned()))
+            .map(|index| (format!("m{index}"), spelled(texts[tc.draw(generators::integers::<usize>().max_value(texts.len() - 1))])))
             .collect();
         let mut members: Vec<usize> =
             tc.draw(generators::vecs(generators::integers::<usize>().max_value(count - 1)).min_size(1).max_size(4));
@@ -223,6 +230,7 @@ mod tests {
         let names: Vec<String> = members.iter().map(|index| format!("{}{}", due[*index].0, if ours { "" } else { "-other" })).collect();
         let joint = if tc.draw(generators::booleans()) { "\n\n" } else { "\n" };
         let text = members.iter().map(|index| due[*index].1.as_str()).collect::<Vec<_>>().join(joint);
+        let text = if tc.draw(generators::booleans()) { without_endings(&text) } else { text };
         let prompt = Prompt { id: run_id(&names), text };
         assert_eq!(turn(&[prompt], &due), ours.then_some((run_id(&names), members)));
     }
