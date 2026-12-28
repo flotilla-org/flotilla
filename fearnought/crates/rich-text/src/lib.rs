@@ -154,8 +154,8 @@ impl RichText {
         self.conversation.as_ref().is_some_and(|c| c.takes_input())
     }
 
-    /// A watched thread's completed items not loaded yet, and the `seq` to
-    /// page back from.
+    /// About how many of a watched thread's completed items are not loaded
+    /// yet, and the `seq` to page back from.
     pub fn conversation_earlier(&self) -> (u64, u64) {
         self.conversation.as_ref().map_or((0, 0), |c| c.earlier())
     }
@@ -163,9 +163,9 @@ impl RichText {
     /// The `seq` to ask for older items before, once View `id` reads near the
     /// start of what is loaded.
     pub fn earlier_wanted(&self, id: SubscriptionId) -> Option<u64> {
-        let (earlier, oldest) = self.conversation_earlier();
+        let conversation = self.conversation.as_ref().filter(|c| c.more())?;
         let near = self.view(id).is_ok_and(|view| view.near_start(&self.doc));
-        (earlier > 0 && near).then_some(oldest)
+        near.then_some(conversation.earlier().1)
     }
 
     /// The watched thread's `status` document, if it publishes one.

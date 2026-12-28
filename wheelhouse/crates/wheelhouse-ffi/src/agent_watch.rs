@@ -198,13 +198,9 @@ impl Pump {
             }
         }
         flags |= flush(&mut events, rich);
-        let (earlier, oldest) = rich.conversation_earlier();
-        let near = rich.view(subscription).is_ok_and(|view| view.near_start(rich.doc()));
-        if earlier == 0 || !near || self.asking {
-            return (flags, None);
-        }
-        self.asking = true;
-        (flags, Some((oldest, retry_after(self.page_failures))))
+        let wanted = rich.earlier_wanted(subscription).filter(|_| !self.asking);
+        self.asking |= wanted.is_some();
+        (flags, wanted.map(|before| (before, retry_after(self.page_failures))))
     }
 }
 

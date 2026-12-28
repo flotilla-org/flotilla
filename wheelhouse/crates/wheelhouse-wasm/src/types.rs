@@ -278,7 +278,7 @@ impl From<&SectionContent> for Section {
 /// within its section: compare it, and give it back in intents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
 #[serde(rename_all = "camelCase")]
-pub struct Node {
+pub struct SidebarNode {
     pub key: String,
     /// Opaque: siblings from one loop share it.
     pub loop_key: String,
@@ -318,7 +318,7 @@ pub struct Node {
     pub open_line: bool,
 }
 
-impl From<&NodeContent> for Node {
+impl From<&NodeContent> for SidebarNode {
     fn from(n: &NodeContent) -> Self {
         Self {
             key: n.key.encode(),
@@ -412,7 +412,7 @@ pub enum Op {
     /// A node's content, new or changed.
     Upsert {
         section: String,
-        node: Node,
+        node: SidebarNode,
     },
     /// A node and its child list go; its descendants go by their own ops.
     Remove {
@@ -502,7 +502,7 @@ impl From<&SidebarDelta> for Delta {
 #[tsify(hashmap_as_object)]
 pub struct SectionView {
     pub section: Section,
-    pub nodes: BTreeMap<String, Node>,
+    pub nodes: BTreeMap<String, SidebarNode>,
     pub children: BTreeMap<String, Vec<String>>,
 }
 

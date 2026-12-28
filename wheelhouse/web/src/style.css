@@ -25,36 +25,40 @@ body {
   max-width: 360px;
   padding: 12px 16px;
 }
-h2 {
-  margin: 14px 0 4px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-ul {
-  list-style: none;
-  margin: 0;
-  padding-left: 14px;
-}
-section > ul {
-  padding-left: 0;
+/* The page's own, and nothing of a conversation's. In a layer, so that any
+   class says otherwise. */
+@layer page {
+  h2:not(.fearnought *) {
+    margin: 14px 0 4px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  ul:not(.fearnought *) {
+    list-style: none;
+    margin: 0;
+    padding-left: 14px;
+  }
+  section > ul:not(.fearnought *) {
+    padding-left: 0;
+  }
+  button:not(.fearnought *) {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+  }
 }
 .row {
   display: flex;
   align-items: center;
   gap: 4px;
   min-height: 22px;
-}
-button {
-  font: inherit;
-  color: inherit;
-  background: none;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
-  text-align: left;
 }
 .caret {
   width: 14px;
@@ -82,12 +86,25 @@ button {
   padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
 }
+.variables:empty {
+  display: none;
+}
 .error {
   color: var(--attention);
 }
 /* Shown past a filter: on an open subject's line, or by a Show filter. */
 .revealed > .row .label {
   color: var(--muted);
+}
+/* What the page shows. */
+.row:has(> [aria-current]) {
+  margin-inline: -4px;
+  padding-inline: 4px;
+  background: var(--line);
+  border-radius: 6px;
+}
+.row > [aria-current] {
+  font-weight: 600;
 }
 /* A summary of what a level's filter hides. */
 [data-layout="summary"] > .row .label {
@@ -124,28 +141,56 @@ button {
 /* The live page: the sidebar, a table and the inbox side by side. */
 .live #root {
   display: grid;
-  grid-template-columns: 300px 1fr 340px;
+  grid-template: minmax(0, 1fr) / 300px minmax(0, 1fr) 340px;
   height: 100vh;
 }
 .live .sidebar,
 .inbox {
   overflow: auto;
 }
+.side {
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+}
+.side > footer {
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+}
+.side select {
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 8px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
 .table {
   display: grid;
-  grid-template: auto 1fr / minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
   min-width: 0;
   border-inline: 1px solid var(--line);
 }
-.table header {
+.live [hidden] {
+  display: none !important;
+}
+.table > header {
   display: flex;
   gap: 12px;
   align-items: center;
   padding: 8px 12px;
 }
-.table header > * {
+.table > header > * {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+/* With nothing to say it takes no room from a conversation. */
+.table > header:not(:has(> :not(:empty))) {
+  display: none;
+}
+.table > :is(.grid, .conversation) {
+  grid-row: 2;
 }
 .grid {
   position: relative;
@@ -216,4 +261,136 @@ button {
 .act button:disabled {
   color: var(--muted);
   cursor: default;
+}
+
+/* A crew's conversation, its reply box as wide as the text above it. */
+.conversation {
+  --width: 50rem;
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto auto auto / minmax(0, 1fr);
+  min-height: 0;
+  --fearnought-text: var(--fg);
+  --fearnought-muted: var(--muted);
+  --fearnought-background: var(--bg);
+  --fearnought-border: var(--line);
+  --fearnought-surface: light-dark(#f1efea, #262422);
+  --fearnought-size: 14px;
+  --fearnought-width: var(--width);
+  --fearnought-inset: 24px;
+}
+.conversation > :is(header, .unloaded, .follows, .reply) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--width);
+  grid-column: 1;
+  margin: 0 auto;
+  padding-inline: 24px;
+}
+.conversation > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding-block: 10px;
+}
+.table h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.role,
+.follows {
+  color: var(--muted);
+}
+.role:empty {
+  display: none;
+}
+.crew {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.crew button {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.crew button[aria-pressed="true"] {
+  color: inherit;
+  background: var(--line);
+}
+.events {
+  grid-area: 2 / 1;
+  min-height: 0;
+}
+.unloaded {
+  grid-row: 3;
+  padding-block: 6px;
+  color: var(--attention);
+}
+.follows {
+  grid-row: 4;
+  padding-block: 6px;
+}
+/* With nothing read yet it is all there is to see, over the empty conversation. */
+.conversation:not([data-read]) > .follows {
+  position: relative;
+  grid-row: 2;
+  place-self: center;
+  text-align: center;
+}
+.conversation:is([data-follows="lost"], [data-follows="refused"]) > .follows {
+  color: var(--attention);
+}
+/* What the agent does is known only while it is followed. */
+.conversation:not([data-follows="live"]) .fn-activity {
+  display: none;
+}
+.again {
+  margin-left: 8px;
+  text-decoration: underline;
+}
+.conversation > .reply {
+  grid-row: 5;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 8px;
+  align-items: end;
+  padding-block: 8px 14px;
+}
+.reply textarea {
+  box-sizing: border-box;
+  field-sizing: content;
+  min-height: 36px;
+  max-height: 30vh;
+  padding: 7px 10px;
+  resize: none;
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+  background: var(--fearnought-surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.reply textarea:read-only {
+  color: var(--muted);
+}
+.send {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.send:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.note {
+  grid-column: 1 / -1;
+  color: var(--muted);
+}
+.note:empty {
+  display: none;
 }

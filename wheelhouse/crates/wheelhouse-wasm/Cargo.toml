@@ -1,7 +1,7 @@
 [package]
 name = "wheelhouse-wasm"
 version = "0.1.0"
-description = "A Wheelhouse page's one wasm module: the sidebar core, a fleet's tables on one connection and binnacle's grid"
+description = "A Wheelhouse page's one wasm module: the sidebar core, a fleet's tables on one connection, binnacle's grid and a crew's conversation"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -15,6 +15,7 @@ binnacle-format.workspace = true
 binnacle-layout.workspace = true
 binnacle-surface.workspace = true
 binnacle-wasm.workspace = true
+fearnought-wasm.workspace = true
 js-sys = {workspace = true}
 serde.workspace = true
 serde.features = ["derive"]

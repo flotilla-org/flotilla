@@ -1234,12 +1234,26 @@ fn watch_hello(earlier: usize, oldest_seq: u64) -> Event {
     })
 }
 
+// A `seq` only orders events, as one may come from a byte offset, and
+// `earlierItems` may be a guess: only an empty page, or a `seq` nothing is
+// before, says there is no more.
 #[hegel::test(test_cases = 300)]
 fn a_watched_thread_paged_back_in_any_steps_matches_one_read_whole(tc: TestCase) {
     let mut c = Draws(&tc);
     let items = 1 + c.below(10);
     let file = generate::conversation::events(&mut c, items);
-    let events = numbered(&file);
+    let mut seqs = vec![];
+    for _ in 0..file.len() {
+        seqs.push(seqs.last().unwrap_or(&0) + 1 + c.below(40) as u64);
+    }
+    let events: Vec<Event> = (numbered(&file).iter().zip(&seqs))
+        .map(|(event, seq)| {
+            let mut value = serde_json::to_value(event).unwrap();
+            value["seq"] = (*seq).into();
+            serde_json::from_value(value).unwrap()
+        })
+        .collect();
+    let seq = |at: usize| events.get(at).map_or(seqs[seqs.len() - 1] + 1, Event::seq);
     let mut reference = RichText::watch_conversation(None);
     reference.receive([vec![watch_hello(0, 0)], events.clone()].concat());
     assert_eq!(outline(reference.doc()), outline(whole(&generate::conversation::jsonl(&file)).doc()));
@@ -1249,24 +1263,58 @@ fn a_watched_thread_paged_back_in_any_steps_matches_one_read_whole(tc: TestCase)
     let mut start = c.below(events.len() + 1);
     let mut live = start + c.below(events.len() - start + 1);
     let mut rich = RichText::watch_conversation(None);
-    rich.receive([vec![watch_hello(start, start as u64 + 1)], events[start..live].to_vec()].concat());
-    while start > 0 || live < events.len() {
-        if start > 0 && (live == events.len() || c.chance(2)) {
-            let from = start - 1 - c.below(start);
-            let page = Page { events: events[from..start].to_vec(), earlier_items: from as u64, oldest_seq: from as u64 + 1 };
-            assert_eq!(rich.conversation_earlier(), (start as u64, start as u64 + 1));
-            rich.receive_page(page);
-            start = from;
-        } else {
+    let id = rich.subscribe();
+    rich.view_mut(id).unwrap().1.set_viewport(f64::MAX);
+    rich.receive([vec![watch_hello(c.below(3), seq(start))], events[start..live].to_vec()].concat());
+    loop {
+        let wanted = rich.earlier_wanted(id);
+        if live < events.len() && (wanted.is_none() || c.chance(2)) {
             let to = live + 1 + c.below(events.len() - live);
             rich.receive(events[live..to].to_vec());
             live = to;
+            continue;
         }
+        let Some(before) = wanted else { break };
+        assert_eq!(before, seq(start));
+        let from = if start == 0 { 0 } else { start - 1 - c.below(start) };
+        let page = Page { events: events[from..start].to_vec(), earlier_items: c.below(3) as u64, oldest_seq: seq(from) };
+        rich.receive_page(page);
+        start = from;
     }
+    assert_eq!((start, live), (0, events.len()));
     rich.doc().assert_rows();
-    assert_eq!(rich.conversation_earlier(), (0, 1));
     assert_eq!(outline(rich.doc()), outline(reference.doc()));
     assert_eq!(canon(rich.doc()), canon(reference.doc()));
+}
+
+// A page may hold a result whose call is further back, whatever it says is
+// left.
+#[test]
+fn a_result_waits_for_its_call_however_many_pages_back_that_is() {
+    let of = |lines: &[&str]| lines.iter().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Event>>();
+    let mut rich = RichText::watch_conversation(None);
+    let id = rich.subscribe();
+    rich.view_mut(id).unwrap().1.set_viewport(100.0);
+    let result =
+        r#"{"type":"ToolCallResult","threadId":"t0","seq":900,"toolCallId":"c","messageId":"c-r","status":"ok","content":"4 berths"}"#;
+    rich.receive([vec![watch_hello(0, 900)], of(&[result])].concat());
+    assert_eq!(rich.earlier_wanted(id), Some(900));
+    let text = [
+        r#"{"type":"TextMessageStart","threadId":"t0","seq":500,"messageId":"m","role":"assistant"}"#,
+        r#"{"type":"TextMessageContent","threadId":"t0","seq":510,"messageId":"m","delta":"Counting."}"#,
+        r#"{"type":"TextMessageEnd","threadId":"t0","seq":520,"messageId":"m"}"#,
+    ];
+    rich.receive_page(Page { events: of(&text), earlier_items: 0, oldest_seq: 500 });
+    let call = [
+        r#"{"type":"ToolCallStart","threadId":"t0","seq":70,"toolCallId":"c","toolCallName":"Bash","kind":"shell","title":"ls berths"}"#,
+        r#"{"type":"ToolCallEnd","threadId":"t0","seq":80,"toolCallId":"c"}"#,
+    ];
+    rich.receive_page(Page { events: of(&call), earlier_items: 0, oldest_seq: 70 });
+    let shown = outline(rich.doc());
+    assert!(shown.contains("ls berths") && shown.contains("4 berths"), "{shown}");
+    assert_eq!(rich.earlier_wanted(id), Some(70));
+    rich.receive_page(Page { events: vec![], earlier_items: 0, oldest_seq: 70 });
+    assert_eq!(rich.earlier_wanted(id), None);
 }
 
 // A producer serves a subagent's thread as a thread of its own, whose run

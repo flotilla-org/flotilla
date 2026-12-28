@@ -5,11 +5,12 @@
   "packageManager": "pnpm@10.29.3",
   "scripts": {
     "core": "wasm-pack build ../crates/wheelhouse-wasm --release --target web --out-dir ../../web/src/core --no-pack",
-    "dev": "pnpm core && pnpm grid && vite",
-    "build": "pnpm core && pnpm grid && tsc && vite build",
+    "dev": "pnpm core && pnpm grid && pnpm conversation && vite",
+    "build": "pnpm core && pnpm grid && pnpm conversation && tsc && vite build",
     "typecheck": "tsc",
     "test": "playwright test",
-    "grid": "pnpm -C ../../binnacle/web install --frozen-lockfile && pnpm -C ../../binnacle/web build && rm -rf binnacle && mkdir binnacle && cp -r ../../binnacle/web/dist ../../binnacle/web/wasm binnacle"
+    "grid": "pnpm -C ../../binnacle/web install --frozen-lockfile && pnpm -C ../../binnacle/web build && rm -rf binnacle && mkdir binnacle && cp -r ../../binnacle/web/dist ../../binnacle/web/wasm binnacle",
+    "conversation": "pnpm -C ../../fearnought/web install --frozen-lockfile && pnpm -C ../../fearnought/web build && rm -rf fearnought && mkdir fearnought && cp -r ../../fearnought/web/dist ../../fearnought/web/wasm fearnought && cp -r ../../fearnought/crates/conversation-events/fixtures/claude-code fearnought/events"
   },
   "devDependencies": {
     "@playwright/test": "1.64.0",

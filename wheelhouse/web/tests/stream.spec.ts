@@ -49,12 +49,13 @@ test("clicks change the core by intent, and the page follows", async ({ page }) 
     await expect(page.locator("li[data-key]")).toHaveCount(shown(view));
     expect(shown(view) === before).toBe(i === 1);
   }
-  const variable = page.locator(".variables input").first();
-  if ((await variable.count()) > 0) {
-    await variable.click();
-    const view = await compare(page);
-    await expect(page.locator("li[data-key]")).toHaveCount(shown(view));
-  }
+  // The template declares a control for this variable alone.
+  await expect(page.locator(".variables label")).toHaveText(["Fixture"]);
+  const box = page.getByLabel("Fixture");
+  await box.press("Space");
+  await expect(box).toBeChecked();
+  await expect(box).toBeFocused();
+  await compare(page);
   // A level's view menu: hiding a convoy's issues takes their rows away,
   // leaving a summary of them, which brings them back.
   const rows = async () => shown(await compare(page));
