@@ -9,6 +9,7 @@ mod branch_discovery;
 mod capability_images;
 mod checkouts;
 mod cleat_publications;
+mod conversations;
 mod convoy_controller;
 mod credential_delivery;
 mod credentials;

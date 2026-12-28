@@ -1,0 +1,571 @@
+//! Agent sessions' conversations as a Fearnought view reads them: a crew's transcript, translated
+//! by its harness's connector as it is read, from its vessel while the crew runs here, else from
+//! its shipped log.
+//!
+//! A transcript is opened from its end: read backwards until it holds enough, then translated
+//! forwards. A viewer's stream does the work: it reads the vessel's file, or the log, only as its
+//! events are taken, and dropping it ends the read. The session's record says when it has ended,
+//! which is once its log is whole.
+
+use std::{path::PathBuf, sync::Arc};
+
+use async_trait::async_trait;
+use conversation_events::{Capabilities, Event, Hello, Page, Snapshot, CONTRACT};
+use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
+use flotilla_core::conversations::{Conversations, Unserved, Watched};
+use flotilla_engine_store::{follow::Followed as Change, watch::EngineWatch};
+use flotilla_resources::{crew_sessions, outside_session};
+use flotilla_schema::{reads::carry, Kind};
+use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Shipped, SourceFile, VesselFiles};
+use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
+use futures::{future::pending, stream, StreamExt};
+use tokio::task::spawn_blocking;
+
+use super::{
+    session_logs::{stream_key, transcript_source, CrewLaunch, Stores},
+    state::ControllerRuntimeState,
+};
+
+/// How many items a stream opens with.
+const SNAPSHOT_ITEMS: u32 = 50;
+/// The first read from a transcript's end; each further one doubles what has been read.
+const FIRST_READ: u64 = 256 * 1024;
+/// Past this much read, an opening makes do with the items it has, and a stream further behind
+/// opens anew rather than going on.
+const READ_ENOUGH: u64 = 8 * 1024 * 1024;
+
+type Sessions = Resource<AgentSession>;
+
+pub(super) struct Reader {
+    /// Weak: the daemon holds its reader, and the runtime's state holds the daemon.
+    state: std::sync::Weak<ControllerRuntimeState>,
+    stores: Stores,
+}
+
+/// A session whose conversation can be read here.
+#[derive(Clone)]
+struct Seat {
+    name: String,
+    home: String,
+    harness: String,
+    thread: ThreadId,
+    ended: bool,
+    launch: Option<crew_sessions::CrewLaunch>,
+    conversation: &'static dyn Conversation,
+}
+
+/// Where a crew's transcript is followed in its vessel.
+struct Live {
+    source: Follow,
+    files: Arc<dyn VesselFiles>,
+    home: PathBuf,
+}
+
+impl Reader {
+    pub(super) fn new(state: &Arc<ControllerRuntimeState>, stores: Stores) -> Self {
+        Self { state: Arc::downgrade(state), stores }
+    }
+
+    fn state(&self) -> Result<Arc<ControllerRuntimeState>, Unserved> {
+        self.state.upgrade().ok_or_else(|| Unserved::Unavailable("the daemon's runtime has stopped".into()))
+    }
+
+    async fn seat(&self, address: &Address) -> Result<Seat, Unserved> {
+        let daemon = Arc::clone(&self.state()?.daemon);
+        let address = address.clone();
+        spawn_blocking(carry(move || {
+            let read = daemon.views().read().map_err(|error| Unserved::Unavailable(error.to_string()))?;
+            seat(&read, daemon.lifecycle_reads().as_ref(), &address)
+        }))
+        .await
+        .map_err(|error| Unserved::Unavailable(error.to_string()))?
+    }
+
+    /// The transcript of `seat`, whose crew runs here, in its vessel.
+    async fn live(&self, seat: &Seat) -> Result<Live, Unserved> {
+        let state = self.state()?;
+        let gone = || Unserved::Unavailable(format!("{}'s launch is not held here", seat.name));
+        let launch = CrewLaunch::as_latest(seat.launch.as_ref().ok_or_else(gone)?).map_err(|why| Unserved::Unavailable(why.into()))?;
+        let source = transcript_source(&state, &launch).await.map_err(Unserved::Unavailable)?;
+        let source = source.ok_or_else(|| Unserved::Unreadable(format!("{}'s vessel cannot follow a file", seat.name)))?;
+        let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), seat.thread.clone());
+        Ok(Live { source: follow, files: source.files, home: source.home })
+    }
+
+    /// The transcript of `seat` as its launch left it in the first store that holds it.
+    async fn shipped(&self, seat: &Seat) -> Result<Option<Shipped>, String> {
+        let key = stream_key(&seat.harness, seat.thread.as_str())?;
+        let mut failed = None;
+        for (store, objects) in &self.stores {
+            match Shipped::open(Arc::clone(objects), &key, &seat.name).await {
+                Ok(Some(shipped)) => return Ok(Some(shipped)),
+                Ok(None) => {}
+                Err(error) => failed = Some(format!("{store}: {error}")),
+            }
+        }
+        failed.map_or(Ok(None), Err)
+    }
+
+    /// The transcript of `seat` once its session has ended: its shipped log, or its vessel's file
+    /// where none was shipped.
+    async fn finished(&self, seat: &Seat) -> Result<(Box<dyn ByteSource>, SourceFile), Unserved> {
+        let shipped = self.shipped(seat).await;
+        if let Ok(Some(shipped)) = shipped {
+            let file = shipped.file().clone();
+            return Ok((Box::new(shipped), file));
+        }
+        if seat.home != self.home()? {
+            return Err(Unserved::At(seat.home.clone()));
+        }
+        // A store that failed may answer later; one that holds nothing will not.
+        if let Err(error) = shipped {
+            return Err(Unserved::Unavailable(format!("the shipped log could not be read: {error}")));
+        }
+        let kept_nowhere = || Unserved::Unreadable(format!("{} has ended and its transcript was not shipped", seat.name));
+        let live = self.live(seat).await.map_err(|_| kept_nowhere())?;
+        let file = live.source.transcript().await.ok().flatten().ok_or_else(kept_nowhere)?;
+        Ok((Box::new(live.source), file))
+    }
+
+    fn home(&self) -> Result<String, Unserved> {
+        Ok(self.state()?.daemon.message_primitives().home().to_owned())
+    }
+
+    /// The transcript of `seat` while its session lives, at its own home.
+    async fn running(&self, seat: &Seat) -> Result<(Live, SourceFile), Unserved> {
+        if seat.home != self.home()? {
+            return Err(Unserved::At(seat.home.clone()));
+        }
+        let live = self.live(seat).await?;
+        let file = live.source.transcript().await.map_err(|error| Unserved::Unavailable(error.to_string()))?;
+        let file = file.ok_or_else(|| Unserved::NotStarted(format!("{} has written no transcript yet", seat.name)))?;
+        Ok((live, file))
+    }
+}
+
+/// The session at `address`, as the views hold it.
+fn seat(
+    read: &flotilla_engine_store::views::ViewRead,
+    launches: &dyn flotilla_resources::lifecycle_reads::LifecycleReads,
+    address: &Address,
+) -> Result<Seat, Unserved> {
+    if outside_session(address).is_some() {
+        return Err(Unserved::Unsupported(format!("{address} is not a crew's: its conversation is not served")));
+    }
+    let unknown = || Unserved::UnknownSession(format!("no session {address}"));
+    if address.kind() != AddressKind::Session {
+        return Err(unknown());
+    }
+    let name = address.name();
+    let held = read.named::<Sessions>(name);
+    let session = held.found.into_iter().find(|session| {
+        let spec = session.value.spec();
+        let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return false };
+        flotilla_engine_messages::session_address(&convoy.home, &convoy.name, role, name).as_ref() == Some(address)
+    });
+    let Some(session) = session else {
+        return Err(match held.unreadable.first() {
+            Some(_) => Unserved::Unreadable(format!("session {name}'s record cannot be read by this build")),
+            None => unknown(),
+        });
+    };
+    let launches = crew_sessions::launches_named(launches, name).map_err(Unserved::Unavailable)?;
+    let launch = launches.into_iter().find(|launch| launch.crew_id() == Some(name) && launch.home() == &*session.home);
+    let unsupported = |of: &str| Unserved::Unsupported(format!("{of} conversations are not served yet"));
+    if launch.as_ref().is_some_and(|launch| launch.feeder().is_some()) {
+        return Err(unsupported("Fearnought crews'"));
+    }
+    let state = session.value.state();
+    let ran = launch.as_ref().and_then(|launch| launch.agent()).map(|agent| agent.adapter.as_str());
+    let harness = state.identity().map(|(harness, _)| harness).or(ran);
+    let conversation = match harness {
+        Some(harness) => {
+            let logs = flotilla_protocol::agent_choice::session_logs(harness);
+            Some(logs.and_then(|logs| logs.latest().conversation()).ok_or_else(|| unsupported(&format!("{harness} crews'")))?)
+        }
+        None => None,
+    };
+    let ended = state.end_reason().is_some();
+    let (Some((harness, thread)), Some(conversation)) = (state.identity(), conversation) else {
+        return Err(Unserved::NotStarted(match ended {
+            true => format!("{name} ended before it started a conversation"),
+            false => format!("{name} has started no conversation yet"),
+        }));
+    };
+    Ok(Seat {
+        name: name.to_owned(),
+        home: session.home.to_string(),
+        harness: harness.to_owned(),
+        thread: ThreadId::new(thread).map_err(Unserved::Unreadable)?,
+        ended,
+        launch,
+        conversation,
+    })
+}
+
+#[async_trait]
+impl Conversations for Reader {
+    async fn watch(&self, address: &Address, after: Option<u64>) -> Result<Watched, Unserved> {
+        // Before the session is read, so no change of it is missed.
+        let service = self.state()?.daemon.decided_store();
+        let watch = EngineWatch::start(service, [Sessions::CODE]).map_err(|error| Unserved::Unavailable(error.to_string()))?;
+        let seat = self.seat(address).await?;
+        if seat.ended {
+            let (source, file) = self.finished(&seat).await?;
+            let opened = Opened::watched(source.as_ref(), &file, &seat, after).await?;
+            let hello = opened.hello(&seat);
+            return Ok(Watched { hello, events: stream::iter(opened.events.into_iter().map(Ok)).boxed() });
+        }
+        let (live, file) = self.running(&seat).await?;
+        let opened = Opened::watched(&live.source, &file, &seat, after).await?;
+        let follow = live.files.follow(&live.home.join(&file.path), opened.end).await;
+        let follow = follow.map_err(|error| Unserved::Unavailable(error.to_string()))?;
+        let hello = opened.hello(&seat);
+        let opening = stream::iter(opened.events.into_iter().map(Ok));
+        let following = Following {
+            reader: Self { state: self.state.clone(), stores: self.stores.clone() },
+            address: address.clone(),
+            seat,
+            file,
+            watch,
+            follow: Some(follow),
+            lines: Lines { at: opened.end, held: Vec::new(), reading: opened.reading },
+        };
+        let rest = stream::unfold(Some(following), |following| async move {
+            let mut following = following?;
+            match following.next().await {
+                Ok((events, true)) => Some((Ok(events), Some(following))),
+                Ok((events, false)) => Some((Ok(events), None)),
+                Err(error) => Some((Err(error), None)),
+            }
+        });
+        let rest = rest.flat_map(|events| {
+            stream::iter(match events {
+                Ok(events) => events.into_iter().map(Ok).collect(),
+                Err(error) => vec![Err(error)],
+            })
+        });
+        Ok(Watched { hello, events: opening.chain(rest).boxed() })
+    }
+
+    async fn page(&self, address: &Address, before: u64, limit: u32) -> Result<Page, Unserved> {
+        let seat = self.seat(address).await?;
+        let (source, file): (Box<dyn ByteSource>, _) = if seat.ended {
+            self.finished(&seat).await?
+        } else {
+            let (live, file) = self.running(&seat).await?;
+            (Box::new(live.source), file)
+        };
+        let to = seat.conversation.byte_of(before).min(file.len);
+        let to = line_end(source.as_ref(), &file, to).await?;
+        let want = Want::Items { limit, before };
+        let opened = open(source.as_ref(), &file, &seat, to, want, false).await?;
+        let opened = opened.ok_or_else(|| Unserved::Unavailable("the transcript changed as it was read".into()))?;
+        Ok(Page { events: opened.events, earlier_items: opened.earlier_items, oldest_seq: opened.oldest_seq })
+    }
+}
+
+/// A live conversation being followed: what the opening left to come.
+struct Following {
+    reader: Reader,
+    address: Address,
+    seat: Seat,
+    file: SourceFile,
+    watch: EngineWatch,
+    /// None once the file ended, with all it held taken.
+    follow: Option<Followed>,
+    lines: Lines,
+}
+
+impl Following {
+    /// The next events, and whether more follow.
+    async fn next(&mut self) -> Result<(Vec<Event>, bool), String> {
+        loop {
+            let bytes = async {
+                match &mut self.follow {
+                    Some(follow) => follow.next().await,
+                    None => pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = self.watch.woken() => {
+                    let changed = self.watch.take().into_iter().any(|change| match change {
+                        Change::Changed(changed) => changed.name == self.seat.name,
+                        Change::Rescan(home) => home == self.seat.home,
+                    });
+                    if !changed {
+                        continue;
+                    }
+                    let seat = self.reader.seat(&self.address).await.map_err(|why| format!("{why:?}"))?;
+                    if seat.thread != self.seat.thread {
+                        return Err(format!("{} moved to another thread", self.seat.name));
+                    }
+                    if seat.ended {
+                        return Ok((self.rest().await?, false));
+                    }
+                }
+                bytes = bytes => match bytes {
+                    Some(bytes) => {
+                        let events = self.lines.take(&bytes.map_err(|error| error.to_string())?);
+                        if !events.is_empty() {
+                            return Ok((events, true));
+                        }
+                    }
+                    None => {
+                        self.follow = None;
+                        let seat = self.reader.seat(&self.address).await.map_err(|why| format!("{why:?}"))?;
+                        if !seat.ended && seat.launch.is_some_and(|launch| launch.is_running()) {
+                            return Err(format!("{} was replaced or cut short", self.file.path));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The events left of a conversation whose session has ended, to its end.
+    async fn rest(&mut self) -> Result<Vec<Event>, String> {
+        let at = self.lines.at + self.lines.held.len() as u64;
+        let whole = |file: &SourceFile| file.path == self.file.path && file.len >= at;
+        let shipped = self.reader.shipped(&self.seat).await.ok().flatten();
+        let left: Option<(Box<dyn ByteSource>, SourceFile)> = match shipped {
+            Some(shipped) if whole(shipped.file()) => {
+                let file = shipped.file().clone();
+                Some((Box::new(shipped), file))
+            }
+            _ if self.follow.is_none() => None,
+            _ => {
+                let live = self.reader.live(&self.seat).await.map_err(|why| format!("the transcript's end could not be read: {why:?}"))?;
+                let file = live.source.transcript().await.map_err(|error| error.to_string())?.filter(whole);
+                let file = file.ok_or("the transcript's end could not be read: its file is gone")?;
+                Some((Box::new(live.source), file))
+            }
+        };
+        let mut events = Vec::new();
+        if let Some((source, file)) = left {
+            let mut at = at;
+            while at < file.len {
+                let bytes = source.read(&file, at, FIRST_READ as usize).await.map_err(|error| error.to_string())?;
+                if bytes.is_empty() {
+                    return Err(format!("{} ended early", file.path));
+                }
+                at += bytes.len() as u64;
+                events.extend(self.lines.take(&bytes));
+            }
+        }
+        events.extend(self.lines.reading.end(self.lines.at));
+        Ok(events)
+    }
+}
+
+/// A transcript translated as its bytes come.
+struct Lines {
+    /// Where the next line starts, and what has come of it.
+    at: u64,
+    held: Vec<u8>,
+    reading: Box<dyn Translate>,
+}
+
+impl Lines {
+    /// The events of the lines `bytes` finish.
+    fn take(&mut self, bytes: &[u8]) -> Vec<Event> {
+        let mut events = Vec::new();
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            self.held.extend_from_slice(part);
+            if self.held.ends_with(b"\n") {
+                events.extend(self.reading.line(self.at, &self.held[..self.held.len() - 1]));
+                self.at += self.held.len() as u64;
+                self.held.clear();
+            }
+        }
+        events
+    }
+}
+
+/// What an opening reads back for.
+#[derive(Clone, Copy)]
+enum Want {
+    /// `limit` items before the event `before`.
+    Items { limit: u32, before: u64 },
+    /// What follows this event.
+    After(u64),
+}
+
+/// The end of a transcript, or of its part before a page, translated.
+struct Opened {
+    events: Vec<Event>,
+    earlier_items: u64,
+    oldest_seq: u64,
+    /// Whether it starts with a snapshot, rather than going on from the event asked for.
+    snapshot: bool,
+    /// Where the last whole line read ends.
+    end: u64,
+    reading: Box<dyn Translate>,
+}
+
+impl Opened {
+    /// The opening of a followed stream: from `after` where that can be gone on from, else from a
+    /// snapshot.
+    async fn watched(source: &dyn ByteSource, file: &SourceFile, seat: &Seat, after: Option<u64>) -> Result<Self, Unserved> {
+        if let Some(after) = after.filter(|after| {
+            let at = seat.conversation.byte_of(*after);
+            at < file.len.saturating_add(1) && file.len - at.min(file.len) <= READ_ENOUGH
+        }) {
+            if let Some(opened) = open(source, file, seat, file.len, Want::After(after), seat.ended).await? {
+                return Ok(opened);
+            }
+        }
+        let want = Want::Items { limit: SNAPSHOT_ITEMS, before: u64::MAX };
+        let opened = open(source, file, seat, file.len, want, seat.ended).await?;
+        opened.ok_or_else(|| Unserved::Unavailable("the transcript changed as it was read".into()))
+    }
+
+    fn hello(&self, seat: &Seat) -> Hello {
+        Hello {
+            contract: CONTRACT,
+            thread_id: seat.thread.to_string(),
+            capabilities: Some(Capabilities::default()),
+            snapshot: self.snapshot.then_some(Snapshot { earlier_items: self.earlier_items, oldest_seq: self.oldest_seq }),
+        }
+    }
+}
+
+/// Where the line holding byte `at` of `file` ends; `at` itself where a line starts there.
+async fn line_end(source: &dyn ByteSource, file: &SourceFile, at: u64) -> Result<u64, Unserved> {
+    let mut from = at.saturating_sub(1);
+    while at > 0 && from < file.len {
+        let bytes = read(source, file, from, file.len.min(from + FIRST_READ)).await?;
+        if let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') {
+            return Ok(from + newline as u64 + 1);
+        }
+        from += bytes.len() as u64;
+    }
+    Ok(at)
+}
+
+async fn read(source: &dyn ByteSource, file: &SourceFile, from: u64, to: u64) -> Result<Vec<u8>, Unserved> {
+    let bytes = source.read(file, from, (to - from) as usize).await.map_err(|error| Unserved::Unavailable(error.to_string()))?;
+    match bytes.len() as u64 == to - from {
+        true => Ok(bytes),
+        false => Err(Unserved::Unavailable(format!("{} changed as it was read", file.path))),
+    }
+}
+
+/// Reads `file` back from byte `to` until it holds what `want` asks, and translates that; `ended`
+/// where the conversation ends there. None where there is no event to go on from.
+async fn open(
+    source: &dyn ByteSource,
+    file: &SourceFile,
+    seat: &Seat,
+    to: u64,
+    want: Want,
+    ended: bool,
+) -> Result<Option<Opened>, Unserved> {
+    let (mut from, mut bytes) = (to, Vec::new());
+    loop {
+        let back = from.saturating_sub(FIRST_READ.max(to - from));
+        let mut earlier = read(source, file, back, from).await?;
+        earlier.append(&mut bytes);
+        (from, bytes) = (back, earlier);
+        let (conversation, thread) = (seat.conversation, seat.thread.clone());
+        // A megabyte of JSON is work for a thread that may block.
+        let translated = spawn_blocking(move || (translated(conversation, &thread, &bytes, from, want, ended), bytes));
+        let (translated, read) = translated.await.map_err(|error| Unserved::Unavailable(error.to_string()))?;
+        match translated {
+            Translated::More => bytes = read,
+            Translated::Absent => return Ok(None),
+            Translated::Opened(opened) => return Ok(Some(*opened)),
+        }
+    }
+}
+
+enum Translated {
+    /// More has to be read.
+    More,
+    /// The event to go on from is not there.
+    Absent,
+    Opened(Box<Opened>),
+}
+
+fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], from: u64, want: Want, ended: bool) -> Translated {
+    let mut at = from;
+    let mut lines = Vec::new();
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        // The first is the end of a line, unless the file starts there.
+        if line.ends_with(b"\n") && (at == 0 || at > from) {
+            lines.push((at, &line[..line.len() - 1]));
+        }
+        at += line.len() as u64;
+    }
+    let end = lines.last().map_or(from, |(at, line)| at + line.len() as u64 + 1);
+
+    // A message is begun at its first line, known where another's or a turn's is before it.
+    let mut starts = Vec::from_iter((from == 0).then_some(0));
+    let mut message = (from == 0).then(String::new);
+    for (at, line) in &lines {
+        match conversation.start(line) {
+            Some(Start::Turn) => {
+                starts.push(*at);
+                message = Some(String::new());
+            }
+            Some(Start::Message(id)) => {
+                if message.replace(id.clone()).is_some_and(|last| last != id) {
+                    starts.push(*at);
+                }
+            }
+            None => {}
+        }
+    }
+    let read_from = |start: u64| {
+        let mut reading = conversation.translate(thread);
+        let mut events: Vec<Event> =
+            lines.iter().filter(|(at, _)| *at >= start).flat_map(|(at, line)| reading.line(*at, line)).collect();
+        if ended {
+            events.extend(reading.end(end));
+        }
+        (events, reading)
+    };
+    let opened = |start: u64, events: Vec<Event>, snapshot, earlier_items, reading| {
+        let oldest_seq = conversation.seq_at(start);
+        Translated::Opened(Box::new(Opened { events, earlier_items, oldest_seq, snapshot, end, reading }))
+    };
+    let Some(first) = starts.first().copied() else { return Translated::More };
+    match want {
+        Want::After(after) => {
+            let Some(start) = starts.iter().copied().rfind(|start| conversation.seq_at(*start) <= after) else {
+                return if from == 0 { Translated::Absent } else { Translated::More };
+            };
+            let (mut events, reading) = read_from(start);
+            // A state is said again where a reading begins, so another reading's may be only in its line's own.
+            let line = lines.iter().rfind(|(at, _)| conversation.seq_at(*at) <= after);
+            let own = line.map(|(at, line)| conversation.translate(thread).line(*at, line)).unwrap_or_default();
+            if !events.iter().chain(&own).any(|event| event.seq() == after) {
+                return Translated::Absent;
+            }
+            events.retain(|event| event.seq() > after);
+            opened(start, events, false, 0, reading)
+        }
+        Want::Items { limit, before } => {
+            let (all, _) = read_from(first);
+            let items: Vec<u64> = all.iter().filter(|event| event.starts_item() && event.seq() < before).map(Event::seq).collect();
+            let since = |start: u64| items.iter().filter(|seq| **seq >= conversation.seq_at(start)).count();
+            let start = match starts.iter().copied().rfind(|start| since(*start) >= limit as usize) {
+                Some(start) => start,
+                None if from == 0 => 0,
+                None if bytes.len() as u64 >= READ_ENOUGH && !items.is_empty() => first,
+                None => return Translated::More,
+            };
+            let (mut events, mut reading) = read_from(start);
+            if before < u64::MAX {
+                events.extend(reading.flush());
+            }
+            events.retain(|event| event.seq() < before);
+            // As many to a byte as here: what is further back is not read to count them.
+            let density = since(start) as f64 / (end - start).max(1) as f64;
+            let earlier_items = if start == 0 { 0 } else { ((start as f64 * density) as u64).max(1) };
+            opened(start, events, true, earlier_items, reading)
+        }
+    }
+}

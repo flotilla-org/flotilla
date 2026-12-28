@@ -4,20 +4,23 @@
 //! by the name its Trusted Group gives this host's instance, acting for the caller the call names.
 
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_core::owner_calls::{Called, OwnerCalls};
+use flotilla_core::owner_calls::{Called, HomeAnswer, OwnerCalls};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
 use flotilla_schema::Token;
+use futures::StreamExt;
 use http_body_util::BodyExt;
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
@@ -68,9 +71,64 @@ impl OwnerCalls for FrontDoorCalls {
         }
     }
 
+    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, String> {
+        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
+        if let Some(theirs) = daemon.home_hosts_versions(home).await {
+            Interface::Hosts.agree(theirs, "this host", &daemon.home_named(home).await).map_err(|refusal| refusal.to_string())?;
+        }
+        let door = self.doors.door(home).await?;
+        let read = tokio::time::timeout(ANSWERS_WITHIN, get(&door, target, accept, daemon.fleet_name())).await;
+        let why = match read {
+            Ok(Ok(answer)) => return Ok(answer),
+            Ok(Err(reason)) => reason,
+            Err(_) => format!("no answer in {}s", ANSWERS_WITHIN.as_secs()),
+        };
+        Err(format!("{}: {why}", door_of(&daemon.home_named(home).await, home)))
+    }
+
     async fn name_of(&self, home: &str) -> Option<String> {
         self.doors.name_of(home).await
     }
+}
+
+/// How long a home has to start answering a read: a laptop put to sleep holds its connections open.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
+
+/// GETs `target` at the front door whose local endpoint is `door`, stating this host's `fleet`.
+async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, String> {
+    let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
+    // The connection ends with the body it carries.
+    let connection = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(connection));
+    let mut request = hyper::Request::get(target);
+    if let Some(fleet) = fleet {
+        request = request.header(FLEET_HEADER, fleet);
+    }
+    let request = request
+        .header(hyper::header::HOST, "flotilla.local")
+        .header(hyper::header::ACCEPT, accept)
+        .header(HEADER, Interface::Hosts.range().to_string())
+        .body(http_body_util::Empty::<Bytes>::new())
+        .map_err(|error| error.to_string())?;
+    let response = {
+        // The home answers through another process (Tender): its answer is the runtime's own work.
+        let _busy = rigging_process::busy::busy();
+        sender.send_request(request).await.map_err(|error| error.to_string())?
+    };
+    let content_type = response.headers().get(hyper::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
+    Ok(HomeAnswer {
+        status: response.status().as_u16(),
+        content_type: content_type.unwrap_or_default().to_owned(),
+        body: response
+            .into_body()
+            .into_data_stream()
+            .map(move |bytes| {
+                let _connection = &connection;
+                bytes.map_err(io::Error::other)
+            })
+            .boxed(),
+    })
 }
 
 /// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
