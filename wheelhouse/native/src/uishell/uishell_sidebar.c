@@ -3551,7 +3551,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
         UI_PrefWidth(ui_px(width, 1)) { ui_label(r->text); }
       }
     }
-    B32 hovered = contains_2f32(r->row->rect, ui_mouse());
+    B32 hovered = ui_engaged(r->row);
     if(r->disclosure) UI_Transparency(hovered || r->renaming ? 0.f : 1.f) UI_PrefWidth(ui_em(1.2f, 1))
     { r->toggle = uishell_sidebar_disclosure(r->expanded, push_str8f(arena, "###toggle_%S", r->key)); }
     if(!r->expanded && r->count)
@@ -3598,7 +3598,7 @@ uishell_sidebar_row_begin(UIShell_SidebarState *state, UIShell_SidebarRow *r)
       ui_box_equip_custom_draw(label, uishell_sidebar_fade_draw, background);
       // A row's rich hover names it in full; a header's title has none, and
       // the shell's truncated-text hover only reads text it draws itself.
-      if(r->project && contains_2f32(label->rect, ui_mouse()) && !rd_drag_is_active()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+      if(r->project && ui_pointed_at(label)) UI_Tooltip RD_Font(RD_FontSlot_Main)
       {
         ui_state->tooltip_anchor_key = label->key;
         ui_label(r->text);
@@ -3675,7 +3675,7 @@ uishell_sidebar_row_end(UIShell_SidebarState *state, UIShell_SidebarRow *r)
   // A row with a menu shows ⋯ in its status slot while hovered, or while
   // its menu is open; its status otherwise (as the Claude app's sessions do).
   B32 more = r->menu && r->present &&
-    (r->menu_open || (contains_2f32(r->row->rect, ui_mouse()) && !rd_drag_is_active()));
+    (r->menu_open || ui_engaged(r->row));
   // A change request's status is a badge, not a mark.
   String8 status = r->status, badge = str8_lit("~ pending");
   Vec4F32 color = ui_color_from_name(str8_lit("text"));
@@ -4404,8 +4404,8 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       uishell_placement_annotate_section(header, ws, key, title);
       // Header chrome (#210): the grip and inactive actions appear while the
       // header is hovered; the section's collapse sits with its × at the
-      // right; the count shows only when collapsed. `header` still holds last frame's rect.
-      B32 engaged = contains_2f32(header->rect, ui_mouse()) && !rd_drag_is_active();
+      // right; the count shows only when collapsed.
+      B32 engaged = ui_engaged(header);
       // A section you made has a menu (uishell_local_groups.c). Showing one
       // group, its items' loop gives the menu Reset order.
       UI_Key section_menu = uishell_sidebar_section_menu_key(key);
@@ -4818,7 +4818,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         F32 footer_extra = 0;
         // They open on hover only with the dev toggle sidebar_footer_rows;
         // otherwise a header's + opens one, to name what it makes.
-        B32 make_engagable = DEV_sidebar_footer_rows && !rd_drag_is_active() && !ui_any_ctx_menu_is_open();
+        B32 make_engagable = DEV_sidebar_footer_rows && !ui_any_ctx_menu_is_open();
         // A collapsed body isn't built, which leaves new-workspace to the action row.
         if(uishell_sidebar_section_hosts_chrome(key))
         {
@@ -4868,9 +4868,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               Vec2F32 mouse = ui_mouse();
               // New group, after the last group, also opens from anywhere
               // below that card, alone.
-              B32 engaged = make_engagable && contains_2f32(project_box->rect, mouse) && mouse.y >= card_last_row.y0;
-              B32 outer_engaged = outer && make_engagable && (engaged || contains_2f32(outer_box->rect, mouse) ||
-                (contains_2f32(section_body_rect, mouse) && mouse.y >= project_box->rect.y1));
+              B32 engaged = make_engagable && ui_pointed_at(project_box) && mouse.y >= card_last_row.y0;
+              B32 outer_engaged = outer && make_engagable && (engaged || ui_pointed_at(outer_box) ||
+                (ui_pointed_at(body) && mouse.y >= project_box->rect.y1));
               F32 header_inset = em*(0.3f+0.4f*(depth[project_index]+1)+uishell_sidebar_group_row_inset);
               if(!owner_node.collapsed && (is_project || local_group))
               {
@@ -5228,7 +5228,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             // Claude app's groups do), and opens the picker in the group.
             B32 local_header = project && str8_match(kind, str8_lit(".group"), 0);
             B32 project_header = project && str8_match(kind, str8_lit("project"), 0);
-            if((local_header || project_header) && contains_2f32(r.row->rect, ui_mouse()) && !rd_drag_is_active() && !r.renaming)
+            if((local_header || project_header) && ui_engaged(r.row) && !r.renaming)
             {
               UI_Signal add = uishell_sidebar_header_button(str8_lit("+"), push_str8f(scratch.arena, "header_add_%S", node_key), 0, 1,
                 str8_lit("New…"), project_header ? str8_lit("In this project") : str8_lit("In this group"));
@@ -5317,11 +5317,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         if(only_group)
         {
           String8 make_key = push_str8f(scratch.arena, "section_%S", key);
-          Rng2F32 viewport = section_body_rect;
-          F32 top = body_last_row.y1 > body_last_row.y0 ? body_last_row.y0 : viewport.y0;
+          F32 top = body_last_row.y1 > body_last_row.y0 ? body_last_row.y0 : section_body_rect.y0;
           UI_Box *make_box = ui_box_from_key(ui_key_from_stringf(body->key, "###make_%S", make_key));
           Vec2F32 mouse = ui_mouse();
-          B32 engaged = make_engagable && ((contains_2f32(viewport, mouse) && mouse.y >= top) || contains_2f32(make_box->rect, mouse));
+          B32 engaged = make_engagable && ((ui_pointed_at(body) && mouse.y >= top) || ui_pointed_at(make_box));
           UIShell_MakeAction makes[] = {
             {UIShell_Make_Workspace, str8_lit("New workspace"), only_group->id},
             {UIShell_Make_Group, str8_lit("New group"), make_section->id},
