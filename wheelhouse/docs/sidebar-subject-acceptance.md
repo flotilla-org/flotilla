@@ -22,7 +22,7 @@ is used to guess an icon. Open workspaces have a stronger fill and left edge,
 selected workspaces have the selection fill, and pending actions show an
 ellipsis without changing width. Every action retains its full label in the
 hover card.
-Retained ended workspaces keep the core's × marker and Ended workspace hover
+Retained ended workspaces keep the ○ marker and Ended workspace hover
 text. That terminal state wins over pending or stale activity presentation.
 Subject references and overflow labels retain their text beside the marker.
 

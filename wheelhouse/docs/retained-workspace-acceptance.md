@@ -1,7 +1,7 @@
 # Retained subject workspaces
 
 An open workspace of an ended subject keeps its original subject row visible,
-dimmed and marked ×, with Show finished off. Focusing uses the original workspace
+dimmed and marked ○, with Show finished off. Focusing uses the original workspace
 ID and preserves panels and tabs. Closing the workspace releases its retained
 path; the row then follows the normal Show finished rule. This records the
 2026-10-05 owner ruling on [#188](https://github.com/flotilla-org/wheelhouse/issues/188),

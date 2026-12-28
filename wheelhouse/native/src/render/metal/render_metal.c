@@ -386,6 +386,30 @@ r_mtl_hold_read(R_MTL_Tex2D *tex, id<MTLCommandBuffer> buffer)
   }
 }
 
+// On Quit the final windows have retired their images but no future frame
+// will drain the ring. End only the wrappers' reads. Already submitted Metal
+// work owns independent references through r_mtl_hold_read.
+internal U64
+r_mtl_finish_retired_reads(void)
+{
+  if(!r_mtl_state) { return 0; }
+  U64 ended = 0;
+  MutexScopeW(r_mtl_state->device_rw_mutex)
+  {
+    for EachIndex(slot, ArrayCount(r_mtl_state->retired_tex2d))
+    {
+      for(R_MTL_Tex2D *tex = r_mtl_state->retired_tex2d[slot]; tex; tex = tex->next)
+      {
+        if(!tex->read_lease) { continue; }
+        tex->end_read(tex->read_lease);
+        tex->read_lease = 0;
+        ended++;
+      }
+    }
+  }
+  return ended;
+}
+
 internal void
 r_mtl_drain_retired_slot(U64 slot_idx)
 {

@@ -404,7 +404,7 @@ struct UIShell_SidebarState
   U64 prism_timeout_us, prism_deadline_us, prism_after;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
-  B32 lens_enabled, lens_init;
+  B32 lens_enabled, lens_init, lens_adjusted;
   B32 nested_globe;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
@@ -3081,11 +3081,13 @@ uishell_sidebar_action_border(void)
 // their own spacer at the call site rather than displaying a workspace marker.
 // flotillad's tables name states as their records do ("Ended"), so a
 // status is matched in any case, here and wherever "ended" is.
+// Ended is a live row's dot, hollow: × is what closes things (#389).
+#define UIShell_SidebarEndedMark "○"
 internal String8
 uishell_sidebar_status_mark(UIShell_SidebarNode node, String8 status)
 {
   StringMatchFlags any = StringMatchFlag_CaseInsensitive;
-  if(str8_match(status, str8_lit("ended"), any)) { return str8_lit("×"); }
+  if(str8_match(status, str8_lit("ended"), any)) { return str8_lit(UIShell_SidebarEndedMark); }
   if(node.state == WHEELHOUSE_OPENING) { return str8_lit("…"); }
   if(str8_match(status, str8_lit("failed"), any)) { return str8_lit("!"); }
   if(str8_match(status, str8_lit("waiting"), any)) { return str8_lit("◷"); }
@@ -3232,7 +3234,7 @@ uishell_sidebar_chip_label(UIShell_SidebarState *state, UIShell_SidebarNode node
   String8 label = uishell_sidebar_string(uishell_sidebar_node_field(node, 0).text);
   if(label.size == 0) { label = uishell_sidebar_string(node.label); }
   if(str8_match(uishell_sidebar_chip_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive))
-  { label = push_str8f(ui_build_arena(), "%S ×", label); }
+  { label = push_str8f(ui_build_arena(), "%S " UIShell_SidebarEndedMark, label); }
   return label;
 }
 
@@ -6308,8 +6310,8 @@ uishell_sidebar_diagnostics(CFG_Node *window)
   // Terminal ended markers win over pending opening or live state. Exercise
   // the exact shared renderer helper, including ordinary non-ended markers.
   struct { U32 state; char *status; char *mark; } marks[] = {
-    {WHEELHOUSE_OPENING, "ended", "×"}, {WHEELHOUSE_LIVE, "ended", "×"},
-    {WHEELHOUSE_LATENT, "ended", "×"}, {WHEELHOUSE_OPENING, "failed", "…"},
+    {WHEELHOUSE_OPENING, "ended", "○"}, {WHEELHOUSE_LIVE, "ended", "○"},
+    {WHEELHOUSE_LATENT, "ended", "○"}, {WHEELHOUSE_OPENING, "failed", "…"},
     {WHEELHOUSE_LIVE, "failed", "!"}, {WHEELHOUSE_LATENT, "waiting", "◷"},
     {WHEELHOUSE_LIVE, "", "•"}, {WHEELHOUSE_LATENT, "", ""},
   };

@@ -307,6 +307,39 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
   return ok;
 }
 
+// Presses and releases each mouse button on a box built as the canvas is, and
+// checks the number the producer gets: DOM's and X11's order would swap the
+// middle button with the right one (flotilla#5514).
+internal B32
+uishell_jackstay_button_diagnostics(RD_WindowState *ws)
+{
+  struct {WM_Key key;U32 button;} cases[]={{WM_Key_LeftMouseButton,1},{WM_Key_RightMouseButton,2},{WM_Key_MiddleMouseButton,3}};
+  B32 ok=1;
+  for(U32 i=0;i<ArrayCount(cases);i++) for(U32 frame=0;frame<3;frame++)
+  {
+    // Frame 0 lays the box out, for the press and then the release to hit.
+    UI_IconInfo icons=ws->ui->icon_info;
+    UI_AnimationInfo animation={0};
+    UI_EventNode node={.v={.kind=frame==1?UI_EventKind_Press:UI_EventKind_Release,.key=cases[i].key,.pos=v2f32(50,50)}};
+    UI_EventList events={0};
+    if(frame) {events.first=events.last=&node;events.count=1;}
+    ui_begin_build(ws->os,&events,&icons,ws->theme,&animation,1.f/60,1.f/60);
+    ui_state->mouse=v2f32(50,50);
+    ui_set_next_rect(r2f32p(0,0,100,100));
+    UI_Signal signal=ui_signal_from_box(ui_build_box_from_key(UI_BoxFlag_Clickable,ui_key_make(5514)));
+    ui_end_build();
+    U32 down=0,up=0;
+    for(U32 b=0;b<ArrayCount(uishell_jackstay_buttons);b++)
+    {
+      if(signal.f&uishell_jackstay_buttons[b].down) {down=down*10+uishell_jackstay_buttons[b].button;}
+      if(signal.f&uishell_jackstay_buttons[b].up) {up=up*10+uishell_jackstay_buttons[b].button;}
+    }
+    if(down!=(frame==1?cases[i].button:0) || up!=(frame==2?cases[i].button:0))
+    {fprintf(stderr,"FAIL Jackstay button %u frame %u: sent %u down, %u up\n",cases[i].button,frame,down,up);ok=0;}
+  }
+  return ok;
+}
+
 internal B32
 uishell_jackstay_input_diagnostics(RD_WindowState *ws)
 {
@@ -347,6 +380,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   uishell_jackstay_views=&v;
   ws->ui=test;ui_select_state(test);
   B32 ok=uishell_jackstay_pixel_diagnostics();
+  ok=uishell_jackstay_button_diagnostics(ws) && ok;
   if(producer)
   {
     wh_js_connect(v.media.session,true);

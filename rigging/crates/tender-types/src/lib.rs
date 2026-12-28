@@ -15,8 +15,6 @@ use serde::{Deserialize, Serialize};
 
 pub mod api;
 pub mod paths;
-pub mod protection;
-pub mod reason;
 
 /// Fingerprint of a persisted instance key, independent of its current route.
 #[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

@@ -37,7 +37,6 @@ use tokio::{
 use crate::{
     ByteStream, Dial, Error, Fingerprint, Route, Router,
     api::RouteStatus,
-    protection::{Carried, Protection},
     ssh::{Identity, MAX_RELAY_HOPS, OPEN_TIMEOUT, Request, Response, client_handshake, read_control, write_control},
 };
 
@@ -81,11 +80,8 @@ struct Shared {
     changes: watch::Sender<()>,
     /// Streams this instance serves as if its own listener accepted them: the
     /// ones it opens back to an end that asked for one.
-    serve: mpsc::UnboundedSender<Arrival>,
+    serve: mpsc::UnboundedSender<ByteStream>,
 }
-
-/// A stream to serve, and what carried it where this instance saw that.
-pub(crate) type Arrival = (ByteStream, Option<Carried>);
 
 /// Held only for bookkeeping: whatever runs under it, including an
 /// [`Entry`]'s drop, must not block or await. Frames go out through channels
@@ -98,15 +94,6 @@ struct Table {
     /// Each reachable instance's paths, one per next hop, the primary first.
     /// A path starts at the next hop and ends at the instance.
     routes: BTreeMap<Fingerprint, Vec<Vec<Fingerprint>>>,
-    /// What carries the streams this instance opens to each neighbour.
-    carried: BTreeMap<Fingerprint, Carried>,
-}
-
-impl Table {
-    /// The link a stream to `peer` opens over: one this end dialed, if any.
-    fn outbound(&self, peer: &Fingerprint) -> Option<(&Entry, &Arc<dyn Dial>)> {
-        self.links.values().filter(|entry| &entry.peer == peer).find_map(|entry| Some((entry, entry.dial.as_ref()?)))
-    }
 }
 
 struct Entry {
@@ -158,7 +145,7 @@ impl Drop for Link {
 }
 
 impl Links {
-    pub(crate) fn new(identity: Identity, serve: mpsc::UnboundedSender<Arrival>) -> Self {
+    pub(crate) fn new(identity: Identity, serve: mpsc::UnboundedSender<ByteStream>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 own: identity.fingerprint(),
@@ -230,16 +217,7 @@ impl Links {
             .collect()
     }
 
-    /// How a stream to `host` by way of `next` is protected now: the path the
-    /// links learned, and what this end sees of its own link. `None` while no
-    /// live link leads there that way.
-    pub fn protection(&self, host: &Fingerprint, next: &Fingerprint) -> Option<Protection> {
-        let table = self.shared.table.lock().expect("links lock");
-        let path = table.routes.get(host)?.iter().find(|path| path.first() == Some(next))?;
-        Some(Protection::along(&self.shared.own, path, table.carried.get(next).cloned()))
-    }
-
-    /// Told whenever a route comes, goes or changes, or what carries one does.
+    /// Told whenever a route comes, goes or changes its next hop.
     pub fn changes(&self) -> watch::Receiver<()> {
         self.shared.changes.subscribe()
     }
@@ -329,7 +307,7 @@ impl Links {
             .await;
             match opened {
                 Ok(Some(stream)) => {
-                    let _ = serve.send((Tied::stream(stream, ended), dial.carried()));
+                    let _ = serve.send(Tied::stream(stream, ended));
                 }
                 _ => {
                     let _ = requests.send(Frame::Refused(token));
@@ -355,11 +333,8 @@ impl Links {
     /// tell watchers.
     fn changed(&self, table: &mut Table) {
         let routes = choose_routes(&table.links, &table.routes);
-        let carried: BTreeMap<_, _> =
-            table.links.values().filter_map(|entry| Some((entry.peer.clone(), table.outbound(&entry.peer)?.1.carried()?))).collect();
-        let changed = routes != table.routes || carried != table.carried;
+        let changed = routes != table.routes;
         table.routes = routes;
-        table.carried = carried;
         for entry in table.links.values_mut() {
             let reaches = advertised(&table.routes, &entry.peer);
             entry.advertised.send_if_modified(|current| {
@@ -477,7 +452,11 @@ impl Dial for Links {
     async fn dial(&self, instance: &Fingerprint) -> io::Result<ByteStream> {
         let handed = {
             let mut table = self.shared.table.lock().expect("links lock");
-            let outbound = table.outbound(instance).map(|(entry, dial)| (dial.clone(), entry.ended.subscribe()));
+            let outbound = table
+                .links
+                .values()
+                .filter(|entry| &entry.peer == instance)
+                .find_map(|entry| Some((entry.dial.clone()?, entry.ended.subscribe())));
             match outbound {
                 Some(outbound) => Err(outbound),
                 None => {

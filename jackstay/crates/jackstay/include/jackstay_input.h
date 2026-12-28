@@ -35,6 +35,14 @@ typedef struct ft_input_work ft_input_work;
 #define FT_INPUT_REPEAT 3
 #define FT_INPUT_PHYSICAL_KEY 1
 #define FT_INPUT_LOGICAL_KEY 2
+/* ft_input_event.button: a pointer button by its role, not by any platform's
+ * number (X11 and DOM both put the middle button before the right one).
+ * Secondary is usually the right button, auxiliary the middle one or wheel. */
+#define FT_INPUT_BUTTON_PRIMARY 1
+#define FT_INPUT_BUTTON_SECONDARY 2
+#define FT_INPUT_BUTTON_AUXILIARY 3
+#define FT_INPUT_BUTTON_BACK 4
+#define FT_INPUT_BUTTON_FORWARD 5
 /* Scroll contract (ABI 0.14, input wire v2): positive x/y move content right/down.
  * Preserve delivered natural-scroll deltas; never invert because of metadata.
  * SDL converts positive-up y to positive-down, retaining x's sign.

@@ -129,7 +129,6 @@ fn binding_event(state: Option<BindingState>) -> String {
                 label: Label("http".into()),
                 display: String::new(),
                 local_endpoint: PathBuf::new(),
-                protection: None,
                 state,
             },
         },

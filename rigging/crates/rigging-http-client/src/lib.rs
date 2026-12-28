@@ -5,12 +5,7 @@ pub use rigging_process::{
     ChannelLabel, ChannelLabeler, ChannelRequest, DefaultLabeler, REPLAY_LABELS_ENABLED, TaskId, http_channel_label,
     http_channel_label_with,
 };
-use rigging_stream::{Open, local::LocalEndpoint};
-use std::{path::Path, sync::Arc};
-
-mod opened;
-pub use opened::SendError;
-use opened::{Opened, OpenedBody};
+use std::path::Path;
 
 #[cfg(feature = "tls")]
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -71,7 +66,7 @@ pub trait HttpClient: Send + Sync {
     /// chunk by chunk, for responses that run long or never end (a watch stream). Test
     /// clients may use the buffered `execute`, whose body comes as one chunk. A client's
     /// request timeout covers reading the body too, so a stream with no end needs one
-    /// without: [`ReqwestHttpClient::over`]'s or `local`'s, not `new`'s or `restricted`'s.
+    /// without: [`ReqwestHttpClient::local`]'s, not `new`'s or `restricted`'s.
     async fn execute_streaming(&self, request: reqwest::Request, label: &ChannelLabel) -> Result<http::Response<StreamingBody>, String> {
         Ok(self.execute(request, label).await?.map(StreamingBody::from))
     }
@@ -83,9 +78,7 @@ pub struct StreamingBody(Source);
 
 #[derive(Debug)]
 enum Source {
-    #[cfg(feature = "tls")]
     Live(reqwest::Response),
-    Opened(OpenedBody),
     Buffered(Option<bytes::Bytes>),
 }
 
@@ -93,20 +86,8 @@ impl StreamingBody {
     /// The next chunk, or `None` once the body has ended.
     pub async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, String> {
         match &mut self.0 {
-            #[cfg(feature = "tls")]
             Source::Live(response) => response.chunk().await.map_err(|error| error.to_string()),
-            Source::Opened(body) => body.chunk().await,
             Source::Buffered(body) => Ok(body.take().filter(|body| !body.is_empty())),
-        }
-    }
-
-    /// All that is left of it, however large.
-    pub async fn whole(self) -> Result<bytes::Bytes, String> {
-        match self.0 {
-            #[cfg(feature = "tls")]
-            Source::Live(response) => response.bytes().await.map_err(|error| error.to_string()),
-            Source::Opened(body) => body.whole().await,
-            Source::Buffered(body) => Ok(body.unwrap_or_default()),
         }
     }
 }
@@ -117,15 +98,9 @@ impl From<bytes::Bytes> for StreamingBody {
     }
 }
 
-/// Production implementation: `reqwest::Client`, or HTTP/1.1 over streams that an [`Open`] opens.
+/// Production implementation that delegates to `reqwest::Client`.
 pub struct ReqwestHttpClient {
-    client: Client,
-}
-
-enum Client {
-    #[cfg(feature = "tls")]
-    Reqwest(reqwest::Client),
-    Opened(Box<Opened>),
+    client: reqwest::Client,
 }
 
 impl ReqwestHttpClient {
@@ -153,37 +128,25 @@ impl ReqwestHttpClient {
                 builder = builder.add_root_certificate(certificate);
             }
         }
-        Ok(Self { client: Client::Reqwest(builder.build().map_err(|_| "cannot construct HTTP client")?) })
+        Ok(Self { client: builder.build().map_err(|_| "cannot construct HTTP client")? })
     }
 
-    /// A client whose connections `open` opens: every request goes there, whatever its URL's
-    /// host. It opens as many as it has requests in flight, and keeps an idle one for the next.
-    /// It has no proxy, redirects or retries, and no request deadline, so streams can run for as
-    /// long as they last; bound a request with `RequestBuilder::timeout` where one is wanted.
-    pub fn over(open: Arc<dyn Open>) -> Self {
-        Self { client: Client::Opened(Box::new(Opened::new(open))) }
-    }
-
-    /// [`Self::over`] one Local Endpoint: the Unix socket or, on Windows, the named pipe of this
-    /// account's at `endpoint`.
+    /// A client for one Local Endpoint: every request goes to the Unix socket or, on Windows,
+    /// the named pipe at `endpoint`, whatever its URL's host. It has no proxy, redirects,
+    /// retries or trust roots (its URLs are `http`), and no request deadline, so streams can run
+    /// for as long as they last; bound a request with `RequestBuilder::timeout` where one is
+    /// wanted. On Windows it opens the pipe without checking which account owns it.
     pub fn local(endpoint: &Path) -> Result<Self, String> {
-        Ok(Self::over(Arc::new(LocalEndpoint(endpoint.to_owned()))))
-    }
-
-    /// [`HttpClient::execute_streaming`], telling a request that was never sent from one that
-    /// got no answer. A client that isn't [`Self::over`] an opener reports only the second.
-    pub async fn send(&self, request: reqwest::Request) -> Result<http::Response<StreamingBody>, SendError> {
-        match &self.client {
-            Client::Opened(client) => Ok(client.send(request).await?.map(|body| StreamingBody(Source::Opened(body)))),
-            #[cfg(feature = "tls")]
-            Client::Reqwest(client) => {
-                let mut response = client.execute(request).await.map_err(|error| SendError::NoAnswer(error.to_string()))?;
-                let mut head = http::Response::new(());
-                *head.status_mut() = response.status();
-                *head.headers_mut() = std::mem::take(response.headers_mut());
-                Ok(head.map(|()| StreamingBody(Source::Live(response))))
-            }
-        }
+        let builder = client_builder().no_proxy().redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never());
+        // A Local Endpoint speaks plain HTTP. Without this the client reads and parses every trust
+        // root the host has, which costs more than all else a short call does.
+        #[cfg(feature = "tls")]
+        let builder = builder.tls_certs_only([]);
+        #[cfg(unix)]
+        let builder = builder.unix_socket(endpoint);
+        #[cfg(windows)]
+        let builder = builder.windows_named_pipe(endpoint.as_os_str());
+        Ok(Self { client: builder.build().map_err(|_| "cannot construct HTTP client")? })
     }
 
     /// Construct a client with the selected TLS provider and a 30-second timeout.
@@ -195,7 +158,7 @@ impl ReqwestHttpClient {
     #[cfg(feature = "tls")]
     pub fn new() -> Self {
         let client = rigging_tls::client_builder().timeout(REQUEST_TIMEOUT).build().expect("build HTTP client");
-        Self { client: Client::Reqwest(client) }
+        Self { client }
     }
 }
 
@@ -206,27 +169,51 @@ impl Default for ReqwestHttpClient {
     }
 }
 
+#[cfg(feature = "tls")]
+fn client_builder() -> reqwest::ClientBuilder {
+    rigging_tls::client_builder()
+}
+
+// Matches rigging-tls's User-Agent so a Local Endpoint sees the same client either way.
+#[cfg(not(feature = "tls"))]
+fn client_builder() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent(concat!("rigging/", env!("CARGO_PKG_VERSION")))
+}
+
 #[async_trait]
 impl HttpClient for ReqwestHttpClient {
     async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
-        let (head, body) = self.send(request).await.map_err(|error| error.to_string())?.into_parts();
-        Ok(http::Response::from_parts(head, body.whole().await?))
+        let resp = self.client.execute(request).await.map_err(|e| e.to_string())?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let body = resp.bytes().await.map_err(|e| e.to_string())?;
+        let mut builder = http::Response::builder().status(status);
+        for (name, value) in headers.iter() {
+            builder = builder.header(name, value);
+        }
+        builder.body(body).map_err(|e| e.to_string())
     }
 
     async fn execute_to_file(&self, request: reqwest::Request, _label: &ChannelLabel, path: &Path) -> Result<http::StatusCode, String> {
         use tokio::io::AsyncWriteExt;
-        let (head, mut body) = self.send(request).await.map_err(|error| error.to_string())?.into_parts();
-        if head.status.is_success() {
+        let mut response = self.client.execute(request).await.map_err(|error| error.to_string())?;
+        let status = response.status();
+        if status.is_success() {
             let mut file = tokio::fs::File::create(path).await.map_err(|error| error.to_string())?;
-            while let Some(chunk) = body.chunk().await? {
+            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
                 file.write_all(&chunk).await.map_err(|error| error.to_string())?;
             }
             file.flush().await.map_err(|error| error.to_string())?;
         }
-        Ok(head.status)
+        Ok(status)
     }
 
     async fn execute_streaming(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<StreamingBody>, String> {
-        self.send(request).await.map_err(|error| error.to_string())
+        let response = self.client.execute(request).await.map_err(|error| error.to_string())?;
+        let mut builder = http::Response::builder().status(response.status());
+        for (name, value) in response.headers() {
+            builder = builder.header(name, value);
+        }
+        builder.body(StreamingBody(Source::Live(response))).map_err(|error| error.to_string())
     }
 }

@@ -1,14 +1,9 @@
 //! Local Endpoints: a Unix socket, or on Windows a named pipe, that only this
 //! account can open.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::Path};
 
-use async_trait::async_trait;
-
-use crate::{ByteStream, Open};
+use crate::ByteStream;
 
 pub use self::platform::LocalListener;
 
@@ -16,17 +11,6 @@ pub use self::platform::LocalListener;
 /// on either platform.
 pub async fn connect(path: &Path) -> io::Result<ByteStream> {
     platform::connect(path).await
-}
-
-/// The Local Endpoint at a path, opened afresh for each stream.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct LocalEndpoint(pub PathBuf);
-
-#[async_trait]
-impl Open for LocalEndpoint {
-    async fn open(&self) -> io::Result<ByteStream> {
-        connect(&self.0).await
-    }
 }
 
 #[cfg(unix)]
