@@ -201,6 +201,22 @@ internal UI_BOX_CUSTOM_DRAW(ui_line_edit_draw)
   }
 }
 
+// Scrolls a line edit's `box`, which clips its text, to keep the cursor in
+// sight: at `cursor_off` in text ending at `text_px`, of which `visible_px`
+// shows. It scrolls no further than the text's end, so text that has got
+// shorter fills the field again.
+internal void
+ui_line_edit_scroll_to_cursor(UI_Box *box, F32 cursor_off, F32 text_px, F32 visible_px)
+{
+  // Nothing is laid out in a box's first frame.
+  if(visible_px <= 0) { return; }
+  F32 min = ClampBot(0, cursor_off - ui_top_font_size()*2.f);
+  F32 max = ClampBot(0, cursor_off + ui_top_font_size());
+  box->view_off_target.x += Min(min - box->view_off_target.x, 0);
+  box->view_off_target.x += Max(max - (box->view_off_target.x + visible_px), 0);
+  box->view_off_target.x = Min(box->view_off_target.x, ClampBot(0, text_px + ui_top_font_size() - visible_px));
+}
+
 internal UI_Signal
 ui_line_edit(TxtPt *cursor, TxtPt *mark, U8 *edit_buffer, U64 edit_buffer_size, U64 *edit_string_size_out, String8 pre_edit_value, String8 string)
 {
@@ -237,7 +253,7 @@ ui_line_edit(TxtPt *cursor, TxtPt *mark, U8 *edit_buffer, U64 edit_buffer_size, 
   
   //- rjf: build contents
   TxtPt mouse_pt = {0};
-  F32 cursor_off = 0;
+  F32 cursor_off = 0, text_px = 0;
   UI_Parent(box)
   {
     String8 edit_string = str8(edit_buffer, edit_string_size_out[0]);
@@ -252,8 +268,8 @@ ui_line_edit(TxtPt *cursor, TxtPt *mark, U8 *edit_buffer, U64 edit_buffer_size, 
     }
     else
     {
-      F32 total_text_width = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), edit_string).x;
-      ui_set_next_pref_width(ui_px(total_text_width+ui_top_font_size()*5, 1.f));
+      text_px = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), edit_string).x;
+      ui_set_next_pref_width(ui_px(text_px+ui_top_font_size()*5, 1.f));
       UI_Box *editstr_box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, "###editstr");
       UI_LineEditDrawData *draw_data = push_array(ui_build_arena(), UI_LineEditDrawData, 1);
       draw_data->edited_string = push_str8_copy(ui_build_arena(), edit_string);
@@ -295,18 +311,7 @@ ui_line_edit(TxtPt *cursor, TxtPt *mark, U8 *edit_buffer, U64 edit_buffer_size, 
   }
   
   //- rjf: focus cursor
-  {
-    Rng1F32 cursor_range_px  = r1f32(cursor_off-ui_top_font_size()*2.f, cursor_off+ui_top_font_size()*2.f);
-    Rng1F32 visible_range_px = r1f32(box->view_off_target.x, box->view_off_target.x + dim_2f32(box->rect).x);
-    cursor_range_px.min = ClampBot(0, cursor_range_px.min);
-    cursor_range_px.max = ClampBot(0, cursor_range_px.max);
-    F32 min_delta = cursor_range_px.min-visible_range_px.min;
-    F32 max_delta = cursor_range_px.max-visible_range_px.max;
-    min_delta = Min(min_delta, 0);
-    max_delta = Max(max_delta, 0);
-    box->view_off_target.x += min_delta;
-    box->view_off_target.x += max_delta;
-  }
+  ui_line_edit_scroll_to_cursor(box, cursor_off, text_px, dim_2f32(box->rect).x - ui_top_font_size());
   
   //- rjf: pop focus
   ui_pop_focus_hot();

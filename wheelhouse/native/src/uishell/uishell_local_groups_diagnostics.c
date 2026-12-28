@@ -486,6 +486,18 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     GroupsCheck(field && uishell_sidebar_local_renaming(state, uishell_sidebar_local_handle(str8_lit(".section"), section_id)) &&
                 !uishell_sidebar_section_collapsed(uishell_local_groups_view),
                 "double-clicking a section's title swaps it for a name field, leaving the section open");
+    // A name wider than the field scrolls to the cursor (#285).
+    MemorySet(state->rename_text, 'w', 200); state->rename_size = 200;
+    state->rename_cursor = state->rename_mark = txt_pt(1, 201);
+    uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+    UI_Box *long_field = uishell_sidebar_reorder_box(ui_state->root, str8(state->rename_text, 200))->parent;
+    F32 long_width = fnt_dim_from_tag_size_string(long_field->first->font, long_field->first->font_size, 0, long_field->first->tab_size, str8(state->rename_text, 200)).x;
+    F32 long_off = long_field->view_off_target.x;
+    GroupsCheck(long_off > 0 && long_off <= long_width && long_width <= long_off+dim_2f32(long_field->rect).x,
+                "a name wider than its field scrolls to the cursor at its end");
+    state->rename_cursor = state->rename_mark = txt_pt(1, 1);
+    uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
+    GroupsCheck(long_field->view_off_target.x == 0, "and back to the cursor at its start");
     char cancelled[] = "Discarded";
     MemoryCopy(state->rename_text, cancelled, sizeof(cancelled)-1); state->rename_size = sizeof(cancelled)-1;
     uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Press, WM_Key_Esc);
