@@ -1,5 +1,5 @@
 //! Optional director clock and free camera for standalone, seekable Prism films.
-use super::{block_on, Desk};
+use super::{block_on, Desk, Draw};
 use glam::Vec3;
 use prism_native_surface::WindowSurface;
 use prism_world::{Camera, Renderer, RendererOptions};
@@ -35,9 +35,6 @@ impl Free {
         Vec3::new(s * self.pitch.cos(), self.pitch.sin(), c * self.pitch.cos())
     }
 }
-
-/// The scene owns rendering and returns the current camera for manual takeover.
-pub type Draw = Box<dyn FnMut(&mut Desk<'_>, f32, Option<Camera>) -> Camera>;
 
 pub struct Film {
     pub title: &'static str,
