@@ -1245,9 +1245,6 @@ struct RD_State
   B32 bind_change_active;
   CFG_ID bind_change_binding_id;
   String8 bind_change_cmd_name;
-
-  // rjf: pre-stop focused window
-  WM_ExtWindow prestop_focused_window;
 };
 
 ////////////////////////////////

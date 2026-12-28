@@ -37,15 +37,6 @@ struct WM_Window
 };
 
 ////////////////////////////////
-//~ rjf: External Window Types
-
-typedef struct WM_ExtWindow WM_ExtWindow;
-struct WM_ExtWindow
-{
-  U64 u64[1];
-};
-
-////////////////////////////////
 //~ Native Surface Types
 
 // What a render backend needs from a window to present into it: the
@@ -333,7 +324,6 @@ internal B32            wm_window_is_maximized(WM_Window window);
 internal void           wm_window_set_maximized(WM_Window window, B32 maximized);
 internal B32            wm_window_is_minimized(WM_Window window);
 internal void           wm_window_set_minimized(WM_Window window, B32 minimized);
-internal void           wm_window_bring_to_front(WM_Window window);
 internal void           wm_window_set_monitor(WM_Window window, WM_Monitor monitor);
 internal void           wm_window_clear_custom_border_data(WM_Window handle);
 internal void           wm_window_push_custom_title_bar(WM_Window handle, F32 thickness);
@@ -343,7 +333,6 @@ internal B32            wm_window_should_draw_custom_title_bar_controls(WM_Windo
 internal F32            wm_window_native_title_bar_left_padding(WM_Window window);
 internal Rng2F32        wm_rect_from_window(WM_Window window);
 internal Rng2F32        wm_client_rect_from_window(WM_Window window);
-internal F32            wm_dpi_from_window(WM_Window window);
 internal F32            wm_layout_scale_from_window(WM_Window window);
 internal F32            wm_backing_scale_from_window(WM_Window window);
 // For a zero window, the connection alone: kind and display, as a render
@@ -416,12 +405,6 @@ internal void           wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U
 // owner: the UI then places popups without fitting them, and the window
 // manager fits them with their adjustments (wm_window_popup_place).
 internal Rng2F32        wm_window_popup_bounds(WM_Window owner);
-
-////////////////////////////////
-//~ rjf: @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow wm_focused_external_window(void);
-internal void         wm_focus_external_window(WM_ExtWindow ext_window);
 
 ////////////////////////////////
 //~ rjf: @os_hooks Monitors (Implemented Per-OS)

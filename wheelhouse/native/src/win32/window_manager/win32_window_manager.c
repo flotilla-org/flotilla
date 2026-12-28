@@ -1532,16 +1532,6 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
 }
 
 internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window != 0)
-  {
-    BringWindowToTop(window->hwnd);
-  }
-}
-
-internal void
 wm_window_set_monitor(WM_Window window_handle, WM_Monitor monitor)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(window_handle);
@@ -1645,23 +1635,11 @@ wm_client_rect_from_window(WM_Window handle)
 }
 
 internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  F32 result = 96.f;
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window != 0)
-  {
-    result = window->dpi;
-  }
-  return result;
-}
-
-internal F32
 wm_layout_scale_from_window(WM_Window handle)
 {
-  F32 result = wm_dpi_from_window(handle)/96.f;
-  result = ClampBot(1.f/16.f, result);
-  return result;
+  W32_WM_Window *window = w32_wm_window_from_handle(handle);
+  F32 dpi = window != 0 ? window->dpi : 96.f;
+  return ClampBot(1.f/16.f, dpi/96.f);
 }
 
 internal F32
@@ -1819,28 +1797,6 @@ wm_window_popup_bounds(WM_Window owner_handle)
 internal void
 wm_window_presented(WM_Window handle)
 {
-}
-
-////////////////////////////////
-//~ rjf: @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  HWND hwnd = GetForegroundWindow();
-  WM_ExtWindow result = {(U64)hwnd};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
-  HWND hwnd = (HWND)handle.u64[0];
-  if(hwnd != 0)
-  {
-    SetForegroundWindow(hwnd);
-    SetFocus(hwnd);
-  }
 }
 
 ////////////////////////////////

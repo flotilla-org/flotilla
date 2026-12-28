@@ -1135,11 +1135,6 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
   }
 }
 
-internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-}
-
 // The compositor places windows; only a fullscreen one picks its output.
 internal void
 wm_window_set_monitor(WM_Window handle, WM_Monitor monitor)
@@ -1207,12 +1202,6 @@ wm_client_rect_from_window(WM_Window handle)
   if(wm_window_match(handle, wm_window_zero())) {return r2f32p(0, 0, 0, 0);}
   WAY_WM_Window *w = way_wm_window_from_handle(handle);
   return r2f32p(0, 0, (F32)w->size.x, (F32)w->size.y);
-}
-
-internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  return 96.f*wm_backing_scale_from_window(handle);
 }
 
 // Layout is in points, as on macOS; the backing scale turns them into pixels.
@@ -1426,21 +1415,6 @@ wm_window_presented(WM_Window handle)
   w->frame_wait_since_us = now_time_us();
   w->frame_next = wl_surface_frame(w->surface);
   wl_callback_add_listener(w->frame_next, &way_wm_frame_listener, w);
-}
-
-////////////////////////////////
-//~ @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
 }
 
 ////////////////////////////////

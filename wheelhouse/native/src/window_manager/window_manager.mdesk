@@ -180,7 +180,6 @@ WM_HookTable:
   {window_set_maximized                         `void` `WM_Window window, B32 maximized` `window, maximized`}
   {window_is_minimized                          `B32` `WM_Window window` `window`}
   {window_set_minimized                         `void` `WM_Window window, B32 minimized` `window, minimized`}
-  {window_bring_to_front                        `void` `WM_Window window` `window`}
   {window_set_monitor                           `void` `WM_Window window, WM_Monitor monitor` `window, monitor`}
   {window_clear_custom_border_data              `void` `WM_Window handle` `handle`}
   {window_push_custom_title_bar                 `void` `WM_Window handle, F32 thickness` `handle, thickness`}
@@ -190,7 +189,6 @@ WM_HookTable:
   {window_native_title_bar_left_padding         `F32` `WM_Window window` `window`}
   {rect_from_window                             `Rng2F32` `WM_Window window` `window`}
   {client_rect_from_window                      `Rng2F32` `WM_Window window` `window`}
-  {dpi_from_window                              `F32` `WM_Window window` `window`}
   {layout_scale_from_window                     `F32` `WM_Window window` `window`}
   {backing_scale_from_window                    `F32` `WM_Window window` `window`}
   {native_surface                               `WM_NativeSurface` `WM_Window window` `window`}
@@ -203,8 +201,6 @@ WM_HookTable:
   {window_popup_blur                            `void` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
   {window_popup_input                           `void` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
   {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
-  {focused_external_window                      `WM_ExtWindow` `void` ` `}
-  {focus_external_window                        `void` `WM_ExtWindow ext_window` `ext_window`}
   {push_monitors_array                          `WM_MonitorArray` `Arena *arena` `arena`}
   {primary_monitor                              `WM_Monitor` `void` ` `}
   {monitor_from_window                          `WM_Monitor` `WM_Window window` `window`}

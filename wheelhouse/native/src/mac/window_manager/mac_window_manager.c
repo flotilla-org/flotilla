@@ -1187,12 +1187,6 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
 }
 
 internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-  wm_window_focus(handle);
-}
-
-internal void
 wm_window_set_monitor(WM_Window handle, WM_Monitor monitor)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
@@ -1306,18 +1300,6 @@ wm_client_rect_from_window(WM_Window handle)
   if(window != 0)
   {
     result = mac_wm_rect_from_ns_rect([[window->ns_window contentView] bounds]);
-  }
-  return result;
-}
-
-internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  F32 result = 96.f;
-  if(window != 0)
-  {
-    result = 96.f * (F32)[window->ns_window backingScaleFactor];
   }
   return result;
 }
@@ -1600,21 +1582,6 @@ wm_window_popup_bounds(WM_Window owner_handle)
                           (F32)(visible.origin.x + visible.size.width),
                           owner_h - (F32)visible.origin.y);
   return result;
-}
-
-////////////////////////////////
-//~ @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
 }
 
 ////////////////////////////////

@@ -176,7 +176,6 @@ WM_Key_COUNT,
 #define wm_window_set_maximized WM_HOOK_NAME(window_set_maximized)
 #define wm_window_is_minimized WM_HOOK_NAME(window_is_minimized)
 #define wm_window_set_minimized WM_HOOK_NAME(window_set_minimized)
-#define wm_window_bring_to_front WM_HOOK_NAME(window_bring_to_front)
 #define wm_window_set_monitor WM_HOOK_NAME(window_set_monitor)
 #define wm_window_clear_custom_border_data WM_HOOK_NAME(window_clear_custom_border_data)
 #define wm_window_push_custom_title_bar WM_HOOK_NAME(window_push_custom_title_bar)
@@ -186,7 +185,6 @@ WM_Key_COUNT,
 #define wm_window_native_title_bar_left_padding WM_HOOK_NAME(window_native_title_bar_left_padding)
 #define wm_rect_from_window WM_HOOK_NAME(rect_from_window)
 #define wm_client_rect_from_window WM_HOOK_NAME(client_rect_from_window)
-#define wm_dpi_from_window WM_HOOK_NAME(dpi_from_window)
 #define wm_layout_scale_from_window WM_HOOK_NAME(layout_scale_from_window)
 #define wm_backing_scale_from_window WM_HOOK_NAME(backing_scale_from_window)
 #define wm_native_surface WM_HOOK_NAME(native_surface)
@@ -199,8 +197,6 @@ WM_Key_COUNT,
 #define wm_window_popup_blur WM_HOOK_NAME(window_popup_blur)
 #define wm_window_popup_input WM_HOOK_NAME(window_popup_input)
 #define wm_window_popup_bounds WM_HOOK_NAME(window_popup_bounds)
-#define wm_focused_external_window WM_HOOK_NAME(focused_external_window)
-#define wm_focus_external_window WM_HOOK_NAME(focus_external_window)
 #define wm_push_monitors_array WM_HOOK_NAME(push_monitors_array)
 #define wm_primary_monitor WM_HOOK_NAME(primary_monitor)
 #define wm_monitor_from_window WM_HOOK_NAME(monitor_from_window)
@@ -245,7 +241,6 @@ internal B32 wm_window_is_maximized(WM_Window window);\
 internal void wm_window_set_maximized(WM_Window window, B32 maximized);\
 internal B32 wm_window_is_minimized(WM_Window window);\
 internal void wm_window_set_minimized(WM_Window window, B32 minimized);\
-internal void wm_window_bring_to_front(WM_Window window);\
 internal void wm_window_set_monitor(WM_Window window, WM_Monitor monitor);\
 internal void wm_window_clear_custom_border_data(WM_Window handle);\
 internal void wm_window_push_custom_title_bar(WM_Window handle, F32 thickness);\
@@ -255,7 +250,6 @@ internal B32 wm_window_should_draw_custom_title_bar_controls(WM_Window window);\
 internal F32 wm_window_native_title_bar_left_padding(WM_Window window);\
 internal Rng2F32 wm_rect_from_window(WM_Window window);\
 internal Rng2F32 wm_client_rect_from_window(WM_Window window);\
-internal F32 wm_dpi_from_window(WM_Window window);\
 internal F32 wm_layout_scale_from_window(WM_Window window);\
 internal F32 wm_backing_scale_from_window(WM_Window window);\
 internal WM_NativeSurface wm_native_surface(WM_Window window);\
@@ -268,8 +262,6 @@ internal Rng2F32 wm_window_popup_rect(WM_Window popup);\
 internal void wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
 internal void wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);\
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner);\
-internal WM_ExtWindow wm_focused_external_window(void);\
-internal void wm_focus_external_window(WM_ExtWindow ext_window);\
 internal WM_MonitorArray wm_push_monitors_array(Arena *arena);\
 internal WM_Monitor wm_primary_monitor(void);\
 internal WM_Monitor wm_monitor_from_window(WM_Window window);\
@@ -314,7 +306,6 @@ B32 (*window_is_maximized)(WM_Window window);\
 void (*window_set_maximized)(WM_Window window, B32 maximized);\
 B32 (*window_is_minimized)(WM_Window window);\
 void (*window_set_minimized)(WM_Window window, B32 minimized);\
-void (*window_bring_to_front)(WM_Window window);\
 void (*window_set_monitor)(WM_Window window, WM_Monitor monitor);\
 void (*window_clear_custom_border_data)(WM_Window handle);\
 void (*window_push_custom_title_bar)(WM_Window handle, F32 thickness);\
@@ -324,7 +315,6 @@ B32 (*window_should_draw_custom_title_bar_controls)(WM_Window window);\
 F32 (*window_native_title_bar_left_padding)(WM_Window window);\
 Rng2F32 (*rect_from_window)(WM_Window window);\
 Rng2F32 (*client_rect_from_window)(WM_Window window);\
-F32 (*dpi_from_window)(WM_Window window);\
 F32 (*layout_scale_from_window)(WM_Window window);\
 F32 (*backing_scale_from_window)(WM_Window window);\
 WM_NativeSurface (*native_surface)(WM_Window window);\
@@ -337,8 +327,6 @@ Rng2F32 (*window_popup_rect)(WM_Window popup);\
 void (*window_popup_blur)(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
 void (*window_popup_input)(WM_Window popup, Rng2F32 *rects, U64 count);\
 Rng2F32 (*window_popup_bounds)(WM_Window owner);\
-WM_ExtWindow (*focused_external_window)(void);\
-void (*focus_external_window)(WM_ExtWindow ext_window);\
 WM_MonitorArray (*push_monitors_array)(Arena *arena);\
 WM_Monitor (*primary_monitor)(void);\
 WM_Monitor (*monitor_from_window)(WM_Window window);\
@@ -383,7 +371,6 @@ wm_##prefix##_window_is_maximized,\
 wm_##prefix##_window_set_maximized,\
 wm_##prefix##_window_is_minimized,\
 wm_##prefix##_window_set_minimized,\
-wm_##prefix##_window_bring_to_front,\
 wm_##prefix##_window_set_monitor,\
 wm_##prefix##_window_clear_custom_border_data,\
 wm_##prefix##_window_push_custom_title_bar,\
@@ -393,7 +380,6 @@ wm_##prefix##_window_should_draw_custom_title_bar_controls,\
 wm_##prefix##_window_native_title_bar_left_padding,\
 wm_##prefix##_rect_from_window,\
 wm_##prefix##_client_rect_from_window,\
-wm_##prefix##_dpi_from_window,\
 wm_##prefix##_layout_scale_from_window,\
 wm_##prefix##_backing_scale_from_window,\
 wm_##prefix##_native_surface,\
@@ -406,8 +392,6 @@ wm_##prefix##_window_popup_rect,\
 wm_##prefix##_window_popup_blur,\
 wm_##prefix##_window_popup_input,\
 wm_##prefix##_window_popup_bounds,\
-wm_##prefix##_focused_external_window,\
-wm_##prefix##_focus_external_window,\
 wm_##prefix##_push_monitors_array,\
 wm_##prefix##_primary_monitor,\
 wm_##prefix##_monitor_from_window,\

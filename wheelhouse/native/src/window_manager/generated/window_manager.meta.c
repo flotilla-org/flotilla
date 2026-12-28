@@ -23,7 +23,6 @@ internal B32 wm_window_is_maximized(WM_Window window) { return wm_backend->windo
 internal void wm_window_set_maximized(WM_Window window, B32 maximized) { return wm_backend->window_set_maximized(window, maximized); }
 internal B32 wm_window_is_minimized(WM_Window window) { return wm_backend->window_is_minimized(window); }
 internal void wm_window_set_minimized(WM_Window window, B32 minimized) { return wm_backend->window_set_minimized(window, minimized); }
-internal void wm_window_bring_to_front(WM_Window window) { return wm_backend->window_bring_to_front(window); }
 internal void wm_window_set_monitor(WM_Window window, WM_Monitor monitor) { return wm_backend->window_set_monitor(window, monitor); }
 internal void wm_window_clear_custom_border_data(WM_Window handle) { return wm_backend->window_clear_custom_border_data(handle); }
 internal void wm_window_push_custom_title_bar(WM_Window handle, F32 thickness) { return wm_backend->window_push_custom_title_bar(handle, thickness); }
@@ -33,7 +32,6 @@ internal B32 wm_window_should_draw_custom_title_bar_controls(WM_Window window) {
 internal F32 wm_window_native_title_bar_left_padding(WM_Window window) { return wm_backend->window_native_title_bar_left_padding(window); }
 internal Rng2F32 wm_rect_from_window(WM_Window window) { return wm_backend->rect_from_window(window); }
 internal Rng2F32 wm_client_rect_from_window(WM_Window window) { return wm_backend->client_rect_from_window(window); }
-internal F32 wm_dpi_from_window(WM_Window window) { return wm_backend->dpi_from_window(window); }
 internal F32 wm_layout_scale_from_window(WM_Window window) { return wm_backend->layout_scale_from_window(window); }
 internal F32 wm_backing_scale_from_window(WM_Window window) { return wm_backend->backing_scale_from_window(window); }
 internal WM_NativeSurface wm_native_surface(WM_Window window) { return wm_backend->native_surface(window); }
@@ -46,8 +44,6 @@ internal Rng2F32 wm_window_popup_rect(WM_Window popup) { return wm_backend->wind
 internal void wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity) { return wm_backend->window_popup_blur(popup, rect, radius, opacity); }
 internal void wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count) { return wm_backend->window_popup_input(popup, rects, count); }
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner) { return wm_backend->window_popup_bounds(owner); }
-internal WM_ExtWindow wm_focused_external_window(void) { return wm_backend->focused_external_window( ); }
-internal void wm_focus_external_window(WM_ExtWindow ext_window) { return wm_backend->focus_external_window(ext_window); }
 internal WM_MonitorArray wm_push_monitors_array(Arena *arena) { return wm_backend->push_monitors_array(arena); }
 internal WM_Monitor wm_primary_monitor(void) { return wm_backend->primary_monitor( ); }
 internal WM_Monitor wm_monitor_from_window(WM_Window window) { return wm_backend->monitor_from_window(window); }

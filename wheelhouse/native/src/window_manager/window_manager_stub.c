@@ -129,11 +129,6 @@ wm_window_set_minimized(WM_Window window, B32 minimized)
 }
 
 internal void
-wm_window_bring_to_front(WM_Window window)
-{
-}
-
-internal void
 wm_window_set_monitor(WM_Window window, WM_Monitor monitor)
 {
 }
@@ -182,12 +177,6 @@ wm_client_rect_from_window(WM_Window window)
 {
   Rng2F32 rect = r2f32(v2f32(0, 0), wm_stub_size);
   return rect;
-}
-
-internal F32
-wm_dpi_from_window(WM_Window window)
-{
-  return 96.f;
 }
 
 internal F32
@@ -258,21 +247,6 @@ internal Rng2F32
 wm_window_popup_bounds(WM_Window owner)
 {
   return wm_client_rect_from_window(owner);
-}
-
-////////////////////////////////
-//~ rjf: @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
 }
 
 ////////////////////////////////

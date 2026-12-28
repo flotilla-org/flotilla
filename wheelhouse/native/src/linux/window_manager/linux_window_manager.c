@@ -894,13 +894,6 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
 }
 
 internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return;}
-  // TODO(rjf)
-}
-
-internal void
 wm_window_set_monitor(WM_Window handle, WM_Monitor monitor)
 {
   if(wm_window_match(handle, wm_window_zero())) {return;}
@@ -985,18 +978,9 @@ wm_client_rect_from_window(WM_Window handle)
 }
 
 internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  // TODO(rjf)
-  return 96.f;
-}
-
-internal F32
 wm_layout_scale_from_window(WM_Window handle)
 {
-  F32 result = wm_dpi_from_window(handle)/96.f;
-  result = ClampBot(1.f/16.f, result);
-  return result;
+  return 1.f;
 }
 
 internal F32
@@ -1232,23 +1216,6 @@ wm_window_presented(WM_Window handle)
     XSyncSetCounter(lnx_wm_state->display, w->counter_xid, value);
     XFlush(lnx_wm_state->display);
   }
-}
-
-////////////////////////////////
-//~ rjf: @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  // TODO(rjf)
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
-  // TODO(rjf)
 }
 
 ////////////////////////////////
