@@ -33,6 +33,7 @@ macro_rules! over_both_providers {
 over_both_providers!(
     a_leftover_environment_is_reclaimed_after_its_grace,
     a_restarted_daemon_adopts_its_running_vessels,
+    a_restarted_daemon_leaves_the_checkouts_in_its_vessels_to_them,
     a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing,
     a_crew_whose_vessel_cannot_be_looked_at_keeps_its_session_until_it_can,
     a_silent_agent_holds_up_no_other_crew_at_a_daemon_start,
@@ -95,6 +96,22 @@ async fn a_restarted_daemon_adopts_its_running_vessels(kind: &str) {
         .wait_row("its environment Gone", "environment", "", |row| text(row, "resource.name") == name && text(row, "state") == "Gone")
         .await;
     assert_eq!(daemon.counts().environments_destroyed, 1);
+}
+
+// A crew's checkout is in its vessel, where its host cannot look: a restarted daemon keeps the
+// checkout as it is recorded, and reports no failure to look at it (#4735).
+async fn a_restarted_daemon_leaves_the_checkouts_in_its_vessels_to_them(kind: &str) {
+    let crew = WaitingCrew::aboard(kind).await;
+    let made = crew.daemon.wait_row("its checkout", "checkout", "", |row| text(row, "state") == "Realised").await;
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let daemon = crew.daemon.restart().await;
+    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    let rows = daemon.rows("checkout", "").await;
+    let kept = rows.iter().find(|row| text(row, "resource.name") == text(&made, "resource.name")).expect("its checkout");
+    assert_eq!(text(kept, "state"), "Realised", "{kept:?}");
+    let failed: Vec<_> = logs.lines().into_iter().filter(|line| line.contains("kind=\"Checkout\"")).collect();
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 /// The command that reads a running vessel's variables.
