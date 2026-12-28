@@ -54,6 +54,9 @@ const FIRST_READ: u64 = 256 * 1024;
 /// opens anew rather than going on.
 const READ_ENOUGH: u64 = 8 * 1024 * 1024;
 
+/// The number an event had at its crew's server, and what it is passed on as.
+type Passed = Result<(u64, Vec<Event>), String>;
+
 /// How soon after a crew's stream closed its session's record says it has ended, if that is why.
 const SAID_WITHIN: Duration = Duration::from_secs(10);
 
@@ -83,7 +86,7 @@ struct Seat {
 /// A session as it is read: from its transcript, or while it runs in Fearnought, from there.
 enum Told {
     Transcript(Seat),
-    Fearnought(Fed),
+    Fearnought(Box<Fed>),
 }
 
 /// A running session whose conversation its vessel's Fearnought server has.
@@ -371,7 +374,7 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
     let feeder = launch.as_ref().and_then(|launch| launch.feeder()).filter(|_| !ended);
     if let (Some(feeder), Some((_, thread))) = (feeder, state.identity()) {
         let (home, thread) = (session.home.to_string(), thread.to_owned());
-        return Ok(Told::Fearnought(Fed { name: name.to_owned(), home, thread, feeder: feeder.clone() }));
+        return Ok(Told::Fearnought(Box::new(Fed { name: name.to_owned(), home, thread, feeder: feeder.clone() })));
     }
     let ran = launch.as_ref().and_then(|launch| launch.agent()).map(|agent| agent.adapter.as_str());
     let harness = state.identity().map(|(harness, _)| harness).or(ran);
@@ -409,7 +412,7 @@ impl Conversations for Reader {
         let watch = EngineWatch::start(service, [Sessions::CODE]).map_err(unread)?;
         let seat = match self.told(address).await? {
             Told::Transcript(seat) => seat,
-            Told::Fearnought(fed) => return self.passed_on(address, fed, watch, after).await,
+            Told::Fearnought(fed) => return self.passed_on(address, *fed, watch, after).await,
         };
         if seat.ended {
             let finished = match (self.finished(&seat).await, after) {
@@ -506,7 +509,7 @@ struct Feed {
     socket: PathBuf,
     watch: EngineWatch,
     /// None once it closed or failed.
-    events: Option<BoxStream<'static, Result<(u64, Vec<Event>), String>>>,
+    events: Option<BoxStream<'static, Passed>>,
     /// Until when the session's record may say that its end closed the stream, and why else it did.
     closed: Option<(Instant, Option<String>)>,
     /// The newest of the server's events read.

@@ -151,8 +151,11 @@ mod tests {
 
     const BYTE: u64 = 16;
 
+    /// A message's id, role, origin and text.
+    type Message = (String, Role, serde_json::Value, String);
+
     /// The messages a prompt of `text` is told as, and the `seq` of each event, a run's start after it.
-    fn told(text: &str) -> (Vec<(String, Role, serde_json::Value, String)>, Vec<u64>) {
+    fn told(text: &str) -> (Vec<Message>, Vec<u64>) {
         let id = || "m".to_owned();
         let events = attributed(
             vec![

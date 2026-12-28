@@ -179,7 +179,9 @@ latest of each state document. Pages back stop at the oldest kept event.
 
 flotillad reads its crews' Claude Code transcripts with a translator of its own,
 `flotilla/crates/flotilla-connector-claude-code/src/conversation.rs`, held to the same
-`fixtures/claude-code` recordings: change both together.
+`fixtures/claude-code` recordings: change both together. It reads Codex's rollouts too
+(`flotilla/crates/flotilla-connector-codex/src/conversation.rs`), showing each tool as the Codex feeder
+does: a change to how that feeder shows one belongs in both.
 
 The Codex feeder needs Node 22 or later, for its WebSocket. With `--url` it
 reaches an app-server started elsewhere. With `--spawn` it starts
