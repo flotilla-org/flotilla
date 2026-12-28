@@ -498,7 +498,7 @@ impl EnvironmentProvider for TestInteriorEnvironmentProvider {
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
     }
 
@@ -536,7 +536,7 @@ impl EnvironmentProvider for RequestedInteriorEnvironmentProvider {
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
     }
 
@@ -570,7 +570,7 @@ impl EnvironmentProvider for AdoptionEnvironmentProvider {
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
     }
 
@@ -611,7 +611,7 @@ impl EnvironmentProvider for SupervisingEnvironmentProvider {
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
     }
 
@@ -649,7 +649,7 @@ impl EnvironmentProvider for CapturingFailingEnvironmentProvider {
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         *self.prepared_auth.lock().await = Some(opts.prepared_auth.clone());
         Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
     }
@@ -773,7 +773,7 @@ impl EnvironmentProvider for ListingEnvironmentProvider {
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         Ok(flotilla_environment::environment::PreparedEnvironment::new(&Arc::new(()), ()))
     }
 

@@ -33,7 +33,8 @@ pub struct EnvironmentFixture {
     pub environments: Arc<EngineEnvironments>,
     /// The engine's readings, serving [`Self::environments`].
     pub reads: Arc<dyn LifecycleReads>,
-    staged: StagedFacts,
+    /// What a controller over [`Self::lifecycles`] stages its launches' facts in.
+    pub staged: StagedFacts,
 }
 
 impl Default for EnvironmentFixture {

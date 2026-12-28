@@ -302,8 +302,8 @@ impl flotilla_environment::environment::EnvironmentProvider for ListingInterleav
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
-        Err("not used".to_string())
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
+        Err("not used".into())
     }
 
     async fn provision(

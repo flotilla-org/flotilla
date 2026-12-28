@@ -194,7 +194,7 @@ struct Settings {
     /// Sail's image builder, which its SDKs call over gRPC.
     builder_url: String,
     /// How long prepare waits for Sail to build an image it has not built:
-    /// queueing included, under drydockd's 600 s for a prepare.
+    /// queueing included.
     build_seconds: u64,
 }
 impl Default for Settings {
@@ -623,6 +623,13 @@ impl Provider for Sail {
             semantics: Semantics { token_is_id: true, ..Semantics::default() },
             ..remote
         }
+    }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![
+            TimeLimit::new("prepare", self.settings.build_seconds),
+            TimeLimit::new("provision", self.settings.create_seconds),
+            TimeLimit::new("files", self.settings.upload_seconds),
+        ]
     }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]

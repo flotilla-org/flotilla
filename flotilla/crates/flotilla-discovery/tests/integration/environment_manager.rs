@@ -92,7 +92,11 @@ struct MockEnvironmentProvider {
 #[async_trait]
 impl EnvironmentProvider for MockEnvironmentProvider {
     flotilla_discovery_testkit::injected_environment_provider!();
-    async fn prepare(&self, _spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        _spec: &flotilla_resources::EnvironmentSpec,
+        _opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, EnvironmentProvisionError> {
         Ok(PreparedEnvironment::new(&Arc::new(()), ()))
     }
 
