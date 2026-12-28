@@ -282,3 +282,21 @@ fn a_crew_is_each_roles_current_session() {
     assert_eq!(fleet.subjects.crew("project:wheelhouse/convoy:none"), None);
     assert_eq!(fleet.subjects.crew("project:wheelhouse"), None);
 }
+
+/// A session's log is listed under the session's address, before it and
+/// after it has gone, and says nothing of the crew.
+#[test]
+fn a_sessions_log_does_not_list_it_in_a_crew() {
+    let mut fleet = Fleet::new();
+    let address = session_address("coder%231", "c1", "coder");
+    fleet.rows("session_logs", vec![json!({"address": address, "store": "s3", "closed": true})]);
+    assert_eq!(fleet.subjects.crew(&address), None);
+
+    fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active")]);
+    fleet.rows("agent_session", vec![session("coder%231", "c1", "coder", "Live")]);
+    let member = fleet.subjects.crew(&address).unwrap().session.unwrap();
+    assert_eq!((member.label.as_str(), member.running), ("coder", true));
+
+    fleet.send("agent_session", json!({"type": "delete", "key": ["feta", "coder%231"]}));
+    assert_eq!(fleet.subjects.crew(&address), None);
+}

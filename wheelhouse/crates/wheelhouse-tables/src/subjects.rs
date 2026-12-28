@@ -105,6 +105,8 @@ struct Read {
     subject: Option<Subject>,
     label: Option<String>,
     state: Option<String>,
+    /// Its table says how its subjects stand, as the one that lists them does.
+    lists: bool,
     inbox: Option<String>,
     badges: Vec<String>,
     /// A change request's readiness, from a row that observes it.
@@ -433,6 +435,7 @@ impl Subjects {
             identity,
             label: subject.as_ref().and_then(|_| fields("caption").find_map(shown)),
             state: subject.as_ref().and_then(|_| fields("state").find_map(compared)),
+            lists: schema.role_fields("state").next().is_some(),
             inbox: subject.as_ref().and_then(|_| fields("inbox").find_map(compared)),
             badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
             readiness: (subject.is_some() && table.name == CHANGE_REQUESTS)
@@ -566,11 +569,12 @@ impl Subjects {
     }
 
     /// The crew of the convoy at `address`, or of the one the session there
-    /// is in: `None` where no such row has come.
+    /// is in: `None` where no table lists it. A session's log has a row too,
+    /// which outlives the session's own.
     pub fn crew(&self, address: &str) -> Option<Crew> {
         let subject = Subject { kind: address_kind(address)?.to_owned(), address: address.to_owned() };
         let rows = |subject: &Subject| self.rows_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row));
-        let own = rows(&subject).next()?;
+        let own = rows(&subject).find(|read| read.lists || subject.kind != SESSION_KIND)?;
         let (convoy, session) = match subject.kind.as_str() {
             CONVOY_KIND => (Some(subject.clone()), None),
             SESSION_KIND => (rows(&subject).find_map(|read| read.parent.clone()), Some(Member::of(own)?)),

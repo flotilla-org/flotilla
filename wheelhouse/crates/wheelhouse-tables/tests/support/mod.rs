@@ -22,6 +22,7 @@ pub fn listing() -> Listing {
         {"kind": "AgentSession", "tables": ["agent_session"], "subjects": ["agent_session"], "facets": ["agent_session"]},
         {"kind": "TerminalSession", "tables": ["terminal_session"], "facets": ["terminal_session"]},
         {"kind": "Process", "tables": ["process"], "facets": ["process"]},
+        {"kind": "SessionLog", "tables": ["session_logs"], "subjects": ["session_logs"]},
     ]}))
     .unwrap()
 }
@@ -107,6 +108,12 @@ pub fn description(table: &str) -> Json {
                 "reference": {"resource": "agent_session", "fields": ["resource.home", "resource.name"]}, "relation": "facet-of"}],
             "facets": [{"recipe": "agent-session", "label": "Conversation", "presentation": "conversation", "endpoint": {"scope": "scope", "name": "name", "label": "label", "thread": "thread"},
                 "state": "openable", "reachable": ["Realised"], "reason": "unreachable"}],
+        }),
+        // What was saved of each session, by the session's own address.
+        "session_logs" => json!({
+            "fields": [field("address", &["key"]), field("store", &[]), json!({"name": "closed", "type": "boolean"})],
+            "primaryKey": ["address"],
+            "subject": {"kind": "session", "field": "address"},
         }),
         other => panic!("no table {other}"),
     }
