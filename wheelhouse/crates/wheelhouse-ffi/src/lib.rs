@@ -305,7 +305,7 @@ unsafe fn provider(provider: Text) -> Result<String, String> {
 /// was built against.
 #[no_mangle]
 pub extern "C" fn wheelhouse_abi_version() -> u32 {
-    26
+    27
 }
 /// A sidebar configured with a template catalog (KDL), or NULL with an
 /// error.
@@ -646,6 +646,61 @@ pub unsafe extern "C" fn wheelhouse_observe_workdirs(
     .is_some() as u32
 }
 
+/// Replace the workspaces something a person started still runs in, such as
+/// a terminal of their own: no finished crew's workspace closes by itself,
+/// or by CLOSE_FINISHED, while it is one of these.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_observe_running(
+    h: *mut WheelhouseCore,
+    workspaces: *const WorkspaceIdView,
+    count: usize,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.sidebar.observe_running(slice(workspaces, count)?.iter().map(|&id| id.into()));
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// Follow finished crews' workspaces up to `unix_ms`, the wall clock's time
+/// in milliseconds: the effects close those due, and ask how crews ended
+/// (READ_OUTCOME). Call it after each change and at the time it wrote to
+/// `next_out` (0 for none), when the next one closes. Returns whether there
+/// are effects to take; with nothing changed or due it allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_follow_finished(
+    h: *mut WheelhouseCore,
+    unix_ms: u64,
+    next_out: *mut u64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.effects.extend(h.sidebar.follow_finished(unix_ms));
+        if let Some(next) = next_out.as_mut() {
+            *next = h.sidebar.next_finished_close().unwrap_or(0);
+        }
+        Ok(!h.effects.is_empty() as u32)
+    })
+    .unwrap_or(0)
+}
+
+/// Complete a READ_OUTCOME effect's request with the state read, empty where
+/// there was none. Unknown or repeated request IDs are ignored.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_complete_outcome(
+    h: *mut WheelhouseCore,
+    request_id: u64,
+    state: Text,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        h.sidebar.complete_outcome(request_id, Some(state.borrow()?).filter(|state| !state.is_empty()));
+        Ok(())
+    })
+    .is_some() as u32
+}
+
 /// The host focused the workspace.
 pub const WHEELHOUSE_COMPLETE_FOCUS: u32 = 0;
 /// The host materialized a workspace: workspace_id is its new ID.
@@ -785,6 +840,12 @@ pub const WHEELHOUSE_EFFECT_OPEN_IN_SPLIT: u32 = 8;
 /// (wheelhouse_tables_provider_run), then complete request_id:
 /// WHEELHOUSE_COMPLETE_VERB, or WHEELHOUSE_COMPLETE_ERROR with why not.
 pub const WHEELHOUSE_EFFECT_INVOKE_VERB: u32 = 9;
+/// Say recipe where the person sees it; needs no completion.
+pub const WHEELHOUSE_EFFECT_SAY: u32 = 10;
+/// Read the state of entity, a finished crew, from its row
+/// (wheelhouse_tables_provider_read_state of its provider), then
+/// wheelhouse_complete_outcome with it.
+pub const WHEELHOUSE_EFFECT_READ_OUTCOME: u32 = 11;
 
 /// A placement key as hosts see it ([`PlacementKey::encode`]).
 pub(crate) fn encode_key(key: &PlacementKey) -> String {
@@ -1312,12 +1373,12 @@ pub struct EffectView {
     /// Kept Workspace, workspace_id, which the host reopens and completes
     /// with rather than making a new one.
     pub kept: u32,
-    /// A MATERIALIZE, INSPECT or INVOKE_VERB effect's entity; empty otherwise.
+    /// A MATERIALIZE, INSPECT, INVOKE_VERB or READ_OUTCOME effect's entity; empty otherwise.
     pub entity: EntityView,
     /// The workspace's name, or an INVOKE_VERB effect's verb.
     pub name: Text,
     /// A MATERIALIZE effect's recipe, an OPEN_URL or COPY_URL effect's URL,
-    /// or an INVOKE_VERB effect's reason.
+    /// an INVOKE_VERB effect's reason, or what a SAY effect says.
     pub recipe: Text,
     pub has_cwd: u32,
     pub cwd: Text,
@@ -1410,6 +1471,15 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
             v.entity = EntityView::of(entity);
             v.name = Text::borrowed(verb);
             v.recipe = Text::borrowed(reason);
+        }
+        HostEffect::Say { text } => {
+            v.kind = WHEELHOUSE_EFFECT_SAY;
+            v.recipe = Text::borrowed(text);
+        }
+        HostEffect::ReadOutcome { request_id, entity } => {
+            v.kind = WHEELHOUSE_EFFECT_READ_OUTCOME;
+            v.request_id = *request_id;
+            v.entity = EntityView::of(entity);
         }
         // Run when the intent is applied, and never queued for the host.
         HostEffect::RunCommand { .. } => return 0,

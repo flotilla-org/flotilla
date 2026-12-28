@@ -64,8 +64,7 @@ too.
 ## What a strip lists
 
 The loops match by the sidebar's rules: a visibility policy applies, ended
-subjects are left out while Show finished is off (unless retained for an open
-workspace), a join on a provider's entity stays within that provider, and the
+subjects are left out (unless retained for an open workspace), a join on a provider's entity stays within that provider, and the
 subject itself is never listed.
 
 The strip follows the catalog. Read it again when the snapshot's revision
@@ -114,10 +113,11 @@ entry in the host's list. The strip has no icon or tone settings of its own.
   same `status`, `attention` and `icon` as the entry, so the subject's own
   item and the hover card draw the same icon as the chip.
 
-- `wheelhouse_strip_shown(h, subject, views_not_showing, layouts)` says
+- `wheelhouse_strip_shown(h, subject, views_not_showing, layouts, adjusted)` says
   whether a workspace shows its strip at all: always when its subject's kind
   declares a `strip` (before the catalog has the subject, too), otherwise
-  only when a View isn't showing or there is a second layout.
+  only when a View isn't showing, there is a second layout, or the current
+  one has been rearranged (its *Reset layout* is only here).
 
 The other sections of the strip come from the workspace:
 

@@ -11,7 +11,7 @@ use binnacle_format::Timestamp;
 use serde_json::{json, Value as Json};
 use support::*;
 use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{Acting, Ask, Came, Link, Metrics, Provider, Reads, Slot, Subject, Table, Ticket};
+use wheelhouse_tables::{Acting, Ask, Came, Link, Metrics, Provider, Reads, Refused, Slot, StateRead, Subject, Table, Ticket};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const HOUR: i64 = 3600;
@@ -176,4 +176,51 @@ fn a_provider_watches_what_is_listed_and_says_what_came_of_a_run() {
     provider.poll();
     let [answer] = <[_; 1]>::try_from(provider.answers()).expect("one answer");
     assert_eq!((answer.ticket, answer.outcome), (ticket, Err("no answer came from the fleet (it closed)".into())));
+}
+
+/// A subject that has retired is in no listing: its state is read from its
+/// row by its address, from the table that states its kind.
+#[test]
+fn a_provider_reads_a_subjects_state_by_its_address() {
+    let mut provider = Provider::new(random);
+    let listing = asks(&mut provider)[0].0;
+    let listed = json!({"kinds": [{"kind": "Convoy", "root": "convoys", "tables": ["convoys"], "subjects": ["convoys"]}]});
+    provider.receive(listing, Came::Read(listed.to_string().into_bytes()));
+    provider.poll();
+    let watch = watch_of(&asks(&mut provider), "convoys");
+    give(&mut provider, watch, opened(description("convoys"), vec![]));
+    provider.poll();
+    asks(&mut provider);
+
+    let subject = Subject { kind: "convoy".into(), address: "project:wheelhouse/convoy:c1".into() };
+    let answered = |rows: Vec<Json>| {
+        let lines = [json!({"type": "table", "schema": description("convoys")}), json!({"type": "rows", "rows": rows})];
+        Came::Read(lines.map(|line| format!("{line}\n")).concat().into_bytes())
+    };
+    let refused = Came::Refused(Refused { status: 404, why: "no".into() });
+    let cases = [
+        (answered(vec![convoy("c1", "wheelhouse", "coder", "Landed")]), Some("Landed")),
+        (answered(vec![]), None),
+        (Came::Read(b"<html>".to_vec()), None),
+        (refused, None),
+    ];
+    for (request, (came, state)) in cases.into_iter().enumerate() {
+        let ticket = Ticket { window: 1, request: request as u64 };
+        provider.read_state(ticket, &subject);
+        let asked = asks(&mut provider);
+        let [(slot, Ask::Read(path, Duration::ZERO))] = asked.as_slice() else { panic!("{asked:?}") };
+        assert_eq!(
+            path,
+            "/tables/convoys/rows?format=jsonl&namespace=flotilla&where=address%20%3D%3D%20%22project%3Awheelhouse%2Fconvoy%3Ac1%22"
+        );
+        let closed = if matches!(came, Came::Refused(_)) { vec![(*slot, Ask::Close)] } else { vec![] };
+        provider.receive(*slot, came);
+        provider.poll();
+        assert_eq!(asks(&mut provider), closed, "a refused read isn't asked again");
+        assert_eq!(provider.states(), [StateRead { ticket, state: state.map(str::to_owned) }]);
+    }
+    // No table states a kind it hasn't: nothing is asked.
+    let ticket = Ticket { window: 1, request: 9 };
+    provider.read_state(ticket, &Subject { kind: "vessel".into(), address: "vessel:v".into() });
+    assert_eq!((asks(&mut provider), provider.states()), (vec![], vec![StateRead { ticket, state: None }]));
 }

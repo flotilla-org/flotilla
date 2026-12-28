@@ -22,8 +22,8 @@ an interim shape. A convoy row should instead carry them as compact chips:
   `+N` overflow. Workspace actions should become fewer as more of them are
   projected into larger views, for example the overview TUI and a project's
   standing roles combining into one project-level workspace.
-- Closed and merged subjects follow Show finished, as now. Attention keeps
-  standalone PR rows, since there the PR itself is what needs action.
+- Attention keeps standalone PR rows, since there the PR itself is what needs
+  action.
 
 Row anatomy, left to right: kind icon, name, chip area, the fixed trailing
 status slot (`andamento-native-reconciliation.md`). Under width pressure the

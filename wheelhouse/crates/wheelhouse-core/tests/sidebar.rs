@@ -808,11 +808,6 @@ fn multiple_directories_associate_multiple_entities_but_not_explicit_workspace()
 
 fn retained_sidebar() -> Sidebar {
     let mut sidebar = sidebar();
-    sidebar
-        .configure(&format!(
-            "{CONFIG}\ndisplay-variable \"show-finished\" type=\"bool\" default=false label=\"Show finished\" icon=\"F\"\n"
-        ))
-        .unwrap();
     let request = open(&mut sidebar);
     sidebar.complete(request, Ok(Some(W42)));
     sidebar.observe(vec![workspace()], vec![]);
@@ -863,8 +858,8 @@ fn ended_workspace_lifecycle_scenarios() {
         };
         for time in [102, 103] {
             sidebar.feed(time, [end.clone()]);
-            // Open ended subjects stay on their original path, marked ended,
-            // with Show finished off; a generic fallback is insufficient.
+            // Open ended subjects stay on their original path, marked ended;
+            // a generic fallback is insufficient.
             let snapshot = sidebar.snapshot();
             let nodes = workspace_nodes(&snapshot.surface);
             assert!(!nodes.is_empty(), "{signal} at {time}");
@@ -876,10 +871,8 @@ fn ended_workspace_lifecycle_scenarios() {
                 "{signal} at {time}: {nodes:?}"
             );
         }
-        sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
         sidebar.tick(u64::MAX - 1);
         let snapshot = sidebar.snapshot();
-        // Show finished exposes the original subject and its project path, marked ended.
         let nodes = workspace_nodes(&snapshot.surface);
         assert!(!nodes.is_empty(), "{signal}");
         assert!(
@@ -915,7 +908,7 @@ fn disconnect_and_reconnect_preserve_subject_path_without_ending() {
     );
     sidebar.feed(101, [publication.clone()]);
     // A disconnect leaves the provider stale: the bound workspace remains
-    // under its subject and does not require Show finished.
+    // under its subject.
     sidebar.set_provider_stale(PROVIDER, true);
     for time in [111, 112, 1000] {
         sidebar.tick(time);
@@ -975,11 +968,7 @@ fn nonterminal_convoy_phases_do_not_end_workspace() {
 #[test]
 fn standing_role_outlives_terminal_attempt_phase() {
     // Lifted attempt facts are not a terminal phase of the standing role.
-    let mut sidebar = Sidebar::new(&format!(
-        "{}\ndisplay-variable \"show-finished\" type=\"bool\" default=false label=\"Show finished\" icon=\"F\"\n",
-        CONFIG.replace("vessel", "role")
-    ))
-    .unwrap();
+    let mut sidebar = Sidebar::new(&CONFIG.replace("vessel", "role")).unwrap();
     sidebar.feed(
         100,
         [
@@ -1015,8 +1004,6 @@ fn authoritative_ancestor_removal_retains_workspace_path_as_ended() {
     removal.unset = vec!["entity.kind".into(), "entity.id".into(), "flotilla.project".into(), "display.label".into()];
     sidebar.feed(102, [removal]);
     // A removed ancestor is authoritative, unlike a lease-expired ancestor.
-    assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
-    sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
     let snapshot = sidebar.snapshot();
     let project = &snapshot.surface.sections[0].nodes[0];
     assert_eq!(project.entity, entity("project", "p"));
@@ -1047,8 +1034,6 @@ fn reassertion_after_authoritative_removal_is_stale_for_the_same_identity() {
     sidebar.feed(103, [publication]);
     // Identity and recipe reassertions carry no positive lifecycle evidence;
     // reconnecting with just these facts does not revive an ended subject.
-    assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
-    sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
     assert!(workspace_nodes(&sidebar.snapshot().surface)
         .iter()
         .any(|n| n.facts.get("presentation.ended") == Some(&MetadataValue::Bool(true))));
@@ -1058,7 +1043,6 @@ fn reassertion_after_authoritative_removal_is_stale_for_the_same_identity() {
 fn closing_many_removed_workspaces_releases_retained_catalog_history() {
     let mut sidebar = retained_sidebar();
     sidebar.observe(vec![], vec![]);
-    sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
     // Generate many sequential identities on the same client. After each close,
     // its removed subject must leave the surface rather than grow retained history.
     for index in 0..24 {
@@ -1154,8 +1138,6 @@ fn shared_ancestor_survives_one_child_end_and_close() {
     assert!(project.children.iter().any(|n| n.entity.id == "sibling"
         && matches!(n.state, PresentationState::Live { workspace_id: W80, .. })
         && !n.facts.contains_key("presentation.ended")));
-    sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
-    assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
     sidebar.observe(vec![sibling], vec![]);
     // Closing just the ended workspace releases its history while the shared
     // ancestor remains present for the other open workspace.
@@ -1180,8 +1162,6 @@ fn one_producer_retraction_preserves_other_identity_owner() {
     remove.source_id = "other".into();
     sidebar.feed(103, [remove]);
     assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
-    sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
-    assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
 }
 
 #[test]
@@ -1203,11 +1183,6 @@ fn an_individual_fact_unset_is_not_resurrected_on_a_live_subject() {
 #[test]
 fn removal_after_first_topology_needs_no_intervening_snapshot() {
     let mut sidebar = sidebar();
-    sidebar
-        .configure(&format!(
-            "{CONFIG}\ndisplay-variable \"show-finished\" type=\"bool\" default=false label=\"Show finished\" icon=\"F\"\n"
-        ))
-        .unwrap();
     sidebar.feed(101, [patch(entity("vessel", "v"), &[("entity.kind", text("vessel")), ("entity.id", text("v"))])]);
     let request = open(&mut sidebar);
     sidebar.complete(request, Ok(Some(W42)));
@@ -1215,8 +1190,6 @@ fn removal_after_first_topology_needs_no_intervening_snapshot() {
     let mut removal = patch(entity("vessel", "v"), &[]);
     removal.unset = vec!["entity.kind".into(), "entity.id".into(), "display.label".into()];
     sidebar.feed(102, [removal]);
-    assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
-    sidebar.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() }).unwrap();
     assert!(!workspace_nodes(&sidebar.snapshot().surface).is_empty());
 }
 
@@ -1314,7 +1287,7 @@ fn unbound_action_target_keeps_selection_on_its_alias() {
 #[test]
 fn open_ended_path_overrides_non_finished_visibility_policy_until_close() {
     // Reachability of an open ended subject takes precedence over arbitrary
-    // display filters, not only Show finished. Close restores normal filtering.
+    // display filters. Close restores normal filtering.
     let mut sidebar = retained_sidebar();
     let filtered_config = CONFIG.replace("for \"vessel\" kind=\"vessel\"", "for \"vessel\" kind=\"vessel\" visibility=\"private\"");
     assert_ne!(filtered_config, CONFIG, "visibility fixture replacement must match");
