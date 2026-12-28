@@ -1326,6 +1326,57 @@ uishell_check_text_decorations(U32 *failures)
   UIImportCheck(count == 2);
 }
 
+// Both line edits scroll a value wider than the field to the cursor, and show
+// it from its start again once it is short enough to fit (wheelhouse#285).
+internal void
+uishell_check_line_edit_scroll(RD_WindowState *ws, U32 *failures)
+{
+  UI_State *saved = ui_state, *test = ui_state_alloc();
+  ui_select_state(test);
+  U8 buffer[256];
+  MemorySet(buffer, 'w', sizeof(buffer));
+  struct { U64 size; S64 cursor; B32 scrolled; } steps[] = {{200, 201, 1}, {200, 1, 0}, {200, 201, 1}, {5, 6, 0}};
+  for(U32 cell = 0; cell < 2; cell += 1) for(U32 step = 0; step < ArrayCount(steps); step += 1)
+  {
+    U64 size = steps[step].size;
+    TxtPt cursor = txt_pt(1, steps[step].cursor), mark = cursor;
+    UI_Box *box = &ui_nil_box;
+    // The first of the frames lays the field out for the next to scroll.
+    for(U32 frame = 0; frame < 2; frame += 1)
+    {
+      UI_IconInfo icons = ws->ui->icon_info;
+      UI_AnimationInfo animation = {0};
+      UI_EventList events = {0};
+      ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
+      ui_set_next_rect(r2f32p(0, 0, 400, 100));
+      ui_push_focus_active(UI_FocusKind_Root);
+      ui_push_focus_active(UI_FocusKind_On);
+      UI_Box *root = ui_build_box_from_key(0, ui_key_make(28500 + cell));
+      ui_pop_focus_active();
+      ui_pop_focus_active();
+      root->default_nav_focus_active_key = ui_key_from_string(root->key, str8_lit("###field"));
+      UI_Parent(root)
+        UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(16) UI_PrefWidth(ui_px(200, 1)) UI_PrefHeight(ui_px(28, 1))
+      {
+        if(cell)
+        {
+          RD_CellParams params = {.cursor = &cursor, .mark = &mark, .edit_buffer = buffer, .edit_buffer_size = sizeof(buffer), .edit_string_size_out = &size};
+          box = rd_cell(&params, str8_lit("###field")).box->first->first;
+        }
+        else { box = ui_line_edit(&cursor, &mark, buffer, sizeof(buffer), &size, str8_zero(), str8_lit("###field")).box; }
+      }
+      ui_end_build();
+    }
+    if((box->view_off_target.x > 0) != steps[step].scrolled)
+    {
+      fprintf(stderr, "FAIL line edit scroll: cell %u step %u is at %.1f\n", cell, step, box->view_off_target.x);
+      *failures += 1;
+    }
+  }
+  ui_select_state(saved);
+  ui_state_release(test);
+}
+
 internal B32
 uishell_shared_ui_diagnostics(RD_WindowState *ws)
 {
@@ -1342,6 +1393,7 @@ uishell_shared_ui_diagnostics(RD_WindowState *ws)
   failures += !uishell_edit_menu_ui_diagnostics(ws);
   failures += !uishell_query_ui_diagnostics(ws);
   failures += !uishell_setting_typing_diagnostics();
+  uishell_check_line_edit_scroll(ws, &failures);
 #if OS_LINUX
   // It sends X11 key events; the Wayland window manager has none to send.
   if(wm_native_surface(wm_window_zero()).kind == WM_NativeSurfaceKind_X11)

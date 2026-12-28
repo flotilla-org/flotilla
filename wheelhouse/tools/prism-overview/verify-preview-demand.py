@@ -81,6 +81,9 @@ def compare(root, mode):
     new, current, keys, new_time = audit(after, True)
     if (labels, steps) != (current, keys) or {i: v[0] for i, v in old.items()} != {i: v[0] for i, v in new.items()}:
         raise ValueError(f'Changed visibility, focus or actions in {mode}')
+    if args.age:
+        from preview_age import compare_age
+        compare_age(before, after, old, labels, args.drain)
     compare_images(before, after, mode)
     if args.probes:
         from preview_probes import compare_probes
@@ -114,10 +117,19 @@ parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
 parser.add_argument('--probes', action='store_true', help='check per-tile visibility against picking instead of timing')
 parser.add_argument('--overlap', action='store_true', help='exercise partial and complete occlusion with synthetic poses')
+parser.add_argument('--lens', choices=('wall','globe'), help='restrict the paired comparison to one lens')
+parser.add_argument('--age', action='store_true', help='trace visible synthetic terminal generations')
+parser.add_argument('--drain', action='store_true', help='hold content for 15 frames before each checkpoint with normal admission')
 parser.add_argument('--reuse', action='store_true', help='compare forced and retained curved Globe geometry')
 parser.add_argument('--unbudgeted', action='store_true', help='isolate projection from preview render scheduling')
 args = parser.parse_args()
+if (args.age or args.drain) and (args.reuse or args.overlap or args.unbudgeted):
+    parser.error('age tracing needs the ordinary full and filtered queues')
+if args.drain:
+    args.age = True
 if args.reuse:
+    if args.lens == 'wall':
+        parser.error('reuse requires Globe')
     if args.overlap:
         parser.error('overlap requires planar panels')
     args.probes = True
@@ -125,13 +137,18 @@ if args.overlap:
     args.probes = True
 if not args.audit:
     subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
-for mode in (('globe',) if args.reuse else ('wall', 'globe')):
+for mode in ((args.lens,) if args.lens else ('globe',) if args.reuse else ('wall', 'globe')):
     if not args.audit:
         variants = ('ref', 'filtered', 'solo') if args.overlap else ('ref', 'filtered')
         if args.reuse:
             variants = ('rebuilt', 'retained')
         for variant in variants:
             env = dict(os.environ, WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=EVENTS)
+            for key, enabled in [('WH_BENCH_PANEL_AGE', args.age), ('WH_BENCH_PANEL_DRAIN', args.drain)]:
+                if enabled:
+                    env[key] = '1'
+                else:
+                    env.pop(key, None)
             env.pop('WH_BENCH_ALL_PREVIEWS', None)
             env.pop('WH_BENCH_PANEL_OVERLAP', None)
             env.pop('WH_BENCH_PANEL_SOLO', None)

@@ -2,6 +2,7 @@
 """Finite terminal output followed by silence for live preview acceptance."""
 import argparse
 import base64
+from pathlib import Path
 import sys
 import time
 
@@ -10,9 +11,19 @@ parser.add_argument('--images', action='store_true', help='replace and delete a 
 parser.add_argument('--duration', type=float, default=8)
 parser.add_argument('--rate', type=float, default=10)
 parser.add_argument('--quiet-seconds', type=float, default=30)
+parser.add_argument('--wake-gate', type=Path, help='wait for the driver to observe idle before the final write')
 args = parser.parse_args()
 if args.duration <= 0 or args.rate <= 0 or args.quiet_seconds < 0:
     parser.error('duration and rate must be positive; quiet-seconds must be nonnegative')
+
+
+def wait_for(signal):
+    deadline = time.monotonic() + args.quiet_seconds
+    while not (args.wake_gate / signal).exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f'Waiting for the live preview driver to request {signal}')
+        time.sleep(.02)
+
 
 def image_update(tick):
     # A single small direct-RGBA command stays below the Kitty chunk limit.
@@ -37,7 +48,24 @@ for tick in range(int(args.duration * args.rate)):
     time.sleep(max(0, start + (tick + 1) / args.rate - time.monotonic()))
 if args.images:
     sys.stdout.write('\x1b_Gq=2,a=d,d=A\x1b\\')
+if args.wake_gate:
+    # Each terminal gets a distinct final background so a stale tile is
+    # detectable even when all cell caches already contain FINAL UPDATE.
+    for slot in range(48):
+        colour = (64 + 48 * (slot % 4), 64 + 48 * (slot // 4 % 4), 212 - 60 * (slot // 16))
+        try:
+            (args.wake_gate / ('ready-%d-%d-%d' % colour)).touch(exist_ok=False)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise RuntimeError('Too many live producers')
+    wait_for('resume')
+    sys.stdout.write('\x1b[48;2;%d;%d;%dm\x1b[2J\x1b[H' % colour)
 sys.stdout.write('\x1b[0mFINAL UPDATE — producer is now silent\r\n')
 sys.stdout.flush()
 # Remain alive without producing output; distinguishes idle from PTY EOF.
-time.sleep(args.quiet_seconds)
+if args.wake_gate:
+    wait_for('exit')
+else:
+    time.sleep(args.quiet_seconds)

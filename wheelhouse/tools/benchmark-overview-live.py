@@ -33,6 +33,8 @@ def main():
     parser.add_argument('--screenshots', action='store_true', help='capture phase readbacks; adds GPU synchronization')
     parser.add_argument('--images', action='store_true')
     parser.add_argument('--transitions', action='store_true')
+    parser.add_argument('--rows', type=Path, help='seed the overview with facts in terminal slot order')
+    parser.add_argument('--wake-after-idle', action='store_true', help='release a final burst after the app stops drawing')
     args = parser.parse_args()
     if sys.platform != 'darwin':
         parser.error('the native overview test driver currently supports macOS only')
@@ -51,9 +53,15 @@ def main():
                           '--quiet-seconds', str(args.timeout)])
     if args.images:
         command += ' --images'
+    gate = output / 'wake'
+    if args.wake_after_idle:
+        gate.mkdir()
+        command += ' --wake-gate ' + shlex.quote(str(gate))
     launch = [str(binary), f'--user:{output}/user', f'--project:{output}/project', f'--dashboard:{output}/dashboard',
               f'--overview_benchmark:{output}', f'--overview_benchmark_count:{args.count}',
               f'--overview_benchmark_command:{command}']
+    if args.rows:
+        launch.append(f'--overview_benchmark_rows:{args.rows.resolve(strict=True)}')
     if not args.screenshots:
         launch.append('--overview_benchmark_no_screenshots')
     if args.transitions:
@@ -64,6 +72,9 @@ def main():
     frames = []
     idle_since = None
     previous_count = 0
+    wake_frame = None
+    exit_frame = None
+    colours = []
     failures = []
     with (output / 'output.log').open('w') as log:
         process = subprocess.Popen(launch, stdout=log, stderr=subprocess.STDOUT)
@@ -78,7 +89,16 @@ def main():
                 complete = (frames and frames[-1]['live_final_count'] == args.count
                             and frames[-1]['deferred'] == 0 and frames[-1]['surface_deferred'] == 0
                             and frames[-1]['snapshot_deferred'] == 0)
-                if complete and len(frames) == previous_count:
+                waiting = args.wake_after_idle and wake_frame is None
+                if waiting:
+                    colours = [tuple(map(int, p.name.split('-')[1:])) for p in gate.glob('ready-*')]
+                if waiting:
+                    settled = len(colours) == args.count
+                elif exit_frame is not None:
+                    settled = complete and frames[-1]['live_exited'] == args.count
+                else:
+                    settled = complete
+                if settled and len(frames) == previous_count:
                     idle_since = idle_since or now
                 else:
                     idle_since = None
@@ -86,9 +106,30 @@ def main():
                 samples.append({'seconds': round(now - start, 3), 'frames': len(frames),
                                 'complete': bool(complete)})
                 if idle_since is not None and now - idle_since >= 2:
+                    if waiting:
+                        wake_frame = len(frames)
+                        (gate / 'resume').touch()
+                        idle_since = None
+                        continue
+                    if args.wake_after_idle and exit_frame is None:
+                        exit_frame = len(frames)
+                        (gate / 'exit').touch()
+                        idle_since = None
+                        continue
                     break
             else:
                 failures.append('all final updates did not reach a quiescent frame loop before timeout')
+            if args.wake_after_idle and exit_frame is not None:
+                # Quit the fixture PID through AppKit so normal window teardown runs.
+                quit_command = ('ObjC.import("AppKit"); '
+                                f'$.NSRunningApplication.runningApplicationWithProcessIdentifier({process.pid}).terminate')
+                try:
+                    subprocess.run(['osascript', '-l', 'JavaScript', '-e', quit_command],
+                                   check=True, timeout=5, stdout=log, stderr=log)
+                    if process.wait(timeout=10) != 0:
+                        failures.append('the fixture did not exit cleanly')
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                    failures.append('the fixture did not respond to Quit')
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -99,6 +140,10 @@ def main():
                 process.wait()
     if not frames:
         raise RuntimeError('no frame metrics recorded')
+    if args.wake_after_idle and (not wake_frame or len(frames) <= wake_frame):
+        failures.append('no idle-to-active transition after the last terminal burst')
+    if args.wake_after_idle and (not exit_frame or len(frames) <= exit_frame or frames[-1]['live_exited'] != args.count):
+        failures.append('not all terminal exits reached the idle overview')
     if sum(row['provider_starts'] for row in frames) != args.count:
         failures.append('not all terminal providers started exactly once')
     if not args.no_render_budget and max(row['background_starts'] for row in frames) > 1:
@@ -115,6 +160,7 @@ def main():
         # terminal must remain bounded even across replacement/deletion cycles.
         if max(row['live_image_resources'] for row in frames) > args.count:
             failures.append('same-ID replacements accumulated image resources')
+    final_pixels = {}
     if args.screenshots:
         expected_phases = range(7) if args.transitions else (0, 6)
         captures = {}
@@ -127,17 +173,22 @@ def main():
             width, height = map(int, dimensions.split())
             if magic != b'P6' or maximum != b'255' or len(pixels) != width * height * 3:
                 raise RuntimeError(f'invalid checkpoint: {path}')
-            colours = ((240, 40, 80), (30, 220, 180))
-            counts = dict.fromkeys(colours, 0)
+            image_colours = ((240, 40, 80), (30, 220, 180)) + tuple(colours)
+            counts = dict.fromkeys(image_colours, 0)
             for pixel in zip(pixels[::3], pixels[1::3], pixels[2::3]):
                 if pixel in counts:
                     counts[pixel] += 1
             captures[phase] = counts
+        if args.wake_after_idle and 6 in captures:
+            final_pixels = {'%d-%d-%d' % rgb: captures[6][rgb] for rgb in colours}
+            missing = [rgb for rgb in colours if not captures[6][rgb]]
+            if missing:
+                failures.append(f'final terminal colours absent from the settled view: {missing}')
         if args.images:
             for colour in ((240, 40, 80), (30, 220, 180)):
                 if not any(counts[colour] > 0 for phase, counts in captures.items() if phase != 6):
                     failures.append(f'image colour {colour} absent from rendered checkpoints')
-            if 6 in captures and any(captures[6].values()):
+            if 6 in captures and any(captures[6][rgb] for rgb in ((240, 40, 80), (30, 220, 180))):
                 failures.append('deleted image pixels remain in the settled overview')
     if not args.no_render_budget and max(row['background_surface_redraws'] for row in frames) > 4:
         failures.append('actual background surface redraws exceeded their per-frame limit')
@@ -156,10 +207,10 @@ def main():
                 phases[name] = {'max_ms': max(durations), 'frames': len(durations)}
     report = {'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
               'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
-              'phases': phases, 'count': args.count, 'frames': len(frames),
+              'phases': phases, 'wake_frame': wake_frame, 'exit_frame': exit_frame, 'count': args.count, 'frames': len(frames),
               'first_paint_ms': frames[0]['frame_us'] / 1000,
               'active_frame_max_ms': worst, 'event_wait_total_ms': sum(r['event_wait_us'] for r in frames)/1000, 'final_terminals': frames[-1]['live_final_count'],
-              'images': args.images, 'screenshots': args.screenshots, 'peak_image_terminals': max(r['live_image_terminals'] for r in frames),
+              'final_pixels': final_pixels, 'images': args.images, 'screenshots': args.screenshots, 'peak_image_terminals': max(r['live_image_terminals'] for r in frames),
               'render_budget': not args.no_render_budget, 'failures': failures, 'samples': samples}
     (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps({k: v for k, v in report.items() if k != 'samples'}, indent=2))
