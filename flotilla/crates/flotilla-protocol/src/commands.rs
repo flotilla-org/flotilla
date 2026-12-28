@@ -475,6 +475,18 @@ pub struct ExplainedLaunch {
     pub reason: Option<String>,
 }
 
+/// A kind's vessel slots on one host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedSlots {
+    pub kind: String,
+    /// The host's record name.
+    pub host_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_vessel_slots: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_vessels: Option<u32>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyExplanation {
     /// Invalid tracker capability labels skipped during admission.
@@ -531,6 +543,10 @@ pub struct ConvoyExplanation {
     /// absent from an older build's explanation.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub waiting_vessels: std::collections::BTreeMap<String, String>,
+    /// The vessel slots each chosen kind has as this is explained; a placement's own candidates
+    /// carry those it had at admission. Additive: absent from an older build's explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub current_slots: Vec<ExplainedSlots>,
     /// Each requester's account bindings, open and retired (#3907).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_bindings: Vec<ExplainedAccountBinding>,
