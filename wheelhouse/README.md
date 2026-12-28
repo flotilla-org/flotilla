@@ -578,7 +578,7 @@ before restarting with the same path.
 
 ### Moving a live terminal session
 
-The hosting pill in each terminal view shows `in_process` or `daemon:<name@generation>`.
+The hosting pill in each terminal view shows `in_process` or `daemon:<name>`.
 Click **Hand to daemon** or **Adopt**, or run **Hand Terminal to Daemon** / **Adopt Terminal**
 from the command palette. The view, selection, session handle, and wake callback stay in place.
 Handing off uses the view's `daemon_name` setting, or `default`; start that daemon first.

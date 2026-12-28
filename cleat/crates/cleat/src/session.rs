@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime},
@@ -35,10 +35,10 @@ use crate::{
     host::actor::{RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor, SessionMouseEvent, SessionWheelEvent},
     http_uds,
     platform::{
-        daemon::{is_session_daemon_alive, spawn_daemon_process},
+        daemon::spawn_daemon_process,
         ipc::{
-            bind_session_listener, connect_session_stream, set_listener_nonblocking, set_stream_nonblocking, set_stream_write_timeout,
-            shutdown_stream, try_connect_session_stream, validate_session_socket_path, SessionStream,
+            bind_session_listener, set_listener_nonblocking, set_stream_nonblocking, set_stream_write_timeout, shutdown_stream,
+            try_connect_session_stream, validate_session_socket_path, SessionStream,
         },
         terminal::{attach_signal_exit_requested, current_terminal_size, stdout_is_tty, AttachSignalHandlers, ForegroundTerminal},
         ChildExit,
@@ -63,27 +63,119 @@ const TERMINATE_SIGNAL: i32 = 15;
 const SESSION_DAEMON_REGISTRATION_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SCREEN_STABLE_CHANGED_CELL_TOLERANCE: usize = 16;
 
-#[derive(Debug)]
 pub struct ForegroundAttach {
     transport: ForegroundTransport,
 }
 
-#[derive(Debug)]
 enum ForegroundTransport {
     Legacy(Arc<Mutex<SessionStream>>),
     Packet(Box<PacketForegroundAttach>),
 }
 
-#[derive(Debug)]
+/// Connects to the daemon's one address, as often as asked.
+pub(crate) type PacketConnect = Box<dyn Fn() -> Result<(SessionStream, cleat_protocol::packet::DirectorySnapshot), String> + Send>;
+
 struct PacketForegroundAttach {
     connect_only: bool,
     session_name: String,
-    stream: Arc<Mutex<SessionStream>>,
+    link: Arc<PacketLink>,
+    connect: PacketConnect,
     channel: u32,
     initial_update: TerminalRenderUpdate,
     images: ImageReceiver,
     initial_role: RoleState,
     identity: AttachmentIdentity,
+}
+
+/// The connection a viewer writes to. The output relay replaces it when the
+/// daemon closes it, as an update does; a write that meets the closed one waits
+/// for that, and goes out on the next.
+struct PacketLink {
+    state: Mutex<LinkState>,
+    changed: Condvar,
+}
+
+struct LinkState {
+    stream: SessionStream,
+    connection: u64,
+    ended: bool,
+}
+
+impl PacketLink {
+    fn new(stream: SessionStream) -> Self {
+        Self { state: Mutex::new(LinkState { stream, connection: 0, ended: false }), changed: Condvar::new() }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, LinkState> {
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn reader(&self) -> Result<SessionStream, String> {
+        self.lock().stream.try_clone().map_err(|err| format!("clone packet stream: {err}"))
+    }
+
+    /// Write from outside the output relay. Once the attachment has ended the
+    /// frame is dropped: how it ended is the relay's to say.
+    fn write(&self, frame: std::io::Result<PacketFrame>) -> Result<(), AttachError> {
+        let frame = frame.map_err(|err| format!("encode packet attach frame: {err}"))?;
+        let mut state = self.lock();
+        while !state.ended {
+            match frame.write(&mut state.stream) {
+                Ok(()) => return Ok(()),
+                Err(err) if is_graceful_socket_shutdown(&err) => {
+                    let closed = state.connection;
+                    state = self
+                        .changed
+                        .wait_while(state, |state| state.connection == closed && !state.ended)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+                Err(err) => return Err(AttachError::Reconnect(format!("write packet attach frame: {err}"))),
+            }
+        }
+        Ok(())
+    }
+
+    /// Write from the output relay, in answer to what it read. A closed
+    /// connection is left to its next read, which decides what follows.
+    fn answer(&self, frame: std::io::Result<PacketFrame>) -> Result<(), String> {
+        let frame = frame.map_err(|err| format!("encode packet attach frame: {err}"))?;
+        match frame.write(&mut self.lock().stream) {
+            Err(err) if is_graceful_socket_shutdown(&err) => Ok(()),
+            result => result.map_err(|err| format!("write packet attach frame: {err}")),
+        }
+    }
+
+    /// Continue on `stream`. `false` when the attachment ended meanwhile.
+    fn replace(&self, stream: SessionStream) -> bool {
+        let mut state = self.lock();
+        if state.ended {
+            return false;
+        }
+        state.stream = stream;
+        state.connection += 1;
+        self.changed.notify_all();
+        true
+    }
+
+    fn end(&self) {
+        let mut state = self.lock();
+        state.ended = true;
+        shutdown_stream(&state.stream);
+        self.changed.notify_all();
+    }
+}
+
+/// Ask again while the process that answers says a newer one has replaced it.
+/// The address leads to the newer one before the older one says so.
+pub(crate) fn ask_newest(mut ask: impl FnMut() -> Result<http_uds::HttpResponse, String>) -> Result<http_uds::HttpResponse, String> {
+    let mut response = ask()?;
+    for _ in 0..3 {
+        if !http_uds::is_superseded(response.status, &response.body) {
+            break;
+        }
+        response = ask()?;
+    }
+    Ok(response)
 }
 
 /// A foreground channel's opening state: granted role, first render, and
@@ -434,10 +526,10 @@ fn relay_packet_stdio(
     let keyboard = cleanup.enabled.then(|| Arc::new(Mutex::new(crate::attach_keyboard::KeyboardMode::default())));
     cleanup.keyboard = keyboard.clone();
     let mut terminal = ForegroundTerminal::enter()?;
-    let read_handle = packet.stream.lock().map_err(|_| "packet stream poisoned")?.try_clone().map_err(|e| e.to_string())?;
+    let link = packet.link;
+    let read_handle = link.reader()?;
     let alive = Arc::new(AtomicBool::new(true));
     let controller = Arc::new(AtomicBool::new(packet.initial_role.role == ChannelRole::Controller));
-    let detach_requested = Arc::new(AtomicBool::new(false));
     let mut renderer = PacketTerminalRenderer::new(packet.initial_update.cols, packet.initial_update.rows);
     renderer.keyboard = keyboard.clone();
     let nested_in = if packet.connect_only {
@@ -460,7 +552,7 @@ fn relay_packet_stdio(
         status_dirty: true,
         status_active: false,
         status_emitter,
-        session_name: packet.session_name,
+        session_name: packet.session_name.clone(),
         renderer,
         panning: false,
         visible: nested_in.is_some() || packet.initial_role.participants.len() > 1,
@@ -473,18 +565,24 @@ fn relay_packet_stdio(
     let alive_out = Arc::clone(&alive);
     let controller_out = Arc::clone(&controller);
     let chrome_out = Arc::clone(&chrome);
-    let write_stream = Arc::clone(&packet.stream);
+    let write_stream = Arc::clone(&link);
+    let session_name = packet.session_name.clone();
+    let connect = packet.connect;
     let channel = packet.channel;
     let initial_update = packet.initial_update;
     let mut images = packet.images;
     let identity = packet.identity.clone();
     let connect_only = packet.connect_only;
-    let relay_out = thread::spawn(move || -> Result<(), AttachError> {
+    let relay_link = Arc::clone(&link);
+    let relay_alive = Arc::clone(&alive);
+    let relay = move || -> Result<(), AttachError> {
         let mut read_stream = read_handle;
-        // A transferred session announces its new address before closing the
-        // channel; the relay follows it once.
-        let mut redirect: Option<cleat_protocol::packet::SessionRedirect> = None;
-        let mut followed = false;
+        // A daemon of the previous release says that the session moved, then
+        // closes the channel. This one closes the connection. Either way the
+        // address stays the same.
+        let mut moved = false;
+        let mut last_reconnect: Option<Instant> = None;
+        let mut quick_reconnects = 0;
         {
             let mut stdout = std::io::stdout().lock();
             let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
@@ -498,31 +596,76 @@ fn relay_packet_stdio(
             }
             stdout.flush().map_err(|e| e.to_string())?;
         }
-        write_packet_reader_frame(
-            &write_stream,
-            PacketFrame::new(channel, MSG_SESSION_ACK, &Ack { generation: initial_update.render_generation }),
-        )?;
-        write_packet_reader_frame(&write_stream, PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS, &true))?;
+        write_stream.answer(PacketFrame::new(channel, MSG_SESSION_ACK, &Ack { generation: initial_update.render_generation }))?;
+        write_stream.answer(PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS, &true))?;
         loop {
-            let frame = match PacketFrame::read(&mut read_stream) {
-                Ok(frame) => frame,
+            let lost = match PacketFrame::read(&mut read_stream) {
+                Ok(frame) if (frame.channel, frame.msg_type) == (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_REDIRECT) => {
+                    moved = true;
+                    continue;
+                }
+                Ok(frame) if moved && (frame.channel, frame.msg_type) == (CHANNEL_CONTROL, MSG_CONTROL_ERROR) => {
+                    Err("the session moved".to_string())
+                }
+                Ok(frame) => Ok(frame),
                 Err(err) => {
                     // Normal session exit queues a channel-scoped ControlError
                     // in remove_packet_channels_for_session before flushing the
                     // client. The handler below consumes that close and returns;
                     // EOF here while still alive is not a confirmed session end.
                     // Detach clears alive before shutting down the stream.
-                    let was_alive = alive_out.swap(false, Ordering::SeqCst);
-                    if connect_only && was_alive {
-                        return Err(AttachError::Reconnect(format!("socket disconnected: {err}; recovery requires a fresh connect")));
+                    if !alive_out.load(Ordering::SeqCst) && is_graceful_socket_shutdown(&err) {
+                        return Ok(());
                     }
-                    return if was_alive && err.kind() != std::io::ErrorKind::InvalidData {
-                        Err(AttachError::Reconnect(err.to_string()))
-                    } else if is_graceful_socket_shutdown(&err) {
-                        Ok(())
+                    if err.kind() == std::io::ErrorKind::InvalidData && !connect_only {
+                        return Err(err.to_string().into());
+                    }
+                    Err(err.to_string())
+                }
+            };
+            let frame = match lost {
+                Ok(frame) => frame,
+                Err(reason) => {
+                    moved = false;
+                    quick_reconnects =
+                        if last_reconnect.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) { quick_reconnects + 1 } else { 0 };
+                    last_reconnect = Some(Instant::now());
+                    let role = if controller_out.load(Ordering::SeqCst) { ChannelRole::Controller } else { ChannelRole::Watcher };
+                    let options = PacketAttachOptions { identity: identity.clone(), role, strict: false, take: false, connect_only };
+                    let reopened = if quick_reconnects < 5 {
+                        open_foreground(&connect, &session_name, &options)
                     } else {
-                        Err(err.to_string().into())
+                        Err("the daemon keeps closing the connection".into())
                     };
+                    let (stream, opened) = reopened.map_err(|err| {
+                        AttachError::Reconnect(format!("socket disconnected: {reason}; recovery requires a fresh connect: {err}"))
+                    })?;
+                    read_stream = stream.try_clone().map_err(|e| e.to_string())?;
+                    if !write_stream.replace(stream) {
+                        return Ok(());
+                    }
+                    images = opened.images;
+                    write_stream.answer(PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS, &true))?;
+                    controller_out.store(opened.role.role == ChannelRole::Controller, Ordering::SeqCst);
+                    let mut stdout = std::io::stdout().lock();
+                    let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
+                    stdout
+                        .write_all(&chrome.status_emitter.lock().map_err(|_| "status emitter poisoned")?.clear())
+                        .map_err(|e| e.to_string())?;
+                    chrome.status = None;
+                    chrome.status_dirty = true;
+                    chrome.role = opened.role;
+                    chrome.renderer.needs_full_repaint = true;
+                    chrome.renderer.images.set_assets(images.commit(&opened.update.image_resources)?);
+                    chrome.paint(&mut stdout, Some(&opened.update))?;
+                    stdout.flush().map_err(|e| e.to_string())?;
+                    drop(chrome);
+                    write_stream.answer(PacketFrame::new(
+                        channel,
+                        MSG_SESSION_ACK,
+                        &Ack { generation: opened.update.render_generation },
+                    ))?;
+                    continue;
                 }
             };
             let mut stdout = std::io::stdout().lock();
@@ -530,14 +673,11 @@ fn relay_packet_stdio(
                 (id, cleat_protocol::packet::MSG_SESSION_IMAGE_FILE) if id == channel => {
                     let file = frame.decode::<cleat_protocol::packet::ImageFile>().map_err(|e| e.to_string())?;
                     let acquired = !connect_only && images.file(&file);
-                    write_packet_reader_frame(
-                        &write_stream,
-                        PacketFrame::new(
-                            channel,
-                            cleat_protocol::packet::MSG_SESSION_IMAGE_FILE_RESULT,
-                            &cleat_protocol::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
-                        ),
-                    )?;
+                    write_stream.answer(PacketFrame::new(
+                        channel,
+                        cleat_protocol::packet::MSG_SESSION_IMAGE_FILE_RESULT,
+                        &cleat_protocol::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
+                    ))?;
                 }
                 (id, cleat_protocol::packet::MSG_SESSION_IMAGE) if id == channel => {
                     images.chunk(frame.decode().map_err(|e| e.to_string())?)?;
@@ -561,10 +701,11 @@ fn relay_packet_stdio(
                     chrome.view = packet.view;
                     chrome.renderer.images.set_assets(images.commit(&packet.update.image_resources)?);
                     chrome.paint(&mut stdout, Some(&packet.update))?;
-                    write_packet_reader_frame(
-                        &write_stream,
-                        PacketFrame::new(channel, MSG_SESSION_ACK, &Ack { generation: packet.update.render_generation }),
-                    )?;
+                    write_stream.answer(PacketFrame::new(
+                        channel,
+                        MSG_SESSION_ACK,
+                        &Ack { generation: packet.update.render_generation },
+                    ))?;
                 }
                 (id, cleat_protocol::packet::MSG_SESSION_CLIPBOARD) if id == channel => {
                     let event = frame.decode::<crate::clipboard::ClipboardEvent>().map_err(|e| e.to_string())?;
@@ -593,77 +734,34 @@ fn relay_packet_stdio(
                     chrome.view = view;
                     chrome.paint(&mut stdout, None)?;
                 }
-                (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_REDIRECT) => {
-                    let moved = frame.decode::<cleat_protocol::packet::ChannelRedirect>().map_err(|e| e.to_string())?;
-                    if moved.channel == channel {
-                        redirect = Some(moved.redirect);
-                    }
-                }
                 (CHANNEL_CONTROL, MSG_CONTROL_ERROR) => {
                     let error = frame.decode::<ControlError>().map_err(|e| e.to_string())?;
                     if error.channel == channel {
-                        if connect_only {
-                            alive_out.store(false, Ordering::SeqCst);
-                            return Err(AttachError::Reconnect(format!(
+                        // Its address is another now; whoever is watching decides.
+                        return if connect_only || error.message.starts_with(&format!("session {session_name} moved to ")) {
+                            Err(AttachError::Reconnect(format!(
                                 "socket channel closed: {}; recovery requires a fresh connect",
                                 error.message
-                            )));
-                        }
-                        let Some(moved) = redirect.take() else {
-                            alive_out.store(false, Ordering::SeqCst);
-                            return Ok(());
+                            )))
+                        } else {
+                            Ok(())
                         };
-                        if followed {
-                            alive_out.store(false, Ordering::SeqCst);
-                            return Err(AttachError::Reconnect(format!(
-                                "session moved again: {}; recovery requires a fresh connect",
-                                error.message
-                            )));
-                        }
-                        let role = if controller_out.load(Ordering::SeqCst) { ChannelRole::Controller } else { ChannelRole::Watcher };
-                        let (stream, opened) = match follow_foreground_redirect(&moved, identity.clone(), role) {
-                            Ok(followed) => followed,
-                            Err(err) => {
-                                alive_out.store(false, Ordering::SeqCst);
-                                return Err(AttachError::Reconnect(err));
-                            }
-                        };
-                        read_stream = stream.try_clone().map_err(|e| e.to_string())?;
-                        *write_stream.lock().map_err(|_| "packet stream poisoned")? = stream;
-                        followed = true;
-                        images = opened.images;
-                        write_packet_reader_frame(
-                            &write_stream,
-                            PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS, &true),
-                        )?;
-                        controller_out.store(opened.role.role == ChannelRole::Controller, Ordering::SeqCst);
-                        let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
-                        stdout
-                            .write_all(&chrome.status_emitter.lock().map_err(|_| "status emitter poisoned")?.clear())
-                            .map_err(|e| e.to_string())?;
-                        chrome.status = None;
-                        chrome.status_dirty = true;
-                        chrome.role = opened.role;
-                        chrome.hint = Some((format!("cleat: session moved to {}", moved.address), Instant::now() + Duration::from_secs(5)));
-                        chrome.renderer.needs_full_repaint = true;
-                        chrome.renderer.images.set_assets(images.commit(&opened.update.image_resources)?);
-                        chrome.paint(&mut stdout, Some(&opened.update))?;
-                        drop(chrome);
-                        write_packet_reader_frame(
-                            &write_stream,
-                            PacketFrame::new(channel, MSG_SESSION_ACK, &Ack { generation: opened.update.render_generation }),
-                        )?;
                     }
                 }
                 _ => {}
             }
             stdout.flush().map_err(|e| e.to_string())?;
         }
+    };
+    let relay_out = thread::spawn(move || {
+        let outcome = relay();
+        relay_alive.store(false, Ordering::SeqCst);
+        relay_link.end();
+        outcome
     });
-    let resize_stream = Arc::clone(&packet.stream);
+    let resize_stream = Arc::clone(&link);
     let alive_resize = Arc::clone(&alive);
     let chrome_resize = Arc::clone(&chrome);
-    let detach_resize = Arc::clone(&detach_requested);
     let resize_loop = thread::spawn(move || -> Result<(), AttachError> {
         let mut last = None;
         let mut cell_query = Instant::now();
@@ -675,20 +773,12 @@ fn relay_packet_stdio(
                     chrome_resize.lock().map_err(|_| "chrome poisoned")?.paint(&mut stdout, None)?;
                     stdout.flush().map_err(|e| e.to_string())?;
                 }
-                write_packet_relay_frame(
-                    &detach_resize,
-                    &resize_stream,
-                    PacketFrame::new(channel, MSG_SESSION_RESIZE, &Resize { cols: next.0, rows: next.1 }),
-                )?;
-                write_packet_relay_frame(
-                    &detach_resize,
-                    &resize_stream,
-                    PacketFrame::new(
-                        channel,
-                        MSG_SESSION_VIEWPORT,
-                        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
-                    ),
-                )?;
+                resize_stream.write(PacketFrame::new(channel, MSG_SESSION_RESIZE, &Resize { cols: next.0, rows: next.1 }))?;
+                resize_stream.write(PacketFrame::new(
+                    channel,
+                    MSG_SESSION_VIEWPORT,
+                    &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
+                ))?;
                 last = Some(next);
             }
             if cell_query.elapsed() >= Duration::from_secs(1) && stdout_is_tty()? {
@@ -729,14 +819,11 @@ fn relay_packet_stdio(
             }
         };
         if expired {
-            write_packet_frame(
-                &packet.stream,
-                PacketFrame::new(
-                    channel,
-                    MSG_SESSION_VIEWPORT,
-                    &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
-                ),
-            )?;
+            link.write(PacketFrame::new(
+                channel,
+                MSG_SESSION_VIEWPORT,
+                &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
+            ))?;
         }
         {
             let mut stdout = std::io::stdout().lock();
@@ -753,8 +840,6 @@ fn relay_packet_stdio(
                 actions
             }
             Ok(Some(0)) => {
-                // Stdin EOF is a deliberate detach, so later writes failing on the shut socket are not a reconnect.
-                detach_requested.store(true, Ordering::SeqCst);
                 break Ok(());
             }
             Ok(Some(n)) => {
@@ -768,7 +853,6 @@ fn relay_packet_stdio(
             }
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(err) if matches!(err.kind(), std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::BrokenPipe) => {
-                detach_requested.store(true, Ordering::SeqCst);
                 break Ok(());
             }
             Err(err) => break Err(err.to_string().into()),
@@ -839,14 +923,12 @@ fn relay_packet_stdio(
                 }
                 Action::Hint(text) => hint = Some(text.to_string()),
                 Action::Command(Command::Detach) => {
-                    detach_requested.store(true, Ordering::SeqCst);
                     break 'input Ok(());
                 }
                 Action::Command(Command::AutoSize) => {
-                    if let Err(err) = write_packet_frame(
-                        &packet.stream,
-                        PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY, &None::<Resize>),
-                    ) {
+                    if let Err(err) =
+                        link.write(PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY, &None::<Resize>))
+                    {
                         break 'input Err(err);
                     }
                     hint = Some(String::new());
@@ -859,10 +941,9 @@ fn relay_packet_stdio(
                 }
                 Action::Command(action @ (Command::Watch | Command::Drive | Command::Exclusive)) => {
                     let role = if action == Command::Watch { ChannelRole::Watcher } else { ChannelRole::Controller };
-                    if let Err(err) = write_packet_frame(
-                        &packet.stream,
-                        PacketFrame::new(channel, MSG_SESSION_ROLE, &RoleRequest { role, take: action == Command::Exclusive }),
-                    ) {
+                    if let Err(err) =
+                        link.write(PacketFrame::new(channel, MSG_SESSION_ROLE, &RoleRequest { role, take: action == Command::Exclusive }))
+                    {
                         break 'input Err(err);
                     }
                     hint = Some(String::new());
@@ -879,7 +960,7 @@ fn relay_packet_stdio(
             if let Some(event) = event {
                 let local = matches!(event, TerminalInputEvent::Focus(_) | TerminalInputEvent::Mouse(_) | TerminalInputEvent::Resize(_));
                 if controller.load(Ordering::SeqCst) || local {
-                    if let Err(err) = write_packet_frame(&packet.stream, PacketFrame::new(channel, MSG_SESSION_INPUT, &Input { event })) {
+                    if let Err(err) = link.write(PacketFrame::new(channel, MSG_SESSION_INPUT, &Input { event })) {
                         break 'input Err(err);
                     }
                     hint = Some(String::new());
@@ -888,10 +969,8 @@ fn relay_packet_stdio(
                 }
             }
             if let Some(command) = command {
-                if let Err(err) = write_packet_frame(
-                    &packet.stream,
-                    PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &cleat_protocol::packet::Viewport { command }),
-                ) {
+                if let Err(err) = link.write(PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &cleat_protocol::packet::Viewport { command }))
+                {
                     break 'input Err(err);
                 }
                 hint = Some(String::new());
@@ -911,23 +990,18 @@ fn relay_packet_stdio(
                 drop(chrome);
                 drop(stdout);
                 if restore {
-                    write_packet_frame(
-                        &packet.stream,
-                        PacketFrame::new(
-                            channel,
-                            MSG_SESSION_VIEWPORT,
-                            &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
-                        ),
-                    )?;
+                    link.write(PacketFrame::new(
+                        channel,
+                        MSG_SESSION_VIEWPORT,
+                        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
+                    ))?;
                 }
             }
         }
     };
     let signal_exit = attach_signal_exit_requested();
     alive.store(false, Ordering::SeqCst);
-    if let Ok(stream) = packet.stream.lock() {
-        shutdown_stream(&stream);
-    }
+    link.end();
     let out_result = relay_out.join().map_err(|_| "packet stdout relay panicked")?;
     let resize_result = resize_loop.join().map_err(|_| "packet resize relay panicked")?;
     cleanup.emit()?;
@@ -939,80 +1013,48 @@ fn relay_packet_stdio(
     resize_result
 }
 
-fn write_packet_frame(stream: &Arc<Mutex<SessionStream>>, frame: std::io::Result<PacketFrame>) -> Result<(), AttachError> {
-    write_packet_frame_with_detach(stream, frame, None)
-}
-
-fn write_packet_relay_frame(
-    detach_requested: &AtomicBool,
-    stream: &Arc<Mutex<SessionStream>>,
-    frame: std::io::Result<PacketFrame>,
-) -> Result<(), AttachError> {
-    write_packet_frame_with_detach(stream, frame, Some(detach_requested))
-}
-
-/// A frame the output relay writes in answer to what it read (an ACK, an
-/// image result, the program-status opt-in). A socket shutdown here is left
-/// to the relay's next read: the daemon may close the channel right after a
-/// final render, when the session ends, and that read sees the clean close,
-/// or the transport loss, and decides the outcome.
-fn write_packet_reader_frame(stream: &Arc<Mutex<SessionStream>>, frame: std::io::Result<PacketFrame>) -> Result<(), String> {
-    let frame = frame.map_err(|err| format!("encode packet attach frame: {err}"))?;
-    let mut stream = stream.lock().map_err(|_| "packet attach stream lock poisoned".to_string())?;
-    match frame.write(&mut *stream) {
-        Err(err) if is_graceful_socket_shutdown(&err) => Ok(()),
-        result => result.map_err(|err| format!("write packet attach frame: {err}")),
-    }
-}
-
-fn write_packet_frame_with_detach(
-    stream: &Arc<Mutex<SessionStream>>,
-    frame: std::io::Result<PacketFrame>,
-    detach_requested: Option<&AtomicBool>,
-) -> Result<(), AttachError> {
-    let frame = frame.map_err(|err| format!("encode packet attach frame: {err}"))?;
-    let mut stream = stream.lock().map_err(|_| "packet attach stream lock poisoned".to_string())?;
-    match frame.write(&mut *stream) {
-        // Deliberate detach may close the socket while background ACK/resize
-        // writes are in flight. Suppress only shutdown errors observed after
-        // that request; earlier errors and non-socket failures still propagate.
-        Err(err) if detach_requested.is_some_and(|flag| flag.load(Ordering::SeqCst)) && is_graceful_socket_shutdown(&err) => Ok(()),
-        result => result.map_err(|err| AttachError::Reconnect(format!("write packet attach frame: {err}"))),
-    }
-}
-
 #[cfg(all(test, unix))]
 mod packet_detach_tests {
     use super::*;
 
-    // A prior transport error is retained; only shutdown writes after an
-    // explicit detach are cleanup. Encoding errors are never suppressed.
-    #[test]
-    fn detach_suppresses_only_subsequent_socket_shutdown_errors() {
-        let (stream, peer) = SessionStream::pair().unwrap();
-        drop(peer);
-        let stream = Arc::new(Mutex::new(stream));
-        let detach = AtomicBool::new(false);
-        let frame = || PacketFrame::new(1, MSG_SESSION_ACK, &Ack { generation: 1 });
-        let prior_error = write_packet_relay_frame(&detach, &stream, frame());
-        assert!(prior_error.is_err());
-        detach.store(true, Ordering::SeqCst);
-        assert!(prior_error.is_err(), "detach cannot reinterpret a prior failure");
-        assert!(write_packet_relay_frame(&detach, &stream, frame()).is_ok());
-        let invalid = Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid packet"));
-        assert!(write_packet_relay_frame(&detach, &stream, invalid).unwrap_err().to_string().contains("encode packet attach frame"));
+    fn ack() -> std::io::Result<PacketFrame> {
+        PacketFrame::new(1, MSG_SESSION_ACK, &Ack { generation: 1 })
     }
 
-    // The output relay's own writes leave a shut socket to its next read,
-    // without a detach; encoding errors still propagate.
+    // A write that meets a closed connection goes out on the next one; one
+    // that meets the end of the attachment is dropped.
     #[test]
-    fn reader_writes_leave_a_shut_socket_to_the_next_read() {
+    fn a_write_waits_for_the_next_connection_or_the_end() {
         let (stream, peer) = SessionStream::pair().unwrap();
         drop(peer);
-        let stream = Arc::new(Mutex::new(stream));
-        assert!(write_packet_reader_frame(&stream, PacketFrame::new(1, MSG_SESSION_ACK, &Ack { generation: 1 })).is_ok());
-        let invalid = Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid packet"));
-        assert!(write_packet_reader_frame(&stream, invalid).unwrap_err().contains("encode packet attach frame"));
+        let link = Arc::new(PacketLink::new(stream));
+        let write = |link: &Arc<PacketLink>| {
+            let link = Arc::clone(link);
+            thread::spawn(move || link.write(ack()).map_err(|err| err.to_string()))
+        };
+        let waiting = write(&link);
+        let (stream, mut peer) = SessionStream::pair().unwrap();
+        assert!(link.replace(stream));
+        waiting.join().unwrap().unwrap();
+        assert_eq!(PacketFrame::read(&mut peer).unwrap().msg_type, MSG_SESSION_ACK);
+
+        drop(peer);
+        let waiting = write(&link);
+        link.end();
+        waiting.join().unwrap().unwrap();
+        assert!(!link.replace(SessionStream::pair().unwrap().0));
+    }
+
+    // The output relay's own writes leave a closed connection to its next read.
+    #[test]
+    fn relay_writes_leave_a_closed_connection_to_the_next_read() {
+        let (stream, peer) = SessionStream::pair().unwrap();
+        drop(peer);
+        let link = PacketLink::new(stream);
+        assert!(link.answer(ack()).is_ok());
+        let invalid = || Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid packet"));
+        assert!(link.answer(invalid()).unwrap_err().contains("encode packet attach frame"));
+        assert!(link.write(invalid()).unwrap_err().to_string().contains("encode packet attach frame"));
     }
 }
 
@@ -1527,25 +1569,19 @@ pub fn ensure_session_started(
     cmd: Option<String>,
     options: SessionStartOptions,
 ) -> Result<SessionMetadata, String> {
-    start_session(layout, id, vt_engine, cwd, cmd, options, DaemonRequirement::AutoStart)
+    start_session(layout, id, vt_engine, cwd, cmd, options, true)
 }
 
+/// Create a session without starting a daemon for it.
 pub(crate) fn start_session_in_running_daemon(
     layout: &RuntimeLayout,
-    expected_daemon_pid: u32,
     id: Option<String>,
     vt_engine: Option<VtEngineKind>,
     cwd: Option<PathBuf>,
     cmd: Option<String>,
     options: SessionStartOptions,
 ) -> Result<SessionMetadata, String> {
-    start_session(layout, id, vt_engine, cwd, cmd, options, DaemonRequirement::AlreadyRunning(expected_daemon_pid))
-}
-
-#[derive(Clone, Copy)]
-enum DaemonRequirement {
-    AutoStart,
-    AlreadyRunning(u32),
+    start_session(layout, id, vt_engine, cwd, cmd, options, false)
 }
 
 fn start_session(
@@ -1555,7 +1591,7 @@ fn start_session(
     cwd: Option<PathBuf>,
     cmd: Option<String>,
     options: SessionStartOptions,
-    daemon_requirement: DaemonRequirement,
+    start_daemon: bool,
 ) -> Result<SessionMetadata, String> {
     let vt_engine = vt_engine.unwrap_or_else(vt::default_vt_engine_kind);
     vt::ensure_available(vt_engine)?;
@@ -1573,20 +1609,22 @@ fn start_session(
     session.environment = options.environment;
     crate::runtime::normalize_tags(&mut session.tags);
 
-    if matches!(daemon_requirement, DaemonRequirement::AutoStart) {
+    if start_daemon {
         ensure_daemon_started(layout)?;
     }
-    let mut stream = connect_session_stream(&layout.socket_path()).map_err(|err| match daemon_requirement {
-        DaemonRequirement::AutoStart => err,
-        DaemonRequirement::AlreadyRunning(_) => format!("source daemon {} is no longer running: {err}", layout.daemon_name()),
-    })?;
     let body = serde_json::to_vec(&session).map_err(|err| format!("serialize session create request: {err}"))?;
-    match daemon_requirement {
-        DaemonRequirement::AutoStart => http_uds::write_request(&mut stream, http::Method::POST, "/sessions", &body),
-        DaemonRequirement::AlreadyRunning(expected_pid) => http_uds::write_session_create_request(&mut stream, &body, expected_pid),
-    }
-    .map_err(|err| format!("write session create request: {err}"))?;
-    let response = http_uds::read_response(&mut stream).map_err(|err| format!("read session create response: {err}"))?;
+    let response = ask_newest(|| {
+        let mut stream = connect_daemon(layout).map_err(|err| {
+            if start_daemon {
+                format!("connect {}: {err}", layout.socket_path().display())
+            } else {
+                format!("source daemon {} is no longer running: {err}", layout.daemon_name())
+            }
+        })?;
+        http_uds::write_request(&mut stream, http::Method::POST, "/sessions", &body)
+            .map_err(|err| format!("write session create request: {err}"))?;
+        http_uds::read_response(&mut stream).map_err(|err| format!("read session create response: {err}"))
+    })?;
     if response.status != StatusCode::OK {
         return Err(http_error_message(response));
     }
@@ -1623,20 +1661,13 @@ pub fn attach_packet_foreground(
     strict: bool,
     take: bool,
 ) -> Result<ForegroundAttach, String> {
-    let (stream, directory) = crate::provider_daemon::connect_packet_stream(layout, &[])?;
-    attach_packet_stream((stream, directory), id, PacketAttachOptions { identity, role, strict, take, connect_only: false })
+    let layout = layout.clone();
+    let connect = Box::new(move || crate::provider_daemon::connect_packet_stream(&layout, &[]));
+    attach_packet_stream(connect, id, PacketAttachOptions { identity, role, strict, take, connect_only: false })
 }
 
-pub(crate) fn attach_packet_stream(
-    connection: (SessionStream, cleat_protocol::packet::DirectorySnapshot),
-    id: &str,
-    options: PacketAttachOptions,
-) -> Result<ForegroundAttach, String> {
-    let (mut stream, directory) = connection;
-    if !directory.sessions.iter().any(|entry| entry.session_id == id) {
-        return Err(format!("session {id} was not present in packet directory"));
-    }
-    let opened = open_foreground_channel(&mut stream, id, &options)?;
+pub(crate) fn attach_packet_stream(connect: PacketConnect, id: &str, options: PacketAttachOptions) -> Result<ForegroundAttach, String> {
+    let (stream, opened) = open_foreground(&connect, id, &options)?;
     if options.strict && opened.role.role != ChannelRole::Controller {
         let holder = opened
             .role
@@ -1650,7 +1681,8 @@ pub(crate) fn attach_packet_stream(
         transport: ForegroundTransport::Packet(Box::new(PacketForegroundAttach {
             connect_only: options.connect_only,
             session_name: id.to_owned(),
-            stream: Arc::new(Mutex::new(stream)),
+            link: Arc::new(PacketLink::new(stream)),
+            connect,
             channel: FOREGROUND_CHANNEL,
             initial_update: opened.update,
             initial_role: opened.role,
@@ -1661,6 +1693,15 @@ pub(crate) fn attach_packet_stream(
 }
 
 const FOREGROUND_CHANNEL: u32 = 1;
+
+fn open_foreground(connect: &PacketConnect, id: &str, options: &PacketAttachOptions) -> Result<(SessionStream, ForegroundChannel), String> {
+    let (mut stream, directory) = connect()?;
+    if !directory.sessions.iter().any(|entry| entry.session_id == id) {
+        return Err(format!("session {id} was not present in packet directory"));
+    }
+    let opened = open_foreground_channel(&mut stream, id, options)?;
+    Ok((stream, opened))
+}
 
 /// Open the foreground channel and wait for its role grant and first render.
 fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &PacketAttachOptions) -> Result<ForegroundChannel, String> {
@@ -1723,27 +1764,6 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
     Ok(ForegroundChannel { role: initial_role.expect("role checked above"), update: initial_update.expect("render checked above"), images })
 }
 
-/// Reopen a foreground channel at the daemon a transferred session moved to,
-/// asking for the role the channel held.
-fn follow_foreground_redirect(
-    redirect: &cleat_protocol::packet::SessionRedirect,
-    identity: AttachmentIdentity,
-    role: ChannelRole,
-) -> Result<(SessionStream, ForegroundChannel), String> {
-    if let Some(reason) = redirect.current_incompatibility() {
-        return Err(reason);
-    }
-    let layout = RuntimeLayout::new(PathBuf::from(&redirect.runtime_root)).with_daemon(redirect.daemon.clone())?;
-    let (mut stream, _) = crate::provider_daemon::connect_packet_stream(&layout, &[])
-        .map_err(|err| format!("session {} moved to {}, but reconnecting failed: {err}", redirect.session_id, redirect.address))?;
-    let opened = open_foreground_channel(
-        &mut stream,
-        &redirect.session_id,
-        &PacketAttachOptions { identity, role, strict: false, take: false, connect_only: false },
-    )?;
-    Ok((stream, opened))
-}
-
 pub fn watch_foreground(layout: &RuntimeLayout, id: &str, identity: AttachmentIdentity) -> Result<ForegroundAttach, String> {
     connect_foreground_upgrade(layout, id, "watch", identity, false, false)
 }
@@ -1756,10 +1776,10 @@ fn connect_foreground_upgrade(
     strict: bool,
     take: bool,
 ) -> Result<ForegroundAttach, String> {
-    let socket_path = layout.socket_path();
     let deadline = Instant::now() + Duration::from_millis(250);
+    let mut asked_again = 0;
     loop {
-        let mut stream = connect_session_stream(&socket_path)?;
+        let mut stream = connect_daemon(layout).map_err(|err| format!("connect {}: {err}", layout.socket_path().display()))?;
         let (cols, rows) = current_terminal_size();
         let body = serde_json::to_vec(&http_uds::AttachRequest {
             cols,
@@ -1786,6 +1806,11 @@ fn connect_foreground_upgrade(
                         return Err(error.to_string());
                     }
                 }
+            }
+            // A newer process has the address by now.
+            StatusCode::MISDIRECTED_REQUEST if asked_again < 3 => {
+                asked_again += 1;
+                continue;
             }
             other => return Err(http_uds::upgrade_error(&mut stream, other)),
         }
@@ -2100,7 +2125,6 @@ struct HostedSession {
     /// Frozen for an outgoing transfer: role changes, resize, tags and
     /// control operations wait; PTY input and output keep flowing.
     transferring: bool,
-    hosted_elsewhere: bool,
 }
 
 impl HostedSession {
@@ -2146,7 +2170,6 @@ impl HostedSession {
             should_keep_session_dir,
             hosting_epoch,
             transferring: false,
-            hosted_elsewhere: false,
         })
     }
 
@@ -2420,41 +2443,27 @@ fn flush_watchers(watchers: &mut Vec<ActiveClient>) {
 }
 
 #[cfg(any(unix, windows))]
-pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> {
-    let layout = RuntimeLayout::new(root.to_path_buf()).with_daemon(daemon_name.to_string())?.prepare_generation()?;
-    let Some(_lifetime) = layout.try_lock_daemon_lifetime()? else { return Ok(()) };
-    crate::generation_recovery::GenerationRecovery::load(&layout)?.check_start(&layout)?;
-    let daemon_name = layout.daemon_name();
-    let socket_path = layout.socket_path();
+pub fn run_session_daemon(root: &Path, daemon_name: &str, replace: bool) -> Result<(), String> {
+    let layout = RuntimeLayout::new(root.to_path_buf()).with_daemon(daemon_name.to_string())?;
+    let pid = std::process::id();
+    let socket_path = layout.process_socket_path(pid);
     validate_session_socket_path(&socket_path)?;
-    layout.ensure_daemon_dirs()?;
-    let listener = match bind_session_listener(&socket_path) {
-        Ok(listener) => listener,
-        Err(first_err) => {
-            if try_connect_session_stream(&socket_path).is_ok() {
-                return Ok(());
-            }
-            match fs::remove_file(&socket_path) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(format!("remove stale daemon socket {}: {err}", socket_path.display())),
-            }
-            bind_session_listener(&socket_path).map_err(|second_err| format!("{first_err}; after stale cleanup: {second_err}"))?
-        }
-    };
+    // From here to the publication, no other process of this daemon can start.
+    let takeover = layout.lock_takeover()?;
+    if !replace && try_connect_session_stream(&layout.socket_path()).is_ok() {
+        return Ok(());
+    }
+    crate::numbered_layout::adopt_root(&layout)?;
+    let warnings = crate::numbered_layout::absorb_dead(&layout);
+    // Only a process that is gone can have had this number.
+    let _ = fs::remove_file(&socket_path);
+    let listener = bind_session_listener(&socket_path)?;
     set_listener_nonblocking(&listener, true)?;
-    let daemon_pid = std::process::id().to_string();
-    // Published by rename: a client reading the registration sees none or a
-    // whole pid, never the empty file a plain write leaves between truncating
-    // and writing, which reads as a dead daemon (and gets its socket removed).
-    let temporary = layout.daemon_dir().join(format!(".daemon.pid-{}", uuid::Uuid::new_v4()));
-    fs::write(&temporary, &daemon_pid).and_then(|()| fs::rename(&temporary, layout.daemon_pid_path())).map_err(|err| {
-        let _ = fs::remove_file(&temporary);
-        format!("write daemon pid: {err}")
-    })?;
-
     fs::write(layout.daemon_dir().join("build.json"), serde_json::to_vec(&crate::build_info::current()).map_err(|e| e.to_string())?)
         .map_err(|e| format!("write daemon build identity: {e}"))?;
+    layout.publish_process(pid)?;
+    drop(takeover);
+    let mut older = older_processes::OlderProcesses::take_over(&layout, pid, warnings);
 
     #[cfg(unix)]
     let termination_diagnostics = crate::termination_diagnostics::TerminationDiagnostics::open(&layout.daemon_dir())?;
@@ -2475,23 +2484,15 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
     let mut transfers = transfer_host::TransferHub::new();
 
     loop {
-        // Self-fencing watchdog: the pid file registers which process owns
-        // this daemon identity. If it no longer names us — the runtime root
-        // was deleted (e.g. a test tempdir was cleaned up), or another daemon
-        // reclaimed the socket — no client can ever route to us again, so
+        // Self-fencing watchdog: this process's own socket shows that it is
+        // reachable. If it is gone, the runtime root was deleted (e.g. a test
+        // tempdir was cleaned up) and no client can ever route to us again, so
         // terminate the hosted sessions and exit instead of servicing them
-        // forever. Two consecutive misses guard against transient read
-        // failures.
+        // forever. Two consecutive misses guard against transient failures.
+        // A newer process publishes itself without touching this file.
         if last_registration_check.elapsed() >= SESSION_DAEMON_REGISTRATION_CHECK_INTERVAL {
             last_registration_check = Instant::now();
-            // Only a definitively missing pid file (or one naming another
-            // process) counts as deregistration. A transient read failure
-            // (EIO, permissions blip) must not self-terminate a healthy
-            // daemon — that would drop every hosted session.
-            let registered = match fs::read_to_string(layout.daemon_pid_path()) {
-                Ok(contents) => contents.trim() == daemon_pid,
-                Err(err) => err.kind() != std::io::ErrorKind::NotFound,
-            };
+            let registered = !fs::symlink_metadata(&socket_path).is_err_and(|err| err.kind() == io::ErrorKind::NotFound);
             if !registered && registration_was_lost {
                 for hosted in sessions.values() {
                     // Tree, not Leader: this path has the same orphaned-child
@@ -2499,8 +2500,6 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
                     // leader's process group must not outlive the fenced daemon.
                     let _ = hosted.actor.dispatch_signal(TERMINATE_SIGNAL, crate::protocol::SignalTarget::Tree);
                 }
-                // Deliberately leave the socket and pid file alone on this
-                // path: they are either already gone or owned by a successor.
                 return Ok(());
             }
             registration_was_lost = !registered;
@@ -2540,7 +2539,12 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
                     did_work = true;
                     let stream = pending_http_handshakes.swap_remove(handshake_index).into_stream();
                     if set_stream_nonblocking(&stream, false).is_ok() {
-                        http_requests.push_back(PendingHttpRequest { stream, request, admission: Default::default() });
+                        http_requests.push_back(PendingHttpRequest {
+                            stream,
+                            request,
+                            admission: Default::default(),
+                            older_sessions: None,
+                        });
                     }
                 }
                 Err(err) => {
@@ -2562,7 +2566,34 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
                 continue;
             }
             did_work = true;
+            #[cfg(unix)]
+            let held = |id: &str| transfers.held(id).is_some();
+            #[cfg(not(unix))]
+            let held = |_: &str| false;
+            let is_local = |id: &str| sessions.contains_key(id) || held(id);
+            let Some(mut pending) = route_to_older(&mut older, pending, is_local) else { continue };
+            if matches!(http_uds::route(&pending.request), http_uds::Route::Sessions) {
+                let mut listed: HashSet<&str> = sessions.keys().map(String::as_str).collect();
+                #[cfg(unix)]
+                listed.extend(transfers.all_held().map(|held| held.record.session.id.as_str()));
+                listed.extend(pending.older_sessions.iter().flatten().map(|session| session.session.id.as_str()));
+                // A session between two processes is in neither's list. Its
+                // move ends with an event; then the list is taken afresh.
+                if older.missed_in(&listed) {
+                    pending.older_sessions = None;
+                    older.park(pending);
+                    continue;
+                }
+                #[cfg(unix)]
+                if transfers.adopting_unlisted(&layout, &listed) {
+                    pending.older_sessions = None;
+                    transfers.park(pending);
+                    continue;
+                }
+            }
             let mut http_state = HttpRequestState {
+                older: &mut older,
+                older_sessions: &mut pending.older_sessions,
                 #[cfg(unix)]
                 pending_terminations: &mut pending_terminations,
                 layout: &layout,
@@ -2575,9 +2606,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
                 admission: &mut pending.admission,
             };
             let mut response_committed = false;
-            if let Err(err) =
-                handle_http_request(root, daemon_name, &mut pending.stream, &pending.request, &mut http_state, &mut response_committed)
-            {
+            if let Err(err) = handle_http_request(&mut pending.stream, &pending.request, &mut http_state, &mut response_committed) {
                 if !response_committed {
                     let _ = http_uds::write_error(&mut pending.stream, StatusCode::INTERNAL_SERVER_ERROR, &err);
                 }
@@ -2590,19 +2619,26 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
             }
         }
 
-        did_work |= service_packet_clients(&layout, &mut sessions, &mut packet_clients)?;
         #[cfg(unix)]
         {
             did_work |= transfers.service(&layout, &mut sessions, &mut packet_clients)?;
+            http_requests.extend(transfers.released.drain(..));
         }
+        did_work |= service_older(
+            &layout,
+            &mut older,
+            &mut sessions,
+            &mut packet_clients,
+            &mut http_requests,
+            #[cfg(unix)]
+            &mut transfers,
+        )?;
+        did_work |= service_packet_clients(&layout, &mut sessions, &mut packet_clients, &older)?;
         let session_ids: Vec<String> = sessions.keys().cloned().collect();
         for session_id in session_ids {
             let Some(hosted) = sessions.get_mut(&session_id) else {
                 continue;
             };
-            if hosted.hosted_elsewhere {
-                continue;
-            }
             if hosted.exit_finalized {
                 if !hosted.actor.has_program_status() {
                     exited_session = Some((session_id, hosted.should_keep_session_dir));
@@ -2681,7 +2717,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
         let transfers_busy = transfers.busy();
         #[cfg(not(unix))]
         let transfers_busy = false;
-        if sessions.is_empty() && !termination_pending && !transfers_busy {
+        if sessions.is_empty() && !termination_pending && !transfers_busy && older.is_empty() {
             let idle_started = idle_since.get_or_insert_with(Instant::now);
             if draining || idle_started.elapsed() >= SESSION_DAEMON_IDLE_LINGER {
                 break;
@@ -2695,13 +2731,92 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
         }
     }
 
+    // First, so that whoever sees a connection close finds nothing listening.
+    drop(listener);
+    // The public socket stays where it points: at a newer process, or at this
+    // one's, which clients then find closed.
     let _ = fs::remove_file(&socket_path);
-    // Retain recordings and their stale registration as recreatable husks.
-    // Remove an empty drained generation, including its build and pid files.
-    if draining && layout.generation().is_some() && fs::read_dir(layout.sessions_dir()).is_ok_and(|mut entries| entries.next().is_none()) {
-        let _ = fs::remove_dir_all(layout.daemon_dir());
-    }
     Ok(())
+}
+
+/// Hand `pending` to the older process that has its session, or hold it back
+/// while that session is on its way here. `None` when this did either.
+fn route_to_older(
+    older: &mut older_processes::OlderProcesses,
+    pending: PendingHttpRequest,
+    is_local: impl Fn(&str) -> bool,
+) -> Option<PendingHttpRequest> {
+    use older_processes::Place;
+    if older.is_empty() {
+        return Some(pending);
+    }
+    let route = http_uds::route(&pending.request);
+    let id = match &route {
+        http_uds::Route::PacketConnect if older.unlisted() => {
+            older.park(pending);
+            return None;
+        }
+        http_uds::Route::Sessions if pending.older_sessions.is_none() => {
+            if older.unlisted() {
+                older.park(pending);
+            } else {
+                older.list(pending);
+            }
+            return None;
+        }
+        http_uds::Route::SessionCreate => serde_json::from_slice::<SessionMetadata>(pending.request.body()).ok().map(|session| session.id),
+        route => route.session_id().map(str::to_owned),
+    };
+    let Some(id) = id.filter(|id| !is_local(id)) else { return Some(pending) };
+    match older.place(&id) {
+        Place::Moving => older.park(pending),
+        // Its descriptors cannot pass through another process.
+        Place::Older(_) if matches!(route, http_uds::Route::SessionAdopt { .. }) => {
+            let mut stream = pending.stream;
+            let message = format!("session {id} did not move at the last update; run cleat server handover, then try again");
+            let _ = http_uds::write_error(&mut stream, StatusCode::CONFLICT, &message);
+        }
+        Place::Older(process) => older.relay(process, pending),
+        Place::Nowhere => return Some(pending),
+    }
+    None
+}
+
+/// Take what the older processes reported since the last pass.
+fn service_older(
+    layout: &RuntimeLayout,
+    older: &mut older_processes::OlderProcesses,
+    sessions: &mut HashMap<String, HostedSession>,
+    packet_clients: &mut Vec<PacketClient>,
+    http_requests: &mut VecDeque<PendingHttpRequest>,
+    #[cfg(unix)] transfers: &mut transfer_host::TransferHub,
+) -> Result<bool, String> {
+    #[cfg(unix)]
+    let changes = older.service(layout, |id| sessions.contains_key(id) || transfers.held(id).is_some());
+    #[cfg(not(unix))]
+    let changes = older.service(layout, |id| sessions.contains_key(id));
+    #[cfg(unix)]
+    {
+        transfers.expected = older.expected();
+        transfers.lent = older.lent();
+        for (records, mut accepted) in changes.held {
+            for held in records {
+                if !sessions.contains_key(&held.record.session.id) {
+                    broadcast_directory_upsert(held.entry(), packet_clients)?;
+                    transfers.hold(held);
+                }
+            }
+            let _ = accepted.write_all(&[1]);
+        }
+    }
+    for id in changes.removed {
+        broadcast_directory_remove(&id, packet_clients)?;
+    }
+    for entry in changes.upserted {
+        broadcast_directory_upsert(entry, packet_clients)?;
+    }
+    http_requests.extend(changes.requests);
+    Ok(changes.did_work)
 }
 
 /// Contains both panics and errors from servicing one session: either way
@@ -2783,7 +2898,7 @@ fn controller_identity(hosted: &HostedSession, packet_clients: &[PacketClient]) 
 
 fn sync_packet_geometry(hosted: &mut HostedSession) -> Result<(), String> {
     // Geometry and focus changes wait for an outgoing transfer to settle.
-    if hosted.transferring || hosted.hosted_elsewhere {
+    if hosted.transferring {
         return Ok(());
     }
     let focused = hosted.active_client.is_some() || hosted.packet_control.focused();
@@ -2937,9 +3052,6 @@ fn inspect_hosted_session(
     if hosted.exit_finalized {
         result.session.state = "exited".into();
     }
-    if hosted.hosted_elsewhere {
-        result.session.state = "hosted-elsewhere".into();
-    }
     if let Some(client) = hosted.active_client.as_ref() {
         result.attachments.push(cleat_protocol::protocol::AttachmentInspect {
             role: "controller".to_string(),
@@ -2982,15 +3094,15 @@ fn directory_entry_for_session(
         controller_count: (if hosted.active_client.is_some() { 1 } else { 0 }) + packet_controllers,
         watcher_count: u32::try_from(hosted.watchers.len()).unwrap_or(u32::MAX).saturating_add(packet_watchers),
         controller: controller_identity(hosted, packet_clients),
-        recreatable: !hosted.hosted_elsewhere && crate::recreate::session_is_recreatable(&layout.session_dir(&inspect.session.id)),
+        recreatable: crate::recreate::session_is_recreatable(&layout.session_dir(&inspect.session.id)),
         cols: inspect.terminal.cols,
         rows: inspect.terminal.rows,
     })
 }
 
-fn directory_daemon(layout: &RuntimeLayout, draining: bool) -> cleat_protocol::packet::DirectoryDaemon {
+fn directory_daemon(draining: bool) -> cleat_protocol::packet::DirectoryDaemon {
     cleat_protocol::packet::DirectoryDaemon {
-        generation: layout.generation(),
+        generation: None,
         build: crate::build_info::current(),
         drain_state: if draining { "draining" } else { "serving" }.into(),
     }
@@ -3249,7 +3361,9 @@ fn maybe_fail_after_http_upgrade(route: &str) -> Result<(), String> {
 fn cleanup_exited_session(layout: &RuntimeLayout, id: &str, should_keep_session_dir: bool) {
     let session_dir = layout.session_dir(id);
     let _ = fs::remove_file(layout.foreground_path(id));
-    if !should_keep_session_dir {
+    if should_keep_session_dir {
+        let _ = crate::recreate::note_end(&session_dir);
+    } else {
         let _ = fs::remove_dir_all(&session_dir);
     }
 }
@@ -3578,9 +3692,12 @@ pub fn run_session_daemon(_root: &Path, _session: &SessionMetadata) -> Result<()
 }
 
 struct HttpRequestState<'a> {
+    older: &'a mut older_processes::OlderProcesses,
+    older_sessions: &'a mut Option<Vec<cleat_protocol::protocol::InspectResult>>,
     #[cfg(unix)]
     pending_terminations: &'a mut Vec<PendingTermination>,
     layout: &'a RuntimeLayout,
+    /// Another process has published itself at this daemon's address.
     draining: &'a mut bool,
     sessions: &'a mut HashMap<String, HostedSession>,
     packet_clients: &'a mut Vec<PacketClient>,
@@ -3605,6 +3722,8 @@ struct PendingHttpRequest {
     stream: SessionStream,
     request: Box<http_uds::HttpRequest>,
     admission: crate::output_admission::Admission,
+    /// For a list of sessions: those of the daemon's older processes.
+    older_sessions: Option<Vec<cleat_protocol::protocol::InspectResult>>,
 }
 
 enum HttpHandshakePoll {
@@ -3677,8 +3796,6 @@ impl PendingHttpHandshake {
 }
 
 fn handle_http_request(
-    _root: &Path,
-    _daemon_id: &str,
     stream: &mut SessionStream,
     request: &http_uds::HttpRequest,
     state: &mut HttpRequestState<'_>,
@@ -3710,11 +3827,17 @@ fn handle_http_request(
             }
         };
         match state.sessions.get(id) {
-            None =>
-            {
+            None => {
                 #[cfg(unix)]
-                if let Some(redirect) = state.transfers.redirect_for(id) {
-                    return transfer_host::write_moved(stream, redirect, holder_epoch);
+                if let Some(held) = state.transfers.held(id) {
+                    return match route {
+                        http_uds::Route::SessionInspect { .. } => http_uds::write_json(stream, StatusCode::OK, &held.record),
+                        _ => http_uds::write_error(stream, StatusCode::CONFLICT, &held.message()),
+                    }
+                    .map_err(|err| format!("write HTTP response: {err}"));
+                }
+                if *state.draining {
+                    return write_superseded(stream);
                 }
             }
             Some(hosted) => {
@@ -3729,10 +3852,6 @@ fn handle_http_request(
                         "session has exited; retained program status awaits acknowledgement",
                     )
                     .map_err(|err| err.to_string());
-                }
-                if hosted.hosted_elsewhere && !matches!(route, http_uds::Route::SessionInspect { .. }) {
-                    return http_uds::write_error(stream, StatusCode::CONFLICT, "session is hosted-elsewhere")
-                        .map_err(|err| err.to_string());
                 }
                 if let Some(held) = holder_epoch.filter(|held| route.mutates_session() && *held != hosted.hosting_epoch) {
                     #[cfg(unix)]
@@ -3771,57 +3890,48 @@ fn handle_http_request(
                 StatusCode::OK,
                 &serde_json::json!({
                     "service": "cleat-session",
-                    "generation": state.layout.generation(),
                     "build": build,
-                    "session": state.layout.logical_name(),
+                    "pid": std::process::id(),
+                    "session": state.layout.daemon_name(),
                     "packet_protocol": {"version": hello.version, "min_supported_version": hello.min_supported_version},
                     "ok": true,
                     "drain_state": if *state.draining { "draining" } else { "serving" },
-                    "session_count": state.sessions.len(),
+                    "session_count": live_session_count(state),
                 }),
             )
             .map_err(|err| format!("write HTTP response: {err}"))
         }
-        http_uds::Route::TransferCheck => {
+        http_uds::Route::Update if *state.draining => write_superseded(stream),
+        http_uds::Route::Update => {
+            let body = if request.body().is_empty() {
+                http_uds::UpdateRequest::default()
+            } else {
+                serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP update request: {err}"))?
+            };
+            let response = stream.try_clone().map_err(|err| format!("clone HTTP update stream: {err}"))?;
+            *response_committed = true;
+            state.older.update(state.layout, response, body.drop_incompatible);
+            Ok(())
+        }
+        http_uds::Route::Supersede => {
+            *state.draining = true;
+            state.older.stand_down();
+            // Viewers find the new process at the address they already have.
+            for client in state.packet_clients.iter_mut() {
+                client.disconnect();
+            }
+            http_uds::write_no_content(stream).map_err(|err| format!("write HTTP supersede response: {err}"))
+        }
+        http_uds::Route::HeldSessions => {
             #[cfg(unix)]
             {
-                let protocol: crate::transfer::TargetProtocol =
-                    serde_json::from_slice(request.body()).map_err(|err| format!("parse transfer preflight: {err}"))?;
-                let mut incompatible = Vec::new();
-                for (id, hosted) in state.sessions.iter().filter(|(_, hosted)| !hosted.actor.observation().exited()) {
-                    for client in transfer_host::incompatible_clients(hosted, protocol, state.packet_clients) {
-                        incompatible.push(format!("{id}: {client}"));
-                    }
-                }
-                incompatible.sort();
-                http_uds::write_json(stream, StatusCode::OK, &incompatible).map_err(|err| format!("write transfer preflight: {err}"))
+                let handing = stream.try_clone().map_err(|err| format!("clone HTTP stream: {err}"))?;
+                *response_committed = true;
+                state.transfers.hand_over_held(handing)
             }
             #[cfg(not(unix))]
-            http_uds::write_error(stream, StatusCode::NOT_IMPLEMENTED, "server handover is only supported on Unix")
-                .map_err(|err| format!("write transfer preflight: {err}"))
-        }
-        http_uds::Route::Drain => {
-            fs::write(state.layout.daemon_dir().join("drain-state"), "draining").map_err(|e| format!("persist drain state: {e}"))?;
-            *state.draining = true;
-            let metadata = directory_daemon(state.layout, true);
-            for client in state.packet_clients.iter_mut() {
-                // A failed subscriber must not prevent draining or affect other clients.
-                let _ = client.enqueue_control(
-                    MSG_CONTROL_DIRECTORY_DELTA,
-                    &DirectoryDelta { daemon: Some(metadata.clone()), upserted: Vec::new(), removed_session_ids: Vec::new() },
-                );
-            }
-            http_uds::write_json(
-                stream,
-                StatusCode::OK,
-                &serde_json::json!({
-                    "drain_state": "draining", "session_count": state.sessions.len(),
-                    "live_session_ids": state.sessions.iter()
-                        .filter(|(_, hosted)| !hosted.actor.observation().exited())
-                        .map(|(id, _)| id).collect::<Vec<_>>(),
-                }),
-            )
-            .map_err(|err| format!("write drain response: {err}"))
+            http_uds::write_error(stream, StatusCode::NOT_IMPLEMENTED, "session transfer is only supported on Unix")
+                .map_err(|err| format!("write HTTP error response: {err}"))
         }
         http_uds::Route::Transfer | http_uds::Route::EmbeddedTransfer => {
             #[cfg(unix)]
@@ -3876,12 +3986,9 @@ fn handle_http_request(
             };
             let body: http_uds::SessionTransferRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP transfer request: {err}"))?;
-            if !body.daemon.contains('@') {
-                break 'transfer http_uds::write_error(stream, StatusCode::BAD_REQUEST, "transfer target must name a daemon generation")
-                    .map_err(|err| format!("write HTTP transfer error: {err}"));
-            }
             let target = RuntimeLayout::new(PathBuf::from(&body.runtime_root)).with_daemon(body.daemon.clone())?;
-            if target.daemon_name() == state.layout.daemon_name() && same_path(target.root(), state.layout.root()) {
+            let same_daemon = target.daemon_name() == state.layout.daemon_name() && same_path(target.root(), state.layout.root());
+            if same_daemon && !*state.draining {
                 break 'transfer http_uds::write_error(
                     stream,
                     StatusCode::BAD_REQUEST,
@@ -3898,7 +4005,7 @@ fn handle_http_request(
                 let response = stream.try_clone().map_err(|err| format!("clone HTTP transfer response stream: {err}"))?;
                 *response_committed = true;
                 let timeout = Duration::from_millis(body.timeout_ms.clamp(100, 600_000));
-                state.transfers.start_outgoing(hosted, response, target, body.drop_incompatible, timeout);
+                state.transfers.start_outgoing(hosted, response, target, same_daemon, timeout);
                 Ok(())
             }
             #[cfg(not(unix))]
@@ -3910,31 +4017,28 @@ fn handle_http_request(
             for hosted in state.sessions.values() {
                 sessions.push(inspect_hosted_session(hosted, state.packet_clients)?);
             }
+            #[cfg(unix)]
+            sessions.extend(state.transfers.all_held().map(|held| held.record.clone()));
+            let mut known: HashSet<String> = sessions.iter().map(|session| session.session.id.clone()).collect();
+            for session in state.older_sessions.take().into_iter().flatten() {
+                if known.insert(session.session.id.clone()) {
+                    sessions.push(session);
+                }
+            }
             sessions.sort_by(|a, b| a.session.id.cmp(&b.session.id));
             http_uds::write_json(stream, StatusCode::OK, &http_uds::SessionListResponse { sessions })
                 .map_err(|err| format!("write HTTP sessions response: {err}"))
         }
         http_uds::Route::SessionCreate => {
-            if let Some(expected_pid) = request.headers().get(http_uds::DAEMON_INSTANCE_HEADER) {
-                let Some(expected_pid) = expected_pid.to_str().ok().and_then(|value| value.parse::<u32>().ok()) else {
-                    return http_uds::write_error(stream, StatusCode::BAD_REQUEST, "invalid daemon instance header")
-                        .map_err(|err| format!("write HTTP error response: {err}"));
-                };
-                if expected_pid != std::process::id() {
-                    return http_uds::write_error(stream, StatusCode::CONFLICT, "source daemon instance changed")
-                        .map_err(|err| format!("write HTTP error response: {err}"));
-                }
-            }
             let session: SessionMetadata =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP session create request: {err}"))?;
             if *state.draining && !state.sessions.contains_key(&session.id) {
-                let current = state.layout.clone().with_daemon(state.layout.logical_name().to_string())?.resolved()?;
-                return http_uds::write_error(
-                    stream,
-                    StatusCode::CONFLICT,
-                    &format!("daemon {} is draining; create sessions on {}", state.layout.daemon_name(), current.daemon_name()),
-                )
-                .map_err(|err| format!("write drain refusal: {err}"));
+                return write_superseded(stream);
+            }
+            #[cfg(unix)]
+            if let Some(held) = state.transfers.held(&session.id) {
+                return http_uds::write_error(stream, StatusCode::CONFLICT, &held.message())
+                    .map_err(|err| format!("write HTTP error response: {err}"));
             }
             crate::session_name::validate_session_name(&session.id)?;
             crate::runtime::validate_environment(&session.environment)?;
@@ -3949,6 +4053,7 @@ fn handle_http_request(
             if !state.sessions.contains_key(&session.id) {
                 let session_dir = state.layout.session_dir(&session.id);
                 fs::create_dir_all(&session_dir).map_err(|err| format!("create session dir {}: {err}", session_dir.display()))?;
+                crate::recreate::clear_end(&session_dir);
                 let coordinates = state.layout.session_coordinates(&session.id)?;
                 let hosted = HostedSession::spawn(session_dir, session.clone(), coordinates)?;
                 #[cfg(unix)]
@@ -3970,6 +4075,9 @@ fn handle_http_request(
                 .map_err(|err| format!("write HTTP session create response: {err}"))
         }
         http_uds::Route::PacketConnect => {
+            if *state.draining && !http_uds::is_relayed(request) {
+                return write_superseded(stream);
+            }
             if !http_uds::request_has_upgrade_token(request, "cleat-packet/1") {
                 http_uds::write_error(stream, StatusCode::BAD_REQUEST, "missing Upgrade: cleat-packet/1")
                     .map_err(|err| format!("write HTTP packet upgrade error: {err}"))?;
@@ -3989,7 +4097,16 @@ fn handle_http_request(
             let mut selectors = subscribe.selectors;
             crate::runtime::normalize_tags(&mut selectors);
             let mut directory = directory_snapshot_for_sessions(state.layout, state.sessions, state.packet_clients, &selectors)?;
-            directory.daemon = Some(directory_daemon(state.layout, *state.draining));
+            directory.daemon = Some(directory_daemon(*state.draining));
+            #[cfg(unix)]
+            directory.sessions.extend(state.transfers.all_held().map(|held| held.entry()));
+            for entry in state.older.entries() {
+                if !directory.sessions.iter().any(|known| known.session_id == entry.session_id) {
+                    directory.sessions.push(entry.clone());
+                }
+            }
+            directory.sessions.retain(|entry| directory_entry_matches_selectors(entry, &selectors));
+            directory.sessions.sort_by(|a, b| a.session_id.cmp(&b.session_id));
             let activity = subscribe
                 .screen_activity_stable_ms
                 .map(|stable_threshold_ms| activity_snapshot_for_sessions(state.sessions, &selectors, stable_threshold_ms));
@@ -4383,7 +4500,7 @@ fn handle_http_request(
                     hosted.actor.write_input(bytes)?;
                 }
                 http_uds::InputRequest::Resize { cols, rows } => {
-                    if hosted.transferring || hosted.hosted_elsewhere {
+                    if hosted.transferring {
                         return http_uds::write_error(stream, StatusCode::CONFLICT, &transferring_message(&id))
                             .map_err(|err| format!("write HTTP transferring response: {err}"));
                     }
@@ -4757,8 +4874,28 @@ fn route_waits_for_transfer(route: &http_uds::Route) -> bool {
     )
 }
 
+/// Ends the answer to a request that a move holds up. The newest process takes
+/// it as the sign to ask again.
+const TRANSFERRING_SUFFIX: &str = "is transferring; retry when it completes";
+
 fn transferring_message(id: &str) -> String {
-    format!("session {id} is transferring; retry when it completes")
+    format!("session {id} {TRANSFERRING_SUFFIX}")
+}
+
+/// This process was reached just as a newer one took its place. The same
+/// address leads there now.
+fn write_superseded(stream: &mut SessionStream) -> Result<(), String> {
+    http_uds::write_error(stream, StatusCode::MISDIRECTED_REQUEST, "a newer process serves this daemon; ask again")
+        .map_err(|err| format!("write HTTP superseded response: {err}"))
+}
+
+/// Everything reachable at this daemon's address.
+fn live_session_count(state: &HttpRequestState<'_>) -> usize {
+    let mut ids: HashSet<&str> = state.sessions.keys().map(String::as_str).collect();
+    #[cfg(unix)]
+    ids.extend(state.transfers.all_held().map(|held| held.record.session.id.as_str()));
+    ids.extend(state.older.entries().map(|entry| entry.session_id.as_str()));
+    ids.len()
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -4880,6 +5017,8 @@ struct PacketClient {
     /// Frames that depend on `waiting_open`, or on one another's order.
     deferred_frames: VecDeque<PacketFrame>,
     channels: HashMap<u32, PacketSessionChannel>,
+    /// Onward connections, for channels on sessions of older processes.
+    relays: Vec<older_processes::Relay>,
     selectors: Vec<String>,
     screen_activity_stable_ms: Option<u64>,
     known_activity_sessions: HashMap<String, ActivitySession>,
@@ -4896,6 +5035,8 @@ struct WaitingOpen {
     open: OpenChannel,
     default_view: bool,
     admission: crate::output_admission::Admission,
+    /// The session is on its way here from an older process.
+    moving: bool,
 }
 
 /// One attachment: a client's subscription to one session over a packet
@@ -5042,6 +5183,7 @@ impl PacketClient {
             waiting_open: None,
             deferred_frames: VecDeque::new(),
             channels: HashMap::new(),
+            relays: Vec::new(),
             selectors,
             screen_activity_stable_ms,
             known_activity_sessions: initial_activity
@@ -5052,6 +5194,25 @@ impl PacketClient {
             known_directory_sessions: initial_directory.sessions.iter().map(|entry| entry.session_id.clone()).collect(),
             dead: false,
         })
+    }
+
+    /// Close the connection once this pass ends. The client connects again to
+    /// the same address and finds its sessions there.
+    fn disconnect(&mut self) {
+        let _ = self.flush_pending_output();
+        self.dead = true;
+    }
+
+    /// What this client subscribed to, for a connection on its behalf.
+    fn subscription(&self) -> http_uds::PacketSubscribeRequest {
+        http_uds::PacketSubscribeRequest {
+            recognizer_roles: self.recognizer_roles,
+            program_status: self.program_status,
+            virtual_placements: self.virtual_placements,
+            views: self.views,
+            selectors: self.selectors.clone(),
+            screen_activity_stable_ms: self.screen_activity_stable_ms,
+        }
     }
 
     /// Hold a lease for each of `sessions` and no other. `None` while their
@@ -5206,8 +5367,13 @@ fn service_packet_clients(
     layout: &RuntimeLayout,
     sessions: &mut HashMap<String, HostedSession>,
     packet_clients: &mut Vec<PacketClient>,
+    older: &older_processes::OlderProcesses,
 ) -> Result<bool, String> {
+    use older_processes::Place;
     let mut did_work = false;
+    for client in packet_clients.iter_mut() {
+        did_work |= older_processes::service_relays(older, client, |id| sessions.contains_key(id))?;
+    }
     let mut index = 0;
     while index < packet_clients.len() {
         let mut pending = VecDeque::new();
@@ -5225,17 +5391,45 @@ fn service_packet_clients(
         // A channel open whose verdict has arrived goes first, then the frames
         // deferred behind it. Until then, only frames that depend on neither pass.
         let client = &mut packet_clients[index];
-        let mut resumed = client.waiting_open.take_if(|waiting| waiting.admission.ready());
+        let mut resumed = client.waiting_open.take_if(|waiting| {
+            let arrived = !waiting.moving
+                || sessions.contains_key(&waiting.open.session_id)
+                || !matches!(older.place(&waiting.open.session_id), Place::Moving);
+            arrived && waiting.admission.ready()
+        });
         let mut arrived = std::mem::take(&mut pending);
         pending.append(&mut client.deferred_frames);
         pending.append(&mut arrived);
         loop {
-            let handled = if let Some(waiting) = resumed.take() {
+            let requested = match resumed.take() {
+                Some(waiting) => Some(waiting),
+                None => match pending.front() {
+                    Some(frame) if !packet_clients[index].must_defer(frame) => requested_open(older, sessions, frame),
+                    _ => None,
+                }
+                .inspect(|_| drop(pending.pop_front())),
+            };
+            let handled = if let Some(mut waiting) = requested {
+                let place =
+                    if sessions.contains_key(&waiting.open.session_id) { Place::Nowhere } else { older.place(&waiting.open.session_id) };
                 let mut updates = Vec::new();
-                open_packet_channel(layout, sessions, packet_clients, index, waiting, &mut updates).map(|()| updates)
+                match place {
+                    Place::Moving => {
+                        waiting.moving = true;
+                        packet_clients[index].waiting_open = Some(waiting);
+                        Ok(updates)
+                    }
+                    Place::Older(process) => {
+                        older_processes::open_relayed(older, process, layout, &mut packet_clients[index], waiting).map(|()| updates)
+                    }
+                    Place::Nowhere => open_packet_channel(layout, sessions, packet_clients, index, waiting, &mut updates).map(|()| updates),
+                }
             } else if let Some(frame) = pending.pop_front() {
                 if packet_clients[index].must_defer(&frame) {
                     packet_clients[index].deferred_frames.push_back(frame);
+                    continue;
+                }
+                if older_processes::relay_frame(&mut packet_clients[index], &frame) {
                     continue;
                 }
                 handle_packet_frame(layout, sessions, packet_clients, index, frame)
@@ -5262,6 +5456,29 @@ fn service_packet_clients(
         index += 1;
     }
     Ok(did_work)
+}
+
+/// The channel open that `frame` asks for, if its session is not here but with
+/// an older process, or on its way from one.
+fn requested_open(
+    older: &older_processes::OlderProcesses,
+    sessions: &HashMap<String, HostedSession>,
+    frame: &PacketFrame,
+) -> Option<WaitingOpen> {
+    if older.is_empty() || frame.channel != CHANNEL_CONTROL {
+        return None;
+    }
+    let (open, default_view) = match frame.msg_type {
+        MSG_CONTROL_OPEN_CHANNEL => (frame.decode::<OpenChannel>().ok()?, true),
+        cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT => {
+            let open = frame.decode::<cleat_protocol::packet::OpenAttachment>().ok()?;
+            let (channel, session_id, identity) = (open.channel, open.session_id, open.identity);
+            (OpenChannel { channel, session_id, role: ChannelRole::Watcher, take: false, identity }, false)
+        }
+        _ => return None,
+    };
+    let elsewhere = !sessions.contains_key(&open.session_id) && !matches!(older.place(&open.session_id), older_processes::Place::Nowhere);
+    elsewhere.then(|| WaitingOpen { open, default_view, admission: Default::default(), moving: false })
 }
 
 /// The channel a client's control frame opens or closes.
@@ -5379,7 +5596,7 @@ fn handle_packet_frame(
     match (frame.channel, frame.msg_type) {
         (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL) => {
             let open = frame.decode::<OpenChannel>().map_err(|err| format!("decode open-channel packet: {err}"))?;
-            let requested = WaitingOpen { open, default_view: true, admission: Default::default() };
+            let requested = WaitingOpen { open, default_view: true, admission: Default::default(), moving: false };
             open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
         (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
@@ -5402,7 +5619,7 @@ fn handle_packet_frame(
                 take: false,
                 identity: open.identity,
             };
-            let requested = WaitingOpen { open, default_view: false, admission: Default::default() };
+            let requested = WaitingOpen { open, default_view: false, admission: Default::default(), moving: false };
             open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
         (CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL) => {
@@ -5671,7 +5888,7 @@ fn apply_packet_role_request(
         return Ok(());
     };
     // Role changes wait for an outgoing transfer; the client keeps its role.
-    if hosted.transferring || hosted.hosted_elsewhere {
+    if hosted.transferring {
         return Ok(());
     }
     let previously_had_controller = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
@@ -5719,7 +5936,7 @@ fn open_packet_channel(
     requested: WaitingOpen,
     updates: &mut Vec<DirectoryEntry>,
 ) -> Result<(), String> {
-    let WaitingOpen { mut open, default_view, mut admission } = requested;
+    let WaitingOpen { mut open, default_view, mut admission, .. } = requested;
     if open.channel == CHANNEL_CONTROL {
         packet_clients[index].enqueue_control(
             MSG_CONTROL_ERROR,
@@ -5748,7 +5965,7 @@ fn open_packet_channel(
         )?;
         return Ok(());
     }
-    if hosted.transferring || hosted.hosted_elsewhere {
+    if hosted.transferring {
         packet_clients[index]
             .enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel: open.channel, message: transferring_message(&open.session_id) })?;
         return Ok(());
@@ -5756,7 +5973,7 @@ fn open_packet_channel(
 
     let output_lease = match admission.admit(&packet_clients[index].output_context, layout, &[&open.session_id]) {
         None => {
-            packet_clients[index].waiting_open = Some(WaitingOpen { open, default_view, admission });
+            packet_clients[index].waiting_open = Some(WaitingOpen { open, default_view, admission, moving: false });
             return Ok(());
         }
         Some(Ok(mut leases)) => leases.remove(&open.session_id).flatten(),
@@ -5925,7 +6142,7 @@ fn open_packet_view(
     let requester = PacketChannelRef::new(packet_clients[index].id, channel, open.view);
     // A view opened during an outgoing transfer waits as a watcher, like a
     // role request; the client asks again once the session settles.
-    let (granted, denial_reason) = if hosted.transferring || hosted.hosted_elsewhere {
+    let (granted, denial_reason) = if hosted.transferring {
         hosted.packet_control.request(requester, false, false);
         (ChannelRole::Watcher, None)
     } else {
@@ -6584,44 +6801,41 @@ fn wait_for_socket(path: &Path) -> Result<(), String> {
     Err(format!("timed out waiting for socket {}", path.display()))
 }
 
+/// Whether nothing listens at the daemon's address. Any other failure to
+/// connect says nothing about it.
+pub(crate) fn is_unavailable(err: &io::Error) -> bool {
+    matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+}
+
+/// Whether some process still serves the daemon, though not at its address.
+pub(crate) fn has_process(layout: &RuntimeLayout) -> bool {
+    layout.process_ids().into_iter().any(|pid| try_connect_session_stream(&layout.process_socket_path(pid)).is_ok())
+        || !crate::numbered_layout::live(layout).is_empty()
+}
+
+/// Connect to a running daemon. If the newest process died while it was taking
+/// over from others, they still have their sessions but nothing leads to them:
+/// start another process to finish. A daemon without any is not started.
+pub(crate) fn connect_daemon(layout: &RuntimeLayout) -> io::Result<SessionStream> {
+    let layout = &crate::numbered_layout::current(layout);
+    let socket = layout.socket_path();
+    match try_connect_session_stream(&socket) {
+        Err(err) if is_unavailable(&err) && crate::numbered_layout::before_import(layout).is_empty() && has_process(layout) => {
+            ensure_daemon_started(layout).map_err(io::Error::other)?;
+            try_connect_session_stream(&socket)
+        }
+        result => result,
+    }
+}
+
+/// Reach the daemon, starting it if nothing answers at its address.
 pub(crate) fn ensure_daemon_started(layout: &RuntimeLayout) -> Result<(), String> {
-    if layout.daemon_name().contains('@') && !is_session_daemon_alive(layout.root(), layout.daemon_name()) {
-        return Err(format!(
-            "daemon generation {} is dead; recreate the session through --server {}",
-            layout.daemon_name(),
-            layout.logical_name()
-        ));
-    }
-    // A drained generation may have already removed its pid and directory.
-    // Missing registration alone means "starting" elsewhere, so also compare
-    // the current alias before preparing paths that could resurrect an old host.
-    let current = layout.clone().with_daemon(layout.logical_name().to_string())?;
-    let retired = layout.daemon_name().contains('@') && layout.generation() < current.generation();
-    if retired {
-        return try_connect_session_stream(&layout.socket_path()).map(|_| ()).map_err(|_| {
-            format!(
-                "daemon generation {} is retired; recreate the session through --server {}",
-                layout.daemon_name(),
-                layout.logical_name()
-            )
-        });
-    }
-    let prepared = layout.prepare_generation()?;
-    let layout = &prepared;
-    validate_session_socket_path(&layout.socket_path())?;
-    if try_connect_session_stream(&layout.socket_path()).is_ok() && is_session_daemon_alive(layout.root(), layout.daemon_name()) {
+    if try_connect_session_stream(&layout.socket_path()).is_ok() {
         return Ok(());
     }
-
-    if layout.socket_path().exists() && !is_session_daemon_alive(layout.root(), layout.daemon_name()) {
-        match fs::remove_file(layout.socket_path()) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(format!("remove stale daemon socket {}: {err}", layout.socket_path().display())),
-        }
-    }
-
-    spawn_daemon_process(layout.root(), layout.daemon_name())?;
+    // Longer than the public socket's path, whatever number the process gets.
+    validate_session_socket_path(&layout.process_socket_path(9_999_999))?;
+    spawn_daemon_process(layout.root(), layout.daemon_name(), false)?;
     wait_for_socket(&layout.socket_path())
 }
 
@@ -8328,6 +8542,9 @@ mod tests {
 #[cfg(unix)]
 #[path = "session_transfer.rs"]
 mod transfer_host;
+
+#[path = "session_older.rs"]
+mod older_processes;
 
 #[cfg(all(test, unix))]
 #[path = "session_packet_output_tests.rs"]

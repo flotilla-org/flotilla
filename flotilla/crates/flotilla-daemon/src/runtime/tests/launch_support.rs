@@ -230,6 +230,8 @@ interactions:
         },
         cache: Arc::default(),
         forwards: Arc::clone(&forwards),
+        mounts: Vec::new(),
+        sent: Arc::default(),
     });
     daemon
         .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag.clone(), Some(Arc::clone(&contained_registry)))

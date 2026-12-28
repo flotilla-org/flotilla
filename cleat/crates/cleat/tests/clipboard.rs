@@ -43,7 +43,7 @@ impl Fixture {
                 .stderr(Stdio::inherit())
                 .spawn()
                 .unwrap();
-            wait(|| temp.path().join("default@1/socket").exists());
+            wait(|| temp.path().join("default/socket").exists());
             Some(child)
         } else {
             None

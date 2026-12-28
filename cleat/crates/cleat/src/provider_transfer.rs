@@ -61,7 +61,7 @@ fn finish(session: &mut CleatSession, result: Result<(), String>) -> bool {
     }
 }
 
-/// Current hosting: `in_process`, `daemon:<name@generation>`, or
+/// Current hosting: `in_process`, `daemon:<name>`, or
 /// `remote:<transport kind>` (`unix_socket` or `command`).
 /// # Safety
 /// `session` and `out` must be valid. The borrowed string lasts until the next
@@ -75,8 +75,7 @@ pub unsafe extern "C" fn cleat_session_hosting(session: *mut CleatSession, out: 
         SessionBackend::InProcess(_) => "in_process".into(),
         SessionBackend::Daemon(daemon) => match daemon.view.connection.transport() {
             crate::provider_daemon::Transport::Runtime => {
-                let layout = daemon.view.connection.channel_layout(daemon.view.channel);
-                format!("daemon:{}", layout.resolved().unwrap_or(layout).daemon_name())
+                format!("daemon:{}", daemon.view.connection.layout().daemon_name())
             }
             transport => format!("remote:{}", transport.kind()),
         },
@@ -123,7 +122,7 @@ fn transfer_session(session: &mut CleatSession, name: String) -> Result<(), Stri
     let SessionBackend::InProcess(embedded) = &session.backend else {
         return Err("session is not in-process".into());
     };
-    let layout = RuntimeLayout::new(session.transfer.root.clone()).with_daemon(name)?.resolved()?;
+    let layout = RuntimeLayout::new(session.transfer.root.clone()).with_daemon(name)?;
     let mut stream = stream(&layout)?;
     stream.write_all(b"POST /transfer/embedded HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: cleat-transfer/1\r\nContent-Length: 0\r\n\r\n").map_err(|err| err.to_string())?;
     let response = crate::http_uds::read_transfer_response_head(&mut stream).map_err(|err| err.to_string())?;
@@ -180,28 +179,8 @@ fn transfer_session(session: &mut CleatSession, name: String) -> Result<(), Stri
         }
         // The durable epoch is the commit point. The target can recover a
         // lost COMMIT frame from it; the old actor must never be resumed.
-        let pid = match embedded.actor.commit_transfer(epoch, address) {
-            Ok(pid) => pid,
-            Err(err) => {
-                eprintln!("embedded transfer committed; actor release failed: {err}");
-                None
-            }
-        };
-        if let (Some(pid), Some(mut writer)) = (pid, offer.status_writer) {
-            let _ = std::thread::Builder::new().name("cleat-child-status".into()).spawn(move || {
-                let mut status = 0;
-                loop {
-                    // SAFETY: waitpid writes one status integer for our own child.
-                    let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
-                    if result > 0 {
-                        let _ = writer.write_all(&status.to_be_bytes());
-                        break;
-                    }
-                    if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
-                        break;
-                    }
-                }
-            });
+        if let Err(err) = embedded.actor.commit_transfer(epoch, address) {
+            eprintln!("embedded transfer committed; actor release failed: {err}");
         }
         // COMMIT is irreversible. A lost confirmation must not resurrect the old
         // actor: the same handle reconnects to the authoritative daemon.
@@ -251,7 +230,7 @@ fn adopt_session(session: &mut CleatSession) -> Result<(), String> {
         return Err("sessions cannot be adopted over a remote transport".into());
     }
     let identity = daemon.view.slot.lock().map_err(|_| "session channel lock poisoned")?.identity.clone();
-    let layout = daemon.view.connection.channel_layout(daemon.view.channel).resolved()?;
+    let layout = daemon.view.connection.layout().clone();
     let mut inspect_stream = stream(&layout)?;
     crate::http_uds::write_request(
         &mut inspect_stream,

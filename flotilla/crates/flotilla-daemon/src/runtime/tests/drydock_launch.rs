@@ -841,8 +841,8 @@ async fn a_restarted_flotillad_takes_back_its_vessel_and_sends_only_what_differs
         assert_eq!(connected.await, Some((env_id.clone(), SocketReach::Forwarded)), "its crew reaches the new flotillad");
         assert_eq!(fs::read_link(tools.join("current")).expect("current"), Path::new(generation), "its tools are selected");
         assert_eq!(fs::read_to_string(tools.join("current/cleat")).expect("cleat"), *generation);
-        let kept = [inode(&cli), inode(&tools.join(&first).join("cleat"))];
-        assert_eq!(kept, sent, "a file the vessel had is not sent again");
+        assert_eq!(inode(&tools.join(&first).join("cleat")), sent[1], "a version the vessel had is not sent again");
+        assert_eq!(inode(&cli) == sent[0], *generation == first, "only a new version sends the tool's files");
     }
 
     held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");

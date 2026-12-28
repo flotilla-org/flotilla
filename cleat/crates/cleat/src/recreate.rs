@@ -24,6 +24,22 @@ pub fn session_is_recreatable(session_dir: &Path) -> bool {
     std::fs::metadata(&cast_path).map(|meta| meta.is_file() && meta.len() > 0).unwrap_or(false)
 }
 
+const ENDED_FILE_NAME: &str = "ended";
+
+/// Note that the session ended, rather than its process under it. That stays
+/// so whatever becomes of the process. Flotilla's pruning reads this file too.
+pub(crate) fn note_end(session_dir: &Path) -> std::io::Result<()> {
+    std::fs::write(session_dir.join(ENDED_FILE_NAME), "")
+}
+
+pub(crate) fn clear_end(session_dir: &Path) {
+    let _ = std::fs::remove_file(session_dir.join(ENDED_FILE_NAME));
+}
+
+pub(crate) fn has_ended(session_dir: &Path) -> bool {
+    session_dir.join(ENDED_FILE_NAME).exists()
+}
+
 /// Replay every recorded output event from `cast_path` into `engine`, instantly
 /// (no inter-event delays). Returns the number of output bytes fed.
 ///
