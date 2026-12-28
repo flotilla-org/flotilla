@@ -697,8 +697,11 @@ bazel-remote --dir DIR --max_size 40 --grpc_address 0.0.0.0:9092 --http_address 
   --tls_cert_file CERT --tls_key_file KEY --htpasswd_file FILE --allow_unauthenticated_reads
 ```
 
-A full Linux candidate stores 1.6 GiB, and a later one only what its change rebuilds, so 40 GiB holds
-well over a week of both platforms. Its certificate must be one the workers trust. The password's hash must be a cheap one
+A full Linux candidate stores 1.6 GiB, and one after a line changed in `flotilla-store` another
+0.5 GiB, so 40 GiB holds some 35 candidates on both platforms, taking macOS's for the same size:
+five a day for a week. The least recently used results go first.
+
+Its certificate must be one the workers trust. The password's hash must be a cheap one
 (`htpasswd -nB -C 5 writer`): `buck2/README.md` says why.
 
 Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
