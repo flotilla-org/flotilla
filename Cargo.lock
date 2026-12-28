@@ -692,6 +692,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-stream",
  "serde_json",
  "tokio",
 ]
@@ -2442,6 +2443,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tender-client",
+ "tender-types",
  "tokio",
 ]
 
@@ -3132,9 +3135,9 @@ dependencies = [
  "insta",
  "libc",
  "reqwest 0.13.5",
+ "rigging-http-client",
  "rigging-process",
  "rigging-stream",
- "rigging-tls",
  "serde",
  "serde_json",
  "serde_yml",
@@ -8638,6 +8641,7 @@ dependencies = [
  "glam",
  "pollster",
  "prism-core",
+ "prism-panels",
  "prism-world",
  "wgpu",
  "wheelhouse-core",
@@ -9369,11 +9373,16 @@ dependencies = [
  "async-trait",
  "bytes",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest 0.13.5",
  "rigging-process",
+ "rigging-stream",
  "rigging-tls",
  "tempfile",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -9479,6 +9488,7 @@ dependencies = [
 name = "rigging-stream"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "rigging-process",
  "tempfile",
  "tokio",
@@ -10445,6 +10455,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tender-client",
  "tender-types",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -10456,10 +10467,13 @@ dependencies = [
 name = "tender-client"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "http",
  "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
+ "rigging-stream",
  "serde",
  "serde_json",
  "tender-types",
@@ -12016,6 +12030,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
+ "tender-client",
  "tender-types",
  "tokio",
  "wheelhouse-core",

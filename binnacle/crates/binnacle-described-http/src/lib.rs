@@ -43,6 +43,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::Request;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
+use rigging_stream::{ByteStream, Open};
 use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::ClientOptions;
@@ -59,7 +60,47 @@ pub enum Endpoint {
     /// A Windows named pipe, by its full name (`\\.\pipe\name`, not
     /// `name` alone), asked with `Host: localhost`.
     Pipe(PathBuf),
+    /// Whatever a host's opener reaches, asked with `Host: localhost`.
+    Open(Opener),
 }
+
+/// A host's own way to the server: each request is sent on a fresh stream it
+/// opens. Two are equal when they share it.
+#[derive(Clone)]
+pub struct Opener {
+    /// What it reaches, for whoever reads why a request failed.
+    name: String,
+    open: Arc<dyn Open>,
+}
+
+impl Opener {
+    pub fn new(name: impl Into<String>, open: Arc<dyn Open>) -> Opener {
+        Opener {
+            name: name.into(),
+            open,
+        }
+    }
+
+    /// The stream to send a request on, or why there is none.
+    pub async fn open(&self) -> Result<ByteStream, String> {
+        let opened = self.open.open().await;
+        opened.map_err(|e| format!("connecting to {}: {e}", self.name))
+    }
+}
+
+impl std::fmt::Debug for Opener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Opener({})", self.name)
+    }
+}
+
+impl PartialEq for Opener {
+    fn eq(&self, other: &Opener) -> bool {
+        Arc::ptr_eq(&self.open, &other.open)
+    }
+}
+
+impl Eq for Opener {}
 
 /// The credential to send, exactly as given. Its `Debug` leaves the secret
 /// out.
@@ -404,7 +445,9 @@ impl Transport {
                 Some((host, prefix)) => (host, format!("{prefix}{target}")),
                 None => return Err(NotSent::Unserved(Box::new(Unserved::Endpoint))),
             },
-            Endpoint::Unix(_) | Endpoint::Pipe(_) => ("localhost".to_owned(), target.to_owned()),
+            Endpoint::Unix(_) | Endpoint::Pipe(_) | Endpoint::Open(_) => {
+                ("localhost".to_owned(), target.to_owned())
+            }
         };
         let accept = match body {
             Some(_) => "application/json",
@@ -469,6 +512,7 @@ impl Transport {
                 },
                 #[cfg(not(windows))]
                 Endpoint::Pipe(_) => return Err("no named pipes here".to_owned()),
+                Endpoint::Open(opener) => send(opener.open().await?, request).await,
             };
             sent.map_err(|e| format!("sending the request: {e}"))
         });

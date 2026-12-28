@@ -342,7 +342,7 @@ async fn host_and_dummy_retirement_is_observable_and_excluded_from_inventory() {
         let id = EnvironmentId::new("env-0");
         let handle = provider.provision(id.clone(), &prepared, Default::default()).await.unwrap();
         handle.destroy().await.unwrap();
-        assert_eq!(handle.observe().await.state, ObservationState::Gone { cause: GoneCause::DestroyedByRequest });
+        assert_eq!(handle.observe().await.state, ObservationState::Gone { cause: Some(GoneCause::DestroyedByRequest) });
         assert!(provider.inspect(&id).await.unwrap().is_none());
         assert!(provider.list().await.unwrap().is_empty());
         assert!(provider.list_backings().await.unwrap().is_empty());

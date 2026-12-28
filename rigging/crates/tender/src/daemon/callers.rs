@@ -146,7 +146,8 @@ mod tests {
         let callers = Callers::start(&runtime).expect("callers");
         let endpoint = directory.path().join("service");
         let listener = UnixListener::bind(&endpoint).expect("service");
-        let caller = Caller { instance: Fingerprint("a".into()), via: None, publication: PublicationId::new("vessel/1", "x") };
+        let caller =
+            Caller { instance: Fingerprint("a".into()), via: None, publication: PublicationId::new("vessel/1", "x"), protection: None };
         let (_stream, entry) = callers.connect(&endpoint, caller).await.expect("connects");
         let (_service, peer) = listener.accept().await.expect("accept");
         assert!(entry.is_none() && peer.as_pathname().is_none());

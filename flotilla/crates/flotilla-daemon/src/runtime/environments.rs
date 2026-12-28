@@ -14,6 +14,8 @@ use tracing::{debug, info, warn};
 
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
+use super::suspension::{is_suspended, recorded_power};
+
 pub(super) struct ActiveProvisionedEnvironment {
     pub(super) handle: EnvironmentHandle,
 }
@@ -445,9 +447,9 @@ async fn judge_cloud_environment(
     // How it ended, by what its provider last stated: the backing's own evidence goes with it.
     let ending = || known_ending(state, &id);
     match handle.zip(observed.map(|observed| observed.state)) {
+        // Suspended while its crew waits: a delivery resumes it.
+        Some((handle, observed)) if is_suspended(state, handle.as_ref(), environment.power.as_ref(), &observed).await? => Ok(()),
         Some((handle, observed)) => match observed {
-            // Suspended while its crew waits: a delivery resumes it.
-            observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
@@ -480,11 +482,12 @@ async fn judge_cloud_environment(
                 Ok(())
             }
             ObservationState::Gone { cause } => {
-                let message = format!("cloud sandbox gone: {cause:?}{}", ending());
+                let message = format!("cloud sandbox gone: {}{}", stated(cause.as_ref()), ending());
                 mark_lost_environment(state, &id, &message).await
             }
             ObservationState::Stopped { cause } => {
-                mark_lost_environment(state, &id, &format!("cloud sandbox stopped and resume is unavailable: {cause:?}{}", ending())).await
+                let message = format!("cloud sandbox stopped and resume is unavailable: {}{}", stated(cause.as_ref()), ending());
+                mark_lost_environment(state, &id, &message).await
             }
             ObservationState::Unknown { reason } => {
                 let message = format!("cloud sandbox observation unknown: {reason:?}");
@@ -496,6 +499,11 @@ async fn judge_cloud_environment(
             mark_lost_environment(state, &id, &format!("cloud sandbox missing from authoritative provider inventory{}", ending())).await
         }
     }
+}
+
+/// A provider's `cause` for an ending, or that it stated none.
+fn stated(cause: Option<&impl std::fmt::Debug>) -> String {
+    cause.map_or_else(|| "its provider stated no cause".to_owned(), |cause| format!("{cause:?}"))
 }
 
 /// What this home has observed of how environment `env_id` ended, to follow a loss's reason; empty
@@ -551,8 +559,9 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
     let reason = match handle {
         None => format!("environment {env_ref} is gone from its provider's inventory"),
         Some(handle) => {
+            let before = recorded_power(state, env_ref).await.ok()?;
             let observed = handle.observe().await;
-            if super::suspension::suspended(handle.as_ref(), &observed.state) {
+            if is_suspended(state, handle.as_ref(), before.as_ref(), &observed.state).await.ok()? {
                 return None;
             }
             if let Some(runtime) = &observed.runtime {

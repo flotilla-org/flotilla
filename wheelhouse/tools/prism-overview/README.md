@@ -212,3 +212,42 @@ python3 -B tools/prism-overview/verify-mount.py "$(mktemp -d)"
 
 The [integration checklist](../../docs/design/overview-acceptance.md#from-experiment-to-integrated-feature)
 tracks what still needs to reach the ordinary client and be rechecked after merge.
+
+## Foreground Globe
+
+The Mac build can send the same live atlas through Prism's depth pass.
+From the Wheelhouse directory build with both switches. For normal use
+enable the world pages at launch, select a Globe profile and enter Overview.
+
+```sh
+WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_PRISM_PAGES=1 bash native/build.sh wheelhouse release
+WHEELHOUSE_PRISM=1 WHEELHOUSE_PRISM_WORLD_PAGES=1 WH_GLOBE_FOCUS=solid build/wheelhouse
+```
+
+The focus marker consumes covered clicks with `solid`. Use `1` for a
+decorative marker or omit it for no marker. The standard Globe remains
+available with `WHEELHOUSE_PRISM_WORLD_PAGES` unset. A late or incompatible
+image falls back to native drawing. Input follows the last drawn rectangle
+and triangle map. An intervening UI update without a drawable must leave
+both intact. A different workspace moving under a press cannot take it over.
+
+Run the signed app with synthetic workspace names and local test terminals.
+
+```sh
+out=$(mktemp -d)
+python3 -B tools/prism-overview/verify-page-trial.py "$out/atlas"
+python3 -B tools/prism-overview/verify-page-pick.py "$out/input" --translate --occlusion --skipped
+python3 -B tools/prism-overview/verify-live-pages.py "$out/live" --world --screenshots --pool --transitions
+```
+
+The worker waits for GPU completion before publishing a borrowed image.
+It has its own target pool and camera. This path does not share GPU
+resources across windows. Keep the colour check separate from delivery
+counts. World lighting and grading can change a terminal even when its
+generation is correct.
+
+
+The atlas check runs native, settled readback, moving readback and
+foreground views. Settled captures wait for the last glyph builds to
+reach their wrappers. The moving case keeps publishing new glyphs during
+camera movement. Neither capture policy gates ordinary interactive use.

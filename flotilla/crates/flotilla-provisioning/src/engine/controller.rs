@@ -105,6 +105,9 @@ pub enum Backing {
     Absent { reason: Option<String> },
     /// Its backing is there but broken for good, as `reason` says: it ends as failed.
     Failed { reason: String },
+    /// Its backing is not this home's to look at, such as a checkout inside a vessel: what is
+    /// recorded of it stands.
+    Unseen,
 }
 
 /// Why one try at provider work failed.
@@ -1078,7 +1081,10 @@ where
             }
             // Not found to adopt, or not found out: a requested resource is realised, on its
             // backoff after a failed try. Observing it again would learn no more than realising.
-            (Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. }), _), LifecycleState::Requested { .. }) => {
+            (
+                Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. } | Backing::Unseen), _),
+                LifecycleState::Requested { .. },
+            ) => {
                 self.schedule(runner, name, Some(runner.now()));
             }
             // An entry of the record it was refused for changes the answer, and time does not.

@@ -1549,7 +1549,7 @@ async fn recorded_container_deaths_are_classified_through_the_provider() {
         let provider = bounded(runner.clone());
         let handles = provider.list().await.expect("list");
         let observed = handles[0].observe().await;
-        assert_eq!(observed.state, ObservationState::Gone { cause: expected });
+        assert_eq!(observed.state, ObservationState::Gone { cause: Some(expected) });
         let observation = observed.runtime.expect("Docker observation");
         let termination = observation.termination.expect("terminated");
         assert_eq!(

@@ -9,6 +9,8 @@ crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 prism = ["dep:prism-overview"]
+world-pages = ["prism", "prism-overview/world-pages"]
+prism-controls = ["prism", "prism-overview/control-study"]
 default = ["json"]
 json = ["dep:serde_json"]
 
@@ -39,7 +41,7 @@ wheelhouse-testkit.workspace = true
 tempfile.workspace = true
 hegeltest = {workspace = true}
 fearnought.workspace = true
-tokio = {workspace = true, features = ["rt", "macros", "sync"]}
+tokio = {workspace = true, features = ["rt", "macros", "sync", "net", "io-util"]}
 
 [[bench]]
 name = "text"
