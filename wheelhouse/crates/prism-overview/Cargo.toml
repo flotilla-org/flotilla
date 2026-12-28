@@ -19,3 +19,6 @@ pollster = "0.4"
 pollster = "0.4"
 # A device that runs no GPU work, for the tests that need no pixels.
 wgpu = {version="=31.0.1",default-features=false,features=["noop"]}
+
+[features]
+world-pages = ["prism-world/surface-map"]

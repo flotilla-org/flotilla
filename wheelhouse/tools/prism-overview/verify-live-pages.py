@@ -16,6 +16,7 @@ here = Path(__file__).parent
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('root', type=Path)
 parser.add_argument('--binary', type=Path, help='signed client for comparison or digest verification during audit')
+parser.add_argument('--world', action='store_true', help='require GPU page delivery through the foreground pass')
 parser.add_argument('--screenshots', action='store_true')
 parser.add_argument('--transitions', action='store_true')
 parser.add_argument('--projects', type=int, choices=(2, 6), default=6)
@@ -52,6 +53,8 @@ if not args.audit:
     env = {k: v for k, v in os.environ.items() if not k.startswith(('WH_BENCH_', 'WH_SPATIAL_', 'WH_PEER_', 'WH_GLOBE_', 'WH_PRISM_', 'WHEELHOUSE_PRISM'))}
     env.update(WH_PRESENTATIONS=json.dumps(book), WHEELHOUSE_PRISM='1',
                WH_PRISM_POOL=str(int(args.pool)), WH_PRISM_PREPARE='1', WHEELHOUSE_PRISM_SURFACE='flat', WHEELHOUSE_PRISM_TRACE='1', WH_BENCH_PREVIEWS='1', WH_BENCH_PANEL_AGE='1')
+    if args.world:
+        env['WH_BENCH_LIVE_PAGES'] = '1'
     cmd = [sys.executable, here.parent / 'benchmark-overview-live.py', '--binary', binary, '--output', root / 'native', '--rows', rows, '--count', '16', '--wake-after-idle']
     if args.screenshots:
         cmd.append('--screenshots')
@@ -100,6 +103,17 @@ for frame in (summary['exit_frame'] - 1, last):
 retired = re.findall(r'^Quit retired reads=(\d+)$', log, re.M)
 if len(retired) != 1 or bool(int(retired[0])) != args.pool:
     raise ValueError(f'Expected pooled reads only with --pool at Quit, got {retired}')
+shown = {int(f): int(source) for f, source in re.findall(r'^World page shown frame=(\d+) source=(\d+)', log, re.M)}
+if args.world:
+    dirty = [int(f) for f in re.findall(r'^World dirty frame=(\d+)', log, re.M)]
+    for frame in (wake - 1, summary['exit_frame'] - 1, last):
+        source = shown.get(frame)
+        changed = max((d for d in dirty if d <= frame), default=None)
+        if source is None or changed is None or not changed <= source <= frame:
+            raise ValueError(f'Foreground delivery missed {frame=} {changed=} {source=}')
+        print(f'Foreground {frame=} {source=} {changed=}')
+elif shown:
+    raise ValueError('Unexpected world pages in native comparison')
 if not summary['render_budget'] or summary['final_terminals'] != 16 or summary['failures']:
     raise ValueError(f'Invalid live wake run: {summary["failures"]}')
 print(f'Idle at {wake - 1}, final frame {last}, 16 final markers')

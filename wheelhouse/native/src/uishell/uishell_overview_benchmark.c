@@ -202,7 +202,10 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     {
       unsigned frame; char kind; float x,y,dy;
       if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
-      if(b->frame==frame)
+      if(b->frame==frame && kind=='v') {b->viewport_offsets[peer]=v2f32(x,y);}
+      // Replay a UI build without replacing the displayed surface.
+      else if(b->frame==frame && kind=='u') {ws->render_ready=0;}
+      else if(b->frame==frame)
       {
         rd_state->frame_replay.mouse=b->pointers[peer]=v2f32(x,y);
         UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
@@ -567,6 +570,13 @@ uishell_overview_benchmark_end(void)
     // A final update can leave the app idle before the capture gets a
     // drawable. Only the screenshot run requests extra presentation ticks.
     drained = drained && ws->render_ready;
+#if WH_PRISM_PAGES
+    if(drained && getenv("WH_BENCH_LIVE_PAGES"))
+    {
+      UIShell_SidebarState *s = uishell_sidebar_init(ws);
+      drained = s->page_draw_frame == b->frame && s->page_source >= s->page_dirty_frame;
+    }
+#endif
     U32 final_phase = b->resize_cycle ? 7 : 6;
     if(drained) { phase = final_phase; }
     else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<final_phase)) &&
@@ -604,6 +614,16 @@ uishell_overview_benchmark_end(void)
   if(!b->interactive && b->frame==8*b->phase_frames)
   {
     fclose(b->metrics); b->metrics=0;
+#if WH_PRISM_PAGES
+    // The last loan can still be crossing the GPU when the scripted
+    // interval ends. This wait is outside all frame measurements.
+    extern U32 wh_pages_finish_captures(void);
+    if(!wh_pages_finish_captures())
+    {
+      fprintf(stderr,"unwritten Prism capture at replay shutdown\n");
+      abort_self(2);
+    }
+#endif
     // All terminal data is in-process fixture storage; there are no child sessions.
     abort_self(0);
   }

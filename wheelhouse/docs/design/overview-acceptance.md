@@ -62,7 +62,7 @@ and reproduction steps and state what would unblock it.
 
 ### Outstanding native overview work
 
-Baseline d6521cf6. See the [spatial audit](../../crates/prism-overview/SPATIAL-COMPOSITION.md#integration-audit)
+Baseline 36629ea2. See the [spatial audit](../../crates/prism-overview/SPATIAL-COMPOSITION.md#integration-audit)
 for the experimental revisions. Each row can land independently once its
 prerequisites are available. The old trial script names below identify
 tests to recover alongside their callers.
@@ -71,8 +71,8 @@ tests to recover alongside their callers.
 | --- | --- | --- |
 | [PR #5606](https://github.com/flotilla-org/flotilla/pull/5606) | Overview picker and Adjust in ordinary and Prism builds | Save, switch, reopen and revert a nested profile without a Prism flag. Repeat with Prism and compare occurrence identities. |
 | [PR #5608](https://github.com/flotilla-org/flotilla/pull/5608) | Globe surface, preview demand and attachment in the Mac host | Run verify-chart.py, verify-mount.py and verify-preview-demand.py --reuse. Check a sparse and a dense profile interactively. Keep the remaining packing problem open. |
-| Open | Atlas delivery and freshness during live terminal updates | Recover preview_age.py and the live replay from e66442a6. Change a terminal while the camera is stationary, idle, then resize and close. Confirm the final update arrives without polling or a stuck loan. |
-| Open | Use the displayed frame for input when foreground objects share depth with pages | Recover verify-page-trial.py, verify-page-pick.py and verify-live-pages.py. Prove actual world draws, foreground blocking, late-frame handling and safe return to native drawing. |
-| Open | Share compatible preparation between native windows | Recover verify-backdrop.py from acded456. Check independent cameras, incompatible revisions, closing either window and measured preparation counts. A multi-camera example alone cannot close this. |
+| Host check | Atlas delivery and freshness during live terminal updates | Run verify-live-pages.py with --transitions --screenshots --pool. Change a terminal while the camera is stationary, idle, then resize and close. Confirm the final update arrives without polling or a stuck loan. |
+| Opt-in on Mac | Use the displayed frame for input when foreground objects share depth with pages | Run the [foreground checks](../../tools/prism-overview/README.md#foreground-globe). Prove actual world draws, foreground blocking, late-frame handling and safe return to native drawing. |
+| [PR #5621](https://github.com/flotilla-org/flotilla/pull/5621) | Share compatible preparation between native windows | Run verify-observers.py. Check independent cameras, incompatible revisions, closing either window and measured preparation counts. A multi-camera example alone cannot close this. |
 | Open | Bind passive controls and retained scenery to live observations | Repeat the instrument study from eb2c0eb0 with the current panel crate. Check a light update, a pick and a hierarchy change independently. Only affected resources should change. |
 | Needs comparison | Terminal launch, font reuse and first-frame work | Compare 4542f660, 8924ceff and faa9010b to the current terminal owner before porting code. Exercise early input, cancellation, delayed shell output and first visible text. Retire superseded approaches with evidence. |
