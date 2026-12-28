@@ -1525,10 +1525,10 @@ async fn a_message_to_a_crew_of_an_older_build_says_so_and_waits_for_its_server_
     received(&daemon, "meanwhile", text(&relaunched, "resource.name")).await;
 }
 
-// Behaviour (#5547): stopping a crew whose server an older build started is refused, and a person
-// is told which crew it is and that an older build started it. A role its vessel starts is refused
-// for the same reason. Its server goes on running until its process is ended, and the crew is then
-// released.
+// Behaviour (#5547): a role started in a vessel whose server an older build started is refused, and
+// its convoy fails saying so. A failed convoy's crew is stopped as an abandoned one's is: here that is
+// refused for the same reason, and a person is told which crew it is and that an older build started
+// it. Its server goes on running until its process is ended, and the crew is then released.
 #[tokio::test(start_paused = true)]
 async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
     use flotilla_resources::Message;
@@ -1554,14 +1554,17 @@ async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
             text(row, "state") == "GaveUp" && names_the_older_build(text(row, "cause_detail"), &fed, "reviewer")
         })
         .await;
+    // The failure ends the convoy, and with it the coder: nobody has to abandon it.
+    daemon
+        .wait_convoy("the convoy failed, saying why", |found| {
+            found.name() == fed.convoy
+                && found.finished_at().is_some()
+                && names_the_older_build(found.message().unwrap_or_default(), &fed, "reviewer")
+        })
+        .await;
+    daemon.wait::<Message>("a person told why", |message| names_the_older_build(&message.spec.body, &fed, "coder")).await;
     let entries = ask(&fed.socket, reqwest::Method::GET, "/feeders", None).await;
     assert_eq!(entries[0]["state"], "running", "the coder's feeder is left alone: {entries}");
-
-    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
-    let abandoned = daemon.execute(abandon).await;
-    assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
-    daemon.wait::<Message>("a person told why", |message| names_the_older_build(&message.spec.body, &fed, "coder")).await;
-    ask(&fed.socket, reqwest::Method::GET, "/feeders", None).await;
 
     drop(older);
     let released = daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released");
