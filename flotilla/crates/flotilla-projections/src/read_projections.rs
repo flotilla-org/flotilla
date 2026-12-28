@@ -23,7 +23,7 @@ use flotilla_manifest::{
     wire::MetadataValue,
 };
 use flotilla_protocol::{
-    commands::{ExplainedDischarge, ExplainedEndedVessel, ExplainedSubjectFact, ExplainedSubjectObservation},
+    commands::{ExplainedDischarge, ExplainedEndedVessel, ExplainedSlots, ExplainedSubjectFact, ExplainedSubjectObservation},
     ConvoyExplanation, DeclarationAttentionKind, DeclarationAttentionRow, DispatchQueueResponse, DispatchQueueRow, DispatchReadinessGap,
     EnvironmentId, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCrewDelivery,
     ExplainedDecisionLedger, ExplainedHold, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork,
@@ -269,6 +269,26 @@ impl ReadProjections<'_> {
             }
         }
         Ok(told)
+    }
+
+    /// The slots now of each kind and host `convoy` was placed on.
+    async fn current_slots(&self, namespace: &str, convoy: &ConvoyRead) -> Result<Vec<ExplainedSlots>, String> {
+        let placed: BTreeSet<_> = flotilla_resources::convoy::placement_decisions(convoy)
+            .map(|decision| (decision.kind.as_str(), decision.target_host.reference.as_str()))
+            .collect();
+        if placed.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listed = self.fulfilment_list(namespace).await?.kinds.into_iter();
+        Ok(listed
+            .filter(|row| placed.contains(&(row.name.as_str(), row.host_ref.as_str())))
+            .map(|row| ExplainedSlots {
+                kind: row.name,
+                host_ref: row.host_ref,
+                free_vessel_slots: row.free_vessel_slots,
+                max_vessels: row.max_vessels,
+            })
+            .collect())
     }
 
     /// The open change requests the forge observers recorded on `convoy`'s branch that are not
@@ -1808,6 +1828,7 @@ impl ReadProjections<'_> {
         let waiting_vessels = self.waiting_vessels(namespace, &convoy, &launch_vessels).await?;
         // A launch with no account binding and no agent draw keeps no document: nothing was drawn.
         let decisions = Some(explained_decisions(&*self.decisions, convoy.name()).await);
+        let current_slots = self.current_slots(namespace, &convoy).await?;
         let explanation = ConvoyExplanation {
             warnings,
             dispatch_scores: BTreeMap::new(),
@@ -1889,6 +1910,7 @@ impl ReadProjections<'_> {
                 .map(|(vessel, pin)| (vessel.clone(), pin.decision.clone()))
                 .collect(),
             waiting_vessels,
+            current_slots,
             stalls: convoy.stalls().filter_map(|condition| serde_json::to_value(condition).ok()).collect(),
             message: convoy.message().map(str::to_owned),
             held_by,

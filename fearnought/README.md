@@ -28,7 +28,7 @@ The other commands work on a conversation from a terminal, for a person or for a
 
 | Command | What it does |
 |---|---|
-| `list [TARGET]` | each conversation's status, title and what it waits on |
+| `list [TARGET]` | each conversation's status, crew and its convoy's name, title and what it waits on |
 | `read TARGET` | the newest 20 items, long tool output cut in the middle; the last line names the command for the page before |
 | `follow TARGET` | the same, then what comes, live; `--until MOMENT` ends it |
 | `wait TARGET` | nothing until it is idle, needs input or has failed; `--for MOMENT` picks |
@@ -36,7 +36,7 @@ The other commands work on a conversation from a terminal, for a person or for a
 | `stop TARGET` | stops the turn |
 | `answer TARGET ANSWER...` | answers the approval or question it waits on, or `--dismiss`es it |
 
-A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of it that names one crew) or the path of a server's socket, with `--thread` where a server has several conversations. By address, the commands ask the host's `flotillad` which Tender publication serves the crew, so they need a shell on a host of the fleet: a vessel may not list the fleet.
+A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of it that names one crew), its convoy as `flotilla convoy` takes it (`NAME@PROJECT`, or `NAME` where that is one crew's), or the path of a server's socket, with `--thread` where a server has several conversations. By address, the commands ask the host's `flotillad` which Tender publication serves the crew, so they need a shell on a host of the fleet: a vessel may not list the fleet.
 
 `wait`, `follow --until` and `send --wait` exit with 0 when the conversation is idle, 3 when it needs input, 4 when it failed and 5 when `--timeout` passed. While its server is gone they go on waiting, and say so on stderr, so give an unattended one a `--timeout`. In every command, 1 means it couldn't be done and 2 that the command line is wrong. `--json` prints the contract's own events as JSON Lines, uncut.
 

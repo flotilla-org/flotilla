@@ -77,7 +77,7 @@ Commands that manage this machine's daemon (`flotilla daemon …`, `flotilla dae
 
 On a machine that uses another's daemon, paths mean different things by command:
 
-- `artifact get` writes the file on this machine.
+- `artifact get` prints the artifact here, and with `--output` writes the file on this machine.
 - `repo add`, `convoy … create --adopt-checkout` and other paths in a command name files on the home's machine.
 - `[convoy] auto_attach`, key bindings and open views are read from this machine's configuration.
 
