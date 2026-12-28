@@ -114,6 +114,7 @@ impl Census {
                     self.entity(kind, &segment.entity);
                 }
             }
+            PlacementKey::Finished { parent } => self.entity(kind, parent),
             PlacementKey::Summary { parent, name } => {
                 self.entity(kind, parent);
                 self.string(kind, name);

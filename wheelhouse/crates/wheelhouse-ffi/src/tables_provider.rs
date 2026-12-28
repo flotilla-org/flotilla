@@ -4,7 +4,7 @@
 use super::*;
 use crate::tables::{handle, WheelhouseTable};
 use std::ffi::c_void;
-use wheelhouse_tables::{Answer, Link, Metrics, Standing, Subject, Ticket};
+use wheelhouse_tables::{Answer, Link, Metrics, Standing, StateRead, Subject, Ticket};
 use wheelhouse_tables_http::{route, ServedProvider, ServedTable};
 
 /// Nothing stands in the way; the tables may still be coming.
@@ -25,6 +25,9 @@ pub struct WheelhouseTablesProvider {
     answers: std::vec::IntoIter<Answer>,
     /// What the last answer given out borrows.
     answer: Option<Answer>,
+    states: std::vec::IntoIter<StateRead>,
+    /// What the last state given out borrows.
+    state: Option<StateRead>,
 }
 
 /// What came of a verb wheelhouse_tables_provider_run sent.
@@ -37,6 +40,16 @@ pub struct VerbAnswerView {
     pub done: u32,
     /// Why not, when not `done`.
     pub why: Text,
+}
+
+/// The state wheelhouse_tables_provider_read_state read.
+#[repr(C)]
+pub struct StateReadView {
+    /// As given to wheelhouse_tables_provider_read_state.
+    pub window: u64,
+    pub request: u64,
+    /// Empty where the fleet has no row of the entity, or can't be asked.
+    pub state: Text,
 }
 
 /// Starts the provider on the tables of a subscription's flotillad: the
@@ -65,7 +78,13 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_start(
         ServedProvider::on(route, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
     });
     match started {
-        Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider { provider, answers: Vec::new().into_iter(), answer: None })),
+        Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider {
+            provider,
+            answers: Vec::new().into_iter(),
+            answer: None,
+            states: Vec::new().into_iter(),
+            state: None,
+        })),
         Err(status) => {
             if !status_out.is_null() {
                 // SAFETY: the caller's contract.
@@ -292,6 +311,54 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_answer(
         request: answer.ticket.request,
         done: answer.outcome.is_ok() as u32,
         why: Text::borrowed(answer.outcome.as_ref().err().map_or("", String::as_str)),
+    };
+    1
+}
+
+/// Reads the state of `entity`, one of the provider's, from its own row, by
+/// its address, which finds one that has retired (wheelhouse-tables'
+/// `Provider::read_state`). It comes with a later poll, from
+/// wheelhouse_tables_provider_state, with this `window` and `request`.
+/// Returns 0, and reads nothing, for a NULL provider or malformed text.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `entity` is valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_read_state(
+    provider: *mut WheelhouseTablesProvider,
+    entity: EntityView,
+    window: u64,
+    request: u64,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Ok(entity)) = (unsafe { (provider.as_mut(), entity.read()) }) else {
+        return 0;
+    };
+    let subject = Subject { kind: entity.kind.to_string(), address: entity.id.to_string() };
+    provider.provider.read_state(Ticket { window, request }, &subject);
+    1
+}
+
+/// The next state read, borrowed until the next call: 0 for none. Asked with
+/// none read, it allocates nothing.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `out` is NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_state(provider: *mut WheelhouseTablesProvider, out: *mut StateReadView) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Some(out)) = (unsafe { (provider.as_mut(), out.as_mut()) }) else {
+        return 0;
+    };
+    if provider.states.len() == 0 {
+        provider.states = provider.provider.states().into_iter();
+    }
+    provider.state = provider.states.next();
+    let Some(read) = &provider.state else { return 0 };
+    *out = StateReadView {
+        window: read.ticket.window,
+        request: read.ticket.request,
+        state: Text::borrowed(read.state.as_deref().unwrap_or_default()),
     };
     1
 }

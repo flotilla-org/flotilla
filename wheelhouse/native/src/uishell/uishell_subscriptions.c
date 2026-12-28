@@ -146,6 +146,16 @@ uishell_subscription_answers(UIShell_Subscription *s, B32 closing)
     uishell_sidebar_result(state, ok, error);
     rd_request_frame();
   }
+  WheelhouseStateRead read = {0};
+  while(wheelhouse_tables_provider_state(s->tables, &read))
+  {
+    UIShell_SidebarState *state = uishell_sidebar_window_state(cfg_node_from_id(read.window));
+    if(state == 0 || state->core == 0) { continue; }
+    char *error = 0;
+    B32 ok = wheelhouse_complete_outcome(state->core, read.request, read.state, &error);
+    uishell_sidebar_result(state, ok, error);
+    rd_request_frame();
+  }
 }
 
 internal void

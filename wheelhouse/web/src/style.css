@@ -89,7 +89,7 @@ button {
 .revealed > .row .label {
   color: var(--muted);
 }
-/* A summary of what a level's filter hides, or a row to hide it again. */
+/* A summary of what a level's filter hides. */
 [data-layout="summary"] > .row .label {
   color: var(--muted);
   font-style: italic;

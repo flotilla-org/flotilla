@@ -520,12 +520,6 @@ fn kept_matches_cold_through_a_session(config: &str) {
             }),
         ),
         (
-            "show finished",
-            Box::new(|s: &mut Sidebar| {
-                let _ = s.dispatch(Action::ToggleDisplayVariable { name: "show-finished".into() });
-            }),
-        ),
-        (
             "show issues",
             Box::new(|s: &mut Sidebar| {
                 let _ = s.dispatch(Action::ToggleDisplayVariable { name: "show-issues".into() });

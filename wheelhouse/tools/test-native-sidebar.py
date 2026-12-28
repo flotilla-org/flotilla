@@ -130,7 +130,7 @@ def load(path):
     for name, (result, args) in signatures.items():
         fn = getattr(lib, 'wheelhouse_' + name)
         fn.restype, fn.argtypes = result, args
-    assert lib.wheelhouse_abi_version() == 26
+    assert lib.wheelhouse_abi_version() == 27
     # The tests' own forms: patches from PROVIDER, workspaces by number.
     apply_patch_json, complete = lib.wheelhouse_apply_patch_json, lib.wheelhouse_complete
     lib.wheelhouse_apply_patch_json = lambda core, now, json, error: apply_patch_json(core, now, PROVIDER, json, error)
@@ -325,8 +325,8 @@ int main(void) {
 
     # The fixture through the real core: a convoy's change requests and issue
     # are inline chips under it, joined by their parents, each kind by label;
-    # one linked to two convoys is under both; finished convoys and issues
-    # follow their toggles; only running sessions are rows, under their convoys.
+    # finished convoys with no workspace open aren't shown; issues follow
+    # their toggle; only running sessions are rows, under their convoys.
     def test_fixture_chips_join_their_convoys_by_parent(self):
         self.publish_fixture()
         snapshot, nodes = self.snapshot()
@@ -351,10 +351,6 @@ int main(void) {
         self.assertNotIn('host:h/convoy:multi/role:planner/session:s0', ids)
         self.assertNotIn(SUPERSEDED, ids)
         self.assertNotIn(LANDED, ids)
-        self.choose(PROJECT, 'Show finished')
-        _, nodes = self.snapshot()
-        self.assertEqual([n.entity_id.string() for n in self.children(nodes, SUPERSEDED)], [cr('wheelhouse', 281)])
-        self.assertIn(LANDED, [n.entity_id.string() for n in nodes])
         self.choose(BUILD, 'Show issues')
         _, nodes = self.snapshot()
         self.assertNotIn(FIXTURE_ISSUE, [n.entity_id.string() for n in nodes])
@@ -471,22 +467,20 @@ int main(void) {
         self.assertEqual(lib.wheelhouse_apply_patch_json(self.core, 200, Text.of(json.dumps(change)), None), 1)
         self.assertEqual(lib.wheelhouse_snapshot_is_current(self.core, fresh, None), 1)
 
-    def test_finished_toggle_keeps_failures_and_active_entries(self):
-        # Landed and Abandoned convoys follow Show finished; any other state,
-        # one the daily driver doesn't name included, stays.
+    def test_only_finished_convoys_with_no_open_workspace_are_left_out(self):
+        # Any other state, one the daily driver doesn't name included, stays.
         states = ('Active', 'Landed', 'Abandoned', 'Failed', 'Pending')
         for state in states:
             self.apply_fact(patch('convoy', 'project:p/convoy:' + state.lower(),
                                   **{'subject.parent': parent('project', PROJECT), 'subject.state': state}))
-        for show in (False, True, False):
-            snapshot, nodes = self.snapshot()
-            ids = {node.entity_id.string() for node in nodes}
-            for state in ('Active', 'Failed', 'Pending'):
-                self.assertIn('project:p/convoy:' + state.lower(), ids)
-            for state in ('Landed', 'Abandoned'):
-                self.assertEqual('project:p/convoy:' + state.lower() in ids, show)
-            self.assertIn(('Show finished', show), self.level_menu(PROJECT))
-            self.choose(PROJECT, 'Show finished')
+        _, nodes = self.snapshot()
+        ids = {node.entity_id.string() for node in nodes}
+        self.assertEqual([state for state in states if 'project:p/convoy:' + state.lower() in ids], ['Active', 'Failed', 'Pending'])
+
+    def test_a_projects_menu_sorts_by_name_or_keeps_the_persons_order(self):
+        for chosen in ('Sort by name', 'My own order', 'Sort by name'):
+            self.choose(PROJECT, chosen)
+            self.assertEqual(self.level_menu(PROJECT), [(label, label == chosen) for label in ('Sort by name', 'My own order')])
 
     def tearDown(self):
         for snapshot in self.snapshots:
@@ -534,15 +528,12 @@ int main(void) {
         self.assertEqual(lib.wheelhouse_level_menu_choose(self.core, labels.index(label), None, None), 1)
 
     # Lifecycle scenario through the real daily-driver KDL and C ABI: an ended
-    # workspace stays on its subject, follows Show finished, and remains focusable.
+    # workspace stays on its subject and remains focusable.
     def test_ended_workspace_retains_subject_after_producer_removal(self):
         self.open_workspace(CONVOY, 42)
         # Removal has the real producer shape: every fact of the row unset.
         convoy = next(item for item in self.facts if item['target']['value']['id'] == CONVOY)
         self.apply_fact(dict(convoy, set={}, unset=list(convoy['set'])))
-        _, nodes = self.snapshot()
-        self.assertTrue(any(n.workspace_id == 42 for n in nodes))
-        self.choose(PROJECT, 'Show finished')
         snapshot, nodes = self.snapshot()
         retained = next(n for n in nodes if n.workspace_id == 42 and n.entity_id.string() == CONVOY)
         self.assertEqual((retained.entity_kind.string(), retained.entity_id.string(), retained.state), ('convoy', CONVOY, 3))
@@ -557,9 +548,9 @@ int main(void) {
         _, nodes = self.snapshot()
         self.assertFalse(any(n.workspace_id == 42 for n in nodes))
 
-    def test_open_ended_subject_is_visible_with_show_finished_off(self):
+    def test_an_ended_subject_keeps_its_place_while_shown(self):
         # Owner ruling on #188: the open ended subject remains reachable in its
-        # original project path, marked ended, without enabling Show finished.
+        # original project path, marked ended.
         self.open_workspace(CONVOY, 42)
         self.apply_fact(update('convoy', CONVOY, **{'subject.state': 'Landed'}))
         snapshot, nodes = self.snapshot()
@@ -656,7 +647,7 @@ int main(void) {
 
     # Terminal states retain open workspaces. Stale facts preserve that history;
     # fresh lifecycle evidence reconciles it when the provider reconnects.
-    def test_finished_open_workspace_stays_visible_with_show_finished_off(self):
+    def test_a_finished_crews_open_workspace_stays_visible(self):
         self.open_workspace(CONVOY, 42)
         for state in ('Landed', 'Active'):
             if state == 'Active':
@@ -664,7 +655,6 @@ int main(void) {
             self.apply_fact(update('convoy', CONVOY, **{'subject.state': state}))
             _, nodes = self.snapshot()
             self.assertTrue(any(n.workspace_id == 42 for n in nodes))
-        self.choose(PROJECT, 'Show finished')
         snapshot, nodes = self.snapshot()
         live = next(n for n in nodes if n.entity_id.string() == CONVOY and n.workspace_id == 42)
         self.assertEqual(self.values(snapshot, live)[2], 'ended')

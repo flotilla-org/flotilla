@@ -12,13 +12,11 @@
 
 use std::{
     cell::Cell,
-    collections::BTreeMap,
     ffi::c_int,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc,
     },
-    time::Instant,
 };
 
 use rusqlite::{hooks::Wal, Connection};
@@ -89,62 +87,21 @@ fn note_frames(_: &Wal, frames: c_int) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The store's long reads on connections of their own (its serving rounds, which hold one read
-/// transaction while a peer drains them), so a starved checkpoint can name what holds the log.
-/// A round registers once, as it opens its connection; short reads do not register.
-#[derive(Debug, Default)]
-pub(crate) struct Readers {
-    next: AtomicU64,
-    held: Mutex<BTreeMap<u64, (String, Instant)>>,
-}
-
-impl Readers {
-    /// Records `what` as reading until the returned hold drops.
-    pub(crate) fn hold(self: &Arc<Self>, what: String) -> ReaderHold {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        self.held.lock().unwrap_or_else(PoisonError::into_inner).insert(id, (what, Instant::now()));
-        ReaderHold { readers: Arc::clone(self), id }
-    }
-
-    /// The registered readers, oldest first, with how long each has read.
-    fn describe(&self) -> String {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.is_empty() {
-            return "none of this store's serving rounds; another connection to the file holds the log".into();
-        }
-        held.values().map(|(what, since)| format!("{what} (reading for {}s)", since.elapsed().as_secs())).collect::<Vec<_>>().join("; ")
-    }
-}
-
-/// A registered reader; dropping it ends the registration.
-pub(crate) struct ReaderHold {
-    readers: Arc<Readers>,
-    id: u64,
-}
-
-impl Drop for ReaderHold {
-    fn drop(&mut self) {
-        self.readers.held.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.id);
-    }
-}
-
 /// The writer's checkpointing of one connection.
 pub(crate) struct Checkpointer {
     policy: WalPolicy,
     checkpoints: Arc<WalCheckpoints>,
-    readers: Arc<Readers>,
     starved_run: u64,
 }
 
 impl Checkpointer {
     /// Takes over `conn`'s checkpoints: sets its size limit and replaces its automatic
-    /// checkpoint with the commit hook [`Checkpointer::committed`] reads. A starved checkpoint's
-    /// warning names what `readers` holds.
-    pub(crate) fn own(conn: &Connection, policy: WalPolicy, readers: Arc<Readers>) -> rusqlite::Result<Self> {
+    /// checkpoint with the commit hook [`Checkpointer::committed`] reads.
+    pub(crate) fn own(conn: &Connection, policy: WalPolicy) -> rusqlite::Result<Self> {
         conn.pragma_update(None, "journal_size_limit", i64::try_from(policy.size_limit).unwrap_or(i64::MAX))?;
         // Replaces the automatic checkpoint's hook: SQLite keeps one per connection.
         conn.wal_hook(Some(note_frames));
-        Ok(Self { policy, checkpoints: Arc::default(), readers, starved_run: 0 })
+        Ok(Self { policy, checkpoints: Arc::default(), starved_run: 0 })
     }
 
     pub(crate) fn checkpoints(&self) -> Arc<WalCheckpoints> {
@@ -197,8 +154,7 @@ impl Checkpointer {
                 starved = self.starved_run,
                 frames = log,
                 uncheckpointed = left,
-                readers = %self.readers.describe(),
-                "write-ahead log checkpoints are not completing: readers are holding the log, so it grows until they end their reads"
+                "write-ahead log checkpoints are not completing: another connection to the file is reading it, so the log grows until it ends"
             );
         }
     }

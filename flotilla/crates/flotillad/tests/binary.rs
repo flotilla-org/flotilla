@@ -134,7 +134,12 @@ impl Host {
 
     /// flotillad over these directories; a start ends on its own after a second without clients.
     fn flotillad(&self, arguments: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_flotillad"))
+        self.command(arguments).output().expect("flotillad runs")
+    }
+
+    fn command(&self, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flotillad"));
+        command
             .arg("--config-dir")
             .arg(self.config())
             .arg("--state-dir")
@@ -143,9 +148,8 @@ impl Host {
             .env("HOME", self.root.path().join("home"))
             .env("TENDER_ROOT", self.root.path().join("tender"))
             .env_remove("XDG_CONFIG_HOME")
-            .env_remove("XDG_STATE_HOME")
-            .output()
-            .expect("flotillad runs")
+            .env_remove("XDG_STATE_HOME");
+        command
     }
 
     /// Every file under `directory`, with its bytes.
@@ -165,7 +169,7 @@ impl Host {
 
     /// The store's files: its database and the write-ahead log beside it.
     fn store(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        Self::files(&self.state()).into_iter().filter(|(path, _)| path.to_string_lossy().contains("decided.sqlite")).collect()
+        Self::files(&self.state()).into_iter().filter(|(path, _)| path.to_string_lossy().contains("engine.sqlite")).collect()
     }
 }
 
@@ -275,4 +279,28 @@ fn store_prints_a_stopped_hosts_records() {
     let absent = host.flotillad(&["store", "show", "convoy/none"]);
     assert_eq!(absent.status.code(), Some(1), "{absent:?}");
     assert_eq!(contents(&host), store, "reading changed the store");
+}
+
+// Behaviour (#5081): a daemon that has stopped holds its lifecycle lock until its process ends, so
+// no other opens the store while this one can still write to it. Here a trace collector that never
+// answers keeps the process for some seconds after the stop.
+#[test]
+fn a_stopping_daemon_keeps_its_lock_until_its_process_ends() {
+    let host = Host::new();
+    let collector = std::net::TcpListener::bind("127.0.0.1:0").expect("a collector");
+    host.daemon_toml(&format!("[tracing]\nendpoint = \"http://{}/v1/traces\"\n", collector.local_addr().expect("its address")));
+    let mut daemon = host.command(&["--timeout", "1"]).spawn().expect("flotillad runs");
+    let marker = host.state().join("flotillad-active-run.json");
+    for present in [true, false] {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while marker.exists() != present {
+            assert!(std::time::Instant::now() < deadline, "the run's marker is there while it runs, and gone once it stopped");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let lock = std::fs::File::open(host.state().join("flotillad-lifecycle.lock")).expect("the lock file");
+    assert!(lock.try_lock().is_err(), "the process has not ended");
+    assert!(daemon.try_wait().expect("the process").is_none(), "the collector keeps it");
+    assert!(daemon.wait().expect("the process").success());
+    lock.try_lock().expect("the lock went with the process");
 }

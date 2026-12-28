@@ -49,6 +49,8 @@ use flotilla_daemon::{
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
 use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
+use flotilla_engine_store::stream::Service;
+use flotilla_schema::engine::EntryLog as _;
 use tender_types::api::{Instance, PublicationEntry};
 
 use super::{
@@ -435,6 +437,15 @@ fn prefer_fleet_pool(discovery: &mut flotilla_discovery::DiscoveryRuntime, compo
     }
 }
 
+/// Waits until what a stopped daemon was doing on a blocking thread has run out, as the end of its
+/// process does, then ends its writes to `store`: a task it left running, which the end of a
+/// process would have ended, writes nothing to the file the next daemon opens.
+async fn run_out(store: &Service) {
+    // The clock moves only once nothing runs, on a blocking thread either.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    store.with_reader(|store| Ok(store.log().close()?)).expect("the store closes");
+}
+
 /// The daemon and its runtime, serving its environment sockets and hook routes as `flotillad`'s
 /// server does; the sender ends those sockets' connections.
 async fn compose(
@@ -623,9 +634,10 @@ impl TestDaemon {
         if let Some(runtime) = runtime {
             runtime.shutdown().await;
         }
+        let store = daemon.decided_store();
         drop(daemon);
         process.end();
-        tokio::task::yield_now().await;
+        run_out(&store).await;
         StoppedDaemon { fleet, composition, dispatched, dir, node }
     }
 
@@ -708,10 +720,11 @@ impl TestDaemon {
         }
         let _ = front_door.send(true);
         let ended = fleet.snapshot();
+        let store = daemon.decided_store();
         drop(daemon);
         process.end();
         drop(fleet);
-        tokio::task::yield_now().await;
+        run_out(&store).await;
         let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
         let daemon_config: DaemonConfig = config.load_daemon_config().expect("daemon config");
         let mut discovery = discovery(&dir, &composition);

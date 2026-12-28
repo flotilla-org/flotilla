@@ -710,8 +710,8 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         card->placement = UIShell_CardPlacement_Transient;
       }
       uishell_sidebar_card_close(card);
-      // A relation target without a tree placement (a convoy Show finished
-      // hides) is still a live related item, resolved by catalog identity;
+      // A relation target without a tree placement (a finished convoy
+      // with no workspace open) is still a live related item, resolved by catalog identity;
       // no placement edge may invent one.
       uishell_sidebar_card_set(card, live, ui_key_zero(), str8_zero(), 0, now_time_us());
       B32 hidden_in_tree = 0;
