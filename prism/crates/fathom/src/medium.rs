@@ -37,6 +37,8 @@ pub struct Medium {
     shared: Shared,
     layout: BindGroupLayout,
     gather: RenderPipeline,
+    paired: Option<RenderPipeline>,
+    use_paired: bool,
     smooth: RenderPipeline,
     immerse: RenderPipeline,
     mode: SampleLighting,
@@ -72,6 +74,8 @@ impl Medium {
             hardware: None,
             inverse_w: None,
             gather: make("gather"),
+            paired: None,
+            use_paired: false,
             smooth: make("settle"),
             immerse: make("immerse"),
             blank: gpu::image(d, "Blank", [1; 2], 1, 1, TextureUsages::empty()).view,
@@ -79,6 +83,29 @@ impl Medium {
             layout,
             targets: None,
         }
+    }
+
+    /// Opt into four bilinear comparisons per volumetric step. Prepare before
+    /// playback. Surface shadows and the lighting of MSAA edges are unchanged.
+    pub fn set_paired_shadows(&mut self, d: &Device, enable: bool) {
+        if enable && self.paired.is_none() {
+            let module = gpu::module(d, "Fathom medium", include_str!("shaders/medium.wgsl"));
+            let lens = LayerLayouts::new(d);
+            self.paired = Some(gpu::draw(
+                d,
+                &module,
+                "cover",
+                Some("gatherPaired"),
+                Stage::Cover,
+                None,
+                &[
+                    Some(&lens.lit),
+                    Some(&self.shared.layout),
+                    Some(&self.layout),
+                ],
+            ));
+        }
+        self.use_paired = enable;
     }
 
     pub fn sample_lighting(&self) -> SampleLighting {
@@ -177,7 +204,11 @@ impl Layer for Medium {
         let steps = [
             (
                 "Fathom shafts",
-                &self.gather,
+                if self.use_paired {
+                    self.paired.as_ref().unwrap()
+                } else {
+                    &self.gather
+                },
                 source,
                 &self.blank,
                 &t.raw.view,

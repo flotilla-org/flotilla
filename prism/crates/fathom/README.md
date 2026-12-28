@@ -205,3 +205,105 @@ own volume and doesn't know about the whales.
 
 The flock's random grid shift comes from multi-particle collision dynamics.
 Without it the school grows flat faces along the grid.
+
+### An independently clocked layer
+
+`scene.views_with_layer(&mut renderer, &device, &queue, &mut layer)`
+borrows one additional World layer for the entire snapshot. Advance its
+inputs first. Draw and submit each lens as for ordinary views. Zero size
+doesn't consume the preparation. Drop the views to release the layer,
+advance its clock, replace it or omit it on the next snapshot. The caller
+owns history and resets. See the Metal test
+`guest_samples_once_across_lenses_and_detaches_between_snapshots`.
+
+Fathom owns the sky, the water surface, the participating medium, the
+exposure and the final optics. World supplies the camera, depth convention
+and common light bindings. Guest geometry draws after the shoal and before
+the medium resolves. For an opaque fragment under Sky::Submerged write
+linear radiance and **negative reciprocal clip W** in alpha. Ordinary
+opaque alpha makes a near surface look infinitely far away in the water.
+A guest that resolves also runs before the medium and must preserve that
+contract. A guest doesn't automatically become a lamp, a collider or a
+participant in the school simulation.
+
+This path adds no dependency on any particular contributor. A companion
+study in Orbit's resonance/layer/study inserts Black Tide geometry and
+tests holding the dive while Tide advances. It uses a separate sheet.
+Fathom's ocean isn't the dynamic triangle range exposed by Lens::draw_water.
+
+### Snapshot lighting
+
+A host can contribute point lights after creating Views and before its
+first successful draw. Call add_light with a world position, positive
+softening radius in metres and nonnegative linear RGB. A false result
+means invalid input, a frozen snapshot or an exhausted contribution
+budget. Acceptance gives the lamp a place in the candidate list. Each
+lens selects from all candidates using the existing 24-light limit,
+distance fade and underwater extinction. No view can edit another's
+inputs. Dropping Views restores the director's water and lighting.
+No source name, transport or control protocol enters Fathom.
+
+Test on Metal with the contributed_lamps test in tests/metal.rs. It
+starts on an observer before the director, rejects late mutations and
+compares both lenses before and after withdrawal. The companion Orbit
+study uses three contacts as sources. The soft lights are an explicit
+mapping from pressure, not energy measured from the rendered texture.
+
+### Volumetric shadow filter study
+
+The default remains nine comparison samples per step. Pass
+`shafts=paired` to fathom-film or call
+`scene.medium.set_paired_shadows(&device, true)` during preparation.
+The first opt-in creates one additional pipeline. Switching back and
+forth reuses both. No surface-shadow, depth, step-count, resolution or
+school settings change.
+
+With a linear comparison sampler, three adjacent lookups weight four
+texels by (1−f, 1, 1, f) along each axis. Pairing the texels at their
+weighted centres reduces nine lookups to four. This is specific to
+linear comparison sampling. The hardware can round the interpolants
+differently. Keep the original filter where that matters.
+
+Use a single release build. With `film` pointing at the fathom-film
+example and `out` a fresh output directory:
+
+```sh
+for depth in forward reverse; do
+  for mode in reference paired; do
+    "$film" "$out/$mode-$depth" shafts="$mode" depth="$depth" \
+      at=0.5,5,12,21,21.25,21.5,21.75,22,26,46,95 size=1280x720
+  done
+done
+```
+
+On Apple M4 with 120,000 fish, 38,414 RGB channel values changed across
+the 22 images. The largest per-image mean absolute difference was
+0.001773 on an 8-bit scale. Peak channel difference was 57 in the
+21.5 s reverse-depth shot. Repeating the original build against itself
+changed 266 values with peak 18. Treat the filter as a real visual
+change. The paired_shafts_restore_without_advancing test additionally
+checks restored views against the existing error bound and requires
+unchanged fish buffers. The measurement is specific to Metal.
+
+### Moving avoidance sources
+
+`Fathom::advance_with_threats` lets a host replay external disturbances
+using the school's existing flight response. For each due school step
+the callback gets film seconds and a fresh `shoal::Threats` list.
+Supply position in world metres, velocity in metres per second and a
+positive radius in metres. The four slots match the existing GPU
+uniform. Film strikes go first. The diver has a separate slot. A full
+list or invalid input returns false from push without evicting anything.
+
+The source must be sampleable at the requested time. It may see negative
+preroll, repeated times after a seek or many calls in a single redraw.
+Sampling happens before lens extraction. A second observer at the same
+time cannot inject another impulse. Omitting a source stops adding its
+influence going forward. It does not undo prior motion. For a different
+history rewind to before the change and replay from there.
+
+The Metal test school_replays_external_encounters_at_both_rates checks
+both school rates, admission during the three strikes, replaying from a
+rewind and return to the original trajectory. No extra shader, texture,
+GPU pass or host readback is required. This is one-way avoidance and
+does not solve fluid forces or return impulses to the source.
