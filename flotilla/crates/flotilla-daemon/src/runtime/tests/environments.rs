@@ -1111,7 +1111,7 @@ async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
 
     assert!(fs::read(published.join("bin/flotilla")).is_ok(), "the release's tools are published where vessels mount them");
     let sent = vessels.each_ref().map(|vessel| vessel.sent.lock().expect("sent").clone());
-    assert_eq!(sent, [vec![], vec![], directories.map(guest).to_vec()]);
+    assert_eq!(sent, [vec![], vec![], directories.map(|directory| guest(&directory)).to_vec()]);
 }
 
 // #4163: a cloud backing whose provider gives no descriptor fails its provision
