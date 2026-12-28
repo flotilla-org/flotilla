@@ -1,6 +1,6 @@
 //! What a build does with one input: the text and CBOR it writes back, and which damaged copies of
 //! the input it refuses. This file names no description, so the build that recorded the fixture
-//! (serde's derives, at a60d9cbf3) and the build under test run the same code.
+//! (serde's derives, at f8eacf6bc) and the build under test run the same code.
 
 use flotilla_protocol::{Command, CommandValue, StepStatus};
 use serde::{de::DeserializeOwned, Serialize};
