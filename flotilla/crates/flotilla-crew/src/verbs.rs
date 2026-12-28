@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
 use flotilla_protocol::{
     CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, DispatchBoardResponse, DispatchQueueResponse,
-    FleetListResponse, SessionLogListing, SessionLogPage,
+    FleetListResponse, SessionLogListing, SessionLogPage, SessionLogUnsaved,
 };
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use futures::future::BoxFuture;
@@ -115,8 +115,8 @@ pub trait ConvoyCommands: Send + Sync {
         unserved("stalls are read")
     }
 
-    /// The threads `convoy`'s sessions shipped.
-    async fn session_logs(&self, convoy: &str) -> Result<Vec<SessionLogListing>, String> {
+    /// The threads `convoy`'s sessions shipped, and its crews whose logs are not being saved.
+    async fn session_logs(&self, convoy: &str) -> Result<(Vec<SessionLogListing>, Vec<SessionLogUnsaved>), String> {
         let _ = convoy;
         unserved("session logs are read")
     }
