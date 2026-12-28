@@ -82,7 +82,7 @@ async fn a_leftover_environment_is_reclaimed_after_its_record_is_archived() {
     let daemon = down_for_a_week(daemon).await;
     let recorded = daemon.rows("environment", "").await;
     assert!(recorded.iter().all(|row| text(row, "resource.name") != left), "its record is archived: {recorded:?}");
-    let held = [&left, &next, "somebody-elses"].map(|name| daemon.vendor().stop(name));
+    let held = [&left, &next, "somebody-elses"].map(|name| daemon.vendor().vanish(name));
     assert_eq!(held, [false, true, true], "only the leftover is reclaimed");
 }
 
