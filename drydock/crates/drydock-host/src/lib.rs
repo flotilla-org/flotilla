@@ -82,6 +82,7 @@ impl Host {
             capabilities: p.capabilities(),
             readiness: p.readiness(&self.credentials),
             rate_limits: p.rate_limits(),
+            time_limits: p.time_limits(),
             ports: p.operations().into(),
             ways_in: Some(p.ways_in()),
             endpoint: None,

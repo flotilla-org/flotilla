@@ -278,6 +278,48 @@ pub fn operator_calls_verbs(verbs_served: bool, crew_role: Option<&str>, environ
     verbs_served && crew_role.is_none_or(|role| role.trim().is_empty()) && !environment_socket
 }
 
+/// Gives each of `params`, text as typed, the type the verb declares in `declared`, its `params` as
+/// the daemon lists them. A parameter the verb does not declare stays text, for the daemon to
+/// refuse.
+#[cfg(any(unix, test))]
+fn typed(params: Map<String, Value>, declared: &Value) -> Result<Map<String, Value>, String> {
+    let declared = |name: &str| declared.as_array()?.iter().find(|param| param["name"] == name)?["type"].as_str();
+    params
+        .into_iter()
+        .map(|(name, value)| {
+            let Some(text) = value.as_str() else { return Ok((name, value)) };
+            let unfit = |wanted: &str| format!("`--{name}`: `{text}` is not {wanted}");
+            let value = match declared(&name) {
+                Some("integer") => text
+                    .parse::<i64>()
+                    .map(Value::from)
+                    .or_else(|_| text.parse::<u64>().map(Value::from))
+                    .map_err(|_| unfit("an integer"))?,
+                Some("number") => {
+                    text.parse().ok().and_then(serde_json::Number::from_f64).map(Value::Number).ok_or_else(|| unfit("a number"))?
+                }
+                Some("bool") => text.parse::<bool>().map(Value::from).map_err(|_| unfit("`true` or `false`"))?,
+                // No text is no value, which leaves the parameter unset.
+                Some("json") if text.trim().is_empty() => Value::Null,
+                Some("json") => serde_json::from_str(text).map_err(|error| format!("{}: {error}", unfit("JSON")))?,
+                _ => value,
+            };
+            Ok((name, value))
+        })
+        .collect()
+}
+
+/// `params` as `verb` declares them, by the daemon's own listing.
+#[cfg(unix)]
+async fn typed_for(cli: &Cli, verb: &str, params: Map<String, Value>) -> Result<Map<String, Value>, String> {
+    if params.is_empty() {
+        return Ok(params);
+    }
+    let listing = listing(cli).await?;
+    let declared = listing["verbs"].as_array().into_iter().flatten().find(|listed| listed["name"] == verb);
+    typed(params, declared.map_or(&Value::Null, |verb| &verb["params"]))
+}
+
 /// The parameters `flotilla verb run` was given, each `--name value` or `--name=value`, as text;
 /// a dash in a name is an underscore, as a verb's parameter names are spelled.
 pub fn flag_params(flags: &[String]) -> Result<Map<String, Value>, String> {
@@ -307,6 +349,8 @@ pub async fn run_verb_command(cli: &Cli, command: VerbSubCommand, format: Output
     match command {
         VerbSubCommand::Run { verb, subjects, invocation, params } => {
             let params = flag_params(&params).map_err(|message| eyre!(message))?;
+            #[cfg(unix)]
+            let params = typed_for(cli, &verb, params).await.map_err(|message| eyre!(message))?;
             let invocation = Invocation { invocation: invocation.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()), subjects, params };
             #[cfg(unix)]
             {
@@ -414,6 +458,38 @@ mod tests {
         assert!(flags(&["brief"]).is_err());
         assert!(flags(&["--brief"]).is_err());
         assert!(flags(&["--brief", "a", "--brief=b"]).is_err());
+    }
+
+    // Behaviour: each value is sent as the type its parameter declares, and one that does not fit is
+    // refused by name; text, and what the verb does not declare, goes as typed.
+    #[test]
+    fn verb_run_values_take_their_declared_types() {
+        let declared = json!([
+            {"name": "count", "type": "integer"},
+            {"name": "weight", "type": "number"},
+            {"name": "hold", "type": "bool"},
+            {"name": "intent", "type": "json"},
+            {"name": "row", "type": "string"},
+        ]);
+        let given = |name: &str, text: &str| {
+            typed(Map::from_iter([(name.to_owned(), json!(text))]), &declared).map(|mut params| params[name].take())
+        };
+        for (name, text, value) in [
+            ("count", "-7", json!(-7)),
+            ("count", "18446744073709551615", json!(u64::MAX)),
+            ("weight", "1", json!(1.0)),
+            ("hold", "true", json!(true)),
+            ("intent", r#"{"a": [1]}"#, json!({"a": [1]})),
+            ("intent", "", Value::Null),
+            ("row", "1", json!("1")),
+            ("other", "1", json!("1")),
+        ] {
+            assert_eq!(given(name, text), Ok(value), "{name}={text}");
+        }
+        for (name, text) in [("count", "1.5"), ("weight", "abc"), ("weight", "inf"), ("hold", "yes"), ("intent", "{")] {
+            let refused = given(name, text).expect_err(text);
+            assert!(refused.starts_with(&format!("`--{name}`: `{text}` is not ")), "{refused}");
+        }
     }
 
     // Behaviour: `message inbox` lists the rows of the `inbox` table that wait on the person, and

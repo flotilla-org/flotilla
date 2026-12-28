@@ -91,7 +91,7 @@ impl Runtime {
         self.state = Some(directory);
         self
     }
-    /// Deadline for ordinary provider calls; long mutations get `LONG_CALL`.
+    /// Deadline for ordinary provider calls; the long operations get their [`time_limit`].
     /// It never bounds provider polling or subscription lifetime.
     pub fn with_request_timeout(mut self, timeout: std::time::Duration) -> Self {
         self.request_timeout = timeout;

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{control_socket, older_fearnought, OneSocket, ProbeAnswer, CLAUDE},
+    fearnought::{binaries, control_socket, older_fearnought, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -33,7 +33,7 @@ async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Com
 }
 
 /// What a probe of the host's PATH answers, first `answer`.
-fn probe(answer: ProbeAnswer) -> (watch::Sender<ProbeAnswer>, watch::Receiver<ProbeAnswer>) {
+pub(crate) fn probe(answer: ProbeAnswer) -> (watch::Sender<ProbeAnswer>, watch::Receiver<ProbeAnswer>) {
     watch::channel(answer)
 }
 
@@ -856,7 +856,7 @@ impl Fed {
         Self::start_as(daemon, name, kind, "coding=dummy:feeder").await
     }
 
-    async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
+    pub(crate) async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
         Self::started(daemon, name, start(daemon, name, kind, choice).await).await
     }
 
@@ -1620,4 +1620,46 @@ async fn what_a_person_was_told_of_a_feeder_goes_with_it_though_its_vessel_was_a
     let withdrawn = daemon.wait_row("what the person was told withdrawn", "inbox", &its, |row| text(row, "state") == "over");
     tokio::join!(withdrawn, kill_server(&fed.socket));
     assert!(daemon.rows("process", "").await.iter().all(|row| text(row, "state") == "Gone"), "the feeder is removed");
+}
+
+/// What `fearnought` answers `args`, run on `daemon`'s host.
+async fn ran(daemon: &TestDaemon, args: &[&str]) -> std::process::Output {
+    let (_, program) = binaries().iter().find(|(name, _)| name == "fearnought").expect("fearnought is built");
+    let mut command = std::process::Command::new(program);
+    let runtime = daemon.tender_runtime();
+    let tender = runtime.parent().expect("Tender's root");
+    command.args(args).env("FLOTILLA_DAEMON_SOCKET", daemon.main_socket()).env("TENDER_ROOT", tender);
+    tokio::task::spawn_blocking(move || command.output().expect("fearnought runs")).await.expect("fearnought")
+}
+
+// Behaviour: `fearnought` finds a crew by the name its convoy was started with, alone or with its
+// project, as `flotilla convoy` does, and its list shows that name beside the crew's address.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_is_found_by_the_name_its_convoy_was_started_with() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "brief-5462", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let ready = |row: &Row| text(row, "state") == "Realised" && !text(row, "thread").is_empty();
+    daemon.wait_row("the coder's thread", "process", "", ready).await;
+    servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+    let record = daemon.convoy_of("brief-5462").launch.name;
+    let named = format!("brief-5462@{FLEET_PROJECT}");
+
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let listed = ran(&daemon, &["list"]).await;
+    let line = text(&listed.stdout).lines().find(|line| line.contains(&record)).map(str::to_owned);
+    assert!(line.as_ref().is_some_and(|line| line.contains(&named)), "{line:?}: {listed:?}");
+    let json = text(&ran(&daemon, &["list", "--json"]).await.stdout);
+    let json: serde_json::Value = serde_json::from_str(json.trim()).unwrap_or_else(|error| panic!("{error}: {json}"));
+    assert_eq!(json["convoy"], named.as_str(), "{json}");
+
+    for target in [record.as_str(), "brief-5462", &named, &format!("project:{FLEET_PROJECT}/convoy:brief-5462/role:coder")] {
+        let read = ran(&daemon, &["read", target]).await;
+        assert!(read.status.success() && text(&read.stdout).contains("echo: "), "{target}: {read:?}");
+    }
+    let waited = ran(&daemon, &["wait", &named, "--timeout", "20"]).await;
+    assert!(waited.status.success(), "{waited:?}");
+    let elsewhere = ran(&daemon, &["read", "brief-5462@elsewhere"]).await;
+    assert!(!elsewhere.status.success() && text(&elsewhere.stderr).contains("brief-5462@elsewhere"), "{elsewhere:?}");
 }

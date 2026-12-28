@@ -16,9 +16,12 @@ mod log;
 pub mod snapshot;
 mod state;
 
-pub use durable::{Clock, Durable, DurableError, DurableOptions, ScratchState, Started};
+pub use durable::{
+    replay_logs, save_snapshot, snapshot_documents, start_logs, Clock, Durable, DurableError, DurableOptions, Running, Saved, ScratchState,
+    Started,
+};
 pub use log::{
-    about_text, AppendListener, Batch, Entry, EntryLog, LogError, LogInfo, Logged, Page, PageLimit, SavedSnapshot, SnapshotInfo,
-    SnapshotPart, SnapshotRefusal, What,
+    about_text, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page, PageLimit,
+    Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What,
 };
 pub use state::{DocumentSource, EngineState, StateError, StateRecord, Why};

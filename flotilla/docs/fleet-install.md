@@ -517,7 +517,42 @@ build's reading of what the candidate wrote: ADR 0047 promises N+1 reads N,
 not the reverse. Use `--no-rollback` for any roll whose candidate writes a
 store the previous generation cannot open or would ignore. The engine cut-over
 is such a roll: the old generation runs on `resources.sqlite` and ignores
-`decided.sqlite`.
+`decided.sqlite`. So is the roll onto the engine's log, below.
+
+### The roll onto the engine's log (#5081)
+
+The first generation that keeps the engine's records in a log moves the host's
+store as it first starts, before it serves anything:
+
+1. it checks for room beside the store: twice the store's size and 64 MiB;
+2. it reads `decided.sqlite` and writes `engine.sqlite` under a temporary name;
+3. it reads that back and compares every record and entry with the old store;
+4. it renames it into place, keeps the old file as
+   `decided.sqlite.before-5081`, and leaves a small marker at
+   `decided.sqlite`, which an earlier generation refuses to open.
+
+A start without the room, or that finds a difference, refuses and leaves the
+old store as it was. One stopped at any step begins again at the next. The
+daemon's log says how long each step took. Nothing removes the kept file:
+delete it by hand once every host has run on the log for a week.
+
+Roll it with `--no-rollback`: the previous generation cannot open the marker,
+and the kept file lacks what was written since. Rehearse it first on a copy of
+each host's store:
+
+```sh
+# on the host, whose daemon may be running
+mkdir -p /var/tmp/rehearsal
+sqlite3 <state-dir>/decided.sqlite ".backup /var/tmp/rehearsal/decided.sqlite"
+# the candidate's binary; the copy is only read, and the log must not exist yet
+flotillad store rehearse-move /var/tmp/rehearsal/decided.sqlite /var/tmp/rehearsal/engine.sqlite
+```
+
+It prints each log's position and counts, each step's time and the two sizes,
+then `every record and entry matches`, and exits 0. For a difference it prints
+where it is and of what sort, never what either store holds, and exits
+non-zero. The steps' times are what the first start takes longer than others:
+give `--max-wait-seconds` that much more than its default if they come near it.
 
 ### Installing onto a stopped host
 
@@ -525,19 +560,35 @@ is such a roll: the old generation runs on `resources.sqlite` and ignores
 (`systemctl --user stop flotillad.service`, or `launchctl bootout
 gui/$(id -u)/work.flotilla.flotillad`). It refuses a running daemon, an active
 unit or a loaded launch agent, and changes nothing in that case. In place of
-the live-store validation, the candidate validates the stores on disk with
-`flotillad --config-dir … --state-dir … validate --from-store`. This
-check:
+the live-store validation, the candidate validates the stores on disk. To run
+the same check by hand, with `R` the staged generation's directory:
 
-- opens a copy of the engine store (`decided.sqlite`) with a daemon composed as
-  the candidate composes one, with none of its controllers, and reads it
+```sh
+R=~/.local/opt/flotilla-fleet/releases/<generation>
+"$R/bin/flotillad" \
+  --config-dir "${XDG_CONFIG_HOME:-$HOME/.config}/flotilla" \
+  --state-dir "${XDG_STATE_HOME:-$HOME/.local/state}/flotilla" \
+  validate --from-store \
+  --skill-sources "$R/share/flotilla/skills" \
+  --skill-catalog "$R/share/flotilla/skills/.flotilla-skill-catalog.json"
+```
+
+The two skill options name the generation's own skills. Without them the check
+refuses a store that holds a crew with frozen skills. For a copy of a store,
+give `--state-dir` the directory the copy is in. This check:
+
+- reads every kept snapshot and every entry of the engine's log, on a copy, and
+  says how many;
+- opens that copy (`engine.sqlite`, or the `decided.sqlite` of a host not yet
+  moved, which the copy's own start moves) with a daemon composed as the
+  candidate composes one, with none of its controllers, and reads it
   through the resource API `--from-daemon` reads, so the checks are the same:
   every record decoded, the workflow-retirement preview, the frozen-reference
   check over the environments the store holds, the skill catalog, every
   registered Project's operational entries in this host's observation roots,
   and the bound charter inputs of manifest roots.
 
-The store on disk is only copied. A state directory with no `decided.sqlite`
+The store on disk is only copied. A state directory with neither file
 has nothing to check.
 
 After validation, `--offline` switches `current` and `previous`, writes the

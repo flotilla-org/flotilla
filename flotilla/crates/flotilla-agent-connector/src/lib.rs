@@ -19,6 +19,7 @@
 
 mod choice;
 mod connector;
+mod conversation;
 mod declaration;
 mod memory;
 mod router;
@@ -28,6 +29,7 @@ mod transport;
 
 pub use choice::{valid_token, ChosenSegments, SegmentDeclaration, SegmentKind, SegmentValues, Segments};
 pub use connector::{Connector, HookReading, LaunchPlan, LaunchRequest, Launcher, Lifecycle, LiveSession, SessionShape, ShapeId};
+pub use conversation::{shorten, Conversation, Start, Translate, OUTPUT_CAP};
 pub use declaration::{
     HarnessRef, KeystrokeDeclarations, Operation, OperationDeclaration, RouteDeclarations, TransportId, TransportOffer, KEYSTROKE,
     TUI_SHAPE,
@@ -35,7 +37,7 @@ pub use declaration::{
 pub use memory::{MemoryKey, MemoryTree};
 pub use router::{Failover, OperationPolicy, Routed, RouterConfig, TransportRouter};
 pub use session_log::{
-    identify, log_set, push_turn, Fork, FormatTraits, HomeFiles, LogFilePattern, LogRole, PromptFate, PromptRecord, Replacement,
+    identify, kept, log_set, push_turn, Fork, FormatTraits, HomeFiles, LogFilePattern, LogRole, PromptFate, PromptRecord, Replacement,
     SessionLog, SessionLogs, Speaker, StreamKey, ThreadId, Turn,
 };
 pub use state::{arbitrate, AgentState, Confidence, StateReading, StateSignal, StateStream, DEFAULT_STATE_ORDER};

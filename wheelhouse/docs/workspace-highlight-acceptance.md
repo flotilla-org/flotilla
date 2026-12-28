@@ -27,7 +27,7 @@ The separate selection matrix checks visible selection and collapsed outlines.
 `tools/run-sidebar-diagnostics.sh` is Linux-only: it requires a C compiler for
 the CPU adapter.
 
-The shipped-template ABI suite covers ended subjects with Show finished off,
+The shipped-template ABI suite covers ended subjects,
 producer removal, expired facts before observation, fresh-core restart without
 subject facts, and unplaced kinds. Unobserved subjects use Other workspaces;
 retained ended subjects stay in their original path with the ended marker until

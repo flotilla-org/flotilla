@@ -40,6 +40,7 @@ impl Runtime {
             capabilities: i.capabilities.clone(),
             readiness: mask_readiness(i.readiness(&i.auth.recover()), masker),
             rate_limits: i.rate_limits.clone(),
+            time_limits: i.time_limits(),
             ports: i.provider.operations().into(),
             ways_in: Some(i.ways_in.clone()),
             endpoint: i.config.endpoint.clone(),

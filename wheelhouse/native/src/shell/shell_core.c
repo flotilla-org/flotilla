@@ -1051,7 +1051,7 @@ rd_key_from_source_range(RD_Source source, Rng1U64 range)
 //~ rjf: View Functions
 
 internal RD_ViewState *
-rd_view_state_from_view(RD_ViewAddress view)
+rd_view_state_from_view__existing(RD_ViewAddress view)
 {
   RD_ViewState *view_state = &rd_nil_view_state;
   if(rd_state->view_state_last_accessed != 0 && rd_state->view_state_last_accessed != &rd_nil_view_state &&
@@ -1073,6 +1073,13 @@ rd_view_state_from_view(RD_ViewAddress view)
       }
     }
   }
+  return view_state;
+}
+
+internal RD_ViewState *
+rd_view_state_from_view(RD_ViewAddress view)
+{
+  RD_ViewState *view_state = rd_view_state_from_view__existing(view);
   if(view_state == &rd_nil_view_state)
   {
     view_state = rd_state->free_view_state;

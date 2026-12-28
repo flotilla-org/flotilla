@@ -12,7 +12,7 @@ use flotilla_daemon::{
     runtime::front_door_call::{FrontDoorCalls, FrontDoors},
     server::{
         build_remote_command_router, connection_preface, main_socket_caller, person_caller, refuse_main_socket, speaks_http, MainHttp,
-        MainSocketCaller,
+        MainSocketCaller, RemoteCommandRouter,
     },
 };
 use flotilla_protocol::{CommandCaller, PrincipalRef};
@@ -21,13 +21,13 @@ use tokio::sync::{mpsc, watch, Notify};
 
 /// Serves one client session of `daemon`'s main socket until it ends, the caller acting as the user.
 pub async fn serve_session(session: MessageSession, daemon: Arc<InProcessDaemon>) {
-    serve_session_as(session, daemon, MainSocketCaller::Local).await;
+    let router = build_remote_command_router(&daemon);
+    serve_session_as(session, daemon, router, MainSocketCaller::Local).await;
 }
 
 /// Serves one client session of `daemon`'s main socket until it ends, the caller acting as the user,
 /// as another host's flotillad or as a person of the fleet.
-async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>, caller: MainSocketCaller) {
-    let router = build_remote_command_router(&daemon);
+async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>, router: RemoteCommandRouter, caller: MainSocketCaller) {
     let (_shutdown, shutdown_rx) = watch::channel(false);
     let (shutdown_request_tx, _shutdown_requests) = mpsc::unbounded_channel();
     let namespace = daemon.provisioning_namespace().await;
@@ -103,7 +103,7 @@ async fn serve_connection(mut stream: tokio::net::UnixStream, daemon: Arc<InProc
         return;
     }
     let session = flotilla_transport::message::unix_message_session_with_prefix(stream, vec![first_byte]);
-    serve_session_as(session, daemon, caller).await;
+    serve_session_as(session, daemon, http.commands(), caller).await;
 }
 
 /// Serves the HTTP of a daemon's main socket on `listener` with `http`, each caller this

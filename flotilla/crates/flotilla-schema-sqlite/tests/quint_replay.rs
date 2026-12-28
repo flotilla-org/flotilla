@@ -9,7 +9,6 @@ use flotilla_schema_sqlite::{
     stream::{Follower, Frame, Watermark},
     Store,
 };
-use rusqlite::Connection;
 use serde_json::Value;
 
 // Every generated stream prefix is applied by the production follower. Disconnected
@@ -35,8 +34,8 @@ fn replay_quint_streams() {
         }
         let value: Value = serde_json::from_slice(&std::fs::read(&path).expect("trace")).expect("JSON");
         let trace = Trace { file: &file, states: list(&value["states"]) };
-        let mut source = Store::open(Connection::open_in_memory().unwrap(), "home", fixtures::registry()).unwrap();
-        let mut replica = Store::open(Connection::open_in_memory().unwrap(), "replica", fixtures::registry()).unwrap();
+        let mut source = Store::in_memory("home", fixtures::registry()).unwrap();
+        let mut replica = Store::in_memory("replica", fixtures::registry()).unwrap();
         let mut frames = Vec::new();
         let mut sequence = 0;
         for step in trace.steps() {

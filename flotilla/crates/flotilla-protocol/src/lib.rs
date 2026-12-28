@@ -248,8 +248,8 @@ pub use commands::{
     ExplainedHold, ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition,
     ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner,
     RepoSelector, ResourceCursor, ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance,
-    ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus,
-    TurnDeliveryRung,
+    ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, SessionLogUnsaved, StallProposedDisposition, StallReason,
+    StepStatus, TurnDeliveryRung,
 };
 pub use convoy_preview::{
     ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,

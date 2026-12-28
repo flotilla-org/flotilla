@@ -8,21 +8,7 @@ use flotilla_provisioning_testkit::store_corpus;
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::ConvoyPhase;
 
-/// The daemon's decided store, under its state directory.
-fn decided_store(fleet: &TestDaemon) -> std::path::PathBuf {
-    let mut pending = vec![fleet.config_dir()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).expect("state directory") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if path.file_name().is_some_and(|name| name == "decided.sqlite") {
-                return path;
-            }
-        }
-    }
-    panic!("no decided store under {}", fleet.config_dir().display());
-}
+use crate::later_build::store_file;
 
 // Behaviour: after convoys land (crews, their sessions and turns, messages, the convoy's records),
 // every resource of the daemon's decided store, captured from a copy, replays into an empty store:
@@ -36,7 +22,7 @@ async fn every_stored_resource_replays_through_this_build() {
         let name = fleet.dispatch(mix, DUMMY_FULFILMENT_KIND).await;
         fleet.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
     }
-    let live = decided_store(&fleet);
+    let live = store_file(&fleet.config_dir()).expect("the engine's store");
     let refused = store_corpus::capture(&live).expect_err("the live store is refused");
     assert!(refused.contains("-wal"), "{refused}");
 

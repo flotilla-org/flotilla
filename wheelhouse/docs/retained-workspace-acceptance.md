@@ -1,9 +1,11 @@
 # Retained subject workspaces
 
 An open workspace of an ended subject keeps its original subject row visible,
-dimmed and marked ○, with Show finished off. Focusing uses the original workspace
+dimmed and marked ○. A finished crew's says how it ended instead, and moves to
+its project's finished group ([sidebar rules](design/sidebar-rules.md), decision
+15). Focusing uses the original workspace
 ID and preserves panels and tabs. Closing the workspace releases its retained
-path; the row then follows the normal Show finished rule. This records the
+path, and the row goes. This records the
 2026-10-05 owner ruling on [#188](https://github.com/flotilla-org/wheelhouse/issues/188),
 which supersedes the historical acceptance below. Current validation and captures
 are in [workspace highlight acceptance](workspace-highlight-acceptance.md).
@@ -19,9 +21,8 @@ expiry, empty drains during disconnects, and subsequent reassertions are
 unobserved periods, which preserve the existing path without marking it ended.
 A standing role outlives the terminal phase of its current attempt.
 
-Retained paths are held while their workspace remains open. No timeout runs ([policy follow-up #159](https://github.com/flotilla-org/wheelhouse/issues/159)):
-`retained_workspace_expired` in the core is the policy seam for #159's later
-expiry decision. Historical search and log navigation remain outside this slice.
+Retained paths are held while their workspace remains open. A finished crew's
+workspace closes by itself after 4 hours (decision 15). Historical search and log navigation remain outside this slice.
 
 ![Ended workspace under its convoy with Show finished enabled](screenshots/retained-workspaces/show-finished.png)
 

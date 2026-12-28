@@ -31,7 +31,6 @@ serde_json = {workspace = true}
 # The stored-record corpus reads and writes stored CBOR documents as JSON.
 flotilla-cbor = {workspace = true}
 serde = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [dev-dependencies]
 tokio = {workspace = true, features = ["full", "test-util"]}

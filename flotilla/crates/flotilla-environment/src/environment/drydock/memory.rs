@@ -17,6 +17,8 @@ pub(crate) struct MemoryApi {
     pub cursors: Mutex<Vec<Option<String>>>,
     /// What each observe call returns; an empty queue answers a closed stream error.
     pub streams: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<ObservationStream>>,
+    /// How many of the next outward exposures are made with their answer lost.
+    pub lost_outwards: Mutex<u32>,
     /// Refuse each provision with this reason, having left this.
     pub refuse_provision: Mutex<Option<(String, Left)>>,
     /// Every prepare request, in order.
@@ -56,6 +58,7 @@ impl MemoryApi {
             cursors: Default::default(),
             streams: tokio::sync::Mutex::new(receiver),
             refuse_provision: Default::default(),
+            lost_outwards: Default::default(),
             prepares: Default::default(),
             provisions: Default::default(),
             agent_socket,
@@ -170,6 +173,11 @@ impl ProviderApi for MemoryApi {
         self.environment(provider, id)?;
         let outward = Outward { guest: request.guest.clone(), destination: request.destination.clone(), ready: true, error: None };
         self.outwards.lock().expect("outwards").insert((id.into(), name.into()), outward.clone());
+        let mut lost = self.lost_outwards.lock().expect("lost outwards");
+        if *lost > 0 {
+            *lost -= 1;
+            return Err(ApiError::Unanswered("connection reset".into()));
+        }
         Ok(outward)
     }
     async fn outward(&self, provider: &str, id: &str, name: &str) -> ApiResult<Outward> {

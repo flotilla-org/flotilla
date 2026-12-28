@@ -863,10 +863,13 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
             if let Some(reason) = &allocation.reservation_reason {
                 let _ = writeln!(output, "Reserved platform capacity used: {reason}");
             }
+            if !allocation.candidates.is_empty() {
+                let _ = writeln!(output, "  Candidates at admission:");
+            }
             for candidate in &allocation.candidates {
                 let _ = writeln!(
                     output,
-                    "  {} on {}: cost {}, ready {}, sleep until {}, free slots {}, single tenant {}, reserved {}, minimal {}, available {}{}",
+                    "    {} on {}: cost {}, ready {}, sleep until {}, free slots {}, single tenant {}, reserved {}, minimal {}, available {}{}",
                     candidate.kind,
                     candidate.host,
                     candidate.cost_class,
@@ -880,6 +883,13 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
                     if candidate.kind == allocation.chosen_kind { " (chosen)" } else { "" },
                 );
             }
+        }
+        let placed = |slots: &&flotilla_protocol::commands::ExplainedSlots| {
+            slots.kind == placement.kind && slots.host_ref == placement.target_host.reference.as_str()
+        };
+        if let Some(slots) = explanation.current_slots.iter().find(placed) {
+            let free = vessel_slots(slots.free_vessel_slots, slots.max_vessels);
+            let _ = writeln!(output, "  Now: {} on {}: free slots {free}", slots.kind, placement.target_host.display_name);
         }
     };
     for (vessel, observation) in &explanation.environment_observations {
@@ -1560,7 +1570,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::CrewList(crew) => format_crew_list_human(crew),
         CommandValue::PersonInbox(inbox) => format_person_inbox_human(inbox),
         CommandValue::DaemonLogs { lines } => lines.join("\n"),
-        CommandValue::SessionLogs { streams } => session_log::listing(streams),
+        CommandValue::SessionLogs { streams, unsaved } => session_log::listing(streams, unsaved),
         CommandValue::SessionLog(page) => format!("{}{}", session_log::text(page), session_log::next(page)),
         CommandValue::ProjectExplanation(explanation) => serde_json::to_string_pretty(explanation).expect("serialize project explanation"),
         CommandValue::ConvoyExplanation(explanation) => format_convoy_explanation_human(explanation),

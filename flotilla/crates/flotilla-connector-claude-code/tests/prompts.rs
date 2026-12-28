@@ -61,6 +61,15 @@ fn a_long_paste_is_the_prompt_that_was_typed() {
     assert_eq!(fates("long_paste", &typed), [TYPED, QUEUED, TAKEN_UP]);
 }
 
+// Claude Code takes characters that show nothing out of a prompt.
+#[test]
+fn a_prompt_cleaned_of_unseen_characters_is_the_one_that_was_typed() {
+    let mut record = records("long_paste").remove(0);
+    record.text = Some("Ship it\u{1f468}\u{1f4bb}.".into());
+    assert!(record.is("Ship\u{200b} it\u{1f468}\u{200d}\u{1f4bb}\u{fe0f}.\u{e0041}"));
+    assert!(!record.is("Ship it."));
+}
+
 // A prompt queued before its own hooks ran is queued by a line without its text. The line that takes
 // it up has the text and the time the first has, which tells two prompts of the same text apart.
 #[test]

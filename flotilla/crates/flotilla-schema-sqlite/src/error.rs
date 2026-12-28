@@ -1,6 +1,9 @@
-use flotilla_schema::{Code, DecodeError, EncodeError, EventError, Hash, Identity, KindCode, RegistryError, Value};
+use flotilla_schema::{
+    engine::{DurableError, LogError, StateError},
+    Code, DecodeError, EncodeError, EventError, Hash, Identity, KindCode, RegistryError, Value,
+};
 
-use crate::store::ResourceId;
+use crate::record::ResourceId;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -21,18 +24,22 @@ pub enum StoreError {
     /// would read as empty rather than fail; reject it at open.
     #[error("kind table {table} has columns {found:?}, not {expected:?}: the database predates this schema and has no migration; open a new store")]
     KindTableDrift { table: String, expected: Vec<String>, found: Vec<String> },
-    /// A later build's kind table holds a column that is `NOT NULL` without a `DEFAULT`: every row
-    /// this build writes would fail it. A
-    /// build adds only columns that are nullable or carry a `DEFAULT`, so the table is not a later
-    /// build's of this kind.
-    #[error("kind table {table} has columns {columns:?} this build cannot leave out of a row: they are not nullable and carry no default; open the store with the build that wrote them")]
-    KindTableUnwritable { table: String, columns: Vec<String> },
-    /// Rebuilding an earlier build's kind table to this build's text left rows whose foreign keys
-    /// do not resolve; the open transaction rolls the rebuild back.
-    #[error("kind table {table} has {violations} foreign key violations after widening it")]
-    KindTableWidening { table: String, violations: usize },
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Log(#[from] LogError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    /// A log this build could not start from, or a snapshot it could not keep.
+    #[error(transparent)]
+    Durable(#[from] DurableError),
+    /// A write was made on top of one that did not reach the disk, so it did not either: begin
+    /// again from the store as it is.
+    #[error("the write follows one that failed; nothing of it was kept")]
+    Superseded,
+    /// A row a local write leaves that its kind's descriptor does not allow.
+    #[error("table {table}: {reason}")]
+    Row { table: String, reason: String },
     #[error(transparent)]
     Registry(#[from] RegistryError),
     #[error(transparent)]

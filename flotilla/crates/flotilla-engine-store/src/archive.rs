@@ -34,7 +34,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::encode;
-use flotilla_schema::{Cause, ChangeHeader, Code, CodeEnum, Event, Identity, Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{engine::Entry, Cause, ChangeHeader, Code, CodeEnum, Event, Identity, Kind, KindCode, NewChange, Timestamp};
 use flotilla_schema_sqlite::{Read, ResourceId, Snapshot, Stamp, Store, StoreError, Write, MAX_PAGE};
 use flotilla_state_machines::{Machine, Resource};
 use serde::{Deserialize, Serialize};
@@ -99,17 +99,27 @@ impl Bundle {
     }
 
     /// Applies the entries to `store`, whose home must not be the bundle's, and returns the
-    /// resource as `store` then holds it.
+    /// resource as `store` then holds it. A home's log is taken whole, so each position another
+    /// resource had is an empty change there.
     pub fn replay(&self, store: &mut Store) -> Result<Option<Snapshot>, StoreError> {
         let mut write = store.write()?;
-        for change in &self.changes {
-            write.record_change(change)?;
-        }
-        for entry in &self.entries {
-            write.apply(entry)?;
+        let identity = self.identity();
+        let changes = self.changes.iter().cloned().map(Entry::Change);
+        let mut entries: Vec<Entry> = changes.chain(self.entries.iter().cloned().map(Entry::Event)).collect();
+        entries.sort_by_key(Entry::position);
+        let mut next = 1;
+        for entry in &entries {
+            for seq in next..entry.position() {
+                let writer = "another resource's".to_owned();
+                write.record_change(&ChangeHeader { home: identity.home.clone(), seq, writer, at: Timestamp(0), items: Vec::new() })?;
+            }
+            next = entry.position() + 1;
+            match entry {
+                Entry::Change(change) => write.record_change(change)?,
+                Entry::Event(event) => drop(write.apply(event)?),
+            }
         }
         write.commit()?;
-        let identity = self.identity();
         let mut read = store.read()?;
         match read.resolve(identity.kind, &identity.name, &identity.home)? {
             Some(id) => read.load_snapshot(id),

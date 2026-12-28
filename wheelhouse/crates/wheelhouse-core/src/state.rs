@@ -34,28 +34,29 @@ pub(crate) struct PlacementAnnotation {
     /// is #835, part 2.
     pub reference: bool,
     /// Shown past a filter: on the line to an open subject (sidebar-rules.md,
-    /// decision 6), or by a Show filter you turned on (decision 12).
+    /// decision 6).
     pub revealed: bool,
     /// What ends its level: a summary per Show filter hiding something
-    /// there, and one to hide again each you turned on (decision 12).
+    /// there (decision 12).
     pub summaries: Vec<LevelSummary>,
+    /// Its entry sends it to the finished group (decision 15): it has ended.
+    pub finished: bool,
+    /// The finished group its own level ends with, by its label.
+    pub finished_group: Option<String>,
 }
 
 /// A summary ending a level (sidebar-rules.md, decision 12): what its Show
-/// filter `name` hides there ("3 finished"), or, where you turned the filter
-/// on, a row to hide them again ("Hide 3 finished").
+/// filter `name`, turned off, hides there ("3 issues").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LevelSummary {
     pub name: String,
     pub label: String,
     /// A chip in its parent's row, for what would be chips there.
     pub inline: bool,
-    /// It hides again what you showed, rather than showing what is hidden.
-    pub hide: bool,
 }
 
 /// A level's Show filters, as its children are admitted: how many each
-/// hides, and, where you turned one on, how many it shows.
+/// hides.
 struct Summaries<'a> {
     entries: &'a [ChildEntry],
     view: Option<&'a LevelView>,
@@ -69,7 +70,11 @@ struct FilterCount<'a> {
     /// The entry declaring it first draws chips.
     inline: bool,
     hidden: usize,
-    shown: usize,
+}
+
+/// Whether a level with this view shows what its Show filter `hide` matches.
+fn view_shows(view: Option<&LevelView>, hide: &HideFilter) -> bool {
+    view.and_then(|view| view.show.get(&hide.name)).copied().unwrap_or(true)
 }
 
 impl<'a> Summaries<'a> {
@@ -79,16 +84,11 @@ impl<'a> Summaries<'a> {
             let inline = entry.inline || entry.role == Some(RuleRole::Chip);
             for hide in &entry.hides {
                 if !counts.iter().any(|count| count.hide.name == hide.name) {
-                    counts.push(FilterCount { hide, inline, hidden: 0, shown: 0 });
+                    counts.push(FilterCount { hide, inline, hidden: 0 });
                 }
             }
         }
         Self { entries, view, counts }
-    }
-
-    /// Whether the level shows what filter `hide` matches.
-    fn shows(&self, hide: &HideFilter) -> bool {
-        self.view.and_then(|view| view.show.get(&hide.name)).copied().unwrap_or(hide.shown)
     }
 
     /// A child the level doesn't show: counted by the first filter hiding
@@ -108,50 +108,28 @@ impl<'a> Summaries<'a> {
         if entry.hidden {
             return;
         }
-        if let Some(hide) = entry.hides.iter().find(|hide| !self.shows(hide) && entity_meets(child, &hide.predicates)) {
-            self.count(hide, true);
-        }
-    }
-
-    /// A child entry `at` shows: counted by the first filter you turned on
-    /// that matches it. Whether one did.
-    fn shown(&mut self, at: usize, child: &CatalogEntity) -> bool {
-        let entry = &self.entries[at];
-        let Some(hide) = entry.hides.iter().find(|hide| self.shows(hide) && !hide.shown && entity_meets(child, &hide.predicates)) else {
-            return false;
-        };
-        self.count(hide, false);
-        true
-    }
-
-    fn count(&mut self, hide: &HideFilter, hidden: bool) {
-        if let Some(count) = self.counts.iter_mut().find(|count| count.hide.name == hide.name) {
-            *if hidden { &mut count.hidden } else { &mut count.shown } += 1;
+        if let Some(hide) = entry.hides.iter().find(|hide| !view_shows(self.view, hide) && entity_meets(child, &hide.predicates)) {
+            if let Some(count) = self.counts.iter_mut().find(|count| count.hide.name == hide.name) {
+                count.hidden += 1;
+            }
         }
     }
 
     /// The summaries ending the level, in the order its filters are declared.
     fn finish(self) -> Vec<LevelSummary> {
-        let noun = |hide: &HideFilter, n: usize| match (&hide.one, n) {
-            (Some(one), 1) => one.clone(),
-            _ => hide.name.clone(),
-        };
-        let mut summaries = vec![];
-        for FilterCount { hide, inline, hidden, shown } in self.counts {
-            if hidden > 0 {
+        self.counts
+            .into_iter()
+            .filter(|count| count.hidden > 0)
+            .map(|FilterCount { hide, inline, hidden }| {
+                let noun = hide.one.as_ref().filter(|_| hidden == 1).unwrap_or(&hide.name);
                 // A chip adds to the chips before it.
-                let label = format!("{}{hidden} {}", if inline { "+" } else { "" }, noun(hide, hidden));
-                summaries.push(LevelSummary { name: hide.name.clone(), label, inline, hide: false });
-            }
-            if shown > 0 {
-                let label = format!("Hide {shown} {}", noun(hide, shown));
-                summaries.push(LevelSummary { name: hide.name.clone(), label, inline, hide: true });
-            }
-        }
-        summaries
+                let label = format!("{}{hidden} {noun}", if inline { "+" } else { "" });
+                LevelSummary { name: hide.name.clone(), label, inline }
+            })
+            .collect()
     }
 }
-use crate::lifecycle::{close_kind, LiveWorkspace};
+use crate::lifecycle::{close_kind, LiveWorkspace, Outcome};
 use crate::wait::{HostLabel, SlotWait, WaitReason};
 use crate::{FactMap, FastHashMap, FastHashSet};
 use std::borrow::Cow;
@@ -183,7 +161,7 @@ use crate::template_config::{
 use crate::WorkspaceId;
 use crate::{
     managed::{DesiredContent, Resolved},
-    presentation::{system, PresentationState, Role, SurfaceContext, SurfaceKept, SurfaceSnapshot},
+    presentation::{system, PresentationState, Role, SurfaceContext, SurfaceKept, SurfaceSnapshot, FINISHED_KIND},
     records::{recordable, DashboardState, SubjectRecord},
     sidebar_arrangement::RegionHints,
     suggested_layout::{self, LayoutError, SuggestedLayout},
@@ -222,8 +200,8 @@ const KEY_ACTION_TARGET: &str = "action.primary.target";
 const KEY_MATERIALIZE_RECIPE: &str = "action.primary.recipe";
 const KEY_CHECKOUT_PATH: &str = "git.root";
 const KEY_STATUS_STATE: &str = "status.state";
+const KEY_PRESENTATION_ENDED: &str = "presentation.ended";
 pub const KEY_DISPLAY_LABEL: &str = "display.label";
-const DISPLAY_SHOW_FINISHED: &str = "show-finished";
 const KEY_CONVOY_PHASE: &str = "flotilla.convoy.phase";
 /// A subject's state as flotillad's tables name it: a convoy's phase
 /// (`Landed`), an agent session's state (`Ended`).
@@ -234,6 +212,8 @@ pub const KEY_SUBJECT_PARENT: &str = "subject.parent";
 const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 /// A project's kind: what a local workspace's `flotilla.project` names.
 const KIND_PROJECT: &str = "project";
+/// A crew's kind.
+const KIND_CONVOY: &str = "convoy";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
 use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON};
@@ -321,7 +301,6 @@ enum PostingRead {
 struct PlacementInputs {
     template_generation: u64,
     index_epoch: u64,
-    show_finished: bool,
     ended: BTreeSet<EntityRef>,
     retained: Vec<EntityRef>,
     /// The entities open in workspaces: an open subject stays at its home
@@ -418,6 +397,8 @@ struct PlacedBy {
     /// Admitted past its entry's matches, `hidden` or visibility only
     /// because it is on the line to an open subject.
     revealed: bool,
+    /// Ended, and placed by an entry that sends those to the finished group.
+    finished: bool,
 }
 
 impl PlacedBy {
@@ -430,13 +411,14 @@ impl PlacedBy {
             tier: entry.tier,
             reference,
             revealed: false,
+            finished: false,
         }
     }
 
     /// The default rule's placement, under key segment `name`.
     fn default(tree: &TreeRules, name: &str, reference: bool) -> Self {
         let role = tree.default.as_ref().and_then(|rule| rule.role);
-        Self { name: name.to_owned(), role, inline: false, collapsed: false, tier: None, reference, revealed: false }
+        Self { name: name.to_owned(), role, inline: false, collapsed: false, tier: None, reference, revealed: false, finished: false }
     }
 }
 
@@ -903,6 +885,70 @@ fn graft(node: &Rc<EvaluatedPlacement>, path: &[usize], orphans: &[Rc<EvaluatedP
     Rc::new(grafted)
 }
 
+/// `card` with the finished crews below it moved to one group at its end
+/// (sidebar-rules.md, decision 15), or none if it has none to move. The one
+/// `in_place` stays where it is.
+fn group_finished(card: &Rc<EvaluatedPlacement>, in_place: Option<&EntityRef>) -> Option<Rc<EvaluatedPlacement>> {
+    let label = card.annotation.finished_group.clone()?;
+    let key = PlacementKey::Finished { parent: card.entity.clone() };
+    let mut finished = vec![];
+    let mut children = without_finished(&card.children, in_place, &key, &mut finished)?;
+    if !finished.is_empty() {
+        children.push(Rc::new(EvaluatedPlacement {
+            // Named by its parent's kind and id, not its provider, which a
+            // recording and its replay don't share.
+            entity: EntityRef::local(FINISHED_KIND, format!("{}:{}", card.entity.kind, card.entity.id)),
+            placement: Some(key),
+            parent: card.placement.clone()?,
+            binding: FINISHED_KIND.into(),
+            form: card.form.clone(),
+            tier: None,
+            metadata: Rc::new(FactMap::from([(KEY_DISPLAY_LABEL.into(), MetadataValue::Text(label.as_str().into()))])),
+            label,
+            templates: ResolvedTemplateSlots::default(),
+            annotation: PlacementAnnotation { role: Some(Role::Row), ..PlacementAnnotation::default() },
+            children: finished,
+        }));
+    }
+    let mut grouped = (**card).clone();
+    grouped.children = children;
+    Some(Rc::new(grouped))
+}
+
+/// `nodes` without the finished crews among and below them, which go to
+/// `finished` with their rows; none if there are none. What isn't finished
+/// under one takes its place. A finished crew's reference elsewhere goes.
+fn without_finished(
+    nodes: &[Rc<EvaluatedPlacement>],
+    in_place: Option<&EntityRef>,
+    group: &PlacementKey,
+    finished: &mut Vec<Rc<EvaluatedPlacement>>,
+) -> Option<Vec<Rc<EvaluatedPlacement>>> {
+    let mut moved = false;
+    let mut left = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let at = finished.len();
+        let below = without_finished(&node.children, in_place, group, finished);
+        moved |= below.is_some();
+        if !node.annotation.finished || in_place == Some(&node.entity) {
+            left.push(match below {
+                Some(children) => Rc::new(EvaluatedPlacement { children, ..(**node).clone() }),
+                None => node.clone(),
+            });
+            continue;
+        }
+        moved = true;
+        if node.annotation.reference {
+            continue;
+        }
+        let (crews, own): (Vec<_>, Vec<_>) =
+            below.unwrap_or_else(|| node.children.clone()).into_iter().partition(|child| child.entity.kind == node.entity.kind);
+        left.extend(crews);
+        finished.insert(at, Rc::new(EvaluatedPlacement { parent: group.clone(), children: own, ..(**node).clone() }));
+    }
+    moved.then_some(left)
+}
+
 fn visibility_rule_matches(entity: &CatalogEntity, rule: &PlacementVisibilityRule) -> bool {
     rule.predicates.iter().all(|predicate| {
         let identity = match predicate.key.as_str() {
@@ -987,6 +1033,33 @@ enum SubjectLifecycle {
 
 /// The states that say a subject is over.
 const ENDED_STATES: [&str; 5] = ["landed", "abandoned", "cancelled", "ended", "retired"];
+
+/// How the crew `facts` are of ended, if it is a crew that has: `Finished`
+/// where its last state doesn't say.
+pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
+    let text = |key: &str| match facts.get(key) {
+        Some(MetadataValue::Text(text)) => Some(&**text),
+        _ => None,
+    };
+    // A pin presents its target.
+    let kind = match facts.get(system::TARGET) {
+        Some(MetadataValue::EntityRefs(target)) => target.first().map(|target| target.kind.as_str()),
+        _ => text(KEY_ENTITY_KIND),
+    };
+    if kind != Some(KIND_CONVOY) {
+        return None;
+    }
+    let state = text(KEY_SUBJECT_STATE).or_else(|| text(KEY_CONVOY_PHASE)).unwrap_or_default();
+    let said = |outcome: &str| state.eq_ignore_ascii_case(outcome);
+    if said("landed") {
+        Some(Outcome::Landed)
+    } else if said("abandoned") {
+        Some(Outcome::Abandoned)
+    } else {
+        let ended = matches!(facts.get(KEY_PRESENTATION_ENDED), Some(MetadataValue::Bool(true)));
+        (ended || ENDED_STATES.iter().any(|state| said(state))).then_some(Outcome::Finished)
+    }
+}
 
 /// Whether a producer publishes the subject `facts` are of.
 fn observed(facts: &ResolvedFacts) -> bool {
@@ -1237,10 +1310,9 @@ fn placement_sort_fact<'a>(entity: &'a CatalogEntity, key: &str) -> Option<Cow<'
     }
 }
 
-/// What a level's view menu offers: its Show filters' names, each with
-/// whether it shows by default, and its sorts.
+/// What a level's view menu offers: its Show filters' names, and its sorts.
 pub(crate) struct LevelOffers {
-    pub hides: Vec<(String, bool)>,
+    pub hides: Vec<String>,
     pub sorts: Vec<SortChoice>,
 }
 
@@ -1334,6 +1406,11 @@ pub struct ControllerState {
     /// The retained subjects on an open or kept workspace's path (not only
     /// a pin's), which removing that workspace would let go.
     workspace_retained: BTreeSet<EntityRef>,
+    /// The crew of the workspace shown, while it hasn't finished.
+    shown_live: Option<EntityRef>,
+    /// The crew that finished while its workspace was shown, and so keeps
+    /// its place until another is (sidebar-rules.md, decision 15).
+    finished_in_place: Option<EntityRef>,
     // Authoritative ends are terminal for an identity; new attempts use new IDs.
     ended_subjects: BTreeSet<EntityRef>,
     pane_statuses: FastHashMap<PaneTarget, StoredPaneStatus>,
@@ -1370,6 +1447,8 @@ impl Default for ControllerState {
             metadata: Default::default(),
             retained_subjects: Default::default(),
             workspace_retained: Default::default(),
+            shown_live: None,
+            finished_in_place: None,
             ended_subjects: Default::default(),
             pane_statuses: Default::default(),
             pinned_tabs: Default::default(),
@@ -1704,23 +1783,15 @@ impl ControllerState {
                     self.rail_ui.sibling_orders.insert(loop_key, order);
                 }
             }
-            RailUiAction::SetLevelShow { key, name, show } => {
-                // A filter put back to its default is no setting of the level's.
-                let default = self.level_offers(&key).and_then(|offers| offers.hides.into_iter().find(|(hide, _)| *hide == name));
-                self.update_level_view(&key, |view| match default {
-                    Some((_, shown)) if shown == show => {
-                        view.show.remove(&name);
-                    }
-                    _ => {
-                        view.show.insert(name, show);
-                    }
-                })
-            }
+            RailUiAction::SetLevelShow { key, name, show } => self.update_level_view(&key, |view| {
+                // Shown is the default, no setting of the level's.
+                if show {
+                    view.show.remove(&name);
+                } else {
+                    view.show.insert(name, false);
+                }
+            }),
             RailUiAction::SetLevelSort { key, sort } => self.update_level_view(&key, |view| view.sort = sort),
-            RailUiAction::ResetLevel { key } => {
-                self.rail_ui.level_views.remove(&key);
-                self.rail_ui.sibling_orders.retain(|loop_key, _| loop_key.parent != key);
-            }
         }
         true
     }
@@ -2603,7 +2674,7 @@ impl ControllerState {
 
     /// What the tool strip of `subject`'s workspace lists: its kind's `strip`
     /// loops matched over the catalog with the subject bound by its kind's
-    /// name, by the same rules as the sidebar's (visibility, Show finished,
+    /// name, by the same rules as the sidebar's (visibility,
     /// providers). Empty for an entity not in the catalog or a kind without a
     /// strip.
     /// Whether `subject`'s kind declares a strip, as the template its facts
@@ -2809,7 +2880,6 @@ impl ControllerState {
         let inputs = PlacementInputs {
             template_generation: self.template_generation,
             index_epoch: index.epoch,
-            show_finished: self.show_finished(),
             ended: self.ended_subjects.clone(),
             retained: self.retained_subjects.keys().cloned().collect(),
             open: open.clone(),
@@ -2909,6 +2979,13 @@ impl ControllerState {
             })
             .collect();
         self.place_orphans(&mut sections, catalog, index, open, &revealed, &rooted, &homes, &mut orphans);
+        for section in &mut sections {
+            for node in &mut section.entities {
+                if let Some(grouped) = group_finished(node, self.finished_in_place.as_ref()) {
+                    *node = grouped;
+                }
+            }
+        }
         *kept = Some((inputs, memos, orphans));
         sections
     }
@@ -3077,6 +3154,8 @@ impl ControllerState {
             reference: placed_by.reference,
             revealed: placed_by.revealed,
             summaries: vec![],
+            finished: placed_by.finished,
+            finished_group: rule.and_then(|rule| rule.children.iter().find_map(|entry| entry.finished.clone())),
         };
         display.placement = Some(key.clone());
         if let Some(name) = rule.and_then(|rule| rule.apply_template.as_deref()) {
@@ -3142,10 +3221,8 @@ impl ControllerState {
         candidates.sort_unstable();
         candidates.dedup();
         let entries = rule.map_or(&[][..], |rule| &rule.children);
-        // One run per entry, then the unlisted, then per entry what a Show
-        // filter you turned on shows: last, where its summary was, and drawn
-        // as revealed (decision 12).
-        let mut runs: Vec<Vec<(usize, PlacedBy)>> = vec![vec![]; 2 * entries.len() + 1];
+        // One run per entry, then the unlisted.
+        let mut runs: Vec<Vec<(usize, PlacedBy)>> = vec![vec![]; entries.len() + 1];
         let mut summaries = Summaries::new(entries, cx.view(&entity.entity));
         for position in candidates {
             let child = &cx.catalog.entities[position];
@@ -3156,17 +3233,15 @@ impl ControllerState {
                 summaries.hidden(child);
                 continue;
             };
-            let shown = match admission {
-                Admission::Entry(at) if !revealed && !cx.open.contains(&child.entity) => summaries.shown(at, child),
-                _ => false,
-            };
             let reference = self.home(cx, position) != Home::Under(entity.entity.clone());
             let (at, mut placed_by) = match admission {
-                Admission::Entry(at) if shown => (entries.len() + 1 + at, PlacedBy::entry(&entries[at], reference)),
-                Admission::Entry(at) => (at, PlacedBy::entry(&entries[at], reference)),
+                Admission::Entry(at) => {
+                    let finished = entries[at].finished.is_some() && self.has_ended(child);
+                    (at, PlacedBy { finished, ..PlacedBy::entry(&entries[at], reference) })
+                }
                 Admission::Default => (entries.len(), PlacedBy::default(cx.tree, TREE_DEFAULT_SEGMENT, reference)),
             };
-            placed_by.revealed = revealed || shown;
+            placed_by.revealed = revealed;
             runs[at].push((position, placed_by));
         }
         let mut earlier: FastHashMap<EntityRef, TreeMemo> = earlier.into_iter().map(|node| (node.placement.entity.clone(), node)).collect();
@@ -3182,8 +3257,7 @@ impl ControllerState {
                 vec![PlacementOrder { key: sort.clone(), natural: true, direction: Default::default(), absent: Default::default() }]
             });
         for (at, mut run) in runs.into_iter().enumerate() {
-            let entry = if at > entries.len() { entries.get(at - entries.len() - 1) } else { entries.get(at) };
-            let order = sorted.as_deref().unwrap_or_else(|| entry.map_or(default_order, |entry| &entry.order));
+            let order = sorted.as_deref().unwrap_or_else(|| entries.get(at).map_or(default_order, |entry| &entry.order));
             run.sort_by(|(left, _), (right, _)| placement_entity_order(&cx.catalog.entities[*left], &cx.catalog.entities[*right], order));
             for (position, placed_by) in run {
                 let prior = earlier.remove(&cx.catalog.entities[position].entity);
@@ -3206,7 +3280,8 @@ impl ControllerState {
         if cx.open.contains(&child.entity) {
             return self.admit(cx, parent, position, true).map(|admission| (admission, false));
         }
-        let held = cx.revealed.contains(&child.entity) || self.ended_subjects.contains(&child.entity);
+        let held = cx.revealed.contains(&child.entity)
+            || (self.ended_subjects.contains(&child.entity) && self.workspace_retained.contains(&child.entity));
         match self.admit(cx, parent, position, false) {
             Some(admission) => Some((admission, false)),
             None if held => self.admit(cx, parent, position, true).map(|admission| (admission, true)),
@@ -3229,11 +3304,11 @@ impl ControllerState {
         // Hidden by a Show filter its parent's view doesn't show.
         let filtered = !chosen.hides.is_empty() && {
             let view = cx.view(&parent.entity);
-            chosen.hides.iter().any(|hide| {
-                !view.and_then(|view| view.show.get(&hide.name)).copied().unwrap_or(hide.shown) && entity_meets(child, &hide.predicates)
-            })
+            chosen.hides.iter().any(|hide| !view_shows(view, hide) && entity_meets(child, &hide.predicates))
         };
-        (open || (!chosen.hidden && !filtered)).then_some(Admission::Entry(at))
+        // Finished, it shows only while a workspace of its own is open.
+        let finished = chosen.finished.is_some() && self.has_ended(child);
+        (open || (!chosen.hidden && !filtered && !finished)).then_some(Admission::Entry(at))
     }
 
     /// The positions of `child`'s parents, by address: its `subject.parent`s,
@@ -3738,7 +3813,6 @@ impl ControllerState {
             .map(|bound| bound.entity.provider.as_str())
             .filter(|provider| *provider != LOCAL_PROVIDER)
             .collect::<BTreeSet<_>>();
-        let show_finished = self.show_finished();
         postings.sort_by_key(|matches| matches.len());
         let Some((seed, rest)) = postings.split_first() else {
             return vec![];
@@ -3749,7 +3823,7 @@ impl ControllerState {
             .filter(|position| rest.iter().all(|matches| matches.binary_search(position).is_ok()))
             .filter(|position| {
                 // An open ended workspace keeps its retained subject path reachable
-                // even while Show finished is off (wheelhouse#188 owner ruling).
+                // (wheelhouse#188 owner ruling).
                 // This deliberately overrides all visibility policies: open ended
                 // subjects must remain reachable on their retained path.
                 entities.get(*position).is_some_and(|entity| {
@@ -3765,9 +3839,7 @@ impl ControllerState {
                 // name what they join to, so they span providers too.
                 (system::is_system(&entity.entity.kind) || joined_providers.iter().all(|provider| entity.entity.provider == *provider))
                     && !scope.is_ancestor(&entity.entity)
-                    && (show_finished
-                        || !self.ended_subjects.contains(&entity.entity)
-                        || self.retained_subjects.contains_key(&entity.entity))
+                    && (!self.ended_subjects.contains(&entity.entity) || self.retained_subjects.contains_key(&entity.entity))
             })
             .collect::<Vec<_>>();
         if let Some(key) = &loop_definition.in_key {
@@ -4278,8 +4350,7 @@ impl ControllerState {
     }
 
     /// What the view menu of the level under `key` offers, as of the last
-    /// evaluation: its Show filters' names, in entry order, each with
-    /// whether it shows by default, and its sorts.
+    /// evaluation: its Show filters' names, in entry order, and its sorts.
     /// The top level (the default key) offers its roots' sorts. None when
     /// `key` is no parent's home.
     pub(crate) fn level_offers(&self, key: &PlacementKey) -> Option<LevelOffers> {
@@ -4298,10 +4369,10 @@ impl ControllerState {
         };
         let kept = self.kept.catalog.borrow();
         let rule = tree_rule(tree, kept.evaluation.as_ref()?.entity(subject)?)?;
-        let mut hides: Vec<(String, bool)> = vec![];
+        let mut hides: Vec<String> = vec![];
         for hide in rule.children.iter().flat_map(|entry| &entry.hides) {
-            if !hides.iter().any(|(name, _)| *name == hide.name) {
-                hides.push((hide.name.clone(), hide.shown));
+            if !hides.contains(&hide.name) {
+                hides.push(hide.name.clone());
             }
         }
         Some(LevelOffers { hides, sorts: rule.sorts.clone() })
@@ -4329,7 +4400,17 @@ impl ControllerState {
         self.rail_ui.variables.extend(record.display.iter().map(|(name, value)| (name.clone(), value.clone())));
         self.rail_ui.collapsed_placements = record.collapsed.clone();
         self.rail_ui.sibling_orders = record.orders.clone();
-        self.rail_ui.level_views = record.views.iter().filter(|(_, view)| !view.is_empty()).map(|(k, v)| (k.clone(), v.clone())).collect();
+        self.rail_ui.level_views = record
+            .views
+            .iter()
+            .map(|(key, view)| {
+                // Shown is the default now: an older record may say it, of a
+                // filter there no longer is too.
+                let show = view.show.iter().filter(|(_, shown)| !**shown).map(|(name, shown)| (name.clone(), *shown)).collect();
+                (key.clone(), LevelView { show, sort: view.sort.clone() })
+            })
+            .filter(|(_, view)| !view.is_empty())
+            .collect();
         self.node_variable_overrides.retain(|node, _| !matches!(node, NodeKey::Placement(_)));
         for (key, values) in &record.variables {
             if !values.is_empty() {
@@ -4397,19 +4478,6 @@ impl ControllerState {
         self.workspace_identities().subjects
     }
 
-    fn show_finished(&self) -> bool {
-        matches!(
-            self.rail_ui.variables.get(DISPLAY_SHOW_FINISHED).or_else(|| self
-                .template_catalog
-                .as_ref()?
-                .display_variables()
-                .iter()
-                .find(|v| v.name == DISPLAY_SHOW_FINISHED)
-                .map(|v| &v.default)),
-            Some(DisplayVariableValue::Bool(true))
-        )
-    }
-
     fn catalog_entities(&self) -> Vec<CatalogEntity> {
         let _phase = profile::span("catalog");
         #[cfg(test)]
@@ -4452,7 +4520,7 @@ impl ControllerState {
                 source: None,
             };
             entity.insert(KEY_STATUS_STATE, made(MetadataValue::Text("ended".into())));
-            entity.insert("presentation.ended", made(MetadataValue::Bool(true)));
+            entity.insert(KEY_PRESENTATION_ENDED, made(MetadataValue::Bool(true)));
         }
         current
     }
@@ -4997,6 +5065,76 @@ impl ControllerState {
             self.desired_content(entity),
             Some(DesiredContent::Ready(Resolved { recipe, .. })) if !matches!(recipe, suggested_layout::LocalRecipe::Command { .. })
         )
+    }
+
+    /// Whether an entity in the catalog has ended, as `subject_ended` says or
+    /// by its own state.
+    fn has_ended(&self, entity: &CatalogEntity) -> bool {
+        self.ended_subjects.contains(&entity.entity) || stated_lifecycle(&entity.entity, &entity.facts) == SubjectLifecycle::Ended
+    }
+
+    /// The crew a workspace of `subject` is of: the convoy itself, or the one
+    /// its subject belongs to.
+    pub(crate) fn crew(&self, subject: &EntityRef) -> Option<EntityRef> {
+        if subject.kind == KIND_CONVOY {
+            return Some(subject.clone());
+        }
+        match &self.last_facts(subject).get(KEY_SUBJECT_PARENT)?.value {
+            MetadataValue::EntityRefs(parents) => parents.iter().find(|parent| parent.kind == KIND_CONVOY).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Whether `crew` has finished, by its provider's last word.
+    pub(crate) fn crew_finished(&self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew) || stated_lifecycle(crew, &self.last_facts(crew)) == SubjectLifecycle::Ended
+    }
+
+    /// Whether `crew` ended in a way its last state doesn't say, so that
+    /// its provider is to be asked.
+    pub(crate) fn outcome_unread(&self, crew: &EntityRef) -> bool {
+        self.ended_subjects.contains(crew)
+            && !self.metadata.is_stale(&crew.provider)
+            && stated_lifecycle(crew, &self.last_facts(crew)) != SubjectLifecycle::Ended
+    }
+
+    /// Note the state a finished crew's provider keeps it in, which its rows
+    /// no longer say. Returns whether it says how the crew ended.
+    pub(crate) fn note_ended_state(&mut self, crew: &EntityRef, state: &str) -> bool {
+        if !ENDED_STATES.iter().any(|ended| state.eq_ignore_ascii_case(ended)) {
+            return false;
+        }
+        let entry =
+            MetadataEntry { value: MetadataValue::Text(state.into()), updated_at: self.now(), ttl_ms: None, precedence: 0, ordinal: 0 };
+        let Some(retained) = self.retained_subjects.get_mut(crew).filter(|_| self.ended_subjects.contains(crew)) else { return false };
+        retained.insert(KEY_SUBJECT_STATE, Fact { entry: Rc::new(entry), source: None });
+        true
+    }
+
+    /// An entity's facts now, or those last seen while a workspace or pin
+    /// keeps it.
+    fn last_facts(&self, entity: &EntityRef) -> Rc<ResolvedFacts> {
+        let facts = self.metadata.resolved(&EntityId::Entity(entity.clone()), self.now());
+        match self.retained_subjects.get(entity) {
+            Some(retained) if !observed(&facts) => retained.facts.clone(),
+            _ => facts,
+        }
+    }
+
+    /// Follow which crew is shown: one that finishes while it is keeps its
+    /// place until another workspace is shown. Returns whether that changed.
+    pub(crate) fn follow_shown_crew(&mut self, shown: Option<EntityRef>) -> bool {
+        let shown = shown.map(|crew| (self.crew_finished(&crew), crew));
+        let in_place = match &shown {
+            Some((true, crew)) if self.shown_live.as_ref() == Some(crew) || self.finished_in_place.as_ref() == Some(crew) => {
+                Some(crew.clone())
+            }
+            _ => None,
+        };
+        self.shown_live = shown.and_then(|(finished, crew)| (!finished).then_some(crew));
+        let changed = self.finished_in_place != in_place;
+        self.finished_in_place = in_place;
+        changed
     }
 
     /// A subject's display label as its provider gives it now.

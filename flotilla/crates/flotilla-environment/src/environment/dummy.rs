@@ -119,7 +119,7 @@ pub struct DummyEnvironmentCounts {
     pub destroyed: u64,
     /// Backings the vendor deleted of its own accord.
     pub vanished: u64,
-    /// Backings the vendor holds now, running or stopped.
+    /// Backings the vendor holds now, running, stopped or still being made.
     pub live: u64,
     /// Devices of the host given to backings.
     pub devices_given: u64,
@@ -220,6 +220,9 @@ pub struct DummyEnvironmentProvider {
     journal: Option<DummyVendorJournal>,
     owner: Arc<()>,
     handles: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
+    /// Backings whose provision has not answered yet. The vendor lists and destroys them as it
+    /// does the rest, as a drydockd does.
+    making: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
     provisioned: AtomicU64,
@@ -237,6 +240,7 @@ impl DummyEnvironmentProvider {
             journal: None,
             owner: Arc::new(()),
             handles: Mutex::new(HashMap::new()),
+            making: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
             holding_directories: Arc::default(),
             provisioned: AtomicU64::new(0),
@@ -388,6 +392,10 @@ impl DummyEnvironmentProvider {
         self.handles.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn making(&self) -> std::sync::MutexGuard<'_, HashMap<EnvironmentId, Arc<DummyEnvironment>>> {
+        self.making.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// The backing for `environment`, by environment ID or backing name.
     fn backing(&self, environment: &str) -> Option<Arc<DummyEnvironment>> {
         self.handles()
@@ -501,7 +509,7 @@ impl DummyEnvironmentProvider {
             provisioned: self.provisioned.load(Ordering::Relaxed),
             destroyed: self.destroyed_counter.load(Ordering::Relaxed),
             vanished: self.vanished.load(Ordering::Relaxed),
-            live: self.handles().values().filter(|handle| handle.held()).count() as u64,
+            live: self.handles().values().chain(self.making().values()).filter(|handle| handle.held()).count() as u64,
             devices_given: self.devices_given.load(Ordering::Relaxed),
         }
     }
@@ -572,7 +580,11 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         Some(self)
     }
 
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        _opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, super::EnvironmentProvisionError> {
         let image = match self.class {
             DummyEnvironmentClass::Container => {
                 &spec.docker.as_ref().filter(|_| spec.host_direct.is_none()).ok_or("dummy provider requires legacy image inputs")?.image
@@ -601,8 +613,18 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         if let Some(existing) = existing {
             return Ok(existing);
         }
+        let mut environment: HashMap<String, String> = opts.tokens.into_iter().collect();
+        environment.insert(DUMMY_FLEET_ENV.into(), "1".into());
+        environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
+        environment.insert("HOME".into(), DUMMY_HOME.into());
+        let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         if !self.behaviour.realise_delay.is_zero() {
+            self.making().insert(id.clone(), Arc::clone(&handle));
             tokio::time::sleep(self.behaviour.realise_delay).await;
+            self.making().remove(&id);
+            if !handle.held() {
+                return Err(format!("dummy environment {id} was destroyed while it was made").into());
+            }
         }
         if self.refusing.load(Ordering::Acquire) {
             return Err(format!("dummy vendor refuses to provision {id}").into());
@@ -610,11 +632,6 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         if dummy_draw(self.behaviour.seed, "environment-failure", id.as_str()) < self.behaviour.failure_rate {
             return Err(format!("dummy environment {id} failed to realise (configured failure rate)").into());
         }
-        let mut environment: HashMap<String, String> = opts.tokens.into_iter().collect();
-        environment.insert(DUMMY_FLEET_ENV.into(), "1".into());
-        environment.insert("FLOTILLA_ENVIRONMENT_ID".into(), id.to_string());
-        environment.insert("HOME".into(), DUMMY_HOME.into());
-        let handle = Arc::new(self.backing_of(id.clone(), image, opts.provisioned_mounts, environment));
         let mut handles = self.handles();
         let held = handles.entry(id).or_insert_with(|| {
             self.provisioned.fetch_add(1, Ordering::Relaxed);
@@ -643,13 +660,16 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     }
 
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
-        Ok(self.handles().values().filter(|handle| handle.held()).map(|handle| Arc::clone(handle) as EnvironmentHandle).collect())
+        let (handles, making) = (self.handles(), self.making());
+        let held = handles.values().chain(making.values()).filter(|handle| handle.held());
+        Ok(held.map(|handle| Arc::clone(handle) as EnvironmentHandle).collect())
     }
 
     async fn destroy(&self, container_id: &str) -> Result<(), String> {
         let destroyed = self
             .handles()
             .iter()
+            .chain(self.making().iter())
             .filter(|(id, handle)| handle.container_name == container_id || id.as_str() == container_id)
             .map(|(_, handle)| Arc::clone(handle))
             .collect::<Vec<_>>();
@@ -1545,7 +1565,8 @@ mod tests {
     }
 
     async fn provision(provider: &DummyEnvironmentProvider, id: &str) -> Result<EnvironmentHandle, String> {
-        let prepared = provider.prepare(&docker_spec("dummy/crew:latest"), &PrepareOpts::default()).await?;
+        let prepared =
+            provider.prepare(&docker_spec("dummy/crew:latest"), &PrepareOpts::default()).await.map_err(|error| error.to_string())?;
         provider
             .provision(
                 EnvironmentId::new(id),
@@ -1699,6 +1720,29 @@ mod tests {
         let started = tokio::time::Instant::now();
         provision(&provider, "env-slow").await.expect("delayed environment");
         assert!(started.elapsed() >= Duration::from_secs(3));
+    }
+
+    // A drydockd lists an environment before it answers the provision that makes it, and destroys
+    // it then too.
+    #[tokio::test(start_paused = true)]
+    async fn an_environment_is_listed_and_destroyed_while_it_is_made() {
+        let behaviour = DummyEnvironmentBehaviour { realise_delay: Duration::from_secs(3), ..Default::default() };
+        let provider = DummyEnvironmentProvider::new(behaviour);
+        let halfway = || tokio::time::sleep(Duration::from_secs(1));
+        let (made, listed) = tokio::join!(provision(&provider, "env-kept"), async {
+            halfway().await;
+            provider.list().await.expect("list")
+        });
+        assert_eq!(listed.len(), 1);
+        assert!(Arc::ptr_eq(&listed[0], &made.expect("the environment listed while it was made")));
+        assert_eq!((provider.counts().provisioned, provider.counts().live), (1, 1));
+        let (made, destroyed) = tokio::join!(provision(&provider, "env-destroyed"), async {
+            halfway().await;
+            provider.destroy("env-destroyed").await
+        });
+        destroyed.expect("destroy");
+        assert!(made.is_err(), "destroyed while it was made");
+        assert_eq!((provider.counts().destroyed, provider.counts().live), (1, 1));
     }
 
     #[tokio::test]

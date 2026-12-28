@@ -149,7 +149,7 @@ async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
     assert!(latest_revision.starts_with("capabilities@"));
     assert_eq!(
         flotilla_messaging::frame_message(&latest.spec),
-        format!("[from flotilla (system) · capabilities · re TerminalSession session]\n\n{}", latest.spec.body)
+        format!("[from flotilla (system) · capabilities · re TerminalSession session · until end]\n\n{}\n\n[end]", latest.spec.body)
     );
 }
 

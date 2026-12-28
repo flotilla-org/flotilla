@@ -508,7 +508,8 @@ mod tests {
             &self,
             spec: &flotilla_resources::EnvironmentSpec,
             opts: &flotilla_environment::environment::PrepareOpts,
-        ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+        ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError>
+        {
             self.0.prepare(spec, opts).await
         }
         async fn provision(

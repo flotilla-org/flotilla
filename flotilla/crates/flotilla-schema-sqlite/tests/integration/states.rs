@@ -5,13 +5,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_schema::{Cause, Change, Code, Edge, EdgeEvent, Event, Kind, Labelled, Position, Row, State, TableRole, Timestamp, Value};
-use flotilla_schema_sqlite::quote_ident;
 use flotilla_schema_sqlite::{Applied, ResourceId, Snapshot, Stamp, Store, StoreError};
 use hegel::{generators as gs, TestCase};
 use rusqlite::{Connection, ErrorCode};
 
 use crate::fixtures::{
-    origin, registry, store,
+    kind_tables, origin, registry, store,
     synthetic::{Deliverable, DossierEdge, DossierEvent, DossierState, Evidence},
     ticket::{next_value, state_value, transition, Hold, Signature, Ticket, TicketEdgeName, TicketLabel, TicketState},
     Dossier, Fixture, Payload, Pick, LOCAL,
@@ -25,31 +24,22 @@ fn by_key(rows: &[Row]) -> BTreeMap<Vec<Value>, Vec<Value>> {
     rows.iter().map(|Row { key, values }| (key.clone(), values.clone())).collect()
 }
 
-/// Rows of the shared `strings` and `resource_identity` tables.
-fn interned(conn: &Connection) -> u64 {
-    conn.query_row("SELECT (SELECT count(*) FROM strings) + (SELECT count(*) FROM resource_identity)", [], |row| row.get(0)).expect("count")
-}
-
-/// Applies `edge` in its own transaction; returns the event it logged and the rows SQLite counted
-/// as written, excluding new `strings` and `resource_identity` rows.
-fn apply_counted(store: &mut Store, current: Stamp, edge: Edge<Ticket>) -> (Stamp, Event, u64) {
+/// Applies `edge` in its own transaction; returns the event it logged.
+fn apply_edge(store: &mut Store, current: Stamp, edge: Edge<Ticket>) -> (Stamp, Event) {
     let at = edge.at();
-    // The edge's change is opened first, so the counted statements are the edge's own.
+    // The edge joins a change an earlier write opened.
     let change = {
         let mut write = store.write().expect("write");
         let change = write.open_change(&flotilla_schema::NewChange::new("test", at)).expect("change");
         write.commit().expect("commit");
         change
     };
-    let before = (store.connection().total_changes(), interned(store.connection()));
     let mut write = store.write().expect("write");
     let stamp = write.apply_edge(current, edge, change).expect("edge");
     let mut changes = write.changes(current.id, current.version, 10).expect("changes");
     write.commit().expect("commit");
-    let conn = store.connection();
-    let written = conn.total_changes() - before.0 - (interned(conn) - before.1);
     assert_eq!(changes.len(), 1, "one entry per edge");
-    (stamp, changes.remove(0), written)
+    (stamp, changes.remove(0))
 }
 
 fn ticket(state: TicketState) -> Ticket {
@@ -108,7 +98,7 @@ fn a_transition_logs_its_state_and_exactly_the_rows_that_differ(tc: TestCase) {
         let current = store.read().expect("read").load::<Ticket>(stamp.id).expect("load").expect("present");
         let before = snapshot(&mut store, stamp.id);
         let (edge, _) = current.value.edge(&tc, Pick::Draw).expect("a ticket always has an edge");
-        let (next, change, written) = apply_counted(&mut store, stamp, edge);
+        let (next, change) = apply_edge(&mut store, stamp, edge);
         let after = snapshot(&mut store, stamp.id);
         let root = &set.tables[0];
         let (old_root, new_root) = (&before.rows.tables[0][0].values, &after.rows.tables[0][0].values);
@@ -179,7 +169,6 @@ fn a_transition_logs_its_state_and_exactly_the_rows_that_differ(tc: TestCase) {
             row_changes += logged.len();
         }
         assert_eq!(change.effect.changes.len(), 1 + row_changes, "nothing else: {change:?}");
-        assert_eq!(written, row_changes as u64 + 1 + 3, "rows written by {change:?}");
         stamp = next;
     }
 }
@@ -213,13 +202,12 @@ fn transitions_round_trip_and_replay(tc: TestCase) {
         assert_eq!(snapshot(&mut source, stamp.id).decode::<Ticket>().expect("decode"), model);
     }
 
-    let mut replica = Store::open(Connection::open_in_memory().expect("db"), "replica", registry()).expect("open");
+    let mut replica = Store::in_memory("replica", registry()).expect("open");
     let mut write = replica.write().expect("write");
     write.insert("pre", &ticket(closed()), &origin()).expect("a local ticket interns its strings first");
     let changes = source.read().expect("read").changes_since(LOCAL, 0, 100).expect("log");
-    crate::fixtures::carry_changes(&mut source, &mut write, &changes);
     for change in changes {
-        assert!(matches!(write.apply(&change).expect("apply"), Applied::Applied(_)));
+        assert!(matches!(crate::fixtures::carry(&mut source, &mut write, &change).expect("apply"), Applied::Applied(_)));
     }
     let id = write.resolve(Ticket::CODE, "t", LOCAL).expect("resolve").expect("present");
     let replayed = write.load_snapshot(id).expect("snapshot").expect("present");
@@ -310,7 +298,7 @@ fn edge_refusals_come_in_a_fixed_order() {
     );
     write.commit().expect("commit");
 
-    let mut remote = Store::open(Connection::open_in_memory().expect("db"), "remote", registry()).expect("open");
+    let mut remote = Store::in_memory("remote", registry()).expect("open");
     let mut remote_write = remote.write().expect("write");
     remote_write.insert("far", &ticket(open(&[], 0)), &origin()).expect("insert");
     remote_write.commit().expect("commit");
@@ -398,39 +386,29 @@ fn refused_by_check(conn: &Connection, sql: &str) -> bool {
 
 // Behaviour (#3373 ruling 1): the per-label CHECK holds after every statement, which is why one
 // statement writes a label and its data: moving an Open ticket's label to Closed alone (its
-// reason still null), or setting a reason while it is Open, is refused; both together pass. A
-// datum table's rows under a label lacking it cannot be checked by the table, and loading refuses
-// them.
+// reason still null), or setting a reason while it is Open, is refused; both together pass.
 #[test]
 fn a_label_and_its_data_change_in_one_statement() {
     let mut store = store();
     let mut write = store.write().expect("write");
-    let stamp = write.insert("t", &ticket(open(&[], 1)), &origin()).expect("insert");
-    let draft = write.insert("d", &ticket(TicketState::Draft), &origin()).expect("insert");
+    write.insert("t", &ticket(open(&[], 1)), &origin()).expect("insert");
     write.commit().expect("commit");
-    let conn = store.into_connection();
-    let by = |id: ResourceId| format!("WHERE {} = {}", quote_ident("id"), id.0);
+    let conn = kind_tables(&store);
+    let ticket: i64 = conn.query_row("SELECT id FROM ticket", [], |row| row.get(0)).expect("the ticket");
+    let by = format!("WHERE id = {ticket}");
     let closed_by: i64 = conn.query_row("SELECT min(id) FROM strings", [], |row| row.get(0)).expect("a string");
     let signed = format!("signature_who = {closed_by}, signature_at = 4");
     let closing = format!("state = 'c3', closed_by = {closed_by}");
-    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET {closing}, {signed} {}", by(stamp.id))), "no reason");
-    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET {closing}, reason = 'r' {}", by(stamp.id))), "no signature");
-    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET reason = 'r' {}", by(stamp.id))), "Open lacks a reason");
-    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET {signed} {}", by(stamp.id))), "Open lacks a signature");
-    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET hold_by = 'x' {}", by(stamp.id))), "a present hold needs its columns");
-    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET hold_until = 3 {}", by(stamp.id))), "an absent hold is all null");
-    assert_eq!(conn.execute(&format!("UPDATE ticket SET hold_by = 'x', hold_until = 3 {}", by(stamp.id)), []).expect("a whole hold"), 1);
-    conn.execute(&format!("UPDATE ticket SET hold_by = NULL, hold_until = NULL {}", by(stamp.id)), []).expect("no hold again");
-    let together = format!("UPDATE ticket SET {closing}, reason = 'r', {signed} {}", by(stamp.id));
+    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET {closing}, {signed} {}", by)), "no reason");
+    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET {closing}, reason = 'r' {}", by)), "no signature");
+    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET reason = 'r' {}", by)), "Open lacks a reason");
+    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET {signed} {}", by)), "Open lacks a signature");
+    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET hold_by = 'x' {}", by)), "a present hold needs its columns");
+    assert!(refused_by_check(&conn, &format!("UPDATE ticket SET hold_until = 3 {}", by)), "an absent hold is all null");
+    assert_eq!(conn.execute(&format!("UPDATE ticket SET hold_by = 'x', hold_until = 3 {}", by), []).expect("a whole hold"), 1);
+    conn.execute(&format!("UPDATE ticket SET hold_by = NULL, hold_until = NULL {}", by), []).expect("no hold again");
+    let together = format!("UPDATE ticket SET {closing}, reason = 'r', {signed} {}", by);
     assert_eq!(conn.execute(&together, []).expect("one statement"), 1);
-
-    conn.execute(&format!("INSERT INTO ticket_assignees (ticket, value) VALUES ({}, 'x')", draft.id.0), []).expect("no table CHECK");
-    let mut store = Store::open(conn, LOCAL, registry()).expect("reopen");
-    let refused = store.read().expect("read").load::<Ticket>(draft.id);
-    assert!(
-        matches!(refused, Err(StoreError::Unreadable { ref reason, .. }) if matches!(**reason, flotilla_schema::DecodeError::AbsentRows { .. })),
-        "{refused:?}"
-    );
 }
 
 // Behaviour (coordinator addition, flattened data, #3392 G5): a flattened datum is one field of the

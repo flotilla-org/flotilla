@@ -1419,6 +1419,12 @@ rustfmt_check(
 )
 
 filegroup(
+    name = "claude-code-recordings",
+    srcs = glob(["crates/conversation-events/fixtures/claude-code/**"]),
+    visibility = ["PUBLIC"],
+)
+
+filegroup(
     name = "feeders",
     srcs = glob(["feeders/**"]),
     visibility = ["PUBLIC"],

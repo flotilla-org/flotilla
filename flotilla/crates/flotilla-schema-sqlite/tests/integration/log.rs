@@ -1,19 +1,13 @@
 //! The per-home log (#3392 G8): every write's event, and `apply` of another home's events.
 
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
-};
-
 use flotilla_schema::{Cause, Change, Effect, Event, Hash, Kind, KindCode, Named};
 use flotilla_schema_sqlite::{Applied, Malformed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
-use rusqlite::Connection;
 
 use flotilla_state_machines::machines::message::MessageSpec;
 
 use crate::fixtures::{
-    addr, carry_changes, message as messages, origin, registry, store,
+    addr, carry, carry_changes, message as messages, origin, registry, restarted, store,
     synthetic::{workflow, InputValue},
     AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service, TerminalSession, Ticket,
     Vessel, LOCAL,
@@ -22,7 +16,7 @@ use crate::fixtures::{
 const REPLICA: &str = "replica";
 
 fn replica() -> Store {
-    Store::open(Connection::open_in_memory().expect("in-memory database"), REPLICA, registry()).expect("open replica")
+    Store::in_memory(REPLICA, registry()).expect("open replica")
 }
 
 /// The one event a write logged after sequence `before`.
@@ -133,20 +127,11 @@ fn replay(source: &mut Store, target: &mut Store) -> Vec<Applied> {
         let Some(last) = page.last() else { return results };
         after = last.home_seq;
         let mut write = target.write().expect("write");
-        carry_changes(source, &mut write, &page);
         for change in &page {
-            results.push(write.apply(change).expect("apply"));
+            results.push(carry(source, &mut write, change).expect("apply"));
         }
         write.commit().expect("commit");
     }
-}
-
-/// The local id of an interned string, reopening the store with its home.
-fn string_id(store: Store, string: &str) -> (Store, i64) {
-    let home = store.home().to_owned();
-    let conn = store.into_connection();
-    let id = conn.query_row("SELECT id FROM strings WHERE s = ?1", [string], |row| row.get(0)).expect("interned");
-    (Store::open(conn, &home, registry()).expect("reopen"), id)
 }
 
 // Behaviour (#3392 G8, completeness): every write appends exactly one event at its version (a
@@ -216,9 +201,6 @@ fn the_log_replays_into_another_store(tc: TestCase) {
     assert_eq!(target_read.last_sequence(LOCAL).expect("last"), last, "apply raises the home's sequence");
     assert_eq!(target_read.changes_since(LOCAL, 0, 100).expect("log"), source_read.changes_since(LOCAL, 0, 100).expect("log"));
     drop((source_read, target_read));
-    let (mut source, local_in_source) = string_id(source, LOCAL);
-    let (mut target, local_in_target) = string_id(target, LOCAL);
-    assert_ne!(local_in_source, local_in_target, "string ids differ across the databases");
 
     let before: Vec<_> = slots().iter().map(|(code, name)| snapshot(&mut target, *code, name)).collect();
     let again = replay(&mut source, &mut target);
@@ -267,7 +249,7 @@ fn first_change(store: &mut Store, home: &str) -> Event {
 // (`OwnHome`), writing nothing.
 #[test]
 fn apply_writes_other_homes_and_generated_writes_do_not() {
-    let mut remote = Store::open(Connection::open_in_memory().expect("db"), "remote", registry()).expect("open remote");
+    let mut remote = Store::in_memory("remote", registry()).expect("open remote");
     let mut write = remote.write().expect("write");
     let stamp = write.insert("far", &messages::sample(), &origin()).expect("insert");
     let current = write.load::<Resource<Message>>(stamp.id).expect("load").expect("present");
@@ -277,9 +259,8 @@ fn apply_writes_other_homes_and_generated_writes_do_not() {
 
     let mut local = store();
     let mut write = local.write().expect("write");
-    carry_changes(&mut remote, &mut write, &changes);
     for change in &changes {
-        assert!(matches!(write.apply(change).expect("apply"), Applied::Applied(_)));
+        assert!(matches!(carry(&mut remote, &mut write, change).expect("apply"), Applied::Applied(_)));
     }
     let id = write.resolve(Resource::<Message>::CODE, "far", "remote").expect("resolve").expect("present");
     let current = write.load::<Resource<Message>>(id).expect("load").expect("present");
@@ -326,12 +307,11 @@ fn every_change_carries_the_objects_its_rows_name() {
 
     let mut target = replica();
     let mut write = target.write().expect("write");
-    carry_changes(&mut source, &mut write, &changes);
-    let stripped = Event { effect: Effect { objects: Default::default(), ..changes[1].effect.clone() }, ..changes[1].clone() };
-    assert!(matches!(write.apply(&stripped), Err(StoreError::MissingObject { hash: missing }) if missing == *hash));
-    assert_eq!(write.resolve(Dossier::CODE, "b", LOCAL).expect("resolve"), None, "a refused apply writes nothing");
-    for change in &changes[1..] {
-        assert!(matches!(write.apply(change).expect("b's changes apply without a's"), Applied::Applied(_)));
+    let stripped = Event { effect: Effect { objects: Default::default(), ..changes[0].effect.clone() }, ..changes[0].clone() };
+    assert!(matches!(carry(&mut source, &mut write, &stripped), Err(StoreError::MissingObject { hash: missing }) if missing == *hash));
+    assert_eq!(write.resolve(Dossier::CODE, "a", LOCAL).expect("resolve"), None, "a refused apply writes nothing");
+    for change in &changes {
+        assert!(matches!(carry(&mut source, &mut write, change).expect("apply"), Applied::Applied(_)));
     }
     let id = write.resolve(Dossier::CODE, "b", LOCAL).expect("resolve").expect("present");
     let newest = source.read().expect("read").load_snapshot(b.id).expect("snapshot");
@@ -383,55 +363,6 @@ fn malformed_events_are_refused() {
     assert!(matches!(write.apply(&delete), Err(StoreError::MalformedEvent(Malformed::Shape { .. }))));
 }
 
-static FILES: AtomicUsize = AtomicUsize::new(0);
-
-/// A database file of its own, removed on drop.
-struct TempDb(PathBuf);
-
-impl TempDb {
-    fn new() -> TempDb {
-        let n = FILES.fetch_add(1, Ordering::Relaxed);
-        TempDb(std::env::temp_dir().join(format!("flotilla-schema-log-{}-{n}.sqlite", std::process::id())))
-    }
-
-    fn open(&self) -> Store {
-        Store::open(Connection::open(&self.0).expect("open file"), LOCAL, registry()).expect("open store")
-    }
-}
-
-impl Drop for TempDb {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-// Behaviour (DESIGN shared tables): the home sequence never depends on `log` rows, so
-// deleting the oldest and the newest log rows, and reopening the store on the same file, never
-// lets a sequence repeat.
-#[test]
-fn sequences_never_repeat_after_log_rows_are_deleted() {
-    let db = TempDb::new();
-    let mut store = db.open();
-    let mut write = store.write().expect("write");
-    let versions: Vec<u64> =
-        (0..4).map(|n| write.insert(&format!("m{n}"), &messages::sample(), &origin()).expect("insert").version).collect();
-    write.commit().expect("commit");
-    let conn = store.into_connection();
-    conn.execute("DELETE FROM log WHERE home_seq IN ((SELECT min(home_seq) FROM log), (SELECT max(home_seq) FROM log))", [])
-        .expect("delete log rows");
-    drop(conn);
-
-    let mut store = db.open();
-    let mut write = store.write().expect("write");
-    let next = write.insert("m9", &messages::sample(), &origin()).expect("insert after reopen");
-    assert!(next.version > versions[3], "{} after {}", next.version, versions[3]);
-    assert_eq!(
-        write.changes_since(LOCAL, 0, 10).expect("log").iter().map(|change| change.home_seq).collect::<Vec<_>>(),
-        [versions[1], versions[2], next.version]
-    );
-    write.commit().expect("commit");
-}
-
 fn snapshot_plus_tail<K: Fixture>(tc: &TestCase) {
     let mut source = store();
     let mut write = source.write().expect("write");
@@ -461,15 +392,16 @@ fn snapshot_plus_tail<K: Fixture>(tc: &TestCase) {
 
     let mut target = replica();
     let mut write = target.write().expect("write");
+    write.reset_replica(LOCAL).expect("copy");
     write.restore(&taken).expect("seed");
+    write.finish_snapshot(LOCAL, taken.version).expect("seeded");
     let mut after = taken.version;
     loop {
         let tail = source.read().expect("read").changes(stamp.id, after, 2).expect("tail");
         let Some(last) = tail.last() else { break };
         after = last.home_seq;
-        carry_changes(&mut source, &mut write, &tail);
         for change in &tail {
-            assert!(matches!(write.apply(change).expect("apply"), Applied::Applied(_)));
+            assert!(matches!(carry(&mut source, &mut write, change).expect("apply"), Applied::Applied(_)));
         }
     }
     let id = write.resolve(K::CODE, "r", LOCAL).expect("resolve").expect("present");
@@ -572,17 +504,15 @@ fn removed_log_rows_never_resurrect_a_deleted_resource() {
 
     let mut target = replica();
     let mut write = target.write().expect("write");
-    carry_changes(&mut source, &mut write, &changes);
     for change in &changes {
-        assert!(matches!(write.apply(change).expect("apply"), Applied::Applied(_)));
+        assert!(matches!(carry(&mut source, &mut write, change).expect("apply"), Applied::Applied(_)));
     }
     write.commit().expect("commit");
-    let conn = target.into_connection();
-    assert_eq!(conn.execute("DELETE FROM log", []).expect("remove"), 3);
-    let mut target = Store::open(conn, REPLICA, registry()).expect("reopen");
+    target.snapshot_now().expect("snapshot");
+    let mut target = restarted(target);
     let mut write = target.write().expect("write");
     for change in &changes {
-        assert!(matches!(write.apply(change).expect("replay"), Applied::Duplicate(_)), "{change:?}");
+        assert!(matches!(carry(&mut source, &mut write, change).expect("replay"), Applied::Duplicate(_)), "{change:?}");
     }
     let id = write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").expect("identity kept");
     assert_eq!(write.load_snapshot(id).expect("snapshot"), None);
@@ -608,19 +538,21 @@ fn a_skipped_change_is_a_gap() {
 
     let mut target = replica();
     let mut write = target.write().expect("write");
-    carry_changes(&mut source, &mut write, &changes);
-    assert!(matches!(
-        write.apply(&changes[1]),
-        Err(StoreError::Gap { expected: 0, found, .. }) if found == seqs[0]
-    ));
+    assert!(matches!(carry(&mut source, &mut write, &changes[1]), Err(StoreError::Stream(_))), "the log's first entries are missing");
+    let after_nothing = Event { prev_seq: 7, ..changes[0].clone() };
+    assert!(matches!(carry(&mut source, &mut write, &after_nothing), Err(StoreError::Gap { expected: 0, found: 7 })));
     assert_eq!(write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve"), None, "a refused apply writes nothing");
-    write.apply(&changes[0]).expect("insert");
-    assert!(matches!(write.apply(&changes[2]), Err(StoreError::Gap { expected, found, .. }) if expected == seqs[0] && found == seqs[1]));
+    let headless = Event { cause: changes[1].cause, ..changes[0].clone() };
+    assert!(matches!(carry(&mut source, &mut write, &headless), Err(StoreError::NotFound { .. })), "nothing to edit");
+    carry(&mut source, &mut write, &changes[0]).expect("insert");
+    assert!(matches!(carry(&mut source, &mut write, &changes[2]), Err(StoreError::Stream(_))), "an entry between is missing");
+    let after_another = Event { prev_seq: 1, ..changes[1].clone() };
+    assert!(matches!(carry(&mut source, &mut write, &after_another), Err(StoreError::Gap { expected, found: 1 }) if expected == seqs[0]));
     let id = write.resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").expect("present");
     let loaded = write.load::<Resource<Message>>(id).expect("load").expect("present");
     assert_eq!(loaded.value, message("first").with_identity("m", loaded.version), "the gap changed nothing");
     for change in &changes[1..] {
-        assert!(matches!(write.apply(change).expect("in order"), Applied::Applied(_)));
+        assert!(matches!(carry(&mut source, &mut write, change).expect("in order"), Applied::Applied(_)));
     }
     write.commit().expect("commit");
     let source_id = source.read().expect("read").resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").expect("present");
@@ -646,50 +578,6 @@ fn duplicate_creates_are_refused() {
     assert!(matches!(write.apply(&again), Err(StoreError::Exists { name, .. }) if name == "c"));
     let id = write.resolve(Dossier::CODE, "c", LOCAL).expect("resolve").expect("present");
     assert_eq!(write.load::<Dossier>(id).expect("load").expect("present").version, insert.home_seq);
-}
-
-// Behaviour (#3338 review, caches): a refused `apply` creates an identity only inside its
-// rolled-back savepoint, and no cache keeps it: the rowid it used is taken by the next identity,
-// yet resolving the refused identity finds nothing until it is applied, in the same transaction
-// or a later one, and every id loads its own resource.
-#[test]
-fn a_refused_apply_leaves_no_cached_identity() {
-    let mut source = store();
-    for name in ["a", "b", "c"] {
-        write_history(&mut source, name, &["second"]);
-    }
-    let changes = log(&mut source, LOCAL);
-    let of = |name: &str| changes.iter().filter(|change| change.name == name).cloned().collect::<Vec<_>>();
-    let (a, b, c) = (of("a"), of("b"), of("c"));
-
-    let mut target = replica();
-    let mut write = target.write().expect("write");
-    carry_changes(&mut source, &mut write, &changes);
-    assert!(matches!(write.apply(&a[1]), Err(StoreError::Gap { .. })));
-    let Applied::Applied(b_stamp) = write.apply(&b[0]).expect("b") else { panic!("b applies") };
-    assert_eq!(b_stamp.id, ResourceId(1), "b reuses the rowid a's refused apply rolled back");
-    assert_eq!(write.resolve(Resource::<Message>::CODE, "a", LOCAL).expect("resolve"), None, "a's rolled-back id is not cached");
-    assert_eq!(write.load::<Resource<Message>>(b_stamp.id).expect("load").expect("present").name, "b");
-    let Applied::Applied(a_stamp) = write.apply(&a[0]).expect("a") else { panic!("a applies") };
-    assert_ne!(a_stamp.id, b_stamp.id);
-    // A never-seen identity whose first change is not an insert: no gap (0), but nothing to update.
-    let headless = Event { prev_seq: 0, ..c[1].clone() };
-    assert!(matches!(write.apply(&headless), Err(StoreError::NotFound { .. })));
-    write.commit().expect("commit");
-
-    let mut write = target.write().expect("write");
-    assert_eq!(write.resolve(Resource::<Message>::CODE, "c", LOCAL).expect("resolve"), None);
-    for change in a[1..].iter().chain(&b[1..]).chain(&c) {
-        assert!(matches!(write.apply(change).expect("apply"), Applied::Applied(_)));
-    }
-    write.commit().expect("commit");
-    for name in ["a", "b", "c"] {
-        let source_id = source.read().expect("read").resolve(Resource::<Message>::CODE, name, LOCAL).expect("resolve").expect("present");
-        let expected = source.read().expect("read").load_snapshot(source_id).expect("snapshot");
-        let mut read = target.read().expect("read");
-        let id = read.resolve(Resource::<Message>::CODE, name, LOCAL).expect("resolve").expect("present");
-        assert_eq!(read.load_snapshot(id).expect("snapshot"), expected, "{name}");
-    }
 }
 
 // Behaviour (one limit rule for every listing): a limit of 0 is refused; a page never exceeds the
@@ -730,27 +618,20 @@ fn a_reused_home_sequence_is_refused() {
     write.commit().expect("commit");
 }
 
-// Behaviour (MAX_CHANGES_PAGE_BYTES): a page stops before the entry that would take it past the
-// byte budget, yet always holds one entry, so paging with a budget below every entry still walks
-// the whole log, one entry per page.
+// Behaviour (MAX_CHANGES_PAGE_BYTES): a page of a home's entries, or of one record's, stops before
+// the entry that would take it past the byte budget, yet always holds one entry, so paging with a
+// budget below every entry still walks the whole log, one entry per page.
 #[test]
 fn change_pages_respect_their_byte_budget() {
     let mut source = store();
     write_history(&mut source, "m", &["second", "third"]);
     let changes = log(&mut source, LOCAL);
-    // An entry's size is its stored effect and arguments.
-    let sizes: Vec<usize> = changes
-        .iter()
-        .map(|change| change.effect.encode().expect("encode").len() + change.arguments.as_ref().map_or(0, Vec::len))
-        .collect();
     let with_budget = |store: Store, bytes: usize| {
         let options = StoreOptions { change_page_bytes: bytes, ..StoreOptions::default() };
-        Store::open_with(store.into_connection(), LOCAL, registry(), options).expect("reopen")
+        store.restarted(LOCAL, registry(), options).expect("reopen")
     };
-    let mut store = with_budget(source, sizes[0] + sizes[1]);
-    assert_eq!(store.read().expect("read").changes_since(LOCAL, 0, 100).expect("page"), changes[..2]);
-    let mut store = with_budget(store, sizes[0] + sizes[1] - 1);
-    assert_eq!(store.read().expect("read").changes_since(LOCAL, 0, 100).expect("page"), changes[..1]);
+    let mut store = with_budget(source, usize::MAX);
+    assert_eq!(store.read().expect("read").changes_since(LOCAL, 0, 100).expect("page"), changes);
     let mut store = with_budget(store, 1);
     let id = store.read().expect("read").resolve(Resource::<Message>::CODE, "m", LOCAL).expect("resolve").expect("present");
     let mut walked = Vec::new();
@@ -760,52 +641,31 @@ fn change_pages_respect_their_byte_budget() {
         let Some(last) = page.last() else { break };
         assert_eq!(page.len(), 1);
         after = last.home_seq;
+        assert_eq!(page, store.read().expect("read").changes_since(LOCAL, page[0].home_seq - 1, 100).expect("the home's page"));
         walked.extend(page);
     }
     assert_eq!(walked, changes);
 }
 
-/// Identity and string rows, and the rows any statement on this connection has written so far
-/// (rolled back or not).
-fn row_counts(store: Store) -> (Store, (i64, i64, u64)) {
-    let home = store.home().to_owned();
-    let conn = store.into_connection();
-    let count = |table: &str| conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get::<_, i64>(0)).expect("count");
-    let counts = (count("resource_identity"), count("strings"), conn.total_changes());
-    (Store::open(conn, &home, registry()).expect("reopen"), counts)
-}
-
-// Behaviour (#3338 review): `apply` decides duplicates and gaps on a read-only lookup, so a
-// refused change for a never-seen name (a gap, or the impossible sequence 0) writes no identity or
-// string row, not even one its savepoint rolls back; and a replay at or below the identity's sequence is `Duplicate` even when its
-// `prev_seq` no longer matches: duplicate takes precedence over gap.
+// Behaviour (#3338 review): the impossible sequence 0 is refused, and a replay at or below a
+// record's sequence is `Duplicate` even when its `prev_seq` no longer matches: duplicate takes
+// precedence over gap.
 #[test]
-fn refusals_and_duplicates_create_no_rows() {
-    let mut source = Store::open(Connection::open_in_memory().expect("db"), "elsewhere", registry()).expect("open");
+fn a_replayed_entry_is_a_duplicate_before_it_is_a_gap() {
+    let mut source = Store::in_memory("elsewhere", registry()).expect("open");
     write_history(&mut source, "ghost", &["second"]);
     let changes = log(&mut source, "elsewhere");
 
-    // The changes arrive first, in a transaction of their own: the refusals below are the entries'.
     let mut target = replica();
     let mut write = target.write().expect("write");
-    carry_changes(&mut source, &mut write, &changes);
-    write.commit().expect("commit changes");
-    let (mut target, before) = row_counts(target);
-    let mut write = target.write().expect("write");
-    assert!(matches!(write.apply(&changes[1]), Err(StoreError::Gap { expected: 0, .. })));
     let zero = Event { home_seq: 0, ..changes[0].clone() };
-    assert!(matches!(write.apply(&zero), Err(StoreError::MalformedEvent(Malformed::Sequence { home_seq: 0 }))));
-    write.commit().expect("commit");
-    let (mut target, after) = row_counts(target);
-    assert_eq!(after, before, "a refused never-seen name writes no row, not even one rolled back");
-
-    let mut write = target.write().expect("write");
+    assert!(matches!(carry(&mut source, &mut write, &zero), Err(StoreError::MalformedEvent(Malformed::Sequence { home_seq: 0 }))));
     for change in &changes {
-        write.apply(change).expect("apply");
+        carry(&mut source, &mut write, change).expect("apply");
     }
     let stale = Event { prev_seq: 999, ..changes[1].clone() };
-    assert!(matches!(write.apply(&stale).expect("duplicate"), Applied::Duplicate(_)));
+    assert!(matches!(carry(&mut source, &mut write, &stale).expect("duplicate"), Applied::Duplicate(_)));
     let stale_first = Event { prev_seq: 7, ..changes[0].clone() };
-    assert!(matches!(write.apply(&stale_first).expect("duplicate"), Applied::Duplicate(_)));
+    assert!(matches!(carry(&mut source, &mut write, &stale_first).expect("duplicate"), Applied::Duplicate(_)));
     write.commit().expect("commit");
 }

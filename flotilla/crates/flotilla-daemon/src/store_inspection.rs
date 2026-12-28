@@ -8,16 +8,15 @@
 use std::{collections::BTreeMap, io::Write, path::Path, str::FromStr};
 
 use base64::Engine;
-use flotilla_core::in_process::decided::{self, ENGINE_STORE};
-use flotilla_engine_store::store::{ResourceId, Snapshot, Store, StoreError};
+use flotilla_core::in_process::decided::{self, EARLIER_ENGINE_STORE, ENGINE_STORE};
+use flotilla_engine_store::store::{self, ResourceId, Snapshot, Store, StoreError};
 use flotilla_schema::{
     Cause, Change, ChangeHeader, ColumnDef, ColumnType, Event, Hash, Identity, KindRegistry, Row, Rows, Step, Table, TableSet, Timestamp,
     Value,
 };
 use serde_json::{json, Map, Value as Json};
 
-/// Records or entries read at once: what is held in memory, and how long a read of a running daemon's
-/// store lasts.
+/// Records or entries printed at once.
 const PAGE: u32 = 256;
 
 /// A record as an operator names it: `<kind>/<name>`, at one home with `@<home>` after it. The kind
@@ -73,7 +72,16 @@ impl StoreInspection {
     pub fn open(state_dir: &Path) -> Result<Self, String> {
         let path = state_dir.join(ENGINE_STORE);
         if !path.exists() {
-            return Err(format!("no engine store at {}", path.display()));
+            let earlier = state_dir.join(EARLIER_ENGINE_STORE);
+            return Err(match earlier.exists() {
+                true => format!(
+                    "{} is an earlier build's store: a daemon of this build moves it to {} as it starts, and \
+                     `flotilla store rehearse-move` writes that file from a copy",
+                    earlier.display(),
+                    path.display()
+                ),
+                false => format!("no engine store at {}", path.display()),
+            });
         }
         let kinds = decided::registry().map_err(|error| format!("stored kinds: {error}"))?;
         let store = Store::inspect(&path, kinds.clone()).map_err(|error| format!("open {}: {error}", path.display()))?;
@@ -110,9 +118,22 @@ impl StoreInspection {
         write_lines(out, &lines)
     }
 
+    /// Reads every kept snapshot and every entry with this build's kinds, and says what was read.
+    /// Refused naming everything it could not read.
+    pub fn check(&self) -> Result<String, String> {
+        let checks = self.store.check().map_err(text)?;
+        let problems: Vec<String> =
+            checks.iter().flat_map(|check| check.problems.iter().map(|problem| format!("log {}: {problem}", check.log))).collect();
+        if !problems.is_empty() {
+            return Err(format!("this build cannot read all of the engine log:\n{}", problems.join("\n")));
+        }
+        let (snapshots, entries) =
+            checks.iter().fold((0, 0), |(snapshots, entries), check| (snapshots + check.snapshots, entries + check.entries));
+        Ok(format!("engine log: {} logs, {snapshots} snapshots and {entries} entries read", checks.len()))
+    }
+
     /// The records of one page of `home`'s identities of `set` after `after`, with the last identity
-    /// read. The read ends before anything is written: a running daemon's store cannot shorten its
-    /// write-ahead log under a read, and what reads this output may wait for a person.
+    /// read. What reads this output may wait for a person, so no more than a page is held for it.
     fn record_page(&mut self, set: &TableSet, home: &str, after: Option<ResourceId>) -> Result<Option<(ResourceId, Vec<Json>)>, String> {
         let mut read = self.store.read().map_err(text)?;
         let ids = read.identity_page(home, set.code, after, PAGE).map_err(text)?;
@@ -143,7 +164,6 @@ impl StoreInspection {
                     let change = read.change(&event.home, event.change).map_err(text)?;
                     lines.push(entry_json(set, &self.kinds, event, change.as_ref()));
                 }
-                drop(read);
                 found = true;
                 write_lines(out, &lines)?;
             }
@@ -321,4 +341,27 @@ fn entry_json(set: &TableSet, kinds: &KindRegistry, event: &Event, change: Optio
     });
     entry["changes"] = changes.collect();
     entry
+}
+
+/// Writes at `to` the log a daemon of this build would make of `from`, an earlier build's store or a
+/// copy of one, which is only read; and says how long each step took, what each log brought across and
+/// the name of every record that differs. Refused when any does.
+pub fn rehearse_move(from: &Path, to: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let kinds = decided::registry().map_err(|error| format!("stored kinds: {error}"))?;
+    let moved = store::rehearse_move(from, to, &kinds, &mut |_| {}).map_err(|error| error.to_string())?;
+    let mut lines = Vec::new();
+    for log in &moved.logs {
+        lines.push(format!(
+            "log {}: position {}, {} records, {} deleted, {} entries, {} changes",
+            log.log, log.position, log.records, log.deleted, log.entries, log.changes
+        ));
+    }
+    lines.extend(moved.steps.iter().map(|(step, took)| format!("{}: {:.1} s", step.describe(), took.as_secs_f64())));
+    lines.push(format!("size: {} bytes before, {} after", moved.before, moved.after));
+    lines.extend(moved.differences.iter().map(|difference| format!("differs: {difference}")));
+    lines.iter().try_for_each(|line| writeln!(out, "{line}")).map_err(|error| error.to_string())?;
+    match moved.differ {
+        0 => writeln!(out, "every record and entry matches").map_err(|error| error.to_string()),
+        differ => Err(format!("{differ} differences between {} and {}", from.display(), to.display())),
+    }
 }

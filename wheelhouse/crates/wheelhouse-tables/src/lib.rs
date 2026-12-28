@@ -21,6 +21,7 @@ mod provider;
 mod readiness;
 mod runs;
 mod selecting;
+mod states;
 mod subjects;
 mod summary;
 
@@ -34,6 +35,7 @@ pub use provider::{Provider, Standing};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use runs::{Answer, Ticket};
 pub use selecting::Item;
+pub use states::StateRead;
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;

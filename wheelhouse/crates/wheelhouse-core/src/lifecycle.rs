@@ -75,6 +75,31 @@ pub enum CloseKind {
     Remove,
 }
 
+/// How long a finished crew's workspace stays open after it was last looked
+/// at, or after the crew finished if that is later.
+pub const CLOSE_FINISHED_AFTER_MS: u64 = 4 * 60 * 60 * 1000;
+
+/// How a finished crew ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Outcome {
+    Landed,
+    Abandoned,
+    /// It ended, and nothing here says how.
+    Finished,
+}
+
+impl Outcome {
+    /// What its row says.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Landed => "Landed",
+            Self::Abandoned => "Abandoned",
+            Self::Finished => "Finished",
+        }
+    }
+}
+
 /// What a close did to the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Closed {
