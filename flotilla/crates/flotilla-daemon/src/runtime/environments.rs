@@ -17,7 +17,7 @@ use tracing::{debug, info, warn};
 
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
-use super::suspension::{stop, Stop};
+use super::suspension::{is_suspended, recorded_power};
 use crate::environment_tools::RUSTC_LINKER_WRAPPER;
 
 pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base: &Path) -> Result<PathBuf, String> {
@@ -476,15 +476,10 @@ async fn judge_cloud_environment(
     // How it ended, by what its provider last stated: the backing's own evidence goes with it.
     let ending = || known_ending(state, &id);
     match handle.zip(observed.map(|observed| observed.state)) {
-        Some((handle, observed)) => match (stop(handle.as_ref(), environment.power.as_ref(), &observed), observed) {
-            // Suspended while its crew waits: a delivery resumes it.
-            (Some(Stop::Suspended), _) => Ok(()),
-            (Some(Stop::Unexplained), _) => {
-                let message = "cloud sandbox stopped: its provider stated no cause, and no suspend of it is recorded".to_owned();
-                warn!(environment = %environment.name, %message, "cloud sandbox liveness unknown; will retry");
-                Err(message)
-            }
-            (None, ObservationState::Running) => {
+        // Suspended while its crew waits: a delivery resumes it.
+        Some((handle, observed)) if is_suspended(state, handle.as_ref(), environment.power.as_ref(), &observed).await? => Ok(()),
+        Some((handle, observed)) => match observed {
+            ObservationState::Running => {
                 if held == Held::Yes {
                     // Nothing else watches its agent between uses; this look reconnects a link that dropped.
                     match handle.reach_agent().await {
@@ -515,15 +510,15 @@ async fn judge_cloud_environment(
                 }
                 Ok(())
             }
-            (None, ObservationState::Gone { cause }) => {
+            ObservationState::Gone { cause } => {
                 let message = format!("cloud sandbox gone: {}{}", stated(cause.as_ref()), ending());
                 mark_lost_environment(state, &id, &message).await
             }
-            (None, ObservationState::Stopped { cause }) => {
+            ObservationState::Stopped { cause } => {
                 let message = format!("cloud sandbox stopped and resume is unavailable: {}{}", stated(cause.as_ref()), ending());
                 mark_lost_environment(state, &id, &message).await
             }
-            (None, ObservationState::Unknown { reason }) => {
+            ObservationState::Unknown { reason } => {
                 let message = format!("cloud sandbox observation unknown: {reason:?}");
                 warn!(environment = %environment.name, %message, "cloud sandbox liveness unknown; will retry");
                 Err(message)
@@ -593,9 +588,9 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
     let reason = match handle {
         None => format!("environment {env_ref} is gone from its provider's inventory"),
         Some(handle) => {
+            let before = recorded_power(state, env_ref).await.ok()?;
             let observed = handle.observe().await;
-            // Suspended, or perhaps so: the provisioned-environments pass judges it.
-            if stop(handle.as_ref(), None, &observed.state).is_some() {
+            if is_suspended(state, handle.as_ref(), before.as_ref(), &observed.state).await.ok()? {
                 return None;
             }
             if let Some(runtime) = &observed.runtime {

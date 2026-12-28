@@ -172,15 +172,26 @@ impl LeafSubscriptionTable {
         if let Idleness::AskAfter(after) = judged {
             return Some(now + chrono::Duration::milliseconds(i64::try_from(after).expect("no longer than the grace")));
         }
+        // Recorded first: a provider may state no cause for the stop, which unrecorded reads as a loss.
+        if let Err(error) = self.record_power(&suspendable.environment, VesselPowerState::Suspended, flotilla_resources::clock::now()).await
+        {
+            tracing::warn!(vessel = %name, %error, "the idle vessel stays running: its suspend cannot be recorded");
+            return Some(now + suspendable.grace);
+        }
         if let Err(error) = suspendable.power.suspend().await {
             tracing::warn!(vessel = %name, %error, "the idle vessel was not suspended");
+            let running = self.record_power(&suspendable.environment, VesselPowerState::Running, flotilla_resources::clock::now()).await;
+            if let Err(error) = running {
+                tracing::warn!(vessel = %name, %error, "the vessel runs, but is recorded suspended");
+            }
             return Some(now + suspendable.grace);
         }
         self.inner.activity_samples.lock().expect("activity samples").remove(name);
         let settled = flotilla_resources::clock::now();
         tracing::info!(vessel = %name, environment = %suspendable.environment, %quiet_since, "suspended the idle vessel");
+        // Recorded again: a delivery during the suspend may have recorded it running.
         if let Err(error) = self.record_power(&suspendable.environment, VesselPowerState::Suspended, settled).await {
-            tracing::warn!(vessel = %name, %error, "the vessel is suspended, but its power is not recorded");
+            tracing::warn!(vessel = %name, %error, "when the vessel was suspended is not recorded");
         }
         None
     }
