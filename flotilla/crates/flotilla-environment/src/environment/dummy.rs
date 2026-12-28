@@ -1326,6 +1326,8 @@ impl DummyCommandRunner {
                 ["-c", script, positional @ ..] => Self::script(script, positional),
                 _ => failed_with(2, format!("{cmd}: only `-c` scripts run in a dummy environment")),
             },
+            // The version the dummy connector declares its session log at.
+            DUMMY_CREW_BINARY if args == ["--version"] => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
             program => absent(program),
         }
     }

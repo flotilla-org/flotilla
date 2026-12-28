@@ -31,6 +31,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct PinnedHarness {
     binary: &'static str,
+    pub(super) version: String,
     pub(super) sha256: String,
     url: String,
     unpack: PinUnpack,
@@ -60,7 +61,13 @@ impl PinnedHarness {
         };
         let artifact =
             pin.artifact(architecture).ok_or_else(|| format!("harness pin `{name}` has no artifact for architecture `{architecture}`"))?;
-        Ok(Some(Self { binary, sha256: artifact.sha256.clone(), url: artifact.url.clone(), unpack: artifact.unpack }))
+        Ok(Some(Self {
+            binary,
+            version: pin.version.clone(),
+            sha256: artifact.sha256.clone(),
+            url: artifact.url.clone(),
+            unpack: artifact.unpack,
+        }))
     }
 
     /// The pin's digest names public upstream bytes, which the controller can always fetch.
@@ -252,7 +259,7 @@ mod tests {
             (PinUnpack::TarGz, fetch, format!("fetched {sha256} from {url}"), "/home/.flotilla/harness"),
             (PinUnpack::TarGz, Mechanism::AgentPush, format!("pushed {sha256} (14 bytes)"), "/home/.flotilla/harness"),
         ] {
-            let harness = PinnedHarness { binary: "claude", sha256: sha256.clone(), url: url.clone(), unpack };
+            let harness = PinnedHarness { binary: "claude", version: "1".into(), sha256: sha256.clone(), url: url.clone(), unpack };
             let store = Store::default();
             let entry = harness.store(mechanism, place, &store).await.expect("stored");
             assert_eq!(*store.0.lock().expect("store"), [arrived], "{unpack:?} by {mechanism}");
@@ -260,7 +267,7 @@ mod tests {
             assert_eq!(entry.link.map_or_else(|| place.to_path_buf(), |entry| entry.under(place)), Path::new(link), "{unpack:?}");
             assert_eq!(harness.executable(place), Path::new("/home/.flotilla/harness/bin/claude"));
         }
-        let refused = PinnedHarness { binary: "claude", sha256, url, unpack: PinUnpack::File };
+        let refused = PinnedHarness { binary: "claude", version: "1".into(), sha256, url, unpack: PinUnpack::File };
         let error = refused.store(Mechanism::AgentFetch { by: FetchBy::Url }, place, &Store::default()).await.unwrap_err();
         assert!(error.error.contains("cannot be delivered by agent-fetch(url)"), "{error:?}");
     }
