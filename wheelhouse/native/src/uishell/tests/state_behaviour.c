@@ -1255,6 +1255,25 @@ state_press(RD_WindowState *ws, Vec2F32 at)
   wm_stub_mouse = v2f32(0, 0);
 }
 
+// Scrolls what is at `at` by `down` pixels, at once.
+internal void
+state_scroll(RD_WindowState *ws, Vec2F32 at, F32 down)
+{
+  // rd_frame sets the rate, and here only its windows are run.
+  F32 rate = rd_state->scrolling_animation_rate;
+  rd_state->scrolling_animation_rate = 1;
+  wm_stub_focused = 1;
+  wm_stub_mouse = at;
+  state_window_frame(ws);
+  ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = UI_EventKind_Scroll, .pos = at, .delta_2f32 = v2f32(0, down), .scroll_is_precise = 1});
+  state_window_frame(ws);
+  MemoryZeroStruct(&ws->ui_events);
+  state_window_frame(ws);
+  rd_state->scrolling_animation_rate = rate;
+  wm_stub_focused = 0;
+  wm_stub_mouse = v2f32(0, 0);
+}
+
 // Where section `key`'s heading is drawn, and its title in it.
 internal UI_Key
 state_heading_key(String8 key)
@@ -1359,7 +1378,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   rd_state->headless_views = 0;
 
   // It lists what waits on the person, newest first, and no one else's or
-  // what is over; and as its height shrinks, how many more there are.
+  // what is over; and with less height than its rows need, it scrolls.
   // A table that isn't drawn takes in what came once a frame passes it by.
 #define InboxWaitFor(cond) FollowWaitFor((rd_state->frame_index += 1, (cond)))
 #define InboxShows(expected) InboxWaitFor(str8_match(state_inbox_rows(scratch.arena, ws, 0), str8_lit(expected), 0))
@@ -1388,8 +1407,16 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(dragged > fits + 50 && dragged < fits + 80 && abs_f32(kept - dragged) < 1);
   wm_stub_size.y = 500;
   state_window_frame(ws);
-  state_sidebar_size(window, (heading + 2.5f*dim_2f32(first).y)/dim_2f32(ws->sidebar->rect).y);
-  InboxShows("Which rope?;2 more;");
+  state_sidebar_size(window, (heading + 1.5f*dim_2f32(first).y)/dim_2f32(ws->sidebar->rect).y);
+  InboxShows(InboxRows);
+  Rng2F32 unscrolled = {0}, scrolled = {0};
+  state_inbox_rows(scratch.arena, ws, &unscrolled);
+  state_scroll(ws, center_2f32(unscrolled), 1000);
+  state_inbox_rows(scratch.arena, ws, &scrolled);
+  F32 up = (unscrolled.y0 - scrolled.y0)/dim_2f32(unscrolled).y;
+  fprintf(stderr, "inbox section: with room for under two rows of three, it scrolls %.2f rows\n", up);
+  StateCheck(up > 1 && up < 2);
+  state_scroll(ws, center_2f32(unscrolled), -1000);
 
   // Choosing a row opens the inbox at it, what it says beside the list.
   U64 workspaces = state_workspace_count(window);
@@ -1454,7 +1481,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(uishell_sidebar_restore_from_menu(&split, str8_lit("inbox")));
   state_frame(ws);
   StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), push_str8f(scratch.arena, "inbox %S", before), 0));
-  InboxShows("Which rope?;2 more;");
+  InboxShows(InboxRows);
   state_check_sidebar_committed(ws);
 
   // An agent's is a workspace of its own, of what waits on it.
