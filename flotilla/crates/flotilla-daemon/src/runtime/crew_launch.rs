@@ -12,7 +12,7 @@ use flotilla_resources::{vessel_records::VesselRecord, TerminalBrief};
 use tracing::warn;
 
 use super::{
-    access_layer::DeliveredHarness,
+    access_layer::{delivered_executable, DeliveredHarness},
     credentials::RuntimeSessionCapabilities,
     discovery::BagEnvVars,
     ssh_host_vessels::{apply_reach_environment, VesselAccess},
@@ -156,19 +156,39 @@ pub(super) async fn launched_version(
     if placed.is_some() || environment == state.host_direct_environment_name || state.ssh_host.contains_key(environment) {
         return placed;
     }
-    let vessel = state.daemon.resolve_environment_ref(environment)?;
-    let bag = state.daemon.environment_manager().environment_bag(&vessel.id).unwrap_or_default();
-    let harnesses = state.daemon.discovery_runtime().factories.harnesses(&BagEnvVars(&bag));
-    let name = harnesses.iter().find(|known| known.adapter == harness)?.binary;
-    // The one its discovery found is the one its adapter runs.
-    let binary = bag.find_binary(name).map_or_else(|| name.to_owned(), |path| path.as_path().display().to_string());
-    match reported_harness_version(&*vessel.runner, &binary).await {
+    match vessel_harness_version(state, environment, harness, None).await {
         Ok(version) => Some(version),
         Err(error) => {
-            warn!(%environment, %harness, %error, "the vessel's harness did not say its version; its session log will not ship");
+            warn!(%environment, %harness, %error, "the vessel's harness did not say its version as its crew launched");
             None
         }
     }
+}
+
+/// The version the harness `harness` in vessel `environment` reports: the one its discovery found,
+/// else the pinned one the access layer left in `home`, the harness home a launch ran with, else the
+/// one on its path. No crew's
+/// harness updates itself, so it is the version a crew running there runs.
+pub(super) async fn vessel_harness_version(
+    state: &ControllerRuntimeState,
+    environment: &str,
+    harness: &str,
+    home: Option<&Path>,
+) -> Result<String, String> {
+    let vessel = state.daemon.resolve_environment_ref(environment).ok_or("its vessel is not taken up here yet")?;
+    let bag = state.daemon.environment_manager().environment_bag(&vessel.id).unwrap_or_default();
+    let harnesses = state.daemon.discovery_runtime().factories.harnesses(&BagEnvVars(&bag));
+    let name = harnesses.iter().find(|known| known.adapter == harness).ok_or("its harness is not known here")?.binary;
+    if let Some(found) = bag.find_binary(name) {
+        return reported_harness_version(&*vessel.runner, &found.as_path().display().to_string()).await;
+    }
+    if let Some(home) = home {
+        let delivered = delivered_executable(home, name).display().to_string();
+        if let Ok(version) = reported_harness_version(&*vessel.runner, &delivered).await {
+            return Ok(version);
+        }
+    }
+    reported_harness_version(&*vessel.runner, name).await
 }
 
 /// The crew a brief is completed for.

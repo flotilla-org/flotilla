@@ -8,7 +8,7 @@ use std::sync::Arc;
 use flotilla_agent_connector::{StreamKey, ThreadId};
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{self, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND};
-use flotilla_protocol::agent_choice::FEARNOUGHT_NEED;
+use flotilla_protocol::{agent_choice::FEARNOUGHT_NEED, table::Row};
 use flotilla_resources::{FulfilmentGrant, FulfilmentKind, RepositorySpec};
 use flotilla_session_log_shipper::Generation;
 use object_store::{memory::InMemory, ObjectStore};
@@ -17,6 +17,7 @@ use crate::{
     logged,
     session_logs::shipped_log,
     standing_rolls::{Standing, FEEDER},
+    text,
 };
 
 /// One launch of the crew.
@@ -82,6 +83,42 @@ async fn a_crew_relaunched_on_another_vendors_vessel_resumes_its_thread() {
     assert_eq!(second.thread, first.thread, "{} continues the thread of {}", second.name, first.name);
     let third = role.moved_to(DUMMY_FEEDER_FULFILMENT_KIND, &[&first, &second]).await;
     assert_eq!(third.thread, first.thread, "{} continues the thread of {}", third.name, second.name);
+}
+
+// Behaviour (#5141): a crew running since before its launch could record its harness version ships its
+// log from the start once a restarted daemon has asked its vessel, and its next launch, on another
+// vendor's vessel, resumes its thread from there. Here the harness does not answer as it launches.
+#[tokio::test(start_paused = true)]
+async fn a_running_crew_whose_launch_recorded_no_version_ships_and_is_resumed() {
+    let (mut role, first) = Role::start().await;
+    role.0.kind = DUMMY_CLOUD_FULFILMENT_KIND.to_owned();
+    let before: Vec<String> = environments(&role).await;
+    role.0.declare(vec![role.0.repository.key()], FEEDER).await;
+    role.0.roll().await;
+    let made = |row: &Row| text(row, "state") == "Realised" && !before.contains(&text(row, "resource.name").to_owned());
+    let vessel = role.0.fleet.wait_row("the crew's next vessel", "environment", "", made).await;
+    let vessel = text(&vessel, "resource.name").to_owned();
+    assert!(role.0.fleet.vendor().fail_commands(&vessel, ASKED, u64::MAX));
+    let (name, thread) = role.0.identified_launch(std::slice::from_ref(&first.name)).await;
+    let second = Launched { name, thread };
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    let log = role.0.fleet.session_log("dummy", &second.thread).await.expect("the first launch's log");
+    assert!(log.iter().all(|generation| generation.launch != second.name), "its version is not known");
+
+    assert!(role.0.fleet.vendor().fail_commands(&vessel, "", 0));
+    role.0.fleet = role.0.fleet.restart().await;
+    let log = shipped_log(&role.0.fleet, "dummy", &second.thread, |generation| generation.launch == second.name).await;
+    let [before, after] = log.as_slice() else { panic!("a generation a launch: {log:?}") };
+    assert_eq!(after.start, before.bytes.len() as u64, "all it wrote is there");
+    let third = role.moved_to(DUMMY_FEEDER_FULFILMENT_KIND, &[&first, &second]).await;
+    assert_eq!(third.thread, second.thread, "{} continues the thread of {}", third.name, second.name);
+}
+
+/// The command that asks the dummy harness its version.
+const ASKED: &str = "flotilla-dummy-crew --version";
+
+async fn environments(role: &Role) -> Vec<String> {
+    role.0.fleet.rows("environment", "").await.iter().map(|row| text(row, "resource.name").to_owned()).collect()
 }
 
 // Behaviour (#4960): a memory file the crew's harness writes in its first launch is in the home

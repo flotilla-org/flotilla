@@ -44,12 +44,12 @@ use flotilla_state_machines::machines::agent_session::Activity;
 use futures::{future::join_all, StreamExt};
 use object_store::ObjectStore;
 use tokio::{
-    sync::{broadcast::error::RecvError, watch},
+    sync::{broadcast::error::RecvError, mpsc, watch},
     task::JoinHandle,
 };
 use tracing::{debug, info, warn};
 
-use super::state::ControllerRuntimeState;
+use super::{crew_launch::vessel_harness_version, state::ControllerRuntimeState};
 use crate::blobs::FleetStore;
 
 /// The fleet's blob stores, by location.
@@ -109,6 +109,7 @@ async fn ship(mut logs: Shippers) {
                 None => return,
             },
             Ok(()) = registered.changed() => logs.follow_live().await,
+            Some(answer) = logs.answers.1.recv() => logs.answered(answer).await,
             session = observed.recv() => match session {
                 Ok(SessionObserved::Identified) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Ok(SessionObserved::Activity(session, activity)) => logs.observed(&session, activity).await,
@@ -152,6 +153,12 @@ impl CrewLaunch {
     /// Launch `launch`, when it is a crew's.
     pub(super) fn of(launch: &crew_sessions::CrewLaunch) -> Result<Self, Waiting> {
         Self::logged(launch, ran(launch.agent()))
+    }
+
+    /// [`Self::of`], its harness running `version`.
+    fn running(launch: &crew_sessions::CrewLaunch, version: &str) -> Result<Self, Waiting> {
+        let agent = launch.agent().map(|agent| AgentLaunch { version: Some(version.to_owned()), ..agent.clone() });
+        Self::logged(launch, ran(agent.as_ref()))
     }
 
     /// [`Self::of`], its log read as the newest recorded version writes it where its own version's
@@ -458,8 +465,27 @@ pub(super) struct Shippers {
     /// Running launches not shipped yet, by name, with why, as last logged: each is logged once,
     /// not at every pass.
     waiting: BTreeMap<String, Waiting>,
+    /// What the vessels of running launches that recorded no harness version said of it, by launch
+    /// name: such a launch is an older build's, or its harness did not answer as it started.
+    versions: BTreeMap<String, Version>,
+    answers: (mpsc::UnboundedSender<Answer>, mpsc::UnboundedReceiver<Answer>),
     table: Arc<SessionLogTable>,
 }
+
+/// What a running launch's vessel said of the harness version it runs.
+#[derive(Debug, PartialEq, Eq)]
+enum Version {
+    /// Being asked, after it `refused` before or for the first time.
+    Asked {
+        refused: bool,
+    },
+    Is(String),
+    /// It did not say: asked again at the next pass.
+    Refused,
+}
+
+/// A launch's name, and its harness version or why its vessel did not say.
+type Answer = (String, Result<String, String>);
 
 impl Shippers {
     /// Ships to `stores`, each named by its location, serves the `session_logs` table, and gives
@@ -468,7 +494,17 @@ impl Shippers {
         let table = Arc::new(SessionLogTable::default());
         state.daemon.install_memory_table(Arc::clone(&table) as Arc<dyn MemoryTable>);
         let shipments = Arc::clone(state.session_logs.get_or_init(Arc::default));
-        Self { state, stores, settings, shipments, unopened: BTreeMap::new(), waiting: BTreeMap::new(), table }
+        Self {
+            state,
+            stores,
+            settings,
+            shipments,
+            unopened: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            versions: BTreeMap::new(),
+            answers: mpsc::unbounded_channel(),
+            table,
+        }
     }
 
     /// Follows this home's running crews as they are now.
@@ -476,19 +512,73 @@ impl Shippers {
         let reads = self.state.daemon.lifecycle_reads();
         // Store reads: off the async workers.
         let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            let running =
-                crew_sessions::live_launches(reads.as_ref())?.into_iter().filter(|launch| launch.is_running() && launch.is_agent());
-            Ok::<Vec<_>, String>(running.map(|launch| CrewLaunch::of(&launch).map_err(|why| (launch.name().to_owned(), why))).collect())
+            let live = crew_sessions::live_launches(reads.as_ref())?.into_iter();
+            Ok::<Vec<_>, String>(live.filter(|launch| launch.is_running() && launch.is_agent()).collect())
         }))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
         match live {
             Ok(live) => {
-                let (running, waiting): (Vec<_>, Vec<_>) = live.into_iter().partition(Result::is_ok);
-                let waiting: Vec<_> = waiting.into_iter().filter_map(Result::err).collect();
-                self.follow(running.into_iter().filter_map(Result::ok).collect(), waiting).await;
+                self.versions.retain(|name, _| live.iter().any(|launch| launch.name() == name));
+                let (mut running, mut waiting) = (Vec::new(), Vec::new());
+                for launch in &live {
+                    match self.running(launch) {
+                        Ok(launch) => running.push(launch),
+                        Err(why) => waiting.push((launch.name().to_owned(), why)),
+                    }
+                }
+                self.follow(running, waiting).await;
             }
             Err(error) => warn!(%error, "this home's crews could not be read; their logs wait for the next change"),
+        }
+    }
+
+    /// Running `launch`, by the version it recorded, else by what its vessel says: it is asked
+    /// where it has not said, and answers in [`Self::answered`].
+    fn running(&mut self, launch: &crew_sessions::CrewLaunch) -> Result<CrewLaunch, Waiting> {
+        let read = CrewLaunch::of(launch);
+        if !matches!(read, Err(NO_VERSION)) {
+            return read;
+        }
+        let environment = launch.environment();
+        let refused = match self.versions.get(launch.name()) {
+            Some(Version::Is(version)) => return CrewLaunch::running(launch, version),
+            Some(Version::Asked { .. }) => return read,
+            Some(Version::Refused) => true,
+            None => false,
+        };
+        // A harness on a host may have been updated since the crew started, and a vessel not taken up
+        // yet is asked once it registers.
+        let on_host = environment == self.state.host_direct_environment_name || self.state.ssh_host.contains_key(environment);
+        let Some(agent) = launch.agent().filter(|_| !on_host && self.state.daemon.resolve_environment_ref(environment).is_some()) else {
+            return read;
+        };
+        self.versions.insert(launch.name().to_owned(), Version::Asked { refused });
+        let (state, answers, name) = (Arc::clone(&self.state), self.answers.0.clone(), launch.name().to_owned());
+        let (environment, harness, home) = (environment.to_owned(), agent.adapter.clone(), agent.home.clone());
+        // Not on the shipping task: a vessel slow to answer holds up no other crew's log.
+        tokio::spawn(async move {
+            let said = vessel_harness_version(&state, &environment, &harness, home.as_deref().map(Path::new)).await;
+            // The shipping task has stopped.
+            let _ = answers.send((name, said));
+        });
+        read
+    }
+
+    /// Launch `name`'s vessel answered which harness version it runs.
+    async fn answered(&mut self, (name, said): Answer) {
+        let Some(version) = self.versions.get_mut(&name) else { return };
+        match said {
+            Ok(said) => {
+                *version = Version::Is(said);
+                self.follow_live().await;
+            }
+            Err(error) => {
+                if *version == (Version::Asked { refused: false }) {
+                    warn!(launch = %name, %error, "session log: the harness did not say its version; asked again at the next change");
+                }
+                *version = Version::Refused;
+            }
         }
     }
 

@@ -44,6 +44,8 @@ use self::{
 mod harness;
 pub(super) mod status;
 
+pub(super) use self::harness::delivered_executable;
+
 use super::account_access::{forget_landed, AccountLaunch, BoundAccount};
 use super::credentials::agent_material_environment;
 use super::state::ControllerRuntimeState;
@@ -279,8 +281,7 @@ async fn deliver_crew(
         environment.retain(|(name, _)| !bound.iter().any(|(bound, _)| bound == name));
         environment.extend(bound);
     }
-    let harness = pinned
-        .map(|pinned| DeliveredHarness { executable: pinned.executable(&Path::new(&home).join(HARNESS_PATH)), version: pinned.version });
+    let harness = pinned.map(|pinned| DeliveredHarness { executable: pinned.executable(Path::new(&home)), version: pinned.version });
     Ok((delivered.plan, home, environment, harness))
 }
 

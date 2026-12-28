@@ -65,6 +65,7 @@ pub const DUMMY_FLEET_ENV: &str = "FLOTILLA_DUMMY_FLEET";
 
 /// The dummy crew's harness, the one program a dummy environment's detection finds.
 pub const DUMMY_CREW_BINARY: &str = flotilla_connector_dummy::CREW;
+const DUMMY_CREW_PATH: &str = "/usr/local/bin/flotilla-dummy-crew";
 
 /// The directories a dummy image holds, a workspace not among them.
 const IMAGE_DIRECTORIES: [&str; 5] = [DUMMY_HOME, "/opt", "/run", "/tmp", "/var/lib"];
@@ -1327,7 +1328,7 @@ impl DummyCommandRunner {
                 _ => failed_with(2, format!("{cmd}: only `-c` scripts run in a dummy environment")),
             },
             // The version the dummy connector declares its session log at.
-            DUMMY_CREW_BINARY if args == ["--version"] => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
+            DUMMY_CREW_BINARY | DUMMY_CREW_PATH if args == ["--version"] => succeeded(format!("{DUMMY_CREW_BINARY} 1.0.0")),
             program => absent(program),
         }
     }
@@ -1384,7 +1385,7 @@ impl DummyCommandRunner {
     /// Where a program present in a dummy environment's image is installed.
     fn installed(name: &str) -> Option<&'static str> {
         match name {
-            DUMMY_CREW_BINARY => Some("/usr/local/bin/flotilla-dummy-crew"),
+            DUMMY_CREW_BINARY => Some(DUMMY_CREW_PATH),
             "sh" => Some("/bin/sh"),
             // Crew images carry bash; a session's shell is looked up by name.
             "bash" => Some("/bin/bash"),
