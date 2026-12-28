@@ -193,7 +193,7 @@ fn unavailable(rig: &Rig, reason: UnavailableReason) -> BindingState {
 
 async fn round_trip(rig: &Rig, client: &Session, id: &PublicationId, incoming: &mut UnboundedReceiver<Incoming>) {
     let mut stream = rig.tender.connect(client, id).await.expect("connect");
-    let Incoming { caller, via, stream: mut service } = incoming.recv().await.expect("service channel");
+    let Incoming { caller, via, stream: mut service, .. } = incoming.recv().await.expect("service channel");
     assert_eq!((caller, via), (client.caller.clone(), client.via.clone()), "the publisher learns who called, and through which relay");
     stream.write_all(b"ordered bytes").await.expect("request write");
     stream.shutdown().await.expect("client half close");

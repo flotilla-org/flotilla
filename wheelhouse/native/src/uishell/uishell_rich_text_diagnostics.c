@@ -1299,7 +1299,11 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
 
   //- The source toggle shows the file in the code/text view and back.
   {
+    uishell_rt_diag_edit(d, str8_lit("select_all"));
+    s = uishell_rt_diag_frame(d, 0);
+    RichCheck(d->ws->ui->edit_owner_user == s && uishell_edit_command_enabled(str8_lit("copy"), d->ws), "the Edit menu copies from the focused Rich Text");
     uishell_rt_toggle_source(d->address);
+    RichCheck(d->ws->ui->edit_owner_user == 0 && !uishell_edit_command_enabled(str8_lit("copy"), d->ws), "and has let go of it once its state is freed");
     RichCheck(str8_match(rd_cfg_from_view(d->address)->string, str8_lit("text"), 0), "the source toggle shows the source in the text view");
     uishell_rt_toggle_source(d->address);
     RichCheck(str8_match(rd_cfg_from_view(d->address)->string, str8_lit("rich_text"), 0), "and toggles back to Rich Text");

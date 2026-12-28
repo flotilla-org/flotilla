@@ -9369,11 +9369,16 @@ dependencies = [
  "async-trait",
  "bytes",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "reqwest 0.13.5",
  "rigging-process",
+ "rigging-stream",
  "rigging-tls",
  "tempfile",
  "tokio",
+ "tower",
 ]
 
 [[package]]
@@ -9479,6 +9484,7 @@ dependencies = [
 name = "rigging-stream"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "rigging-process",
  "tempfile",
  "tokio",
@@ -10445,6 +10451,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tender-client",
  "tender-types",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -10456,10 +10463,13 @@ dependencies = [
 name = "tender-client"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "http",
  "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-process",
+ "rigging-stream",
  "serde",
  "serde_json",
  "tender-types",

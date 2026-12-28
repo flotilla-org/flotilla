@@ -38,6 +38,7 @@ use crate::{
     links::Links,
     memory::MemoryTender,
     paths,
+    protection::Protection,
     ssh::{self, ForwardDial, Identity, LocalDial, SshDial, SshDialError, SshTender},
     until,
 };
@@ -319,6 +320,7 @@ impl Binder {
     /// Rebinds after every batch of events, and when the earliest ending
     /// Binding's grace runs out.
     async fn run(mut self, mut events: UnboundedReceiver<Event>) {
+        let mut routes = self.links.changes();
         loop {
             let graces_end = self.bound.values().filter_map(|bound| bound.ending).min().map(|ending| ending + self.grace);
             select! {
@@ -329,6 +331,9 @@ impl Binder {
                         self.apply(event);
                     }
                 }
+                // A path beyond the next hop, or what carries a link, may
+                // change with nobody followed over it noticing.
+                changed = routes.changed() => if changed.is_err() { break },
                 () = until(graces_end) => {}
             }
             self.rebind();
@@ -493,6 +498,11 @@ impl Binder {
                 (state, target, link, Some(candidate.carrier.clone()))
             }
         };
+        let protection = match &state {
+            BindingState::Available { route } if route.instance == self.own => Some(Protection::along(&self.own, &[], None)),
+            BindingState::Available { route } => self.links.protection(&route.instance, route.via.as_ref().unwrap_or(&route.instance)),
+            BindingState::Unavailable { .. } | BindingState::Revoked => None,
+        };
         let (label, display) = match chosen {
             Some(candidate) => (candidate.publication.label.clone(), candidate.publication.display.clone()),
             None => match self.bound.get(id) {
@@ -510,6 +520,7 @@ impl Binder {
                 display: display.clone(),
                 local_endpoint: path.clone(),
                 state: state.clone(),
+                protection: None,
             },
             endpoint: None,
         });
@@ -517,6 +528,7 @@ impl Binder {
         bound.entry.label = label;
         bound.entry.display = display;
         bound.entry.state = state;
+        bound.entry.protection = protection;
         if let Err(error) = place(bound, id, link, target) {
             tracing::warn!(%id, path = %bound.path.display(), %error, "cannot place Binding");
         }
