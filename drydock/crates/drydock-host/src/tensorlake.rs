@@ -665,6 +665,12 @@ impl Provider for Tensorlake {
             ..kit::remote_sandbox(egress_model())
         }
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![
+            TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into())),
+            TimeLimit::new("files", self.settings.upload_seconds),
+        ]
+    }
     /// Tensorlake's webhooks are registered in its dashboard, per project, and
     /// signed through Svix. Reading them needs `project_id`.
     fn ways_in(&self) -> Vec<WayIn> {

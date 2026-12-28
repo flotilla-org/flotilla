@@ -2,7 +2,7 @@
 
 Convoy subjects are inline chips, in PR/issue numeric order. Workspace actions
 share their area and one `+N` menu. Attention retains standalone PR rows, and
-Issues, Show finished and Role attempts retain their existing visibility rules.
+Issues and Role attempts retain their existing visibility rules.
 
 At width pressure, the name uses the producer's medium and short labels, then
 elides to about ten characters. The [owner ruling](design/sidebar-cards-and-docking.md#unopened-action-folding)
@@ -60,7 +60,7 @@ Reproduce with disposable settings:
   by its readiness.
 - Click a change request or issue to inspect it; right-click for Copy reference.
   Subjects have no URL since the fixture is flotillad's tables' (#810).
-- Toggle Issues and Show finished to check existing placements.
+- Toggle Issues to check existing placements.
 
 ## Verification
 

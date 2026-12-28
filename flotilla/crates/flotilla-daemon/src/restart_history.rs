@@ -34,12 +34,11 @@ pub(crate) struct AbnormalRestartFrequency {
 }
 
 /// Holds the cross-launcher daemon lifecycle lock and leaves an active marker
-/// behind unless the daemon reaches an intended stop.
+/// behind unless the daemon reaches an intended stop. Dropping it releases the lock.
 #[derive(Debug)]
 pub(crate) struct DaemonLifecycle {
     marker_path: PathBuf,
-    lock: File,
-    lock_released: bool,
+    _lock: File,
 }
 
 impl DaemonLifecycle {
@@ -97,35 +96,14 @@ impl DaemonLifecycle {
         atomic_write_json(&history_path, &history)?;
         atomic_write_json(&marker_path, &ActiveRun { pid: std::process::id(), started_at: now })?;
 
-        Ok(Self { marker_path, lock, lock_released: false })
+        Ok(Self { marker_path, _lock: lock })
     }
 
-    pub(crate) fn finish(mut self) -> Result<(), String> {
+    /// The daemon stopped as intended. The lock stays with this value: another daemon may open the
+    /// store once it goes, so it must outlast everything that can still write.
+    pub(crate) fn finish(&self) -> Result<(), String> {
         fs::remove_file(&self.marker_path)
-            .map_err(|error| format!("remove daemon active-run marker {}: {error}", self.marker_path.display()))?;
-        self.release_lock()
-    }
-
-    fn release_lock(&mut self) -> Result<(), String> {
-        if self.lock_released {
-            return Ok(());
-        }
-        // SAFETY: `self.lock` owns a valid descriptor and this explicit unlock
-        // defines the clean handoff boundary before the descriptor is dropped.
-        let unlock_result = unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
-        if unlock_result != 0 {
-            return Err(format!("release daemon lifecycle lock after clean stop: {}", std::io::Error::last_os_error()));
-        }
-        self.lock_released = true;
-        Ok(())
-    }
-}
-
-impl Drop for DaemonLifecycle {
-    fn drop(&mut self) {
-        // An abnormal exit deliberately leaves the marker behind, but explicitly
-        // release the advisory lock so another launcher can observe that marker.
-        let _ = self.release_lock();
+            .map_err(|error| format!("remove daemon active-run marker {}: {error}", self.marker_path.display()))
     }
 }
 
@@ -185,6 +163,7 @@ mod tests {
             "the abandoned active marker should count as an abnormal exit"
         );
         second.finish().expect("finish second daemon run cleanly");
+        drop(second);
 
         for minute in 2..=10 {
             let started_at = first_started_at + TimeDelta::minutes(minute);

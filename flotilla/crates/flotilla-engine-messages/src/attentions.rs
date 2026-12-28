@@ -78,6 +78,7 @@ fn subject_of(address: &Address, records: &BTreeMap<Address, String>) -> Option<
         (Kind::Role, Some(_)) => Some(Subject::ConvoyRole { convoy: convoy()?, role: name }),
         (Kind::Role, None) => Some(Subject::StandingRole { project: address.get(Kind::Project)?.to_owned(), role: name }),
         (Kind::Checkout, _) => Some(Subject::Checkout { host: address.get(Kind::Host)?.to_owned(), checkout: name }),
+        (Kind::Host, _) => Some(Subject::Host { host: name }),
         _ => None,
     }
 }
@@ -273,14 +274,27 @@ impl MessagePrimitives {
     }
 
     /// The engine's cause and person inbox for a fact, read from the records it names.
-    async fn cause(&self, namespace: &str, roles: &FleetRoles, fact: &Fact) -> Result<(Cause, Address), String> {
+    async fn cause(&self, namespace: &str, roles: &FleetRoles, attention: &attentions::Attention) -> Result<(Cause, Address), String> {
+        let fact = &attention.fact;
         let Some(name) = fact.convoy() else {
-            let Fact::Refused { ensure, project, role } = fact else { unreachable!("only a refused admission names no convoy") };
-            // No generation was admitted: the principal admission would have stamped hears it,
-            // in the role's project, as the other standing attentions are addressed.
+            // No convoy was admitted, or the fact is of many: the principal admission would have
+            // stamped hears it.
             let principal = format!("principal:{}", flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace).name);
-            let inbox = self.person_inbox(namespace, roles, &principal, Some(project)).await?;
-            return Ok((Cause::Refused { role: self.standing_role(namespace, ensure, project, role).await? }, inbox));
+            return match fact {
+                // In the role's project, as the other standing attentions are addressed.
+                Fact::Refused { ensure, project, role } => {
+                    let inbox = self.person_inbox(namespace, roles, &principal, Some(project)).await?;
+                    Ok((Cause::Refused { role: self.standing_role(namespace, ensure, project, role).await? }, inbox))
+                }
+                // A host's crews are of any project: under the fleet. A host has no record every
+                // home versions alike, so it is read as of when this episode began.
+                Fact::ConversationsUnsaved { host } => {
+                    let address = Address::root(Kind::Host, host).map_err(|error| format!("host `{host}`: {error}"))?;
+                    let host = Read { address, revision: attention.began_at.timestamp_micros().to_string() };
+                    Ok((Cause::ConversationsUnsaved { host }, self.person_inbox(namespace, roles, &principal, None).await?))
+                }
+                _ => unreachable!("every other fact names its convoy"),
+            };
         };
         let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let principal = match fact {
@@ -305,7 +319,7 @@ impl MessagePrimitives {
             Fact::Drift { ensure, project, role, .. } => {
                 Cause::Drift { role: self.standing_role(namespace, ensure, project, role).await?, convoy: held }
             }
-            Fact::Refused { .. } => unreachable!("a refused admission names no convoy"),
+            Fact::Refused { .. } | Fact::ConversationsUnsaved { .. } => unreachable!("it names no convoy"),
             Fact::CredentialRefresh { vessel, .. } | Fact::VesselFailed { vessel, .. } | Fact::AgentUnreachable { vessel, .. } => {
                 // A vessel's view is versioned by its launch, so its newest launch is its revision.
                 let launch = self
@@ -408,7 +422,7 @@ impl Attentions for MessagePrimitives {
             return Ok(());
         }
         let roles = self.roles(namespace).await?;
-        let (cause, inbox) = self.cause(namespace, &roles, &attention.fact).await?;
+        let (cause, inbox) = self.cause(namespace, &roles, attention).await?;
         let spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
         let replaced: Vec<_> = open.into_iter().filter(|held| held.home == self.home).map(|held| held.message).collect();
         self.send_replacing(spec, &replaced).await

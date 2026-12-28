@@ -95,7 +95,7 @@ impl Core {
     }
 
     /// The view menu of the level under the node with `key` (a key a delta
-    /// gave; empty: the top level): Show filters, then orders, then Reset.
+    /// gave; empty: the top level): Show filters, then orders.
     /// Its items stay choosable until the next call.
     #[wasm_bindgen(js_name = levelMenu)]
     pub fn level_menu(&mut self, key: &str) -> Result<Vec<Ts<LevelMenuItem>>, JsError> {

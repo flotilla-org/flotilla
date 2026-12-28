@@ -58,7 +58,8 @@ struct Target {
     /// A crew's address, or the path of a server's socket (with a / or . in front)
     ///
     /// An address as `flotilla message contacts` shows it, or a part that names one crew:
-    /// [PROJECT/]CONVOY[/VESSEL][/ROLE], ROLE@PROJECT or project:P/convoy:C/role:R.
+    /// [PROJECT/]CONVOY[/VESSEL][/ROLE], CONVOY@PROJECT or project:P/convoy:C/role:R. A convoy
+    /// goes by the name it was started with, as `flotilla convoy` takes it, or its record's.
     target: String,
     /// The conversation, where the server has several
     #[arg(long)]
@@ -367,7 +368,7 @@ fn sole(threads: Vec<Thread>) -> Result<String, String> {
 
 /// A conversation as `list` finds it.
 struct Listed {
-    crew: Option<String>,
+    crew: Option<Crew>,
     thread: Thread,
     /// Where it stands and what it waits on, or why that can't be read.
     stands: Result<(Standing, String), String>,
@@ -375,7 +376,7 @@ struct Listed {
 }
 
 impl Listed {
-    fn read(endpoint: &Endpoint, crew: Option<String>, thread: Thread, subagents: usize) -> Listed {
+    fn read(endpoint: &Endpoint, crew: Option<Crew>, thread: Thread, subagents: usize) -> Listed {
         let stands = endpoint.page(&thread.thread_id, None, 1).map_err(refusal).map(|page| {
             let (mut standing, mut transcript) = (Standing::default(), Transcript::default());
             for event in &page.events {
@@ -391,7 +392,10 @@ impl Listed {
     fn json(&self) -> Value {
         let mut entry = to_value(&self.thread).unwrap_or_default();
         if let Some(crew) = &self.crew {
-            entry["crew"] = Value::from(crew.as_str());
+            entry["crew"] = Value::from(crew.address());
+            if let Some(name) = crew.convoy_name() {
+                entry["convoy"] = Value::from(name);
+            }
         }
         match &self.stands {
             Ok((standing, _)) => {
@@ -417,7 +421,15 @@ impl Listed {
             Err(why) => ("unreachable", clean(why)),
         };
         let (thread, title) = (&self.thread.thread_id, self.thread.title.as_deref().map(clean).unwrap_or_default());
-        let mut lines = vec![format!("{status:<12} {}", self.crew.as_deref().unwrap_or(thread))];
+        let named = self.crew.as_ref().map_or_else(
+            || thread.clone(),
+            |crew| match crew.convoy_name() {
+                // A standing convoy's address says its name already.
+                Some(name) if crew.name != crew.convoy => format!("{} ({name})", crew.address()),
+                _ => crew.address(),
+            },
+        );
+        let mut lines = vec![format!("{status:<12} {named}")];
         lines.extend((!title.is_empty()).then_some(title));
         lines.extend(self.crew.as_ref().map(|_| format!("thread {thread}")));
         lines.extend(self.thread.parent.as_ref().map(|parent| format!("subagent of {}", parent.thread_id)));
@@ -437,7 +449,7 @@ fn word(moment: Moment) -> &'static str {
 }
 
 /// `main` and, where `all`, the threads under it.
-fn listed(endpoint: &Endpoint, crew: Option<String>, threads: &[Thread], main: Thread, all: bool) -> Vec<Listed> {
+fn listed(endpoint: &Endpoint, crew: Option<Crew>, threads: &[Thread], main: Thread, all: bool) -> Vec<Listed> {
     let mut under = vec![main.thread_id.clone()];
     let mut subagents = vec![];
     for thread in threads {
@@ -463,9 +475,9 @@ fn list_crew(crew: &Crew, all: bool) -> Vec<Listed> {
     match read {
         Ok((endpoint, threads)) => {
             main = threads.iter().find(|thread| thread.thread_id == main.thread_id).cloned().unwrap_or(main);
-            listed(&endpoint, Some(crew.address()), &threads, main, all)
+            listed(&endpoint, Some(crew.clone()), &threads, main, all)
         }
-        Err(why) => vec![Listed { crew: Some(crew.address()), thread: main, stands: Err(why), subagents: 0 }],
+        Err(why) => vec![Listed { crew: Some(crew.clone()), thread: main, stands: Err(why), subagents: 0 }],
     }
 }
 

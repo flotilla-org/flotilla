@@ -79,6 +79,12 @@ impl ServedProvider {
         self.watcher.send(&mut self.provider);
     }
 
+    /// As [`Provider::read_state`].
+    pub fn read_state(&mut self, ticket: Ticket, subject: &Subject) {
+        self.provider.read_state(ticket, subject);
+        self.watcher.send(&mut self.provider);
+    }
+
     /// As [`Provider::retry`].
     pub fn retry(&mut self) {
         self.provider.retry();

@@ -348,7 +348,7 @@ async fn reference_readiness_tracks_credential_delivery() {
     assert_eq!(provider.capabilities(), None, "nothing is declared before drydock is asked");
     assert!(matches!(provider.detect_readiness().await, ProviderReadiness::MissingCredential { .. }));
     let refusal = provider.prepare(&spec(), &Default::default()).await.err().expect("drydock refuses");
-    assert!(refusal.contains("missing credential: credential not delivered"), "drydock's own reason: {refusal}");
+    assert!(refusal.to_string().contains("missing credential: credential not delivered"), "drydock's own reason: {refusal}");
     host.ready().await;
     assert_eq!(provider.detect_readiness().await, ProviderReadiness::Ready);
     let capabilities = provider.capabilities().expect("drydock declared the instance");

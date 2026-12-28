@@ -295,6 +295,8 @@ pub struct Node {
     pub has_url: bool,
     /// Its subject is a failed convoy: dismiss-convoy of its entity abandons it.
     pub dismissible: bool,
+    /// How the crew it presents ended, as its row says it.
+    pub outcome: Option<String>,
     /// What its close control offers: close-workspace with `keep` for
     /// detach, without it for destroy; a pin's removes the pin.
     pub close: Option<CloseKind>,
@@ -332,6 +334,7 @@ impl From<&NodeContent> for Node {
             stale: n.stale,
             has_url: n.has_url,
             dismissible: n.dismissible,
+            outcome: n.outcome.map(|outcome| outcome.label().to_owned()),
             close: n.close.map(Into::into),
             role: n.role.into(),
             depth: n.depth,
@@ -642,8 +645,8 @@ impl Intent {
 }
 
 /// One item of a level's view menu (sidebar-rules.md, decision 10): a Show
-/// filter (check), one of the level's orders (radio, the chosen one
-/// checked), or Reset (action).
+/// filter (check), or one of the level's orders (radio, the chosen one
+/// checked).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
 pub struct LevelMenuItem {
     pub label: String,
@@ -656,7 +659,6 @@ pub struct LevelMenuItem {
 pub enum LevelMenuKind {
     Check,
     Radio,
-    Action,
 }
 
 impl From<&wheelhouse_core::sidebar::LevelMenuItem> for LevelMenuItem {
@@ -665,7 +667,6 @@ impl From<&wheelhouse_core::sidebar::LevelMenuItem> for LevelMenuItem {
         let kind = match item.kind {
             Core::Check => LevelMenuKind::Check,
             Core::Radio => LevelMenuKind::Radio,
-            Core::Action => LevelMenuKind::Action,
         };
         Self { label: item.label.clone(), kind, checked: item.checked }
     }
@@ -735,6 +736,15 @@ pub enum Effect {
         verb: String,
         reason: String,
     },
+    /// Say it where the person sees it.
+    Say {
+        text: String,
+    },
+    /// Read how the entity, a finished crew, ended.
+    ReadOutcome {
+        request: u64,
+        entity: Entity,
+    },
 }
 
 impl From<&HostEffect> for Effect {
@@ -764,6 +774,8 @@ impl From<&HostEffect> for Effect {
             HostEffect::InvokeVerb { request_id, entity, verb, reason } => {
                 Self::InvokeVerb { request: *request_id, entity: entity.into(), verb: verb.clone(), reason: reason.clone() }
             }
+            HostEffect::Say { text } => Self::Say { text: text.clone() },
+            HostEffect::ReadOutcome { request_id, entity } => Self::ReadOutcome { request: *request_id, entity: entity.into() },
         }
     }
 }

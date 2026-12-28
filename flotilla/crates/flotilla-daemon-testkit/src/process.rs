@@ -232,7 +232,11 @@ impl EnvironmentProvider for Vendor {
         self.0.agent_readiness()
     }
 
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, EnvironmentProvisionError> {
         self.1.run(self.0.prepare(spec, opts)).await
     }
 

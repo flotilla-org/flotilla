@@ -39,7 +39,7 @@ use flotilla_environment::environment::VesselAgent;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
 use flotilla_provider_runtime::execution_context::BoundLayer;
-use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
+use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient, StreamingBody};
 use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLaunched, FeederLiveness, FeederProvider},
     terminal_actuator::{AfterFailure, LaunchFailure},
@@ -54,6 +54,7 @@ use flotilla_resources::{
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
 use reqwest::{Method, Request, StatusCode};
+use rigging_http_wire::Encoding;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1151,8 +1152,37 @@ pub(super) async fn unshown(local: &Path, thread: &str) -> Result<Option<Unshown
 
 /// The page of `thread`'s events before number `before`.
 pub(super) async fn page(local: &Path, thread: &str, before: u64) -> Result<Page, String> {
-    let path = format!("/threads/{thread}/events?before={before}&limit=500");
+    page_of(local, thread, before, 500).await
+}
+
+/// [`page`], of at least `limit` items or all there are.
+pub(super) async fn page_of<T: serde::de::DeserializeOwned>(local: &Path, thread: &str, before: u64, limit: u32) -> Result<T, String> {
+    let path = format!("/threads/{thread}/events?before={before}&limit={limit}");
     read_json(&path, &request(local, Method::GET, &path, None).await?)
+}
+
+/// `thread`'s events as they come, and how they are written: after number `after` where the server can go on from it.
+pub(super) async fn watch(local: &Path, thread: &str, after: Option<u64>) -> Result<(StreamingBody, Encoding), String> {
+    let after = after.map(|after| format!("?after={after}")).unwrap_or_default();
+    let path = format!("/threads/{thread}/events{after}");
+    let client = ReqwestHttpClient::local(local)?;
+    let mut request = Request::new(Method::GET, format!("http://fearnought{path}").parse().map_err(|error| format!("{path}: {error}"))?);
+    let accept = reqwest::header::HeaderValue::from_static(Encoding::Cbor.sequence_type());
+    request.headers_mut().insert(reqwest::header::ACCEPT, accept);
+    let response = {
+        // The server is a real process: the runtime waits on it as its own work.
+        let _busy = rigging_process::busy::busy();
+        client.execute_streaming(request, &ChannelLabel::Default).await?
+    };
+    let kind = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok());
+    let encoding = kind.and_then(Encoding::of_sequence);
+    match response.status() {
+        status if status.is_success() => {
+            let encoding = encoding.ok_or_else(|| format!("{path}: no sequence this build reads"))?;
+            Ok((response.into_body(), encoding))
+        }
+        status => Err(refusal(&path, status, &response.into_body().whole().await?)),
+    }
 }
 
 /// Posts `text` to `thread` as a user message: a run, queued behind any the agent is in.

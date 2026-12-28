@@ -218,6 +218,7 @@ async fn transport_drop_mid_provision_is_unknown_and_not_retried() {
         capabilities: reference.capabilities(),
         readiness: Readiness::Ready,
         rate_limits: vec![],
+        time_limits: vec![],
         ports: reference.operations().into(),
         ways_in: Some(vec![WayIn::Poll { interval_ms: 3_600_000 }]),
         endpoint: None,

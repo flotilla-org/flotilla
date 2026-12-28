@@ -87,7 +87,7 @@ async fn prepare_reports_drydocks_refusal() {
     let fixture = Fixture::new();
     fixture.api.declaration.lock().unwrap().readiness = wire::Readiness::MissingCredential { reason: "no key".into() };
     let error = fixture.provider().prepare(&spec(), &Default::default()).await.err().expect("drydock refuses");
-    assert_eq!(error, "drydock provider not ready: no key");
+    assert_eq!(error, EnvironmentProvisionError::Failed("drydock provider not ready: no key".into()));
     assert_eq!(fixture.api.prepares.lock().unwrap().len(), 1, "the refusal is drydock's, not a local check");
 }
 
@@ -479,7 +479,7 @@ async fn a_zero_disk_is_refused() {
     spec.cloud_sandbox.as_mut().unwrap().size.disk_bytes = Some(0);
     let fixture = Fixture::new();
     let error = fixture.provider().prepare(&spec, &Default::default()).await.err().expect("refused");
-    assert_eq!(error, "cloud sandbox size must be positive");
+    assert_eq!(error, EnvironmentProvisionError::Failed("cloud sandbox size must be positive".into()));
     assert!(fixture.api.prepares.lock().unwrap().is_empty());
 }
 
@@ -635,4 +635,22 @@ async fn a_vessel_on_the_host_filesystem_keeps_its_agents_user() {
             assert_eq!(fixture.agent.directory_owner(&fixture.workspace), None);
         }
     }
+}
+
+// #5666: a set-up step whose answer is lost costs the new vessel nothing: it is kept, and the next
+// try sets up the same one.
+#[tokio::test]
+async fn a_lost_answer_in_set_up_keeps_the_new_vessel_for_the_next_try() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider().with_lab_reach(Some(("lab.internal".into(), 3000))).with_guest_lab_port(8443);
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    *fixture.api.lost_outwards.lock().unwrap() = 1;
+    let id = EnvironmentId::new("vessel");
+    let lost = provider.provision(id.clone(), &prepared, Default::default()).await.err().expect("no answer");
+    assert!(matches!(&lost, EnvironmentProvisionError::Unanswered(why) if why.contains("connection reset")), "{lost:?}");
+    let kept = fixture.api.list("memory").await.unwrap();
+    assert_eq!(kept.len(), 1, "the new vessel is kept");
+    let handle = provider.provision(id, &prepared, Default::default()).await.expect("the next try");
+    assert_eq!(handle.backing_id(), kept[0].id);
+    assert_eq!(fixture.api.list("memory").await.unwrap().len(), 1);
 }

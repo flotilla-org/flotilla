@@ -1,11 +1,13 @@
 //! The Codex connector: a session in its TUI (the default), or a thread of its app-server fed to
 //! Fearnought (`app-server`), the feeder starting the app-server itself.
 
+mod conversation;
+
 use std::collections::BTreeSet;
 
 use flotilla_agent_connector::{
-    log_set, push_turn, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree,
-    Replacement, SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
+    log_set, push_turn, Conversation, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole,
+    MemoryTree, Replacement, SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 
 pub const HARNESS: &str = "codex";
@@ -141,9 +143,14 @@ impl SessionLog for Rollouts {
         FormatTraits { resume_appends: true, fork: Fork::References, compaction_appends: true, replacements: vec![Replacement::NewFile] }
     }
 
-    /// A turn is an `event_msg` line's `user_message` or `agent_message`: what the user said and
-    /// what the agent said back. The `response_item` lines repeat them beside the context Codex
-    /// adds itself, so they are not read.
+    fn conversation(&self) -> Option<&'static dyn Conversation> {
+        Some(&conversation::Rollout)
+    }
+
+    /// A turn is an `event_msg` line's finished message, the user's or the agent's: an
+    /// `item_completed`, or in a thread kept in the older form a `user_message` or `agent_message`.
+    /// The `response_item` lines repeat them beside the context Codex adds itself, so they are not
+    /// read.
     fn turns(&self, transcript: &[u8]) -> Vec<Turn> {
         let mut turns = Vec::new();
         for line in transcript.split(|byte| *byte == b'\n') {
@@ -151,13 +158,19 @@ impl SessionLog for Rollouts {
             if line["type"] != "event_msg" {
                 continue;
             }
-            let speaker = match line["payload"]["type"].as_str() {
-                Some("user_message") => Speaker::User,
-                Some("agent_message") => Speaker::Assistant,
+            let payload = &line["payload"];
+            let (kind, separator, text) = match payload["type"].as_str() {
+                Some("item_completed") => (&payload["item"]["type"], "\n", &payload["item"]["content"]),
+                _ => (&payload["type"], "", &payload["message"]),
+            };
+            let (speaker, separator) = match kind.as_str() {
+                Some("UserMessage" | "user_message") => (Speaker::User, separator),
+                Some("AgentMessage" | "agent_message") => (Speaker::Assistant, ""),
                 _ => continue,
             };
-            let Some(text) = line["payload"]["message"].as_str() else { continue };
-            push_turn(&mut turns, speaker, text, line["timestamp"].as_str());
+            let parts = text.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str());
+            let text = text.as_str().map_or_else(|| parts.collect::<Vec<_>>().join(separator), str::to_owned);
+            push_turn(&mut turns, speaker, &text, line["timestamp"].as_str());
         }
         turns
     }

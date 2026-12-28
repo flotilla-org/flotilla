@@ -711,9 +711,12 @@ credential for that request only, never stored or logged. Configuration is one
 document (`PUT /v1/config`, or an RFC 7396 merge patch with `PATCH`), with
 providers keyed by instance name; hosts receive it without the server-only
 `credential` key. `GET /v1/providers` and `GET /v1/providers/{provider}` declare
-each provider's module, capabilities, readiness, rate limits, optional `ports`
-and `ways_in`; hello keeps only the versions, the loadable modules and
-drydockd's own `publication`. Egress
+each provider's module, capabilities, readiness, rate limits, `time_limits`,
+optional `ports` and `ways_in`; hello keeps only the versions, the loadable modules and
+drydockd's own `publication`. `time_limits` says how long the server allows each
+long operation, from the module's own settings (a pull's `pull_seconds`), and
+that is how long the client waits for its answer; any other call has 30 seconds.
+Without it a long operation has 600. Egress
 evidence (`egress_measured`, `egress_policy`) and the provider `timestamp` are
 optional `Environment` fields. `Reach` is the one reach type; SSH
 `reverse_forwards` defaults to false, and drydock no longer depends on it. The server observes every provider by

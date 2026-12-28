@@ -265,12 +265,12 @@ async fn chunks(store: &dyn ObjectStore, key: &StreamKey) -> Result<BTreeMap<Cur
     Ok(chunks)
 }
 
-async fn fetch(store: &dyn ObjectStore, location: &str) -> Result<(Header, Vec<u8>), ReadError> {
+pub(crate) async fn fetch(store: &dyn ObjectStore, location: &str) -> Result<(Header, Vec<u8>), ReadError> {
     let object = store.get(&path(location).map_err(|error| malformed(location, error.to_string()))?).await?.bytes().await?;
     let (header, body) = Header::decode(&object).map_err(|reason| malformed(location, reason))?;
     Ok((header, body.to_vec()))
 }
 
-fn malformed(key: &str, reason: String) -> ReadError {
+pub(crate) fn malformed(key: &str, reason: String) -> ReadError {
     ReadError::Malformed { key: key.to_owned(), reason }
 }

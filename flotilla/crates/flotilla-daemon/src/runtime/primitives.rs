@@ -2219,7 +2219,7 @@ impl MessageDelivery {
             submitted_at,
             briefed,
             waiting,
-            facts.typed(&holder.consumer.id, &text),
+            facts.typed(&holder.consumer.id, &[&text, &flotilla_messaging::without_endings(&text)]),
         );
         let typed_members: Vec<String> = members.iter().map(|message| message.name.to_string()).collect();
         let lost = self.lost.get(&holder.consumer.id.to_string());

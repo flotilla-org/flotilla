@@ -70,6 +70,10 @@ pub enum Subject {
         host: String,
         checkout: String,
     },
+    /// A host, for what holds of it as a whole.
+    Host {
+        host: String,
+    },
 }
 
 impl Subject {
@@ -115,6 +119,9 @@ pub enum Fact {
     /// A vessel's agent has not answered its host for a while: its crew runs on, but nothing
     /// keeps its credentials or its checks up.
     AgentUnreachable { convoy: String, vessel: String },
+    /// Crews running on a host have conversations their host is not saving. One fact a host, for
+    /// every crew and cause there: the reason names them.
+    ConversationsUnsaved { host: String },
 }
 
 impl Fact {
@@ -125,7 +132,7 @@ impl Fact {
             Fact::CredentialRefresh { .. } | Fact::AccountLimit { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
             Fact::Stalled { .. } | Fact::VesselFailed { .. } => Sender::StallJudge,
-            Fact::AgentUnreachable { .. } => Sender::Vessels,
+            Fact::AgentUnreachable { .. } | Fact::ConversationsUnsaved { .. } => Sender::Vessels,
         }
     }
 
@@ -147,11 +154,13 @@ impl Fact {
             Fact::DeliveryHeld { convoy, role, .. }
             | Fact::Stalled { convoy, role: Some(role), .. }
             | Fact::AccountLimit { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
+            Fact::ConversationsUnsaved { host } => Subject::Host { host: host.clone() },
         }
     }
 
     /// The convoy whose dispatching principal hears it, unless a stall names another person. A
-    /// refused admission has none: the principal admission would have stamped hears it.
+    /// refused admission has none, and neither has a host's fact: the principal admission would
+    /// have stamped hears it.
     pub fn convoy(&self) -> Option<&str> {
         match self {
             Fact::Hold { convoy, .. }
@@ -163,7 +172,7 @@ impl Fact {
             | Fact::AccountLimit { convoy, .. }
             | Fact::VesselFailed { convoy, .. }
             | Fact::AgentUnreachable { convoy, .. } => Some(convoy),
-            Fact::Refused { .. } => None,
+            Fact::Refused { .. } | Fact::ConversationsUnsaved { .. } => None,
         }
     }
 }

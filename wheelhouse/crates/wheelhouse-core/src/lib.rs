@@ -226,14 +226,10 @@ pub enum RailUiAction {
         key: PlacementKey,
         sort: Option<String>,
     },
-    /// Forget a level's view: its Show filters, sort and sibling orders.
-    ResetLevel {
-        key: PlacementKey,
-    },
 }
 
 /// A level's view (sidebar-rules.md, decision 10): the Show filters you
-/// turned on or off, and the sort chosen. Kept per parent.
+/// turned off, and the sort chosen. Kept per parent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LevelView {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -589,9 +585,10 @@ pub enum PlacementKey {
     /// loops, outermost first. The empty path is the top of a region.
     Path(Vec<PlacementSegment>),
     /// The summary ending `parent`'s level for its Show filter `name`: what
-    /// the filter hides, or, turned on by you, a row to hide it again
-    /// (sidebar-rules.md, decision 12).
+    /// the filter hides (sidebar-rules.md, decision 12).
     Summary { parent: EntityRef, name: String },
+    /// The group of finished crews ending `parent`'s level (decision 15).
+    Finished { parent: EntityRef },
 }
 
 impl Default for PlacementKey {
@@ -648,6 +645,7 @@ const KEY_SUBJECT: &str = "s";
 const KEY_REFERENCE: &str = "r";
 const KEY_PATH: &str = "p";
 const KEY_SUMMARY: &str = "h";
+const KEY_FINISHED: &str = "f";
 
 impl PlacementKey {
     /// The top of a region: the parent of its outermost rows.
@@ -669,6 +667,7 @@ impl PlacementKey {
                 std::iter::once(&tag(KEY_PATH))
                     .chain(segments.iter().flat_map(|s| std::iter::once(&s.loop_name).chain(entity_parts(&s.entity)))),
             ),
+            Self::Finished { parent } => frame(std::iter::once(&tag(KEY_FINISHED)).chain(entity_parts(parent))),
             Self::Summary { parent, name } => {
                 frame(std::iter::once(&tag(KEY_SUMMARY)).chain(entity_parts(parent)).chain(std::iter::once(name)))
             }
@@ -685,17 +684,19 @@ impl PlacementKey {
             (KEY_PATH, n) if n % 4 == 0 => Some(Self::Path(
                 rest.chunks(4).map(|c| PlacementSegment { loop_name: c[0].clone(), entity: entity_from(&c[1..]) }).collect(),
             )),
+            (KEY_FINISHED, 3) => Some(Self::Finished { parent: entity_from(rest) }),
             (KEY_SUMMARY, 4) => Some(Self::Summary { parent: entity_from(&rest[..3]), name: rest[3].clone() }),
             _ => None,
         }
     }
 
-    /// The subject the row shows, or none for the top and a summary.
+    /// The subject the row shows, or none for the top, a summary and a
+    /// finished group.
     pub fn subject(&self) -> Option<&EntityRef> {
         match self {
             Self::Subject(subject) | Self::Reference { subject, .. } => Some(subject),
             Self::Path(segments) => segments.last().map(|segment| &segment.entity),
-            Self::Summary { .. } => None,
+            Self::Summary { .. } | Self::Finished { .. } => None,
         }
     }
 

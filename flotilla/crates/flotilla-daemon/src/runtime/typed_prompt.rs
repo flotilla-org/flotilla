@@ -13,6 +13,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{PromptFate, PromptRecord, ThreadId};
+use flotilla_messaging::without_endings;
 use flotilla_resources::terminal_records::TerminalRecord;
 use flotilla_session_log_shipper::{transcripts, ByteSource, Follow, SourceFile};
 use futures::StreamExt;
@@ -188,6 +189,12 @@ fn cannot_confirm(launch: &TerminalRecord, why: Waiting) -> Option<String> {
     Some(format!("it runs {} {version} and receipt cannot be confirmed: {why}", agent.adapter))
 }
 
+/// Which of `texts` the prompt of `record` joins, framed as they are now or as an earlier daemon framed them.
+fn joined(record: &PromptRecord, texts: &[&str]) -> Option<Vec<usize>> {
+    let before = || record.joins(&texts.iter().map(|text| without_endings(text)).collect::<Vec<_>>());
+    record.joins(texts).or_else(before)
+}
+
 /// What a launch's transcript says of messages due to it that an earlier daemon may have typed.
 pub(super) enum Typings {
     /// These, by their indexes, are one prompt there: typed together, if they were, under one key.
@@ -220,7 +227,7 @@ pub(super) async fn typings(
                 _ => {}
             }
             if together.is_none() {
-                together = record.joins(&texts);
+                together = joined(&record, &texts);
             }
         })
         .await?;
@@ -251,7 +258,7 @@ pub(super) async fn taken_up(
         let sent_by = |sent: &DateTime<Utc>| record.at.is_none_or(|at| sent.timestamp_millis() <= at.timestamp_millis());
         let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].1)).collect();
         let texts: Vec<&str> = due.iter().map(|index| messages[*index].0.as_str()).collect();
-        taken.extend(record.joins(&texts).into_iter().flatten().map(|index| due[index]));
+        taken.extend(joined(&record, &texts).into_iter().flatten().map(|index| due[index]));
     };
     let mut reading = Reading::default();
     let live = transcript.catch_up(&mut reading, &mut see).await;
@@ -376,7 +383,7 @@ impl Judged {
 
     /// Judges the prompt, whose text is `text`, and the equal ones before it by `record`.
     fn see(&mut self, record: &PromptRecord, text: &str) {
-        let this = record.is(text);
+        let this = joined(record, &[text]).is_some();
         match record.fate {
             PromptFate::Queued if this || record.text.is_none() => {
                 for prompt in self.prompts().filter(|prompt| !prompt.typed_after(record)) {

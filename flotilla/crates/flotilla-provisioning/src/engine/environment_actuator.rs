@@ -5,7 +5,8 @@
 //! - **Realise** builds the spec the provider takes from the stored request: a built image's
 //!   digest and delivery are its ImageBuild's, and the env entries derived at launch are composed
 //!   from the holder vessel ([`LaunchEnvironment`]). The provider adopts a backing already there.
-//!   Its report becomes the launch's facts, staged for the Realise edge ([`StagedFacts`]).
+//!   Its report becomes the launch's facts, staged for the Realise edge ([`StagedFacts`]). A
+//!   provision its provider gave no answer to is tried again on time, up to the failure limit.
 //! - **Waits**: it is tried only while its provider is ready at its host
 //!   (`HostObservation.providers[instance].readiness`) and its ImageBuild, if any, has finished.
 //! - **Release** is held while a live Checkout is made in it (`checkout.by_environment`): the
@@ -26,7 +27,7 @@ use flotilla_engine_store::store::{StoreError, StoreHandle, Write};
 use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
-use flotilla_schema::{Address, Identity, Kind, KindCode, Ref};
+use flotilla_schema::{Address, Identity, Kind, KindCode, Ref, Timestamp};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{Lifecycle, LifecycleState},
@@ -129,6 +130,12 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 const OBSERVATION: KindCode = <HostObservation as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
+
+/// A failure time alone may fix: tried again on the kind's backoff, up to its failure limit.
+fn tried_again(detail: String) -> ProviderFailure {
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+    ProviderFailure { retry_at: Some(now), ..failed(detail, true) }
+}
 
 fn failed(detail: impl Into<String>, retryable: bool) -> ProviderFailure {
     let category = if retryable { CauseCategory::Transient } else { CauseCategory::External };
@@ -273,7 +280,12 @@ where
             Ok(provisioning) => provisioning,
             // The backing is retained; another attempt adopts it.
             Err(EnvironmentProvisionError::RetryAdoption(message)) => {
-                return Err(failed(format!("adoption failed; backing retained for retry: {message}"), true))
+                return Err(tried_again(format!("adoption failed; backing retained for retry: {message}")))
+            }
+            // The provider may still be making it. Asked again under the same name, on the kind's
+            // backoff and within its failure limit, it answers with the one it made.
+            Err(EnvironmentProvisionError::Unanswered(message)) => {
+                return Err(tried_again(message));
             }
             Err(error) if spec.docker.is_some() && error.to_string().starts_with("waiting on build:") => {
                 return Err(failed(error.to_string(), true))

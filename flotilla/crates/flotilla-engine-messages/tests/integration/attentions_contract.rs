@@ -129,6 +129,7 @@ fn subject_suffix(subject: &Subject) -> String {
         Subject::Vessel { convoy, vessel } => format!("convoy:{convoy}/vessel:{vessel}"),
         Subject::ConvoyRole { convoy, role } => format!("convoy:{convoy}/role:{role}"),
         Subject::Checkout { host, checkout } => format!("host:{host}/checkout:{checkout}"),
+        Subject::Host { host } => format!("host:{host}"),
     }
 }
 
@@ -157,6 +158,8 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
         // The same seat as the held delivery, from another sender (#5046).
         6 => Attention::new(Fact::AccountLimit { convoy: convoy(), role: "coder".into() }, reason, began_at),
         7 => Attention::new(Fact::AgentUnreachable { convoy: convoy(), vessel: "work".into() }, reason, began_at),
+        // About a host, and no convoy: the same sender as the silent agent's.
+        8 => Attention::new(Fact::ConversationsUnsaved { host: "home-a".into() }, reason, began_at),
         // About a checkout at its host: told through the convoy, but not a record under it.
         _ => Attention::new(
             Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Checkout { host: "home-a".into(), checkout: "demo-work".into() } },
@@ -177,7 +180,7 @@ async fn episode_start() -> DateTime<Utc> {
     flotilla_resources::clock::now()
 }
 
-const FACTS: usize = 8;
+const FACTS: usize = 9;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {

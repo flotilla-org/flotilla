@@ -113,6 +113,7 @@ use tokio::sync::{broadcast, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use crate::conversations::Conversations;
 use crate::host_identity::resolve_local_environment_state_dir;
 use crate::host_identity::resolve_local_host_id;
 use crate::host_identity::resolve_local_node_id;
@@ -727,12 +728,16 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// What [`SessionLogReads::list`] answers: the stores' threads, and the crews not being saved.
+pub type SessionLogsListed = (Vec<flotilla_protocol::SessionLogListing>, Vec<flotilla_protocol::SessionLogUnsaved>);
+
 /// The session logs shipped to the fleet's stores, and the turns of a seat's conversation (#4960,
 /// #4971): the runtime's, which holds the stores and follows the crews it runs.
 #[async_trait]
 pub trait SessionLogReads: Send + Sync {
-    /// The threads the stores hold; with `convoy`, only those its sessions ran.
-    async fn list(&self, convoy: Option<&str>) -> Result<Vec<flotilla_protocol::SessionLogListing>, String>;
+    /// The threads the stores hold, and the crews running on this host whose logs it is not
+    /// saving; with `convoy`, only its sessions' and its crews.
+    async fn list(&self, convoy: Option<&str>) -> Result<SessionLogsListed, String>;
     /// A page of `harness`'s thread `thread` from cursor `from`; with `convoy`, only a thread its
     /// sessions ran.
     async fn read(
@@ -849,6 +854,8 @@ pub struct DaemonState {
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
     /// The shipped session logs and the seats' turns, once the runtime installs its reader.
     session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
+    /// The agent sessions' conversations, once the runtime installs its reader.
+    conversations: std::sync::OnceLock<Arc<dyn Conversations>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -1909,6 +1916,7 @@ impl InProcessDaemon {
             fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
             session_logs: std::sync::OnceLock::new(),
+            conversations: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -3181,7 +3189,7 @@ impl InProcessDaemon {
         tokio::task::spawn_blocking(move || {
             service.with_store(|store| {
                 let mut write = store.write()?;
-                write.reset_replica(&home)?;
+                write.forget(&home)?;
                 write.commit()
             })
         })
@@ -4739,6 +4747,14 @@ impl InProcessDaemon {
         self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(table);
     }
 
+    /// Launch `convoy` as its card names it, where it is known here.
+    pub fn convoy_caption(&self, convoy: &str) -> Result<Option<String>, String> {
+        let address = flotilla_address::Address::convoy(convoy).map_err(|error| error.to_string())?;
+        let mut tables = self.memory_tables().into_iter();
+        let table = tables.find(|table| table.description().tables[0].name == flotilla_store::CONVOYS);
+        table.map_or(Ok(None), |table| memory_tables::caption(table.as_ref(), &address))
+    }
+
     /// The tables this host serves from its memory.
     pub fn memory_tables(&self) -> Vec<Arc<dyn memory_tables::MemoryTable>> {
         self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
@@ -5213,11 +5229,21 @@ impl InProcessDaemon {
         self.session_logs.get().ok_or_else(|| "session logs are not read on this host: its runtime is not running".to_owned())
     }
 
+    /// Installs the reader of agent sessions' conversations; the first install stands.
+    pub fn install_conversations(&self, conversations: Arc<dyn Conversations>) {
+        let _ = self.conversations.set(conversations);
+    }
+
+    /// The reader of agent sessions' conversations, once the runtime has installed it.
+    pub fn conversations(&self) -> Option<&Arc<dyn Conversations>> {
+        self.conversations.get()
+    }
+
     /// A session-log query's answer; a refusal is its value's error.
     async fn session_log_query(&self, action: &CommandAction) -> Option<CommandValue> {
         let answered = match action {
             CommandAction::QuerySessionLogs { convoy } => match self.session_logs() {
-                Ok(reads) => reads.list(convoy.as_deref()).await.map(|streams| CommandValue::SessionLogs { streams }),
+                Ok(reads) => reads.list(convoy.as_deref()).await.map(|(streams, unsaved)| CommandValue::SessionLogs { streams, unsaved }),
                 Err(error) => Err(error),
             },
             CommandAction::QuerySessionLog { harness, thread, from, convoy } => match self.session_logs() {

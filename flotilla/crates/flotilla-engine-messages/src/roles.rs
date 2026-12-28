@@ -42,8 +42,10 @@ pub const STARTED_CONVOYS: FleetRole = FleetRole {
     purpose: "Tells the seat or session that started a convoy when it ends, with its report, asks a question or cannot be placed yet.",
 };
 
-pub const VESSELS: FleetRole =
-    FleetRole { name: "vessels", purpose: "Watches each vessel's agent, and tells a person when one has not answered for a while." };
+pub const VESSELS: FleetRole = FleetRole {
+    name: "vessels",
+    purpose: "Watches each vessel's agent and its crew's conversation, and tells a person when an agent has not answered for a while or a conversation is not being saved.",
+};
 
 /// The checkout inspector (#3108): each host's service that inspects the checkouts homed there
 /// when a gate asks, through its host's inbox `host:<host>/role:checkout-inspector`.

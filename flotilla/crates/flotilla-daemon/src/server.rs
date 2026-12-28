@@ -41,7 +41,8 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn};
 
-use self::{client_connection::ClientConnection, environment_sockets::EnvironmentSocketRegistry, remote_commands::RemoteCommandRouter};
+pub use self::remote_commands::RemoteCommandRouter;
+use self::{client_connection::ClientConnection, environment_sockets::EnvironmentSocketRegistry};
 use crate::{
     startup::{phase, result_phase},
     DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH,
@@ -934,6 +935,11 @@ impl MainHttp {
             .with_commands(commands.clone(), shutdown_requests)
             .into_router();
         Self(router, commands)
+    }
+
+    /// The router of the commands it serves, which the socket's framed sessions share.
+    pub fn commands(&self) -> RemoteCommandRouter {
+        self.1.clone()
     }
 
     /// Serves artifacts from `store`, once the daemon's runtime has opened it.

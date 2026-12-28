@@ -51,6 +51,8 @@ const bytes = (data: Uint8Array | string) => (typeof data === "string" ? encoder
 
 export class ConversationWidget {
   private readonly root = document.createElement("div");
+  /** The room for the scroller, as the host and the rest of the root leave it. */
+  private readonly view = document.createElement("div");
   private readonly scroller = document.createElement("div");
   private readonly space = document.createElement("div");
   private readonly latest = document.createElement("button");
@@ -71,6 +73,8 @@ export class ConversationWidget {
   private finding = false;
   /** The scroller's place as of the last frame. */
   private at = 0;
+  /** What `fit` last gave the scroller: 0 while its host hides it. */
+  private height = 0;
   /**
    * How far the scroller is from the model's own place. Heights that were
    * guessed at and are now measured move the model, and moving the scroller
@@ -101,6 +105,7 @@ export class ConversationWidget {
       answer: (key, id, input, value) => this.answer(key, id, input, value),
       open: (target, event) => this.callbacks.onOpen?.(target, event),
       opens: () => this.callbacks.onOpen !== undefined,
+      answers: () => this.callbacks.onAnswer !== undefined,
     });
     this.findBar = new FindBar({
       find: (query, { regex, caseSensitive }) => {
@@ -139,10 +144,9 @@ export class ConversationWidget {
     this.activity.hidden = true;
     this.space.append(this.page.content);
     this.scroller.append(this.probe, this.space);
-    const view = document.createElement("div");
-    view.className = "fn-view";
-    view.append(this.scroller, this.latest);
-    this.root.append(this.findBar.el, view, this.activity);
+    this.view.className = "fn-view";
+    this.view.append(this.scroller, this.latest);
+    this.root.append(this.findBar.el, this.view, this.activity);
     el.append(this.root);
     adoptStyles(el);
 
@@ -155,10 +159,12 @@ export class ConversationWidget {
     this.root.addEventListener("copy", (event) => this.copy(event), { signal });
     document.addEventListener("selectionchange", () => this.selectionChanged(), { signal });
     this.observer = new ResizeObserver(() => {
+      this.fit();
       // Its own drawing resizes the content too.
       const height = this.page.content.getBoundingClientRect().height;
       if (Math.abs(height - this.drawnHeight) > 0.25 || this.resized()) this.schedule();
     });
+    this.observer.observe(this.view);
     this.observer.observe(this.scroller);
     this.observer.observe(this.page.content);
     this.observer.observe(this.probe);
@@ -198,6 +204,7 @@ export class ConversationWidget {
   /** Replaces the callbacks given, and leaves the others. */
   update(callbacks: ConversationCallbacks) {
     Object.assign(this.callbacks, callbacks);
+    this.schedule();
   }
 
   scrollToEnd() {
@@ -252,15 +259,31 @@ export class ConversationWidget {
     return [content, this.scroller.clientHeight, height, width / this.probe.textContent!.length];
   }
 
+  /**
+   * Gives the scroller the view's height. Only here does that change: the
+   * browser pulls a scroller at its end back as it grows, which afterwards
+   * can't be told from the reader scrolling up.
+   */
+  private fit() {
+    const { scroller } = this;
+    const height = this.view.clientHeight;
+    if (height === this.height) return;
+    // One that is hidden has no height, and its place is lost.
+    const moved = height && this.height ? scroller.scrollTop - this.at : 0;
+    this.height = height;
+    scroller.style.height = `${height}px`;
+    this.at = scroller.scrollTop - moved;
+  }
+
   private draw() {
     const { conversation, scroller } = this;
+    this.fit();
     // A bar that shows or goes changes the height first.
     const size = this.size();
     this.lastSize = size.join();
     conversation.resize(...size);
 
-    // A viewport that grew at the end pulls the scroller back by itself.
-    const moved = scroller.scrollTop - Math.min(this.at, scroller.scrollHeight - scroller.clientHeight);
+    const moved = scroller.scrollTop - this.at;
     if (moved !== 0) conversation.scrollBy(moved);
     this.at = scroller.scrollTop;
 
@@ -342,8 +365,11 @@ export class ConversationWidget {
   }
 
   private answer(key: bigint, id: string, input: FormInput, value: string) {
+    const { onAnswer } = this.callbacks;
+    // Taken away since the last frame: the next one shows the form without its buttons.
+    if (!onAnswer) return;
     const body = this.conversation.answer(key, id, input, value);
-    if (body !== undefined) this.callbacks.onAnswer?.(body);
+    if (body !== undefined) onAnswer(body);
     this.schedule();
   }
 

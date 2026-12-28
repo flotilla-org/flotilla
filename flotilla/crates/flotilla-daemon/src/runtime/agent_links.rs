@@ -88,8 +88,9 @@ impl AgentLinks {
     /// each time its link goes down, and withdraws it when the agent answers or the vessel is gone.
     /// One told before this daemon started stands until its agent is looked at.
     pub(super) async fn tell(&self, attentions: &dyn Attentions, reads: &dyn LifecycleReads, namespace: &str) -> Result<(), String> {
-        let open: BTreeSet<Subject> =
-            attentions.open(namespace, Some(Sender::Vessels), None).await?.into_iter().map(|open| open.subject).collect();
+        // The role's attentions about vessels are this writer's: one about a host is another's.
+        let about_vessels = attentions.open(namespace, Some(Sender::Vessels), None).await?.into_iter().map(|open| open.subject);
+        let open: BTreeSet<Subject> = about_vessels.filter(|subject| matches!(subject, Subject::Vessel { .. })).collect();
         if open.is_empty() && !self.any_down() {
             return Ok(());
         }

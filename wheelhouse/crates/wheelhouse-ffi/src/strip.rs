@@ -72,13 +72,14 @@ pub unsafe extern "C" fn wheelhouse_strip_free(strip: *mut WheelhouseStrip) {
 
 /// Whether the workspace of `subject` (NULL: a workspace with none) shows
 /// its tool strip, with `views_not_showing` of its Views not on screen and
-/// `layouts` Workspace Layouts.
+/// `layouts` Workspace Layouts, the current one rearranged if `adjusted`.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_strip_shown(
     h: *mut WheelhouseCore,
     subject: *const EntityView,
     views_not_showing: usize,
     layouts: usize,
+    adjusted: u32,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
@@ -86,7 +87,7 @@ pub unsafe extern "C" fn wheelhouse_strip_shown(
             Some(subject) => h.sidebar.strip_declared(&subject.read()?),
             None => false,
         };
-        Ok(tool_strip::shown(declared, views_not_showing, layouts) as u32)
+        Ok(tool_strip::shown(declared, views_not_showing, layouts, adjusted != 0) as u32)
     })
     .unwrap_or(0)
 }

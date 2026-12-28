@@ -16,7 +16,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::codec::{row_documents, Codec, Extras, Held};
 use crate::{
-    store::{Read, Snapshot, Store, Write},
+    record::Snapshot,
+    table_store::{Read, Store, Write},
     StoreError, MAX_PAGE,
 };
 
@@ -210,7 +211,7 @@ impl EngineState for SqliteState {
             if records.is_empty() && deleted.is_empty() {
                 continue;
             }
-            parts.push(self.codec.write(kind, &records, &deleted)?);
+            parts.push(self.codec.write(kind, &records, deleted.iter().map(|(name, position)| (name.as_str(), *position)))?);
         }
         parts.extend(extras.unknown_parts());
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));

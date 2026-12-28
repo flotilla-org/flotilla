@@ -9,6 +9,7 @@ mod answer;
 mod auth;
 mod call;
 mod commands;
+mod conversations;
 #[cfg(test)]
 mod hook_tests;
 pub(in crate::server) mod hooks;
@@ -256,6 +257,7 @@ impl HttpRouter {
             .route("/tables", get(table_api::list))
             .route("/tables/{table}", get(table_api::describe))
             .route("/tables/{table}/rows", get(table_api::rows))
+            .route("/v1/conversations/{session}/events", get(conversations::events))
             .route(surface::PATH, get(surface::upgrade))
             .route("/verbs", get(verb_api::list).layer(Extension(Arc::clone(&verbs))))
             .route("/verbs/{name}", post(verb_api::invoke).layer(Extension(verbs)))

@@ -182,7 +182,7 @@ impl RunningClones {
         let directory = tempfile::tempdir().expect("directory");
         let service = Arc::new(
             flotilla_engine_store::stream::Service::open(
-                &directory.path().join("decided.sqlite"),
+                &directory.path().join("engine.sqlite"),
                 home,
                 flotilla_provisioning::stored::decided_registry().expect("registry"),
             )

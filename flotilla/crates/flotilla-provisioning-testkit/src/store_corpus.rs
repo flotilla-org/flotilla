@@ -32,10 +32,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use flotilla_engine_store::store::{CarriedEntry, ResourceId, Snapshot, Store, TableHeader};
+use flotilla_engine_store::store::{CarriedEntry, Read, Snapshot, Store, TableHeader, MAX_PAGE};
 use flotilla_schema::{
-    Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode, KindRegistry, Named,
-    Row, Rows, Step, TableSet, Value,
+    engine::Entry, Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode,
+    KindRegistry, Named, Row, Rows, Step, TableSet, Value,
 };
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
@@ -56,60 +56,53 @@ const DOCUMENT_LIMITS: flotilla_cbor::Limits = flotilla_schema::LOG_LIMITS;
 const CORPUS_HOME: &str = "corpus-store";
 
 /// What [`capture`] read: each registered kind's feeds, by kind name, and the resources of kinds
-/// this build does not register, by kind code, with how many each held.
+/// this build does not register, by kind code, with how many homes' logs name it.
 #[derive(Debug, Default)]
 pub struct Captured {
     pub feeds: BTreeMap<String, Vec<Json>>,
     pub unregistered: BTreeMap<String, usize>,
 }
 
-/// Every resource of the decided store copied at `copy`, as feeds. The copy is opened read-only
-/// and is never written: it is first copied (`VACUUM INTO`) to a temporary file, which the
-/// store opens as the daemon would, widening tables an older build wrote.
+/// Every resource of the decided store copied at `copy`, as feeds. The copy is only read.
 ///
 /// Refuses a path with a write-ahead log beside it: that is a live store, or a copy taken by
 /// copying its file, which misses the log's commits. Copy a store with
-/// `sqlite3 decided.sqlite ".backup copy.sqlite"`.
+/// `sqlite3 engine.sqlite ".backup copy.sqlite"`.
 pub fn capture(copy: &Path) -> Result<Captured, String> {
     for suffix in ["-wal", "-shm"] {
         let mut beside = copy.as_os_str().to_owned();
         beside.push(suffix);
         if PathBuf::from(&beside).exists() {
             return Err(format!(
-                "{} has a {suffix} file beside it: capture from a copy made with `sqlite3 decided.sqlite \".backup COPY\"`, never the live store",
+                "{} has a {suffix} file beside it: capture from a copy made with `sqlite3 engine.sqlite \".backup COPY\"`, never the live store",
                 copy.display()
             ));
         }
     }
-    let scratch = tempfile::tempdir().map_err(|error| format!("temporary directory: {error}"))?;
-    let working = scratch.path().join("decided.sqlite");
-    {
-        let source = rusqlite::Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(|error| format!("open {} read-only: {error}", copy.display()))?;
-        source
-            .execute("VACUUM INTO ?1", [working.to_str().ok_or("temporary path is not UTF-8")?])
-            .map_err(|error| format!("copy {}: {error}", copy.display()))?;
-    }
-    let connection = rusqlite::Connection::open(&working).map_err(|error| error.to_string())?;
-    // As the daemon opens it: retired tables go first.
-    flotilla_engine_store::drop_retired_tables(&connection).map_err(|error| format!("drop retired tables: {error}"))?;
     let registry = registry();
-    let mut store = Store::open(connection, CORPUS_HOME, registry.clone()).map_err(|error| format!("open the copy: {error}"))?;
-    let ids: Vec<i64> = {
-        let mut statement =
-            store.connection().prepare("SELECT id FROM resource_identity ORDER BY id").map_err(|error| error.to_string())?;
-        let ids = statement.query_map([], |row| row.get(0)).map_err(|error| error.to_string())?;
-        ids.collect::<Result<_, _>>().map_err(|error| error.to_string())?
-    };
+    let mut store = Store::inspect(copy, registry.clone()).map_err(|error| format!("open {}: {error}", copy.display()))?;
     let mut captured = Captured::default();
+    for kind in store.started().iter().flat_map(|log| &log.unknown) {
+        *captured.unregistered.entry(kind.clone()).or_default() += 1;
+    }
+    let mut ids = Vec::new();
+    for home in store.held_homes() {
+        let mut read = store.read().map_err(|error| error.to_string())?;
+        for set in registry.iter() {
+            let mut after = None;
+            loop {
+                let page = read.identity_page(&home, set.code, after, MAX_PAGE).map_err(|error| error.to_string())?;
+                let Some(last) = page.last() else { break };
+                after = Some(*last);
+                ids.extend(page);
+            }
+        }
+    }
+    ids.sort();
     for id in ids {
-        let id = ResourceId(id);
         let mut read = store.read().map_err(|error| error.to_string())?;
         let Some((identity, _)) = read.identity(id).map_err(|error| error.to_string())? else { continue };
-        let Some(set) = registry.get(identity.kind).filter(|_| registry.typed(identity.kind).is_some()) else {
-            *captured.unregistered.entry(identity.kind.as_str().to_owned()).or_default() += 1;
-            continue;
-        };
+        let Some(set) = registry.get(identity.kind) else { continue };
         let snapshot = read.load_snapshot(id).map_err(|error| error.to_string())?;
         let mut events = Vec::new();
         loop {
@@ -121,8 +114,7 @@ pub fn capture(copy: &Path) -> Result<Captured, String> {
             events.extend(page);
         }
         let changes = read.changes_of(&events).map_err(|error| error.to_string())?;
-        drop(read);
-        let feed = Feeds { set, store: &store }.feed(&identity, snapshot.as_ref(), &events, &changes)?;
+        let feed = Feeds { set, read: &read }.feed(&identity, snapshot.as_ref(), &events, &changes)?;
         captured.feeds.entry(set.kind.clone()).or_default().push(feed);
     }
     Ok(captured)
@@ -131,7 +123,7 @@ pub fn capture(copy: &Path) -> Result<Captured, String> {
 /// Writes one kind's feeds, given the store for the objects an effect names but does not carry.
 struct Feeds<'a> {
     set: &'a TableSet,
-    store: &'a Store,
+    read: &'a Read<'a>,
 }
 
 impl Feeds<'_> {
@@ -282,11 +274,9 @@ impl Feeds<'_> {
             Value::Object(hash) => {
                 let bytes = match objects.get(hash) {
                     Some(bytes) => bytes.clone(),
-                    None => self
-                        .store
-                        .connection()
-                        .query_row("SELECT bytes FROM objects WHERE hash = ?1", [&hash.0[..]], |row| row.get(0))
-                        .map_err(|error| format!("object {hash:?} named by a {} entry: {error}", self.set.kind))?,
+                    None => {
+                        self.read.document(hash).map_err(|error| format!("object {hash:?} named by a {} entry: {error}", self.set.kind))?
+                    }
                 };
                 json!({"$object": document(&bytes)?})
             }
@@ -490,14 +480,14 @@ pub fn replay(feed: &Json, registry: &KindRegistry) -> Result<Replayed, String> 
         (typed.decode)(snapshot.rows, &snapshot.name, snapshot.version).map_err(|error| format!("{kind} rows: {error}"))?;
         Ok(true)
     };
-    let open = || {
-        let connection = rusqlite::Connection::open_in_memory().map_err(|error| error.to_string())?;
-        Store::open(connection, CORPUS_HOME, registry.clone()).map_err(|error| error.to_string())
-    };
+    let open = || Store::in_memory(CORPUS_HOME, registry.clone()).map_err(|error| error.to_string());
     if let Some(snapshot) = &snapshot {
         let mut store = open()?;
         let mut write = store.write().map_err(|error| error.to_string())?;
-        write.restore(snapshot).map_err(|error| format!("{kind} snapshot restores: {error}"))?;
+        let restores = |error| format!("{kind} snapshot restores: {error}");
+        write.reset_replica(&snapshot.home).map_err(restores)?;
+        write.restore(snapshot).map_err(restores)?;
+        write.finish_snapshot(&snapshot.home, snapshot.version).map_err(restores)?;
         write.commit().map_err(|error| error.to_string())?;
         let identity = Identity { kind: set.code, name: snapshot.name.clone(), home: snapshot.home.clone() };
         replayed.snapshot = decode(&mut store, &identity)?;
@@ -505,11 +495,15 @@ pub fn replay(feed: &Json, registry: &KindRegistry) -> Result<Replayed, String> 
     if events.first().is_some_and(|event| event.prev_seq == 0) {
         let mut store = open()?;
         let mut write = store.write().map_err(|error| error.to_string())?;
-        for change in &changes {
-            write.record_change(change).map_err(|error| format!("{kind} change {}: {error}", change.seq))?;
-        }
-        for event in &events {
-            write.apply(event).map_err(|error| format!("{kind} entry {} applies: {error}", event.home_seq))?;
+        for entry in alone(&events, &changes) {
+            match &entry {
+                Entry::Change(change) => {
+                    write.record_change(change).map_err(|error| format!("{kind} change {}: {error}", change.seq))?;
+                }
+                Entry::Event(event) => {
+                    write.apply(event).map_err(|error| format!("{kind} entry {} applies: {error}", event.home_seq))?;
+                }
+            }
         }
         write.commit().map_err(|error| error.to_string())?;
         let last = events.last().expect("an entry");
@@ -517,6 +511,25 @@ pub fn replay(feed: &Json, registry: &KindRegistry) -> Result<Replayed, String> 
         replayed.applied = events.len();
     }
     Ok(replayed)
+}
+
+/// One resource's entries and their changes as a log of nothing else: in order, and numbered from 1,
+/// since a home's log is taken whole.
+fn alone(events: &[Event], changes: &[ChangeHeader]) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = changes.iter().cloned().map(Entry::Change).chain(events.iter().cloned().map(Entry::Event)).collect();
+    entries.sort_by_key(Entry::position);
+    let numbers: BTreeMap<u64, u64> = entries.iter().map(Entry::position).zip(1..).collect();
+    let numbered = |position: u64| numbers.get(&position).copied().unwrap_or(0);
+    for entry in &mut entries {
+        match entry {
+            Entry::Change(change) => change.seq = numbered(change.seq),
+            Entry::Event(event) => {
+                (event.home_seq, event.prev_seq, event.change) =
+                    (numbered(event.home_seq), numbered(event.prev_seq), numbered(event.change));
+            }
+        }
+    }
+    entries
 }
 
 fn text<'j>(json: &'j Json, field: &str) -> Result<&'j str, String> {

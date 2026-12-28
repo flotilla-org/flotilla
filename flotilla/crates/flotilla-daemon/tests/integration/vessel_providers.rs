@@ -92,14 +92,14 @@ async fn a_leftover_environment_is_reclaimed_after_its_record_is_archived() {
 #[tokio::test(start_paused = true)]
 async fn an_environment_still_being_provisioned_is_not_reclaimed() {
     let provisioning = format!("realise_delay_ms = {}", 60 * 60 * 1000);
-    let daemon = TestDaemon::builder().environment(&provisioning).start().await;
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").environment(&provisioning).start().await;
     daemon.dispatch(CrewMix::Coder, DUMMY_CLOUD_FULFILMENT_KIND).await;
     let requested = |row: &Row| text(row, "state") == "Requested" && !text(row, "resource.name").starts_with("host-direct-");
     let row = daemon.wait_row("a requested environment", "environment", "", requested).await;
     let name = text(&row, "resource.name");
-    daemon.vendor().make_untold(name);
     tokio::time::sleep(Duration::from_secs(55 * 60)).await;
-    assert_eq!(daemon.counts().environments_destroyed, 0);
+    let counts = daemon.counts();
+    assert_eq!((counts.environments_destroyed, counts.live_environments), (0, 1), "the vendor holds it: {counts:?}");
     let waiting = daemon.rows("environment", "").await;
     assert!(waiting.iter().any(|row| requested(row) && text(row, "resource.name") == name), "still in flight: {waiting:?}");
     assert_eq!(realised(&daemon).await, name);

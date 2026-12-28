@@ -12,7 +12,9 @@ pub use engine_messages::{
 mod intent;
 pub use intent::{Admitted, Intent, IntentExpectation, IntentReference, IntentRequest};
 mod framing;
-pub use framing::{frame_message, frame_turn, subject_text, Expects, TurnHeader};
+pub use framing::{
+    frame_message, frame_turn, read_turn, subject_text, without_endings, Expects, Framed, FramedSender, Part, TurnHeader, TurnText,
+};
 mod message_inbox;
 pub use message_inbox::*;
 mod role_routing;

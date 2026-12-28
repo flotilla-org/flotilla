@@ -8,8 +8,8 @@ use hegel::TestCase;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, ErrorCode};
 
 use crate::fixtures::{
-    origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service,
-    TerminalSession, Ticket, Vessel,
+    kind_tables, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource,
+    Service, TerminalSession, Ticket, Vessel,
 };
 
 /// A stored value of the column's type that satisfies its own column constraint and foreign key,
@@ -107,7 +107,7 @@ fn raw_writes_are_refused<K: Fixture>(tc: &TestCase) {
     let mut write = store.write().expect("write");
     insert_covering::<K>(&mut write, tc);
     write.commit().expect("commit");
-    let conn = store.into_connection();
+    let conn = kind_tables(&store);
     for table in &K::table_set().tables {
         check_table(&conn, table);
     }
@@ -241,7 +241,7 @@ fn record_stamps_are_never_null(tc: TestCase) {
     let mut write = store.write().expect("write");
     insert_all(&mut write, &tc);
     write.commit().expect("commit");
-    let conn = store.into_connection();
+    let conn = kind_tables(&store);
     let mut checked = 0;
     for set in registry().iter() {
         for table in set.tables.iter().filter(|table| matches!(table.role, TableRole::Records | TableRole::History)) {

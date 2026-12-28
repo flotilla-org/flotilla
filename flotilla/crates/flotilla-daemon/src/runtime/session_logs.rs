@@ -16,6 +16,11 @@
 //! The crew's memory files ship beside its log, on the same events: once its thread is named, at
 //! each turn's end, and when its launch stops or its vessel is torn down. They are its
 //! conversation's, the convoy's role, whichever thread it runs.
+//!
+//! A running crew whose session names its thread has a conversation. Where this host does not save
+//! it, a person is told (#5632): one attention about the host, from the fleet's `vessels` role,
+//! whose reason has a line a cause naming the crews it hits. It is raised as the shipper refuses
+//! or fails a log and withdrawn once every such crew is saved; no timer looks.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,8 +38,13 @@ use flotilla_core::in_process::{RecentTurn, RecentTurns, SessionLogReads};
 use flotilla_engine_messages::SessionObserved;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
-use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart};
-use flotilla_resources::{crew_sessions, lifecycle_reads::RecordChange, terminal_records::AgentLaunch};
+use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart, SessionLogUnsaved};
+use flotilla_resources::{
+    attentions::{Attention, Fact, Sender, Subject},
+    crew_sessions,
+    lifecycle_reads::RecordChange,
+    terminal_records::AgentLaunch,
+};
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
     read_page, spawn, ByteSource, Cursor, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError, Settings, Shipping,
@@ -49,8 +59,11 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use super::{crew_launch::vessel_harness_version, state::ControllerRuntimeState};
+use self::unsaved::{By, Cause, NotSaved, Unsaved};
+use super::{conversations::Reader, crew_launch::vessel_harness_version, state::ControllerRuntimeState};
 use crate::blobs::FleetStore;
+
+mod unsaved;
 
 /// The fleet's blob stores, by location.
 pub(super) type Stores = Vec<(String, Arc<dyn ObjectStore>)>;
@@ -79,6 +92,7 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Sto
         ..Settings::default()
     };
     state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
+    state.daemon.install_conversations(Arc::new(Reader::new(&state, stores.clone())));
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
@@ -110,6 +124,7 @@ async fn ship(mut logs: Shippers) {
             },
             Ok(()) = registered.changed() => logs.follow_live().await,
             Some(answer) = logs.answers.1.recv() => logs.answered(answer).await,
+            Some(flushed) = logs.flushes.1.recv() => logs.flushed(flushed).await,
             session = observed.recv() => match session {
                 Ok(SessionObserved::Identified) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Ok(SessionObserved::Activity(session, activity)) => logs.observed(&session, activity).await,
@@ -186,6 +201,45 @@ impl CrewLaunch {
     }
 }
 
+/// How a running launch whose log is not shipped stands with a person.
+#[derive(Debug, PartialEq, Eq)]
+enum Standing {
+    /// It has no crew yet, so no conversation.
+    Silent,
+    /// It may ship yet with no one's help: its vessel is being asked, or is not taken up yet.
+    Undecided,
+    /// It does not ship until something changes: the cause a person is told.
+    NotSaved(String),
+}
+
+/// Why a running launch's log is not shipped, as the log says it and as it stands with a person.
+struct Refusal {
+    why: Waiting,
+    standing: Standing,
+}
+
+impl Refusal {
+    /// `why`, of a launch that ran `agent`, at `version` where its vessel said it.
+    fn of(why: Waiting, agent: Option<&AgentLaunch>, version: Option<&str>) -> Self {
+        let standing = match why {
+            NO_HOME => Standing::NotSaved("no harness home recorded".to_owned()),
+            NO_VERSION => Standing::NotSaved(NO_VERSION_TOLD.to_owned()),
+            NO_LOG => {
+                let harness = agent.map_or("its harness", |agent| agent.adapter.as_str());
+                let version = version.or_else(|| agent.and_then(|agent| agent.version.as_deref())).unwrap_or("at its version");
+                Standing::NotSaved(format!("flotilla does not know how {harness} {version} writes its log"))
+            }
+            _ => Standing::Silent,
+        };
+        Self { why, standing }
+    }
+}
+
+/// [`NO_VERSION`], as a person is told it.
+const NO_VERSION_TOLD: &str = "no harness version recorded";
+/// A vessel whose agent can never follow a file, as a person is told it.
+const CANNOT_FOLLOW: &str = "its vessel's agent cannot follow files";
+
 /// The home and the session log of the harness `agent` recorded a launch ran.
 fn ran(agent: Option<&AgentLaunch>) -> Result<(PathBuf, &'static dyn SessionLog), Waiting> {
     let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?;
@@ -261,6 +315,8 @@ pub(super) struct Shipments {
     ends: Mutex<Ends>,
     /// Changes each time a launch's log may have come to its end.
     ended: watch::Sender<()>,
+    /// The running crews whose conversations are not being saved.
+    unsaved: Unsaved,
 }
 
 /// How far each launch's log is from its end.
@@ -440,9 +496,17 @@ async fn ship_memory(memory: Vec<Arc<MemoryShipping>>) {
 struct Crew {
     session: String,
     address: Address,
+    convoy: String,
+    role: String,
     harness: String,
     thread: ThreadId,
     memory: MemoryKey,
+}
+
+impl Crew {
+    fn not_saved(&self) -> NotSaved {
+        NotSaved::crew(&self.convoy, &self.role, &self.harness, self.thread.as_str())
+    }
 }
 
 /// Where a crew's transcript and memory files are read from.
@@ -469,7 +533,35 @@ pub(super) struct Shippers {
     /// name: such a launch is an older build's, or its harness did not answer as it started.
     versions: BTreeMap<String, Version>,
     answers: (mpsc::UnboundedSender<Answer>, mpsc::UnboundedReceiver<Answer>),
+    /// Each open stream's flushes as they begin and stop failing.
+    flushes: (mpsc::UnboundedSender<Flushed>, mpsc::UnboundedReceiver<Flushed>),
+    /// Running crews, by launch name, whose logs neither ship nor are refused yet: while one
+    /// waits, a person told before is not told it is over.
+    undecided: BTreeSet<String>,
+    told: Told,
     table: Arc<SessionLogTable>,
+}
+
+/// A stream of launch `launch`'s crew in `store`, whose flushes fail with `error` or work again.
+struct Flushed {
+    launch: String,
+    crew: NotSaved,
+    store: String,
+    error: Option<String>,
+}
+
+/// What a person is told of this host's unsaved conversations, as this daemon knows it.
+#[derive(Debug, PartialEq, Eq)]
+enum Told {
+    /// Nothing since this daemon started: one before it may have told them.
+    Unknown,
+    Nothing,
+    /// These causes, in these words, of trouble that began at `began_at`.
+    Causes {
+        names: BTreeSet<String>,
+        reason: String,
+        began_at: chrono::DateTime<chrono::Utc>,
+    },
 }
 
 /// What a running launch's vessel said of the harness version it runs.
@@ -504,12 +596,21 @@ impl Shippers {
             waiting: BTreeMap::new(),
             versions: BTreeMap::new(),
             answers: mpsc::unbounded_channel(),
+            flushes: mpsc::unbounded_channel(),
+            undecided: BTreeSet::new(),
+            told: Told::Unknown,
             table,
         }
     }
 
     /// Follows this home's running crews as they are now.
     async fn follow_live(&mut self) {
+        self.look(true).await;
+    }
+
+    /// Follows this home's running crews as they are now, with `ask` asking the vessels of those
+    /// that recorded no harness version.
+    async fn look(&mut self, ask: bool) {
         let reads = self.state.daemon.lifecycle_reads();
         // Store reads: off the async workers.
         let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
@@ -523,9 +624,12 @@ impl Shippers {
                 self.versions.retain(|name, _| live.iter().any(|launch| launch.name() == name));
                 let (mut running, mut waiting) = (Vec::new(), Vec::new());
                 for launch in &live {
-                    match self.running(launch) {
+                    match self.running(launch, ask) {
                         Ok(launch) => running.push(launch),
-                        Err(why) => waiting.push((launch.name().to_owned(), why)),
+                        Err(refusal) => {
+                            self.refused(launch, refusal.standing);
+                            waiting.push((launch.name().to_owned(), refusal.why));
+                        }
                     }
                 }
                 self.follow(running, waiting).await;
@@ -534,25 +638,35 @@ impl Shippers {
         }
     }
 
-    /// Running `launch`, by the version it recorded, else by what its vessel says: it is asked
-    /// where it has not said, and answers in [`Self::answered`].
-    fn running(&mut self, launch: &crew_sessions::CrewLaunch) -> Result<CrewLaunch, Waiting> {
-        let read = CrewLaunch::of(launch);
-        if !matches!(read, Err(NO_VERSION)) {
-            return read;
+    /// Running `launch`, by the version it recorded, else by what its vessel says: with `ask` it
+    /// is asked where it has not said, and answers in [`Self::answered`].
+    fn running(&mut self, launch: &crew_sessions::CrewLaunch, ask: bool) -> Result<CrewLaunch, Refusal> {
+        let why = match CrewLaunch::of(launch) {
+            Ok(read) => return Ok(read),
+            Err(why) => why,
+        };
+        if why != NO_VERSION {
+            return Err(Refusal::of(why, launch.agent(), None));
         }
+        // A vessel that has not said yet may: one that refused is not saved until it does.
+        let standing = |refused| if refused { Standing::NotSaved(NO_VERSION_TOLD.to_owned()) } else { Standing::Undecided };
         let environment = launch.environment();
         let refused = match self.versions.get(launch.name()) {
-            Some(Version::Is(version)) => return CrewLaunch::running(launch, version),
-            Some(Version::Asked { .. }) => return read,
+            Some(Version::Is(version)) => {
+                return CrewLaunch::running(launch, version).map_err(|why| Refusal::of(why, launch.agent(), Some(version)))
+            }
+            Some(Version::Asked { refused }) => return Err(Refusal { why, standing: standing(*refused) }),
             Some(Version::Refused) => true,
             None => false,
         };
         // A harness on a host may have been updated since the crew started, and a vessel not taken up
         // yet is asked once it registers.
         let on_host = environment == self.state.host_direct_environment_name || self.state.ssh_host.contains_key(environment);
-        let Some(agent) = launch.agent().filter(|_| !on_host && self.state.daemon.resolve_environment_ref(environment).is_some()) else {
-            return read;
+        if on_host {
+            return Err(Refusal::of(why, launch.agent(), None));
+        }
+        let Some(agent) = launch.agent().filter(|_| ask && self.state.daemon.resolve_environment_ref(environment).is_some()) else {
+            return Err(Refusal { why, standing: standing(refused) });
         };
         self.versions.insert(launch.name().to_owned(), Version::Asked { refused });
         let (state, answers, name) = (Arc::clone(&self.state), self.answers.0.clone(), launch.name().to_owned());
@@ -563,7 +677,27 @@ impl Shippers {
             // The shipping task has stopped.
             let _ = answers.send((name, said));
         });
-        read
+        Err(Refusal { why, standing: standing(refused) })
+    }
+
+    /// Running `launch`'s log is refused, standing with a person as `standing` says: one whose
+    /// session names no thread yet has no conversation, whatever refuses it.
+    fn refused(&mut self, launch: &crew_sessions::CrewLaunch, standing: Standing) {
+        let name = launch.name();
+        let crew = launch.crew_id().and_then(|session| self.crew(session).ok()?.ok());
+        match (crew, standing) {
+            (Some(crew), Standing::NotSaved(cause)) => {
+                self.undecided.remove(name);
+                self.shipments.unsaved.not_saved(name, crew.not_saved(), By::Launch, Cause::of(cause));
+            }
+            (Some(_), Standing::Undecided) => {
+                self.undecided.insert(name.to_owned());
+            }
+            _ => {
+                self.undecided.remove(name);
+                self.shipments.unsaved.forget(name);
+            }
+        }
     }
 
     /// Launch `name`'s vessel answered which harness version it runs.
@@ -579,6 +713,8 @@ impl Shippers {
                     warn!(launch = %name, %error, "session log: the harness did not say its version; asked again at the next change");
                 }
                 *version = Version::Refused;
+                // Its crew is not saved until its vessel says: looked at now, not asked again.
+                self.look(false).await;
             }
         }
     }
@@ -610,25 +746,99 @@ impl Shippers {
         }
         self.shipments.ended.send_replace(());
         self.unopened.retain(|name, _| running.iter().any(|launch| &launch.name == name));
+        let live = |name: &str| running.iter().any(|launch| launch.name == name) || self.waiting.contains_key(name);
+        self.shipments.unsaved.retain(live);
+        self.undecided.retain(|name| live(name));
         for launch in running {
             self.open(launch).await;
         }
+        self.tell().await;
+    }
+
+    /// Tells a person of the crews here whose conversations are not being saved, in one message
+    /// that says each cause and its crews as they are now, and withdraws it once none is left and
+    /// none is undecided.
+    async fn tell(&mut self) {
+        let causes = self.shipments.unsaved.causes();
+        let names: BTreeSet<String> = causes.keys().cloned().collect();
+        let home = self.state.daemon.message_primitives().home().to_owned();
+        let attentions = self.state.daemon.attentions();
+        if names.is_empty() {
+            if !self.undecided.is_empty() || self.told == Told::Nothing {
+                return;
+            }
+            match attentions.clear(&self.state.namespace, Sender::Vessels, &Subject::Host { host: home }).await {
+                Ok(()) => {
+                    if matches!(self.told, Told::Causes { .. }) {
+                        info!("session logs: every running crew's conversation is saved again");
+                    }
+                    self.told = Told::Nothing;
+                }
+                Err(error) => debug!(%error, "session logs: the person's message could not be withdrawn; tried again at the next change"),
+            }
+            return;
+        }
+        let reason = unsaved::reason(&self.state.daemon.home_named(&home).await, &causes);
+        // The same trouble while no new cause appears: its message is reworded as crews join and
+        // causes end, and one a person acknowledged stays quiet. A new cause is told afresh.
+        let began_at = match &self.told {
+            Told::Causes { names: told, reason: said, began_at } if names.is_subset(told) => {
+                if *said == reason {
+                    return;
+                }
+                *began_at
+            }
+            _ => flotilla_resources::clock::now(),
+        };
+        let attention = Attention::new(Fact::ConversationsUnsaved { host: home }, reason.clone(), began_at);
+        match attentions.raise(&self.state.namespace, &attention).await {
+            Ok(()) => {
+                warn!(causes = %names.iter().cloned().collect::<Vec<_>>().join("; "), "session logs: conversations are not being saved; a person is told");
+                self.told = Told::Causes { names, reason, began_at };
+            }
+            Err(error) => {
+                warn!(%error, "session logs: conversations are not being saved, and a person could not be told; tried again at the next change")
+            }
+        }
+    }
+
+    /// A stream's flushes began failing, or work again.
+    async fn flushed(&mut self, flushed: Flushed) {
+        let Flushed { launch, crew, store, error } = flushed;
+        let by = By::Stream { store: store.clone(), thread: crew.thread.clone() };
+        match error {
+            // A launch that stopped has its log closed: how that went is its end's to say.
+            Some(error) if self.shipments.ends().running.contains(&launch) => {
+                self.shipments.unsaved.not_saved(&launch, crew, by, Cause::store(&store, error));
+            }
+            _ => self.shipments.unsaved.saved(&launch, &by),
+        }
+        self.tell().await;
     }
 
     /// Opens `launch`'s stream in each store it is not open in, keeping the one of a thread its
     /// session has since left until the session's next activity. A crew left with a store
     /// unopened is kept, so its turn's end tries again.
     async fn open(&mut self, launch: CrewLaunch) {
-        let crew = match self.crew(&launch) {
+        let crew = match self.crew(&launch.agent_session) {
             Ok(Ok(crew)) => crew,
-            Ok(Err(why)) => return self.wait(&launch.name, why),
+            Ok(Err(why)) => {
+                // No thread named: no conversation yet.
+                self.undecided.remove(&launch.name);
+                self.shipments.unsaved.forget(&launch.name);
+                return self.wait(&launch.name, why);
+            }
             Err(error) => return warn!(launch = %launch.name, %error, "session log: not shipped"),
         };
         self.waiting.remove(&launch.name);
+        self.shipments.unsaved.saved(&launch.name, &By::Launch);
+        self.shipments.unsaved.runs(&launch.name, crew.thread.as_str());
         let missing: Vec<_> = {
             let mut streams = self.shipments.streams.lock().await;
             if streams.closed.contains(&launch.name) {
                 self.unopened.remove(&launch.name);
+                self.undecided.remove(&launch.name);
+                self.shipments.unsaved.forget(&launch.name);
                 return;
             }
             if let Some(shipped) = streams.shipped.get_mut(&launch.name).filter(|shipped| shipped.thread != crew.thread) {
@@ -640,20 +850,29 @@ impl Shippers {
             self.stores.iter().filter(|(store, _)| !shipped.is_some_and(|shipped| shipped.shipping.contains_key(store))).cloned().collect()
         };
         if missing.is_empty() {
+            self.undecided.remove(&launch.name);
             return;
         }
-        let source = match crew_source(&self.state, &launch).await {
+        let source = match transcript_source(&self.state, &launch).await {
             Ok(Some(source)) => source,
-            Ok(None) => return,
+            Ok(None) => {
+                self.undecided.remove(&launch.name);
+                self.shipments.unsaved.not_saved(&launch.name, crew.not_saved(), By::Launch, Cause::of(CANNOT_FOLLOW));
+                return;
+            }
             Err(error) => {
                 warn!(launch = %launch.name, %error, "session log: not shipped yet; tried again at the next change or turn end");
                 for (store, _) in &missing {
                     self.table.failed(&crew, store, error.clone());
                 }
+                // A vessel taken up after its crews started has no agent yet, or one that does not
+                // say yet what it can do. One whose agent stays away is told of by the watch on its link.
+                self.undecided.insert(launch.name.clone());
                 self.unopened.insert(launch.name.clone(), (crew.session, launch));
                 return;
             }
         };
+        self.undecided.remove(&launch.name);
         let key = StreamKey::new(&crew.harness, crew.thread.clone()).expect("a harness and thread a session declared");
         let mut opened = BTreeMap::new();
         for (store, objects) in missing {
@@ -663,11 +882,19 @@ impl Shippers {
                     let shipping = spawn(stream, Arc::new(follow), self.settings.clone());
                     self.table.shipping(&crew, &store, shipping.progress());
                     info!(launch = %launch.name, session = %crew.session, %store, "session log: shipping");
+                    self.shipments.unsaved.saved(&launch.name, &by(&store, &crew));
+                    self.watch_flushes(&launch.name, &crew, &store, shipping.progress());
                     opened.insert(store, shipping);
                 }
                 Err(error) => {
                     warn!(launch = %launch.name, %store, %error, "session log: not shipped yet; tried again at the next change or turn end");
                     self.table.failed(&crew, &store, error.to_string());
+                    self.shipments.unsaved.not_saved(
+                        &launch.name,
+                        crew.not_saved(),
+                        by(&store, &crew),
+                        Cause::store(&store, error.to_string()),
+                    );
                 }
             }
         }
@@ -721,6 +948,32 @@ impl Shippers {
         ship_memory(first).await;
     }
 
+    /// Reports to the shipping task each time the flushes of launch `launch`'s stream in `store`
+    /// begin failing or work again, until its shipping ends.
+    fn watch_flushes(&self, launch: &str, crew: &Crew, store: &str, mut progress: watch::Receiver<Progress>) {
+        let (flushes, launch, crew, store) = (self.flushes.0.clone(), launch.to_owned(), crew.not_saved(), store.to_owned());
+        tokio::spawn(async move {
+            let mut failing = false;
+            loop {
+                let error = progress.borrow_and_update().error.clone();
+                if error.is_some() != failing {
+                    failing = error.is_some();
+                    let flushed = Flushed { launch: launch.clone(), crew: crew.clone(), store: store.clone(), error };
+                    if flushes.send(flushed).is_err() {
+                        return;
+                    }
+                }
+                if progress.changed().await.is_err() {
+                    break;
+                }
+            }
+            // Its shipping ended: this stream fails no longer.
+            if failing {
+                let _ = flushes.send(Flushed { launch, crew, store, error: None });
+            }
+        });
+    }
+
     /// `session` was seen at `activity`: the threads it left are closed, and a turn's end ships
     /// every finished line.
     pub(super) async fn observed(&mut self, session: &str, activity: Activity) {
@@ -757,6 +1010,7 @@ impl Shippers {
                 memory.extend(shipped.memory.iter().cloned());
             }
         }
+        self.tell().await;
         ship_memory(memory).await;
     }
 
@@ -768,10 +1022,10 @@ impl Shippers {
         }
     }
 
-    /// `launch`'s crew, once its AgentSession has named its thread: no thread observed, no
+    /// The crew of AgentSession `session`, once it has named its thread: no thread observed, no
     /// stream key assumed.
-    fn crew(&self, launch: &CrewLaunch) -> Result<Result<Crew, Waiting>, String> {
-        let session = launch.agent_session.clone();
+    fn crew(&self, session: &str) -> Result<Result<Crew, Waiting>, String> {
+        let session = session.to_owned();
         let Some(found) = self.state.daemon.message_primitives().sessions().get(&session)? else { return Ok(Err(SESSION_ABSENT)) };
         let Some((harness, thread)) = found.state().identity() else { return Ok(Err(NOT_IDENTIFIED)) };
         let spec = found.spec();
@@ -779,8 +1033,14 @@ impl Shippers {
         let address = flotilla_engine_messages::session_address(&convoy.home, &convoy.name, role, &session)
             .ok_or_else(|| format!("session {session} has no address"))?;
         let memory = memory_key(harness, &convoy.name, &convoy.home, role)?;
-        Ok(Ok(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)?, memory }))
+        let (convoy, role) = (convoy.name.to_string(), role.to_string());
+        Ok(Ok(Crew { session, address, convoy, role, harness: harness.to_owned(), thread: ThreadId::new(thread)?, memory }))
     }
+}
+
+/// A crew's thread's stream in `store`.
+fn by(store: &str, crew: &Crew) -> By {
+    By::Stream { store: store.to_owned(), thread: crew.thread.to_string() }
 }
 
 /// Where `launch`'s transcript is shipped from, or none while its vessel's agent does not follow
@@ -1037,10 +1297,9 @@ fn listing(summary: StreamSummary, seat: Option<&SeatThread>) -> SessionLogListi
     }
 }
 
-#[async_trait]
-impl SessionLogReads for SessionLogReader {
-    async fn list(&self, convoy: Option<&str>) -> Result<Vec<SessionLogListing>, String> {
-        self.no_store()?;
+impl SessionLogReader {
+    /// The threads the stores hold; with `convoy`, only those its sessions ran.
+    async fn streams(&self, convoy: Option<&str>) -> Result<Vec<SessionLogListing>, String> {
         let seats = self.seat_threads().await?;
         let seat_of = |key: &StreamKey| {
             seats
@@ -1083,6 +1342,23 @@ impl SessionLogReads for SessionLogReader {
                 listing(summary, seat)
             })
             .collect())
+    }
+}
+
+#[async_trait]
+impl SessionLogReads for SessionLogReader {
+    async fn list(&self, convoy: Option<&str>) -> Result<(Vec<SessionLogListing>, Vec<SessionLogUnsaved>), String> {
+        self.no_store()?;
+        let unsaved = self.state()?.session_logs.get().map(|logs| logs.unsaved.shown(convoy)).unwrap_or_default();
+        match self.streams(convoy).await {
+            Ok(streams) => Ok((streams, unsaved)),
+            // A store that cannot be read is often why they are not saved: the reasons are the answer.
+            Err(error) if !unsaved.is_empty() => {
+                warn!(%error, "session logs: the stores could not be listed; only the crews not being saved are");
+                Ok((Vec::new(), unsaved))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn read(&self, harness: &str, thread: &str, from: Option<&str>, convoy: Option<&str>) -> Result<SessionLogPage, String> {

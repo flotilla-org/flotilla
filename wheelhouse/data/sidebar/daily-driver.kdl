@@ -77,8 +77,7 @@ workspace kind="session" {
 }
 
 // A project workspace's strip leaves finished convoys out. Nothing sets
-// strip-finished: the sidebar's levels choose what they show for themselves
-// (sidebar-rules.md, decision 12).
+// strip-finished.
 display-variable "strip-finished" type="bool" default=false label="Strip: finished" icon="F" persist=false
 
 visibility "wheelhouse/strip-active" {
@@ -116,16 +115,11 @@ roots "tree" {
 rule "project" kind="project" {
   role "card"
   apply-template "project/native"
-  // Each level's view menu turns on what its entries hide
-  // (sidebar-rules.md, decisions 10 and 12). An open subject shows whatever
-  // they say, with the line of parents up to it.
+  // A finished crew shows only while a workspace of its own is open, in the
+  // group ending its project (sidebar-rules.md, decision 15).
   children {
     sort "display.label" label="name"
-    sort "subject.state" label="state"
-    kind "convoy" collapsed=true order="display.label" {
-      hide "finished" { match "subject.state" value="Landed"; }
-      hide "finished" { match "subject.state" value="Abandoned"; }
-    }
+    kind "convoy" collapsed=true order="display.label" finished="Finished, still open"
   }
 }
 // A convoy's row is its workspace. The change requests and issues it links
@@ -136,16 +130,13 @@ rule "convoy" kind="convoy" {
   children {
     kind "cr" role="chip" inline=true tier="medium" order="display.label"
     kind "issue" role="chip" inline=true tier="medium" order="display.label" {
-      hide "issues" shown=true one="issue"
+      hide "issues" one="issue"
     }
     // Running sessions only: the tables keep ended ones.
     kind "session" order="display.label" {
       match "subject.state" value="Live"
     }
-    kind "convoy" collapsed=true order="display.label" {
-      hide "finished" { match "subject.state" value="Landed"; }
-      hide "finished" { match "subject.state" value="Abandoned"; }
-    }
+    kind "convoy" collapsed=true order="display.label" finished="Finished, still open"
   }
 }
 rule "session" kind="session" {

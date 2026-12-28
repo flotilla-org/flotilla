@@ -253,8 +253,7 @@ where
         // other provisioning kinds' tables and views would only lengthen each store's creation.
         let mut registry = KindRegistry::new();
         registry.register::<Resource<Machine<K>>>().expect("registry");
-        let connection = rusqlite::Connection::open_in_memory().expect("memory");
-        let store = Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("store")));
+        let store = Arc::new(StoreHandle::new(Store::in_memory(HOME, registry).expect("store")));
         let home = Home::<Machine<K>, StoreLog>::with_log(HOME, StoreLog::new(store.clone())).expect("valid declaration");
         home.create(NAME, K::request(), &MemoryLifecycleWorld::default(), Timestamp(0)).expect("created");
         Stored { home, store }

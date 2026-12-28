@@ -28398,6 +28398,12 @@ third_party.rust_library(
     deps = [":lazy_static-1"],
 )
 
+alias(
+    name = "shlex",
+    actual = ":shlex-2",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "shlex-2.0.1.crate",
     sha256 = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba",
