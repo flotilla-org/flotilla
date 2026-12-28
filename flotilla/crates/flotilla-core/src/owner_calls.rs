@@ -48,9 +48,7 @@ pub trait OwnerCalls: Send + Sync {
 
     /// GETs `target`, a path and query, at `home`, accepting `accept`; an error says why there is no
     /// answer. Dropping its body ends the read there.
-    async fn get(&self, home: &str, _target: &str, _accept: &str) -> Result<HomeAnswer, String> {
-        Err(format!("this host reads nothing at home {home}"))
-    }
+    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, String>;
 
     /// The name this host's way there gives `home`, for when no Host record of it is held.
     async fn name_of(&self, _home: &str) -> Option<String> {

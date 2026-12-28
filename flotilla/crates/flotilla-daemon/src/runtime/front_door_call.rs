@@ -7,7 +7,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
-    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -22,8 +21,10 @@ use flotilla_protocol::{
 use flotilla_schema::Token;
 use futures::StreamExt;
 use http_body_util::BodyExt;
+use hyper::{body::Incoming, http::request::Builder, Response};
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
+use tokio_util::task::AbortOnDropHandle;
 
 use super::tender_link::TenderControl;
 
@@ -77,13 +78,10 @@ impl OwnerCalls for FrontDoorCalls {
             Interface::Hosts.agree(theirs, "this host", &daemon.home_named(home).await).map_err(|refusal| refusal.to_string())?;
         }
         let door = self.doors.door(home).await?;
-        let read = tokio::time::timeout(ANSWERS_WITHIN, get(&door, target, accept, daemon.fleet_name())).await;
-        let why = match read {
-            Ok(Ok(answer)) => return Ok(answer),
-            Ok(Err(reason)) => reason,
-            Err(_) => format!("no answer in {}s", ANSWERS_WITHIN.as_secs()),
-        };
-        Err(format!("{}: {why}", door_of(&daemon.home_named(home).await, home)))
+        match get(&door, target, accept, daemon.fleet_name()).await {
+            Ok(answer) => Ok(answer),
+            Err(reason) => Err(format!("{}: {reason}", door_of(&daemon.home_named(home).await, home))),
+        }
     }
 
     async fn name_of(&self, home: &str) -> Option<String> {
@@ -91,31 +89,40 @@ impl OwnerCalls for FrontDoorCalls {
     }
 }
 
-/// How long a home has to start answering a read: a laptop put to sleep holds its connections open.
-const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
-
-/// GETs `target` at the front door whose local endpoint is `door`, stating this host's `fleet`.
-async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, String> {
+/// Sends `request` with `body` to the front door whose local endpoint is `door`, stating this
+/// host's `fleet`: the response, and the connection it comes over, which ends when dropped.
+async fn send(
+    door: &Path,
+    mut request: Builder,
+    body: Vec<u8>,
+    fleet: Option<&str>,
+) -> Result<(Response<Incoming>, AbortOnDropHandle<hyper::Result<()>>), String> {
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-    // The connection ends with the body it carries.
-    let connection = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(connection));
-    let mut request = hyper::Request::get(target);
+    let connection = AbortOnDropHandle::new(tokio::spawn(connection));
+    // The caller's trace continues at the home.
+    for (name, value) in flotilla_tracing::inject() {
+        request = request.header(name, value);
+    }
     if let Some(fleet) = fleet {
         request = request.header(FLEET_HEADER, fleet);
     }
     let request = request
         .header(hyper::header::HOST, "flotilla.local")
-        .header(hyper::header::ACCEPT, accept)
         .header(HEADER, Interface::Hosts.range().to_string())
-        .body(http_body_util::Empty::<Bytes>::new())
+        .body(http_body_util::Full::new(Bytes::from(body)))
         .map_err(|error| error.to_string())?;
-    let response = {
-        // The home answers through another process (Tender): its answer is the runtime's own work.
-        let _busy = rigging_process::busy::busy();
-        sender.send_request(request).await.map_err(|error| error.to_string())?
-    };
+    // The home answers through another process (Tender): its answer is the runtime's own work.
+    let _busy = rigging_process::busy::busy();
+    let response = sender.send_request(request).await.map_err(|error| error.to_string())?;
+    Ok((response, connection))
+}
+
+/// GETs `target` at the front door whose local endpoint is `door`, stating this host's `fleet`.
+async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Result<HomeAnswer, String> {
+    let request = hyper::Request::get(target).header(hyper::header::ACCEPT, accept);
+    let (response, connection) = send(door, request, Vec::new(), fleet).await?;
     let content_type = response.headers().get(hyper::header::CONTENT_TYPE).and_then(|value| value.to_str().ok());
     Ok(HomeAnswer {
         status: response.status().as_u16(),
@@ -135,32 +142,11 @@ async fn get(door: &Path, target: &str, accept: &str, fleet: Option<&str>) -> Re
 /// following its progress until its outcome. `Err` is a call that was never answered: the door
 /// could not be reached.
 async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
-    let body = Encoding::Cbor.encode(call)?;
-    let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
-    let (mut sender, connection) =
-        hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-    // The connection ends with this call: dropping the call closes it, which cancels the command.
-    let _connection = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(connection));
-    let mut request = hyper::Request::post("/v1/commands");
-    // The caller's trace continues at the home.
-    for (name, value) in flotilla_tracing::inject() {
-        request = request.header(name, value);
-    }
-    if let Some(fleet) = fleet {
-        request = request.header(FLEET_HEADER, fleet);
-    }
-    let request = request
-        .header(hyper::header::HOST, "flotilla.local")
+    let request = hyper::Request::post("/v1/commands")
         .header(hyper::header::ACCEPT, Encoding::Cbor.sequence_type())
-        .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type())
-        .header(HEADER, Interface::Hosts.range().to_string())
-        .body(http_body_util::Full::new(Bytes::from(body)))
-        .map_err(|error| error.to_string())?;
-    let response = {
-        // The home answers through another process (Tender): its answer is the runtime's own work.
-        let _busy = rigging_process::busy::busy();
-        sender.send_request(request).await.map_err(|error| error.to_string())?
-    };
+        .header(hyper::header::CONTENT_TYPE, Encoding::Cbor.content_type());
+    // Dropping the call closes the connection, which cancels the command.
+    let (response, _connection) = send(door, request, Encoding::Cbor.encode(call)?, fleet).await?;
     let status = response.status();
     let mut body = response.into_body();
     if !status.is_success() {
