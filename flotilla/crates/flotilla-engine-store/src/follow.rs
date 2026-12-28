@@ -64,8 +64,9 @@ pub fn since(
             let page = read.changes_since(home, after, PAGE)?;
             let Some(end) = page.last().map(|event| event.home_seq) else {
                 // A home's sequence moves without entries for an empty change (a launch number
-                // reserved), which wrote nothing, unless an expunge passed the cursor. Another
-                // home's moves so by a snapshot too, which wrote what it holds.
+                // reserved), which wrote nothing. A cursor behind a snapshot or an expunge is
+                // below the floor; `wrote_nothing` finds a gap in another home's log, which
+                // `append` accepts.
                 let empty = home == read.home() || flotilla_schema_sqlite::stream::wrote_nothing(read, home, after, last)?;
                 if empty && read.resume_floor(home)? <= after {
                     after = last;

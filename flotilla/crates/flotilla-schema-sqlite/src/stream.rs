@@ -112,7 +112,8 @@ pub fn continues(read: &mut impl crate::LogReads, home: &str, after: u64, last: 
 }
 
 /// Whether `home`'s sequence moved from `after` to `last` by changes that wrote no entry, each held
-/// here: nothing it holds changed. A home caught up from a snapshot lacks sequences between.
+/// here: nothing it holds changed. False for a gap between them, which `append` accepts; a cursor
+/// behind a snapshot is below the resume floor, which the caller checks.
 pub fn wrote_nothing(read: &mut impl crate::LogReads, home: &str, after: u64, last: u64) -> Result<bool, StoreError> {
     Ok(read.change_seqs(home, after, last.saturating_add(1))?.len() as u64 == last.saturating_sub(after))
 }

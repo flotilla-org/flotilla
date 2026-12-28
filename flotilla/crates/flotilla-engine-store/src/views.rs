@@ -683,8 +683,9 @@ impl LogSource for StoreLogSource {
                         .collect(),
                 ),
                 true if after == last => Tail::Entries(Vec::new()),
-                // A home's sequence moves without entries for an empty change, which wrote nothing.
-                // Another home's moves so by a snapshot too, which wrote what it holds.
+                // A home's sequence moves without entries for an empty change, which wrote nothing. A
+                // cursor behind a snapshot is cut by the floor above; this finds a gap in another
+                // home's log, which `append` accepts.
                 true if own || flotilla_schema_sqlite::stream::wrote_nothing(read, home, after, last)? => Tail::Skipped(last),
                 true => Tail::Cut,
             })
