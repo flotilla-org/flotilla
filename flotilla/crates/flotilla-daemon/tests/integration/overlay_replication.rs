@@ -551,7 +551,10 @@ mod governor_template {
         assert!(live.next().is_none(), "one live governor");
         let snapshot = backend
             .keyed::<WorkflowTemplate>()
-            .get("flotilla", convoy.launch.admission.workflow_template.as_deref().expect("its workflow snapshot"))
+            .get(
+                "flotilla",
+                convoy.launch.admission.as_ref().expect("started").workflow_template.as_deref().expect("its workflow snapshot"),
+            )
             .await
             .expect("admission's immutable workflow snapshot");
         (convoy, snapshot.spec)

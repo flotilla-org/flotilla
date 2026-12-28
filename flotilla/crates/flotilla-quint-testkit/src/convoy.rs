@@ -128,20 +128,24 @@ pub fn request_of(v: &Value, launch_of: &str) -> ConvoyRequest {
     let duties = pairs(&v["duties"]).iter().map(|p| (DutyId(id(&p[0])), duty_of(&p[1]))).collect();
     let mut seats: Vec<Seat> = text_keyed(&v["seats"]).into_iter().map(|(name, seat)| seat_of(name, seat)).collect();
     seats.sort_by_key(|seat| seat.parent.is_some());
+    // The spec's convoy without a seat is one whose crew has not started: it wants a configuration.
+    let crewed = !seats.is_empty();
+    let document = || Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze");
     ConvoyRequest {
+        wanted: (!crewed).then(document),
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: launch_of.into(),
-        workflow_ref: "w".into(),
-        admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+        workflow_ref: crewed.then(|| "w".into()),
+        admission: crewed.then(document),
         project: address(&v["project"]),
         promises,
         duties,
         seats,
         priority: Priority(id(&v["priority"])),
-        kinds: kinds(),
+        kinds: crewed.then(kinds),
         features: Default::default(),
     }
 }

@@ -524,7 +524,7 @@ impl MemoryState {
     pub(crate) fn install(&mut self, log: &str, position: u64, parts: &[SnapshotPart]) -> Result<(), StateError> {
         let mut known = Vec::new();
         let mut unknown = OrdMap::new();
-        for part in parts {
+        for part in parts.iter().filter(|part| !self.schema.codec.retired(&part.kind)) {
             let second = match self.schema.codec.knows(&part.kind) {
                 Some(kind) => {
                     let second = known.iter().any(|(held, _)| *held == kind);
@@ -583,7 +583,7 @@ impl EngineState for MemoryState {
     }
 
     fn knows(&self, kind: &str) -> bool {
-        self.schema.codec.knows(kind).is_some()
+        self.schema.codec.knows(kind).is_some() || self.schema.codec.retired(kind)
     }
 
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {

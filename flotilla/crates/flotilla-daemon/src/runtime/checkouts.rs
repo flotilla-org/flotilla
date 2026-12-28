@@ -206,13 +206,12 @@ impl HolderInputs for ConvoyHolderInputs {
             CheckoutSpec::Worktree(_) | CheckoutSpec::Observed(_) => CloneCredentials::default(),
         };
         Ok(CheckoutInputs {
-            continuing: convoy.launch.admission.continuation.as_ref() == Some(repo_ref),
+            continuing: convoy.launch.admission.as_ref().and_then(|admission| admission.continuation.as_ref()) == Some(repo_ref),
             credentials,
             owner,
             repository_url: convoy
                 .launch
-                .admission
-                .repositories
+                .repositories()
                 .iter()
                 .find(|repository| repository.repo_ref == *repo_ref)
                 .map(|repository| repository.url.clone()),

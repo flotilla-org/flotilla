@@ -194,7 +194,7 @@ impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationS
             .every()?
             .records
             .into_iter()
-            .flat_map(|convoy| convoy.admission.issues().cloned().collect::<Vec<_>>())
+            .flat_map(|convoy| convoy.issues().cloned().collect::<Vec<_>>())
             .map(|issue| issue.reference)
             .find(|reference| issue_reference_address(reference, &forges).is_ok_and(|address| &address == subject.address()))
             .unwrap_or(fallback);
@@ -314,9 +314,7 @@ impl ProviderChangeRequestObservationSource {
         let forges = self.reads.forges.definitions(subject.namespace()).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
         for convoy in convoys {
-            if let Some(bound) =
-                convoy.launch.admission.change_request().filter(|bound| bound.repository_ref == repository.object.spec.key())
-            {
+            if let Some(bound) = convoy.launch.change_request().filter(|bound| bound.repository_ref == repository.object.spec.key()) {
                 if let Ok(number) = bound.id.parse() {
                     numbers.insert(number);
                 }

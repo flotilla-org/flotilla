@@ -541,7 +541,7 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     let convoys = daemon.engine_convoys();
     let admit_undecodable = |name: &str| {
         let mut request = convoy_map::request(&engine_convoy(name, convoy_spec("w"))).expect("request");
-        request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
+        request.admission = Some(Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze"));
         let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
         let launch = convoys.reserve(name, now).expect("reserve");
         let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);

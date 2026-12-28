@@ -95,6 +95,9 @@ pub struct Table {
     pub generated: Vec<ColumnDef>,
     /// Tag and presence guards, in the order they were declared; each renders as one table CHECK.
     pub guards: Vec<Guard>,
+    /// Rules between columns no one optional value or tag holds together; each renders as one
+    /// table CHECK, after the guards.
+    pub rules: Vec<Rule>,
     /// The data enums expanded into this table's columns, outermost and nested.
     pub enums: Vec<Expansion>,
     /// The column-shaped fields of the struct whose rows this table holds, in declaration order:
@@ -310,6 +313,28 @@ pub struct Guard {
     pub absent: Vec<String>,
     /// Columns that must be null while the guard does not hold: a presence guard's other columns.
     pub otherwise: Vec<String>,
+}
+
+/// A rule between the columns of one row that no value's shape gives (a [`Guard`] is what a tag or
+/// an optional value gives).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rule {
+    /// The columns are null together or not at all.
+    Together(&'static [&'static str]),
+    /// At least one of the columns is not null.
+    AnyOf(&'static [&'static str]),
+    /// While `count` is not 0, `needs` is not null.
+    Counted { count: &'static str, needs: &'static str },
+}
+
+impl Rule {
+    /// The columns it reads.
+    pub fn columns(&self) -> Vec<&'static str> {
+        match self {
+            Rule::Together(columns) | Rule::AnyOf(columns) => columns.to_vec(),
+            Rule::Counted { count, needs } => vec![count, needs],
+        }
+    }
 }
 
 /// The columns a data enum expands into in one table: its tag and every column its variants'

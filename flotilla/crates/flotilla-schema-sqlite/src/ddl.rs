@@ -13,7 +13,7 @@
 use std::fmt::Write as _;
 
 use flotilla_schema::Code;
-use flotilla_schema::{ColumnDef, ColumnType, Condition, Guard, Index, Table, TableRole, TableSet, When};
+use flotilla_schema::{ColumnDef, ColumnType, Condition, Guard, Index, Rule, Table, TableRole, TableSet, When};
 
 /// The shared table naming every code: one row per (kind, field, code), `name` the Rust name of
 /// the variant carrying it. `kind` is the kind code and `field` the code column: its name on the
@@ -240,6 +240,7 @@ pub(crate) fn create_table(set: &TableSet, table: &Table, exists: &str) -> Strin
         lines.push(format!("{foreign} ON DELETE CASCADE"));
     }
     lines.extend(table.guards.iter().map(|guard| format!("CHECK ({})", guard.check_with("\n      "))));
+    lines.extend(table.rules.iter().map(|rule| format!("CHECK ({})", rule_sql(rule))));
     // Child tables cluster on their primary key, so loading one owner's rows is one range of one b-tree.
     let options = if table.parent.is_some() { "STRICT, WITHOUT ROWID" } else { "STRICT" };
     format!("CREATE TABLE {exists}{} (\n  {}\n) {options}", quote_ident(&table.name), lines.join(",\n  "))
@@ -276,6 +277,22 @@ pub(crate) fn column(column: &ColumnDef) -> String {
         let _ = write!(out, " DEFAULT {default}");
     }
     out
+}
+
+/// SQLite rendering of a rule between columns.
+fn rule_sql(rule: &Rule) -> String {
+    match rule {
+        Rule::Together(columns) => {
+            let absent: Vec<String> = columns.iter().map(|name| format!("({} IS NULL)", quote_ident(name))).collect();
+            let same: Vec<String> = absent.iter().skip(1).map(|other| format!("{} = {other}", absent[0])).collect();
+            same.join(" AND ")
+        }
+        Rule::AnyOf(columns) => {
+            let present: Vec<String> = columns.iter().map(|name| format!("{} IS NOT NULL", quote_ident(name))).collect();
+            present.join(" OR ")
+        }
+        Rule::Counted { count, needs } => format!("{} = 0 OR {} IS NOT NULL", quote_ident(count), quote_ident(needs)),
+    }
 }
 
 /// SQLite rendering of a structured row guard.

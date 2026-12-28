@@ -36,16 +36,17 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         .create(
             name,
             ConvoyRequest {
+                wanted: None,
                 started_by: None,
                 title: None,
                 branches: Vec::new(),
                 role: String::new(),
                 launch_of: name.into(),
-                workflow_ref: "w".into(),
-                admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+                workflow_ref: Some("w".into()),
+                admission: Some(Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze")),
                 project,
                 priority: Priority(0),
-                kinds: Frozen::new(PromiseKinds::default()).unwrap(),
+                kinds: Some(Frozen::new(PromiseKinds::default()).unwrap()),
                 seats: vec![seat(&a, None), seat(&b, Some(a.clone())), seat(&child, Some(b.clone()))],
                 promises: BTreeMap::from([(
                     PromiseId(9),

@@ -298,7 +298,7 @@ impl ActiveConvoys {
 }
 
 fn requires_inhibitor(convoy: &ConvoyRead, host_id: &flotilla_protocol::CanonicalHostId) -> bool {
-    let placement = convoy.launch.admission.placement_decision.as_ref();
+    let placement = convoy.launch.placement();
     !convoy.is_over() && placement.is_none_or(|decision| &decision.target_host.reference == host_id)
 }
 
@@ -643,7 +643,7 @@ mod tests {
     /// `phase` is Landed; returns the launch.
     async fn create_convoy(home: &EngineHome, name: &str, phase: ConvoyPhase, target_host: Option<&str>) -> String {
         let mut draft = convoy(name, convoy_spec(), single_agent("coder"));
-        Arc::make_mut(&mut draft.admission).placement_decision = target_host.map(placed_on);
+        draft.admission_mut().expect("started").placement_decision = target_host.map(placed_on);
         let launch = home.launch(draft).await;
         if phase == ConvoyPhase::Landed {
             land_convoy(home, &launch).await;

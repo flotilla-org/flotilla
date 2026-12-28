@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId, TUI_SHAPE};
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
 use flotilla_protocol::arg::shell_quote;
-use flotilla_resources::{convoy_records::ConvoyRecord, AdmissionDocument, FulfilmentGrant, TerminalAttentionState, TerminalBrief};
+use flotilla_resources::{convoy_records::ConvoyRecord, FulfilmentGrant, TerminalAttentionState, TerminalBrief};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -191,7 +191,7 @@ impl CrewBriefRenderOptions {
     /// The pinned exit declaration is the same signal used by convoy exit
     /// instantiation: an absent declaration keeps the convoy standing.
     fn for_convoy(mut self, convoy: &ConvoyRecord) -> Self {
-        self.is_standing = convoy.ensured_from().is_some() || convoy.admission.workflow_snapshot.exit.is_none();
+        self.is_standing = convoy.ensured_from().is_some() || convoy.workflow().exit.is_none();
         self
     }
 }
@@ -313,8 +313,8 @@ impl<'a> CrewAssignment<'a> {
     pub fn of_seat(prompt: Option<&'a str>, convoy: &ConvoyRecord) -> Self {
         match prompt {
             Some(prompt) => CrewAssignment::Prompt(prompt),
-            None if convoy.admission.issues().next().is_some() => CrewAssignment::CarriedIssue,
-            None if convoy.admission.change_request().is_some() => CrewAssignment::CarriedChangeRequest,
+            None if convoy.issues().next().is_some() => CrewAssignment::CarriedIssue,
+            None if convoy.change_request().is_some() => CrewAssignment::CarriedChangeRequest,
             None => CrewAssignment::Unassigned,
         }
     }
@@ -451,15 +451,14 @@ fn is_block_only_override(source: &str) -> bool {
 /// Multi-repository follows the convoy's repository count, not the vessel's scope
 /// length, because that count decides the on-disk layout (`vessel.rs`).
 pub fn multi_repository_checkouts<'a>(
-    convoy: &'a AdmissionDocument,
+    repositories: &'a [flotilla_resources::ConvoyRepositorySpec],
     repository_refs: &[flotilla_resources::RepositoryKey],
     work_dir: &str,
 ) -> Vec<(&'a flotilla_resources::ConvoyRepositorySpec, String)> {
-    if convoy.repositories.len() < 2 {
+    if repositories.len() < 2 {
         return Vec::new();
     }
-    convoy
-        .repositories
+    repositories
         .iter()
         .filter(|repository| repository_refs.contains(&repository.repo_ref))
         .map(|repository| (repository, format!("{}/{}", work_dir.trim_end_matches('/'), repository.workspace_slug)))
@@ -517,13 +516,12 @@ pub(crate) fn append_convoy_work_context(
     credential_scopes: &BTreeMap<String, BTreeSet<flotilla_resources::RepositoryKey>>,
     work_dir: Option<&str>,
 ) {
-    let checkouts = work_dir.map(|dir| multi_repository_checkouts(&convoy.admission, repository_refs, dir)).unwrap_or_default();
+    let checkouts = work_dir.map(|dir| multi_repository_checkouts(convoy.repositories(), repository_refs, dir)).unwrap_or_default();
     // Governors orient against live project membership. Delivery crews
     // retain admitted repository URLs and target refs as their delivery contract.
     let repositories = (convoy.role() != "governor").then(|| {
         convoy
-            .admission
-            .repositories
+            .repositories()
             .iter()
             .filter(|repository| repository_refs.contains(&repository.repo_ref))
             .map(|repository| {
@@ -536,7 +534,7 @@ pub(crate) fn append_convoy_work_context(
                 let root = match (checkout, work_dir) {
                     (Some(checkout), _) => checkout.trim_end_matches('/').to_owned(),
                     (None, Some(work_dir)) => work_dir.trim_end_matches('/').to_owned(),
-                    (None, None) if convoy.admission.repositories.len() > 1 => format!("./{}", repository.workspace_slug),
+                    (None, None) if convoy.repositories().len() > 1 => format!("./{}", repository.workspace_slug),
                     (None, None) => ".".to_owned(),
                 };
                 WorkContextRepository {
@@ -565,8 +563,7 @@ pub(crate) fn append_convoy_work_context(
                 .map(|repo_ref| WorkContextScopeRepository {
                     repo_ref: repo_ref.to_string(),
                     url: convoy
-                        .admission
-                        .repositories
+                        .repositories()
                         .iter()
                         .find(|repository| &repository.repo_ref == repo_ref)
                         .map(|repository| repository.url.as_str()),
@@ -575,7 +572,6 @@ pub(crate) fn append_convoy_work_context(
         })
         .collect::<Vec<_>>();
     let issues = convoy
-        .admission
         .issues()
         .map(|issue| WorkContextIssue {
             service: issue.reference.source.service.to_string(),
@@ -592,19 +588,19 @@ pub(crate) fn append_convoy_work_context(
     content.push_str(&prompts::render(
         prompts::WORK_CONTEXT,
         minijinja::context! {
-            branch => convoy.admission.r#ref,
+            branch => convoy.branch(),
             project => convoy.project,
             repositories,
             work_dir,
             common_parent => work_dir.filter(|_| !checkouts.is_empty()),
             credential_scopes,
-            change_request => convoy.admission.change_request().map(|change_request| minijinja::context! {
+            change_request => convoy.change_request().map(|change_request| minijinja::context! {
                 id => change_request.id,
                 title => change_request.title,
                 repository_ref => change_request.repository_ref.to_string(),
             }),
             issues,
-            instruction => convoy.admission.instruction,
+            instruction => convoy.admission.as_ref().and_then(|admission| admission.instruction.as_deref()),
         },
     ));
 }
@@ -1965,7 +1961,7 @@ mod tests {
     #[test]
     fn governor_work_context_references_live_island() {
         let (mut convoy, repository_key) = convoy_brief_fixture();
-        Arc::make_mut(&mut convoy.admission).role = "governor".into();
+        convoy.admission_mut().expect("started").role = "governor".into();
         convoy.project = "porthole".into();
         let mut content = String::new();
         append_convoy_work_context(&mut content, &convoy, &[repository_key], &BTreeMap::new(), None);
@@ -1977,7 +1973,9 @@ mod tests {
     #[test]
     fn standing_brief_keeps_the_convoy_active_across_tasks() {
         let (mut convoy, _) = convoy_brief_fixture();
-        Arc::make_mut(&mut convoy.admission)
+        convoy
+            .admission_mut()
+            .expect("started")
             .provenance
             .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
         let content = build_convoy_crew_brief_with_options(
@@ -2479,14 +2477,14 @@ mod tests {
     #[test]
     fn multi_repository_work_context_names_each_checkout_path() {
         let (mut convoy, first) = convoy_brief_fixture();
-        let mut second_repository = convoy.admission.repositories[0].clone();
+        let mut second_repository = convoy.repositories()[0].clone();
         let second = RepositoryKey("repo_gadgets".to_string());
         second_repository.repo_ref = second.clone();
         second_repository.url = "https://github.com/flotilla-org/gadgets".into();
         second_repository.workspace_slug = "gadgets".into();
-        Arc::make_mut(&mut convoy.admission).repositories[0].workspace_slug = "widgets".into();
-        Arc::make_mut(&mut convoy.admission).repositories.push(second_repository);
-        Arc::make_mut(&mut convoy.admission).r#ref = Some("feature".into());
+        convoy.admission_mut().expect("started").repositories[0].workspace_slug = "widgets".into();
+        convoy.admission_mut().expect("started").repositories.push(second_repository);
+        convoy.admission_mut().expect("started").r#ref = Some("feature".into());
         let mut content = String::new();
         append_convoy_work_context(&mut content, &convoy, &[first, second], &BTreeMap::new(), Some("/work/convoy/feature"));
         assert!(
@@ -2504,7 +2502,7 @@ mod tests {
     #[test]
     fn work_context_names_the_projects_subpaths() {
         let (mut convoy, first) = convoy_brief_fixture();
-        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        convoy.admission_mut().expect("started").repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut single = String::new();
         append_convoy_work_context(&mut single, &convoy, std::slice::from_ref(&first), &BTreeMap::new(), Some("/work/batch"));
         assert!(
@@ -2513,15 +2511,15 @@ mod tests {
             ),
             "{single}"
         );
-        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = vec!["flotilla".into()];
+        convoy.admission_mut().expect("started").repositories[0].subpaths = vec!["flotilla".into()];
 
-        let mut second_repository = convoy.admission.repositories[0].clone();
+        let mut second_repository = convoy.repositories()[0].clone();
         let second = RepositoryKey("repo_gadgets".to_string());
         second_repository.repo_ref = second.clone();
         second_repository.workspace_slug = "gadgets".into();
         second_repository.subpaths = vec!["cleat".into(), "rigging".into()];
-        Arc::make_mut(&mut convoy.admission).repositories[0].workspace_slug = "widgets".into();
-        Arc::make_mut(&mut convoy.admission).repositories.push(second_repository);
+        convoy.admission_mut().expect("started").repositories[0].workspace_slug = "widgets".into();
+        convoy.admission_mut().expect("started").repositories.push(second_repository);
         let mut multi = String::new();
         append_convoy_work_context(&mut multi, &convoy, &[first, second], &BTreeMap::new(), Some("/work/batch"));
         assert!(multi.contains("    Project subpath `flotilla` (`/work/batch/widgets/flotilla`)"), "{multi}");
@@ -2536,7 +2534,7 @@ mod tests {
         append_convoy_work_context(
             &mut admitted,
             &convoy,
-            &[convoy.admission.repositories[0].repo_ref.clone(), convoy.admission.repositories[1].repo_ref.clone()],
+            &[convoy.repositories()[0].repo_ref.clone(), convoy.repositories()[1].repo_ref.clone()],
             &BTreeMap::new(),
             None,
         );
@@ -2548,27 +2546,15 @@ mod tests {
             "{admitted}"
         );
 
-        Arc::make_mut(&mut convoy.admission).repositories.truncate(1);
-        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        convoy.admission_mut().expect("started").repositories.truncate(1);
+        convoy.admission_mut().expect("started").repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut admitted_single = String::new();
-        append_convoy_work_context(
-            &mut admitted_single,
-            &convoy,
-            &[convoy.admission.repositories[0].repo_ref.clone()],
-            &BTreeMap::new(),
-            None,
-        );
+        append_convoy_work_context(&mut admitted_single, &convoy, &[convoy.repositories()[0].repo_ref.clone()], &BTreeMap::new(), None);
         assert!(admitted_single.contains("    Project subpaths `flotilla` (`./flotilla`), `drydock` (`./drydock`)"), "{admitted_single}");
 
-        Arc::make_mut(&mut convoy.admission).repositories[0].subpaths = Vec::new();
+        convoy.admission_mut().expect("started").repositories[0].subpaths = Vec::new();
         let mut whole = String::new();
-        append_convoy_work_context(
-            &mut whole,
-            &convoy,
-            &[convoy.admission.repositories[0].repo_ref.clone()],
-            &BTreeMap::new(),
-            Some("/work"),
-        );
+        append_convoy_work_context(&mut whole, &convoy, &[convoy.repositories()[0].repo_ref.clone()], &BTreeMap::new(), Some("/work"));
         assert!(!whole.contains("Project subpath"), "a whole-repository Project names none: {whole}");
     }
 
@@ -2577,10 +2563,12 @@ mod tests {
         let (mut convoy, _) = convoy_brief_fixture();
         let standing = |convoy: &ConvoyRecord| CrewBriefRenderOptions::default().for_convoy(convoy).is_standing;
         assert!(!standing(&convoy), "its workflow declares an exit");
-        let exit = Arc::make_mut(&mut convoy.admission).workflow_snapshot.exit.take();
+        let exit = convoy.admission_mut().expect("started").workflow_snapshot.exit.take();
         assert!(standing(&convoy));
-        Arc::make_mut(&mut convoy.admission).workflow_snapshot.exit = exit;
-        Arc::make_mut(&mut convoy.admission)
+        convoy.admission_mut().expect("started").workflow_snapshot.exit = exit;
+        convoy
+            .admission_mut()
+            .expect("started")
             .provenance
             .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
         assert!(standing(&convoy));

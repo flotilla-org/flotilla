@@ -93,7 +93,7 @@ pub use code::{code_value, decode_code, decode_open_code};
 pub use code::{Code, CodeError, Unknown, ADDRESS_DOMAIN, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN};
 pub use codec::{DecodeError, Decoder, EncodeError, Encoder};
 pub use descriptor::{
-    ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Part, Reach,
+    ColumnDef, ColumnType, Condition, Described, DescriptorError, Expansion, FieldColumns, Guard, Index, IndexProblem, Part, Reach, Rule,
     SchemaMode, Subject, Table, TableRole, TableSet, When, RECORD_VERSION, RESERVED_RECORD_COLUMNS, RESERVED_ROOT_COLUMNS, SHARED_NAMES,
     VIEW_SUFFIX,
 };

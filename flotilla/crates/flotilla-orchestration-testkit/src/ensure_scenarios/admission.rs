@@ -106,7 +106,10 @@ pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_
     let running = admitted.convoy_ref.clone().expect("running convoy");
     assert_eq!(admitted.last_failure, None, "the admitted configuration is the declared one");
     let running_generation = generation(&daemon, &running);
-    assert!(running_generation.launch.admission.ensure_admission.is_some(), "its generation records the configuration that admitted it");
+    assert!(
+        running_generation.launch.admission.as_ref().expect("started").ensure_admission.is_some(),
+        "its generation records the configuration that admitted it"
+    );
     let mut changed = first.spec.clone();
     changed.presents_as = Some("project".into());
     ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), changed.clone()).await.expect("change declaration");
@@ -168,8 +171,14 @@ pub async fn explicit_ensure_roll_applies_current_config_in_place() {
     assert_eq!(rolled_role.last_failure, None, "the convoy runs the declared configuration");
     let convoy = generation(&daemon, &old_ref);
     assert!(!convoy.phase.is_terminal(), "the rolled convoy stays open");
-    assert_eq!(convoy.launch.admission.provenance.get(PRESENTS_AS_ANNOTATION).map(String::as_str), Some("project"));
-    assert_eq!(convoy.launch.admission.ensure_admission.as_ref().map(|config| config.presents_as.as_deref()), Some(Some("project")));
+    assert_eq!(
+        convoy.launch.admission.as_ref().expect("started").provenance.get(PRESENTS_AS_ANNOTATION).map(String::as_str),
+        Some("project")
+    );
+    assert_eq!(
+        convoy.launch.admission.as_ref().expect("started").ensure_admission.as_ref().map(|config| config.presents_as.as_deref()),
+        Some(Some("project"))
+    );
     let again = daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("repeated roll is a no-op without drift");
     assert!(again.contains("no configuration drift"), "{again}");
     assert_eq!(quartermaster(&daemon).await.convoy_ref.as_deref(), Some(old_ref.as_str()));
@@ -252,7 +261,7 @@ pub async fn standing_readmission_writes_a_new_brief_artifact() {
         assert_eq!(role, "governor");
         assert!(String::from_utf8_lossy(body).contains(convoy));
         let admitted = generation(&daemon, convoy);
-        assert!(admitted.launch.admission.brief_artifacts);
+        assert!(admitted.launch.admission.as_ref().expect("started").brief_artifacts);
     }
 }
 
@@ -451,7 +460,8 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("first convoy ref");
     let first = generation(&daemon, &first_ref);
-    let workflow_snapshot_ref = first.launch.admission.workflow_template.clone().expect("workflow archive pointer");
+    let workflow_snapshot_ref =
+        first.launch.admission.as_ref().expect("started").workflow_template.clone().expect("workflow archive pointer");
 
     let principal = PrincipalRef::implicit_for_namespace("flotilla");
     daemon.crew().abandon(&first_ref, "operator requested replacement", Some(&principal)).await.expect("abandon generation");
@@ -473,7 +483,7 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
     assert_eq!(abandoned.launch.launch, first.launch.launch);
     assert_eq!(abandoned.phase, ConvoyPhase::Abandoned);
     assert_eq!(abandoned.message(), Some("operator requested replacement"));
-    assert_eq!(abandoned.launch.admission.workflow_template, Some(workflow_snapshot_ref));
+    assert_eq!(abandoned.launch.admission.as_ref().expect("started").workflow_template, Some(workflow_snapshot_ref));
     assert!(open_generation(&daemon).launch.launch > first.launch.launch);
 }
 

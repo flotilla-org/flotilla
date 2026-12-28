@@ -244,6 +244,6 @@ pub fn inbox_convoy(reads: &dyn LifecycleReads, inbox: &flotilla_address::Addres
 
 /// The vessel `convoy`'s workflow seats `role` on.
 pub fn seated_vessel<'a>(convoy: &'a ConvoyRecord, role: &str) -> Option<&'a str> {
-    let vessels = &convoy.admission.workflow_snapshot.vessels;
+    let vessels = &convoy.workflow().vessels;
     vessels.iter().find(|vessel| vessel.crew.iter().any(|member| member.role == role)).map(|vessel| vessel.name.as_str())
 }

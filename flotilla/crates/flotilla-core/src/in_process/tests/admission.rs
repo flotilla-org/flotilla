@@ -174,7 +174,7 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
 
     let claim = change_request_subjects_from_claim(
         "https://forgejo.lab.flotilla.work/robert/ghostty-ops/pulls/18",
-        &convoy.launch.admission.repositories,
+        convoy.launch.repositories(),
         &[forge],
     );
     assert_eq!(claim.len(), 1);
@@ -318,9 +318,9 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
     assert_eq!(convoys.len(), 1);
     // The winner records the checkout it adopts for its vessel to request (#3108); the loser
     // publishes no checkout of its own.
-    assert_eq!(convoys[0].launch.admission.adopted_checkout_refs.len(), 1);
+    assert_eq!(convoys[0].launch.adopted_checkouts().len(), 1);
     assert!(flotilla_resources::convoy::adopted_checkout(&convoys[0]).is_some(), "adopted checkout recorded");
-    let owned = convoys[0].launch.admission.adopted_checkout_refs.values().cloned().collect::<BTreeSet<_>>();
+    let owned = convoys[0].launch.adopted_checkouts().values().cloned().collect::<BTreeSet<_>>();
     let discovered = daemon.discovered_checkouts().all();
     assert!(discovered.iter().all(|checkout| owned.contains(&checkout.name)), "loser must not publish an orphan discovered checkout");
 }

@@ -85,13 +85,11 @@ fn targets(decision: &PlacementDecision, host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::{convoy_reads, convoy_reads::sample_workflow, ConvoyPhase, VesselRequirement};
     use chrono::{TimeZone, Utc};
     use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementTargetHost};
     use hegel::generators as gs;
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::{convoy_reads, convoy_reads::sample_workflow, ConvoyPhase, VesselRequirement};
 
     fn decision(host: &str) -> PlacementDecision {
         PlacementDecision {
@@ -130,7 +128,7 @@ mod tests {
                 .map(|vessel| VesselRequirement::builder().name(format!("v{vessel}")).crew(Vec::new()).build())
                 .collect();
             let mut read = convoy_reads::sample(&name, workflow);
-            Arc::make_mut(&mut read.launch.admission).placement_decision = Some(decision(HOSTS[convoy.host]));
+            read.launch.admission_mut().expect("started").placement_decision = Some(decision(HOSTS[convoy.host]));
             read.phase = if convoy.terminal { ConvoyPhase::Landed } else { ConvoyPhase::Active };
             convoys.push(read);
             for (vessel, state) in convoy.vessels.iter().enumerate() {

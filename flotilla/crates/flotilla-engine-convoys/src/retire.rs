@@ -213,8 +213,9 @@ fn of_same_role(read: &ViewRead, written: &Identity, home: &str, held: &BTreeSet
 fn role_of(launch: &Resource<Convoy>) -> Option<String> {
     let spec = launch.spec();
     let admission = launch.admission(|bytes| AdmissionDocument::decode(launch.name(), bytes)).ok()?;
-    let own = || spec.role.as_ref().map_or_else(|| admission.role.clone(), ToString::to_string);
-    Some(admission.ensure_admission.as_ref().map_or_else(own, |ensure| ensure.role.clone()))
+    let stored = spec.role.as_ref().map(ToString::to_string);
+    let Some(admission) = admission else { return stored };
+    Some(admission.ensure_admission.as_ref().map_or_else(|| stored.unwrap_or_else(|| admission.role.clone()), |ensure| ensure.role.clone()))
 }
 
 /// The convoy `vessel` serves, when it is homed at `home`.
