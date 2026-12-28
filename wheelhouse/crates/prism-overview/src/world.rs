@@ -1,10 +1,13 @@
 //! Placement, camera and displayed hit map for SPATIAL-COMPOSITION.md.
 use crate::{
+    accent::Accent,
     cast,
     scene::{MotionProvider, Scene},
     slab, terrain, view,
 };
 use glam::{vec3 as v, Vec3};
+#[cfg(not(target_arch = "wasm32"))]
+use prism_world::rehearsal::Rehearsal;
 use prism_world::{Camera, Mesh, SceneUpdate};
 #[cfg(feature = "control-study")]
 mod controls;
@@ -61,6 +64,9 @@ pub(super) struct Stage {
     order: Vec<usize>,
     beacons: Vec<cast::Beacon>,
     platforms: Vec<cast::Platform>,
+    #[cfg(not(target_arch = "wasm32"))]
+    rehearsal: Option<Rehearsal<Accent>>,
+    recolor: bool,
     fixed_layout: bool,
     resident_backdrop: bool,
     #[cfg(feature = "control-study")]
@@ -82,6 +88,14 @@ pub(super) struct Stage {
     groups: Vec<u64>,
 }
 impl Stage {
+    pub fn start_rehearsal(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = std::env::var_os("WH_PRISM_RECIPE") {
+            self.rehearsal =
+                Rehearsal::watch(path.into(), Accent::compile).map_err(|e| eprintln!("Overview recipe worker unavailable: {e}")).ok();
+        }
+    }
+
     pub fn set_provider(&mut self, provider: MotionProvider) {
         match provider {
             MotionProvider::Static => {
@@ -172,6 +186,8 @@ impl Stage {
             self.align_tiles(tiles);
             changed = self.tiles != tiles;
         }
+        let recolor = std::mem::take(&mut self.recolor);
+        changed |= recolor;
         let appearance_only = changed
             && same_structure
             && self.tiles.iter().zip(tiles).all(|(old, new)| {
@@ -199,8 +215,8 @@ impl Stage {
             drop(placements);
             for beacon in &self.beacons {
                 let i = self.order[beacon.tile];
-                if self.tiles[i] != tiles[i] {
-                    if let Some((hit, top)) = beacon.refresh(&tiles[i], mesh, &mut self.patch) {
+                if recolor || self.tiles[i] != tiles[i] {
+                    if let Some((hit, top)) = beacon.refresh(&tiles[i], mesh, &mut self.patch, &mut self.scratch.accent) {
                         if self.tiles[i].status != tiles[i].status {
                             Arc::make_mut(&mut self.boxes)[hit].max.y = top;
                             moved = true;
@@ -359,17 +375,22 @@ impl SharedPose {
         let p = s.pose;
         // Revision and generation belong to a window. Verify actual
         // content and all simulation inputs before reusing a pose.
-        let reuse = self.last.as_ref().is_some_and(|f| {
-            let old = f.pose;
-            old.mode == p.mode
-                && old.target == p.target
-                && old.branch == p.branch
-                && old.previous == p.previous
-                && old.blend == p.blend
-                && f.departure == s.departure
-                && stage.tiles == s.spatial()
-                && stage.branches == s.branches
-        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(source) = &stage.rehearsal {
+            stage.recolor |= source.adopt(&mut stage.scratch.accent);
+        }
+        let reuse = !stage.recolor
+            && self.last.as_ref().is_some_and(|f| {
+                let old = f.pose;
+                old.mode == p.mode
+                    && old.target == p.target
+                    && old.branch == p.branch
+                    && old.previous == p.previous
+                    && old.blend == p.blend
+                    && f.departure == s.departure
+                    && stage.tiles == s.spatial()
+                    && stage.branches == s.branches
+            });
         if !reuse {
             self.last = Some(stage.advance(mesh, s));
             self.advances += 1;
@@ -973,6 +994,61 @@ mod tests {
         scene.source_revision += 1;
         assert!(!shown.compatible(&scene));
         assert!(shown.same_view(&scene));
+    }
+
+    #[test]
+    fn recipe_replacement_respects_occurrences_and_preserves_hit_maps() {
+        let mut scene = Scene::new();
+        scene.pose.mode = 2;
+        scene.update(
+            &[
+                Tile { group: 1, cluster: 2, item: 5, status: 1, ..Default::default() },
+                Tile { group: 1, cluster: 3, item: 5, ..Default::default() },
+            ],
+            1200,
+            900,
+            &mut [],
+        );
+        scene.branches = Arc::from([
+            Branch { group: 1, id: 1, parent: 0, layout: 3 },
+            Branch { group: 1, id: 2, parent: 1, layout: 3 },
+            Branch { group: 1, id: 3, parent: 1, layout: 3 },
+        ]);
+        let mut stage = Stage::default();
+        let mut mesh = Mesh::default();
+        let mut pose = SharedPose::default();
+        let stock = pose.draw(&mut stage, &mut mesh, &scene).0;
+        let colors = |mesh: &Mesh| mesh.vertices.iter().map(|v| v.color).collect::<Vec<_>>();
+        let before = colors(&mesh);
+        stage.scratch.accent = Some(Accent::compile(r#"{"bindings":{"print.dye":{"source":"activity"}}}"#).unwrap());
+        stage.recolor = true;
+        let (updated, changed) = pose.draw(&mut stage, &mut mesh, &scene);
+        assert!(changed);
+        assert_eq!(updated.boxes, stock.boxes);
+        let after = colors(&mesh);
+        for b in &stage.beacons {
+            let range = b.vertices.clone();
+            assert_eq!(before[range.clone()] != after[range], b.tile == 0);
+        }
+        assert_eq!(stage.beacons.len(), 2);
+        assert_eq!((stage.builds, stage.terrain_builds), (1, 1));
+        ALLOCS.set(0);
+        for _ in 0..100 {
+            assert!(!pose.draw(&mut stage, &mut mesh, &scene).1);
+        }
+        let idle = ALLOCS.get();
+        ALLOCS.set(0);
+        for i in 0..100 {
+            scene.spatial_mut()[0].attention = (i + 1) % 2;
+            assert!(pose.draw(&mut stage, &mut mesh, &scene).1);
+        }
+        let busy = ALLOCS.get();
+        assert_eq!((idle, busy), (0, 0));
+        assert_eq!(colors(&mesh), after);
+        stage.scratch.accent = None;
+        stage.recolor = true;
+        pose.draw(&mut stage, &mut mesh, &scene);
+        assert_eq!(colors(&mesh), before);
     }
 
     #[test]

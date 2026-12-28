@@ -2,6 +2,7 @@
 pub mod camera;
 pub mod detail;
 pub mod instances;
+pub mod mapping;
 pub mod objects;
 pub mod schedule;
 pub mod signal;

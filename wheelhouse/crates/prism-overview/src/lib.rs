@@ -36,6 +36,7 @@ fn slab(m: &mut Mesh, p: Vec3, w: f32, d: f32, h: f32, c: Vec3, e: f32) {
     }
 }
 
+mod accent;
 mod cast;
 pub mod host;
 mod layer;
