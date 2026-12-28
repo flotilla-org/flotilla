@@ -16,7 +16,7 @@ use flotilla_issue_tracker::{provider_for_source, IssueProvider};
 use flotilla_vcs::providers::CloneProvisioner;
 
 /// Configured providers keyed by their qualified place and instance, never kind.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct EnvironmentProviderRegistry {
     entries: std::collections::BTreeMap<flotilla_address::Address, Arc<dyn EnvironmentProvider>>,
 }
@@ -35,6 +35,8 @@ impl EnvironmentProviderRegistry {
         self.entries.get(address).cloned().ok_or_else(|| format!("environment provider unavailable at {address}"))
     }
 
+    /// Adds the providers `place` offers. One already at its address stays: what uses it is not
+    /// moved to another instance.
     pub fn register_place(
         &mut self,
         place: &flotilla_address::Address,
@@ -46,13 +48,12 @@ impl EnvironmentProviderRegistry {
             .map(|(name, (_, provider))| {
                 let address = place.child(flotilla_address::Kind::Provider, name).map_err(|error| error.to_string())?;
                 flotilla_resources::validate_environment_provider_address(&address)?;
-                if self.entries.contains_key(&address) {
-                    return Err(format!("duplicate environment provider address {address}"));
-                }
                 Ok((address, Arc::clone(provider)))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        self.entries.extend(entries);
+        for (address, provider) in entries {
+            self.entries.entry(address).or_insert(provider);
+        }
         Ok(())
     }
 
@@ -519,21 +520,23 @@ mod address_registry_tests {
     // Registration is one startup operation: a collision must not leave an
     // earlier, non-conflicting instance installed from the rejected batch.
     #[test]
-    fn register_place_is_atomic_on_collision() {
+    fn register_place_keeps_the_provider_already_at_an_address() {
         let mut registry = EnvironmentProviderRegistry::default();
         let place = Address::root(Kind::Host, "home").expect("place");
-        let provider: Arc<dyn EnvironmentProvider> = Arc::new(HostDirectEnvironmentProvider::new(
-            Arc::new(flotilla_replay_testkit::testing::MockRunner::new(vec![])),
-            Default::default(),
-        ));
+        let host_direct = || -> Arc<dyn EnvironmentProvider> {
+            let runner = Arc::new(flotilla_replay_testkit::testing::MockRunner::new(vec![]));
+            Arc::new(HostDirectEnvironmentProvider::new(runner, Default::default()))
+        };
+        let (provider, later) = (host_direct(), host_direct());
         let occupied = place.child(Kind::Provider, "occupied").expect("address");
         registry.insert(occupied.clone(), provider.clone()).expect("existing instance");
         let mut providers = ProviderSet::new();
         for name in ["new", "occupied"] {
-            providers.insert(name, ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, name), provider.clone());
+            providers.insert(name, ProviderDescriptor::named(ProviderCategory::EnvironmentProvider, name), later.clone());
         }
-        assert!(registry.register_place(&place, &providers).is_err());
-        assert!(registry.get(&place.child(Kind::Provider, "new").expect("address")).is_err());
+        registry.register_place(&place, &providers).expect("valid addresses");
+        let new = place.child(Kind::Provider, "new").expect("address");
+        assert!(Arc::ptr_eq(&registry.get(&new).expect("the new instance"), &later));
         assert!(Arc::ptr_eq(&registry.get(&occupied).expect("original retained"), &provider));
     }
 

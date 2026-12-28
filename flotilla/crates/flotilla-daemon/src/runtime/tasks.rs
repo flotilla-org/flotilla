@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex, PoisonError},
+    sync::{Arc, Mutex as StdMutex, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -46,7 +46,7 @@ use tokio::{
 use tracing::{debug, error, info, warn, Instrument};
 
 use super::capability_images::{CapabilityImages, ImageFetches};
-use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings, SshHostProfile};
+use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings};
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
@@ -58,6 +58,7 @@ use flotilla_resources::{
 use flotilla_schema::Kind;
 
 use super::seed::own_unreadable;
+use super::ssh_hosts::SshHosts;
 use super::state::ControllerRuntimeState;
 use super::StartupRestoration;
 use crate::{
@@ -575,10 +576,12 @@ pub(super) fn spawn_vessel_requests(
     service: Arc<flotilla_engine_store::stream::Service>,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
+    hosts: Arc<SshHosts>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // The requester and the Vessel reconciler need distinct health keys, while both remain tied to the resource they manage.
         supervise_controller("vessels", supervision, runtime_health, move || {
+            let wakes = hosts.changes();
             let (requests, reads, clock, service) = (requests.clone(), Arc::clone(&reads), Arc::clone(&clock), Arc::clone(&service));
             attributed(caller("VesselRequests"), async move {
                 let policy = VesselRequestsPolicy::new(requests, reads).map_err(ResourceError::other)?;
@@ -586,7 +589,7 @@ pub(super) fn spawn_vessel_requests(
                     <flotilla_state_machines::Resource<flotilla_state_machines::machines::convoy::Convoy> as flotilla_schema::Kind>::CODE;
                 let runner = Runner::start(code, policy.home().to_owned(), policy.followed(), clock, service)
                     .map_err(|error| ResourceError::other(error.to_string()))?;
-                runner.run(policy, futures::stream::pending()).await.map_err(|error| ResourceError::other(error.to_string()))
+                runner.run(policy, wakes).await.map_err(|error| ResourceError::other(error.to_string()))
             })
         })
         .await;
@@ -624,13 +627,12 @@ pub(super) fn spawn_local_fulfilment_probe_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     host: LocalHostReads,
-    images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
     credentials: Option<Arc<CredentialStore>>,
     scratch: PathBuf,
     observations: HostObservations,
     interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, images, credentials, scratch, observations));
+    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, credentials, scratch, observations));
     spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
         let probe = Arc::clone(&probe);
         async move { probe.tick().await }
@@ -642,8 +644,10 @@ pub(super) struct LocalFulfilmentProbe {
     daemon: Arc<InProcessDaemon>,
     namespace: String,
     host: LocalHostReads,
-    images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
-    capability_images: Option<CapabilityImages>,
+    credentials: Option<Arc<CredentialStore>>,
+    /// Kept from the first pass that finds an image store here, with the fetches under way: a store
+    /// in use stays in use.
+    capability_images: OnceLock<CapabilityImages>,
     scratch: PathBuf,
     observations: HostObservations,
     local_observation: StdMutex<super::discovery::LocalObservation>,
@@ -655,23 +659,16 @@ impl LocalFulfilmentProbe {
         daemon: Arc<InProcessDaemon>,
         namespace: String,
         host: LocalHostReads,
-        images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
         credentials: Option<Arc<CredentialStore>>,
         scratch: PathBuf,
         observations: HostObservations,
     ) -> Self {
-        let capability_images = images.clone().map(|images| CapabilityImages {
-            daemon: Arc::clone(&daemon),
-            namespace: namespace.clone(),
-            images: ImageFetches::new(images),
-            credentials,
-        });
         Self {
             daemon,
             namespace,
             host,
-            images,
-            capability_images,
+            credentials,
+            capability_images: OnceLock::new(),
             scratch,
             observations,
             local_observation: StdMutex::default(),
@@ -680,9 +677,17 @@ impl LocalFulfilmentProbe {
     }
 
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, images, capability_images, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings } = self;
         let host = Arc::clone(&host.borrow());
         let (profile, providers) = (&host.profile, &host.registry);
+        let capability_images = host.images.as_ref().map(|images| {
+            capability_images.get_or_init(|| CapabilityImages {
+                daemon: Arc::clone(daemon),
+                namespace: namespace.clone(),
+                images: ImageFetches::new(Arc::clone(&images.cache)),
+                credentials: credentials.clone(),
+            })
+        });
         observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
@@ -712,8 +717,8 @@ impl LocalFulfilmentProbe {
             &previous,
             FulfilmentProbeContext {
                 providers,
-                images: images.as_deref(),
-                capability_images: capability_images.as_ref(),
+                images: host.images.as_ref().map(|images| images.cache.as_ref()),
+                capability_images,
                 runner: discovery.runner.as_ref(),
                 env: discovery.env.as_ref(),
                 scratch,
@@ -762,18 +767,26 @@ impl LocalFulfilmentProbe {
     }
 }
 
-pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, namespace: String, ssh: SshHostProfile) -> JoinHandle<()> {
+pub(super) fn spawn_ssh_fulfilment_probe_task(
+    daemon: Arc<InProcessDaemon>,
+    namespace: String,
+    environment: Arc<flotilla_core::in_process::SshEnvironment>,
+    hosts: Arc<SshHosts>,
+) -> JoinHandle<()> {
     // Compose the remote detection endpoint once, then retain that exact
     // provider instance across observation passes.
-    let providers = Arc::new(command_provider_registry(&[EnvironmentInput::HostDirect], Arc::clone(&ssh.runner)));
+    let providers = Arc::new(OnceLock::new());
     let listings = Arc::new(Mutex::new(ProbeListings::default()));
     spawn_periodic_task("ssh fulfilment probe", FULFILMENT_CHANGE_CHECK_INTERVAL, PeriodicTaskStart::Immediate, move || {
         let daemon = Arc::clone(&daemon);
         let namespace = namespace.clone();
-        let ssh = ssh.clone();
+        let ssh = environment.registered().and_then(|id| hosts.get(id.as_str()));
         let providers = Arc::clone(&providers);
         let listings = Arc::clone(&listings);
         async move {
+            // Its heartbeat takes it up once it answers.
+            let Some(ssh) = ssh else { return };
+            let providers = providers.get_or_init(|| command_provider_registry(&[EnvironmentInput::HostDirect], Arc::clone(&ssh.runner)));
             let hosts = daemon.resource_reads().keyed::<Host>();
             // As for the local host, probe ages come from this process's latest observation.
             let previous = ssh.fulfilment_facts.read().await.clone();
@@ -811,7 +824,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
                 &ssh.provisioning.available_pools,
                 &previous,
                 FulfilmentProbeContext {
-                    providers: &providers,
+                    providers,
                     // An SSH host's probes run only host-direct kinds, which name no image.
                     images: None,
                     capability_images: None,
@@ -1076,13 +1089,21 @@ pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
 /// those a daemon that starts finds running, and then every `interval`; and one environment's
 /// reconcile each time its provider's supervision restores its agent, which waits for no pass. A
 /// readiness signal missed by lagging runs the whole pass. One pass runs at a time.
-pub(super) fn spawn_provisioned_environment_reconciliation_task(
-    state: Arc<ControllerRuntimeState>,
-    namespace: String,
-    interval: Duration,
-) -> JoinHandle<()> {
-    let readiness =
-        state.local_registry.environment_providers.iter().filter_map(|(_, provider)| provider.agent_readiness()).map(|receiver| {
+type ReadinessSignals = futures::stream::BoxStream<'static, Option<flotilla_protocol::EnvironmentId>>;
+
+/// Adds to `readiness` the signals of this host's providers not among `heard`.
+fn hear_new_providers(
+    state: &ControllerRuntimeState,
+    heard: &mut Vec<Arc<dyn flotilla_environment::environment::EnvironmentProvider>>,
+    readiness: &mut futures::stream::SelectAll<ReadinessSignals>,
+) {
+    for (_, provider) in state.current_local_registry().environment_providers.iter() {
+        if heard.iter().any(|held| Arc::ptr_eq(held, provider)) {
+            continue;
+        }
+        heard.push(Arc::clone(provider));
+        let Some(receiver) = provider.agent_readiness() else { continue };
+        readiness.push(
             futures::stream::unfold(receiver, |mut receiver| async move {
                 match receiver.recv().await {
                     Ok(environment) => Some((Some(environment), receiver)),
@@ -1090,9 +1111,20 @@ pub(super) fn spawn_provisioned_environment_reconciliation_task(
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             })
-            .boxed()
-        });
-    let mut readiness = futures::stream::select_all(readiness);
+            .boxed(),
+        );
+    }
+}
+
+pub(super) fn spawn_provisioned_environment_reconciliation_task(
+    state: Arc<ControllerRuntimeState>,
+    namespace: String,
+    interval: Duration,
+) -> JoinHandle<()> {
+    let mut changes = state.host_changes();
+    let mut readiness = futures::stream::SelectAll::new();
+    let mut heard = Vec::new();
+    hear_new_providers(&state, &mut heard, &mut readiness);
     tokio::spawn(attributed(caller("provisioned environments"), async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -1113,6 +1145,15 @@ pub(super) fn spawn_provisioned_environment_reconciliation_task(
             let reconciled = tokio::select! {
                 _ = ticker.tick(), if passing.is_empty() => {
                     passing.push(pass());
+                    continue;
+                }
+                // A provider found since the start may have environments to take up.
+                Some(()) = changes.next() => {
+                    hear_new_providers(&state, &mut heard, &mut readiness);
+                    match passing.is_empty() {
+                        true => passing.push(pass()),
+                        false => missed = true,
+                    }
                     continue;
                 }
                 Some(ready) = readiness.next() => {
@@ -1146,19 +1187,23 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
     // creates new sweeps, so neither startup nor daemon restarts inherit grace.
     // Each provider has its own, over its own inventory: one that cannot answer
     // stops no other's. Host adoption makes nothing to leave behind.
-    let making = state.local_registry.environment_providers.iter().map(|(_, provider)| provider);
-    let making = making.filter(|provider| provider.legacy_input() != Some(EnvironmentInput::HostDirect));
-    let sweeps = making.map(|provider| {
-        let mut sweep = EnvironmentOrphanSweep::default();
-        sweep.mark_ready();
-        let runtime = DockerControllerRuntime { state: Arc::clone(&state) };
-        (SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep))
-    });
-    let sweeps = Arc::new(sweeps.collect::<Vec<_>>());
+    let sweeps = Arc::new(Mutex::new(Vec::<(SweptProvider, Mutex<EnvironmentOrphanSweep>)>::new()));
     spawn_periodic_task("environment orphan sweep", ORPHAN_SWEEP_INTERVAL, PeriodicTaskStart::AfterInterval, move || {
         let state = Arc::clone(&state);
         let sweeps = Arc::clone(&sweeps);
         async move {
+            let mut sweeps = sweeps.lock().await;
+            // A provider found since the last sweep has its own from now.
+            for (_, provider) in state.current_local_registry().environment_providers.iter() {
+                let swept = sweeps.iter().any(|(swept, _)| Arc::ptr_eq(&swept.provider, provider));
+                if swept || provider.legacy_input() == Some(EnvironmentInput::HostDirect) {
+                    continue;
+                }
+                let mut sweep = EnvironmentOrphanSweep::default();
+                sweep.mark_ready();
+                let runtime = DockerControllerRuntime { state: Arc::clone(&state) };
+                sweeps.push((SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep)));
+            }
             let reads = state.daemon.lifecycle_reads();
             let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments]);
             kinds.push(EnvironmentLaunchFacts::CODE);

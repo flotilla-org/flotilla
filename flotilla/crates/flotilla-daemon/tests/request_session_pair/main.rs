@@ -2750,7 +2750,6 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
             )),
             reads,
             flotilla_protocol::CanonicalHostId::resolved(host),
-            [],
         )
     };
     let feta_requests = requests(Arc::clone(&reads), &remote_host_id);

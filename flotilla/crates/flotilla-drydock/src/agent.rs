@@ -394,6 +394,9 @@ impl AgentClient for DrydockClient {
     async fn remove_outward_forward(&self, id: &str) -> io::Result<()> {
         self.0.remove_outward_forward(id).await
     }
+    fn retire(&self) {
+        self.0.retire();
+    }
     async fn put_inward_forward(&self, forward: flotilla::InwardForward) -> io::Result<()> {
         self.0.put_inward_forward(drydock_agent::InwardForward { id: forward.id, endpoint: endpoint(forward.endpoint) }).await
     }
