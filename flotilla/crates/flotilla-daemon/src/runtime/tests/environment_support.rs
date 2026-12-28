@@ -4,14 +4,7 @@ use flotilla_environment::environment::EnvironmentProvisionError;
 
 pub(super) fn fixed_environment_tools(state_dir: impl Into<PathBuf>) -> EnvironmentToolProvisioner {
     let state_dir = state_dir.into();
-    EnvironmentToolProvisioner::fixed(
-        DaemonHostPath::new("/opt/flotilla/bin/flotilla"),
-        // The CLI's launcher is written beside the socket.
-        DaemonHostPath::new(state_dir.join("flotilla.sock")),
-        DaemonHostPath::new("/opt/flotilla/bin/cleat"),
-        DaemonHostPath::new("/opt/flotilla/lib/libghostty-vt.so.0"),
-        state_dir,
-    )
+    release_tools(&state_dir, DaemonHostPath::new(state_dir.join("flotilla.sock")))
 }
 
 pub(super) fn write_test_skill_sources(root: &Path) -> PathBuf {
@@ -170,6 +163,7 @@ struct CachedAgent {
     files: flotilla_environment::environment::vessel_ops::RunnerVesselAgent,
     cache: Arc<ContentCache>,
     forwards: Arc<StdMutex<Vec<ControllerForward>>>,
+    sent: Arc<StdMutex<Vec<PathBuf>>>,
 }
 
 /// A controller forward an agent was asked to serve: its guest socket, guest loopback
@@ -185,10 +179,9 @@ impl flotilla_environment::environment::VesselAgent for CachedAgent {
         self.files.forward_socket(guest).await
     }
     async fn push_tools(&self, tools: &[flotilla_environment::environment::EnvironmentTool]) -> Result<(), String> {
-        if tools.is_empty() {
-            return Ok(());
-        }
-        self.files.push_tools(tools).await
+        let assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
+        self.sent.lock().expect("sent").extend(assets.map(|asset| asset.environment_path.as_path().to_path_buf()));
+        Ok(())
     }
     async fn forward_controller_socket(&self, guest: &Path, tcp: Option<std::net::SocketAddr>, controller: &Path) -> Result<(), String> {
         self.forwards.lock().expect("forwards").push((guest.into(), tcp, controller.into()));
@@ -232,6 +225,9 @@ pub(super) struct CachedInterior {
     pub(super) inner: TestInteriorEnvironment,
     pub(super) cache: Arc<ContentCache>,
     pub(super) forwards: Arc<StdMutex<Vec<ControllerForward>>>,
+    pub(super) mounts: Vec<ProvisionedMount>,
+    /// Where in the vessel its agent was sent tools.
+    pub(super) sent: Arc<StdMutex<Vec<PathBuf>>>,
 }
 
 #[async_trait]
@@ -243,6 +239,7 @@ impl ProvisionedEnvironment for CachedInterior {
             files: flotilla_environment::environment::vessel_ops::RunnerVesselAgent(self.inner.runner()),
             cache: Arc::clone(&self.cache),
             forwards: Arc::clone(&self.forwards),
+            sent: Arc::clone(&self.sent),
         })
     }
 
@@ -259,7 +256,7 @@ impl ProvisionedEnvironment for CachedInterior {
     }
 
     fn provisioned_mounts(&self) -> Vec<ProvisionedMount> {
-        Vec::new()
+        self.mounts.clone()
     }
 
     async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {

@@ -50,14 +50,13 @@ const ROOT_UTILITY_SELECTION: &str = concat!(
     "[ -x \"$chmod\" ] || chmod=/usr/bin/chmod;\n",
 );
 
-/// Image trees root startup gives the crew user recursively: the agent replaces
-/// its binary under `/opt/drydock` by rename and pushes tools into `/opt/flotilla`.
-/// A recursive chown would cross into anything mounted inside them, failing on a
-/// read-only mount and re-owning host files through a read-write one, so
-/// provisioning refuses mounts at, above or below these trees. Mounted material
-/// (skills under `/run/flotilla`, sockets, homes) has its ownership set host-side.
+/// The image tree root startup gives the crew user recursively: the agent replaces
+/// its binary there by rename. A recursive chown would cross into anything mounted
+/// inside it, failing on a read-only mount and re-owning host files through a
+/// read-write one, so provisioning refuses mounts at, above or below it. Mounted
+/// material (tools, skills, sockets, homes) has its ownership set host-side.
 #[cfg(unix)]
-const CREW_OWNED_TREES: [&str; 2] = ["/opt/drydock", "/opt/flotilla"];
+const CREW_OWNED_TREE: &str = "/opt/drydock";
 
 /// The `PATH` Docker gives a container whose image does not set one.
 #[cfg(any(unix, test))]
@@ -389,13 +388,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 return Err(format!("unsupported guest platform {}", prepared.platform).into());
             }
             let directory = self.inner.runtime_directory(&id)?;
-            let mut tools = opts.tools.clone();
-            // Files are pushed only after hello. Shared writable material and
-            // vessel-specific daemon sockets keep their existing mount contract.
-            for tool in &mut tools {
-                tool.assets.retain(|asset| asset.requires_mount());
-            }
-            if opts.tools.iter().flat_map(|tool| &tool.assets).any(|asset| {
+            let tools = opts.tools;
+            if tools.iter().flat_map(|tool| &tool.assets).any(|asset| {
                 asset.environment_path.as_path().starts_with("/run/drydock")
                     || Path::new("/run/drydock").starts_with(asset.environment_path.as_path())
             }) {
@@ -410,10 +404,12 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
             }
             let mounted_assets = tools.iter().flat_map(|tool| &tool.assets).map(|asset| asset.environment_path.as_path());
             for target in mounts.iter().map(|mount| mount.environment_path.as_path()).chain(mounted_assets) {
-                if let Some(tree) = CREW_OWNED_TREES.iter().find(|tree| target.starts_with(tree) || Path::new(tree).starts_with(target)) {
-                    return Err(
-                        format!("mount target {} overlaps {tree}, which vessel startup gives to the crew user", target.display()).into()
-                    );
+                if target.starts_with(CREW_OWNED_TREE) || Path::new(CREW_OWNED_TREE).starts_with(target) {
+                    return Err(format!(
+                        "mount target {} overlaps {CREW_OWNED_TREE}, which vessel startup gives to the crew user",
+                        target.display()
+                    )
+                    .into());
                 }
             }
             mounts.push(ProvisionedMount::new(directory.join("guest"), "/run/drydock", ProvisionedMountMode::Rw));
@@ -435,8 +431,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                     },
                 )
                 .await?;
-            let result = async { handle.reach_agent().await?.push_tools(&opts.tools).await }.await;
-            if let Err(error) = result {
+            if let Err(error) = handle.reach_agent().await {
                 let _ = self.inner.destroy(handle.backing_id()).await;
                 return Err(super::EnvironmentProvisionError::Failed(error));
             }
@@ -1486,7 +1481,7 @@ impl DockerEnvironmentProviderInner {
         // Upgrade replaces the image's binary by rename. Give the container's
         // configured user its own copy's directory; never write the tools image.
         // Root exec overrides the crew PATH and repairs legacy PATH directory
-        // ownership before publishing tools into the separate crew-owned prefix.
+        // ownership.
         // The repair list must cover DOCKER_DEFAULT_PATH. The script's narrower
         // PATH excludes legacy crew-owned /usr/local directories during repair.
         // Repair directories only: recursively chowning legacy /usr/local files
@@ -1495,17 +1490,16 @@ impl DockerEnvironmentProviderInner {
         // to discard any previously planted binaries.
         // Select utilities only from absolute system paths, supporting split-/usr
         // images as well as /bin utilities and merged-/usr images.
-        // Only CREW_OWNED_TREES are chowned, and provisioning keeps mounts out
-        // of them. Nothing under /run/flotilla is crew-written in a Docker
+        // Only CREW_OWNED_TREE is chowned, and provisioning keeps mounts out
+        // of it. Nothing under /run/flotilla is crew-written in a Docker
         // vessel: it holds only host-owned mounts such as read-only skills.
         let root_script = format!(
-            "{ROOT_UTILITY_SELECTION}{}\"$chown\" -R \"$1\" {}",
+            "{ROOT_UTILITY_SELECTION}{}\"$chown\" -R \"$1\" {CREW_OWNED_TREE}",
             concat!(
-                "\"$mkdir\" -p /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin /opt/flotilla/crew-bin && ",
+                "\"$mkdir\" -p /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
                 "\"$chown\" 0:0 /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
                 "\"$chmod\" go-w /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin && ",
             ),
-            CREW_OWNED_TREES.join(" "),
         );
         Self::run_as_root(runner, container, &root_script, &["flotilla-agent-owner", &host_user()]).await?;
         Self::supervise_agent(runner, container).await
@@ -1698,7 +1692,7 @@ mod agent_contract_tests {
                     let metadata = args.iter().find_map(|arg| arg.strip_prefix("flotilla.provisioned_mounts=")).unwrap();
                     let mounts: Vec<ProvisionedMount> = serde_json::from_str(metadata).unwrap();
                     let (agent, requested) = mounts.split_last().unwrap();
-                    assert_eq!(requested, self.requested.as_slice(), "CLI layer must not be a bind mount");
+                    assert!(requested.ends_with(&self.requested));
                     assert_eq!(agent.environment_path.as_path(), Path::new("/run/drydock"));
                     assert_eq!(agent.mode, ProvisionedMountMode::Rw);
                     assert_eq!(
@@ -1717,7 +1711,6 @@ mod agent_contract_tests {
                 {
                     assert_eq!(*path, format!("PATH={DOCKER_DEFAULT_PATH}"));
                     assert!(script.contains("/opt/drydock"));
-                    assert!(script.contains("/opt/flotilla"));
                     *self.root_script.lock().unwrap() = Some(script.to_string());
                     Ok(String::new())
                 }
@@ -1793,7 +1786,6 @@ mod agent_contract_tests {
                     let script = args[shell + 2];
                     assert!(script.starts_with(ROOT_UTILITY_SELECTION));
                     assert!(!script.contains("chown \"$1\" /usr/local/bin"));
-                    assert!(script.contains("/opt/flotilla/crew-bin"));
                     // Execute only the unprivileged selection prologue against fake
                     // system directories. Exhaust /bin-only, /usr/bin-only, both,
                     // and neither: no utility is ever resolved through PATH.
@@ -1853,12 +1845,12 @@ mod agent_contract_tests {
     // through the real agent, and readoption keeps that runner after a roll.
     // The fake checks preparation, fixed alongside startup and per-vessel mounts.
     #[tokio::test]
-    async fn prepares_starts_waits_for_hello_pushes_layer_and_readopts() {
+    async fn prepares_starts_waits_for_hello_mounts_tools_and_readopts() {
         let root = tempfile::tempdir().unwrap();
         let assets = tempfile::tempdir().unwrap();
         let source = assets.path().join("source");
-        let destination = assets.path().join("guest/flotilla");
-        std::fs::write(&source, b"cut-down CLI").unwrap();
+        let destination = Path::new("/opt/flotilla/bin");
+        std::fs::write(&source, b"agent").unwrap();
         let engine = Arc::new(Engine::default());
         let memory = MemoryAgent::new();
         let shared = memory.clone();
@@ -1873,21 +1865,27 @@ mod agent_contract_tests {
         })
         .unwrap();
         let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
-        let tools = vec![EnvironmentTool::new("flotilla", &destination).with_asset(EnvironmentToolAsset::new(
-            &source,
-            &destination,
-            EnvironmentToolAssetKind::File,
+        let tools = vec![EnvironmentTool::new("flotilla", destination.join("flotilla")).with_asset(EnvironmentToolAsset::new(
+            assets.path(),
+            destination,
+            EnvironmentToolAssetKind::Directory,
             EnvironmentToolAssetAccess::ReadOnly,
-            "cut-down CLI",
+            "generation tools",
         ))];
         let handle =
             provider.provision(EnvironmentId::new("test"), &prepared, ProvisionOpts { tools, ..Default::default() }).await.unwrap();
-        assert_eq!(std::fs::read(destination).unwrap(), b"cut-down CLI");
+        let shared = format!("{}:/opt/flotilla/bin:ro", assets.path().display());
+        assert!(
+            engine.calls.lock().unwrap().iter().any(|call| call[0] == "run" && call.contains(&shared)),
+            "the vessel sees the host's own"
+        );
         assert!(handle.agent().ready().await.is_ok());
         assert!(handle.fallback_runner().is_some());
         assert_eq!(handle.image().as_str(), BASE);
         assert_eq!(handle.runner().run("printf", &["agent runner"], Path::new("/"), &ChannelLabel::Default).await.unwrap(), "agent runner");
         let readopted = provider.list().await.unwrap().pop().unwrap();
+        let mounted = ProvisionedMount::new(assets.path(), destination, ProvisionedMountMode::Ro);
+        assert!(readopted.provisioned_mounts().contains(&mounted), "a later daemon knows it needs no tools sent");
         assert!(readopted.agent().ready().await.is_ok());
         assert_eq!(readopted.runner().run("printf", &["readopted"], Path::new("/"), &ChannelLabel::Default).await.unwrap(), "readopted");
         handle.destroy().await.unwrap();
@@ -2021,14 +2019,14 @@ mod agent_contract_tests {
                 );
             }
         }
-        assert_eq!(recursive, CREW_OWNED_TREES.map(Path::new));
+        assert_eq!(recursive, [Path::new(CREW_OWNED_TREE)]);
     }
 
-    // Mounts and mounted tool assets inside, at or above a crew-owned tree are
+    // Mounts and mounted tool assets inside, at or above the crew-owned tree are
     // refused before any container exists; sibling names are not overlaps.
     #[tokio::test]
-    async fn provisioning_refuses_mounts_overlapping_crew_owned_trees() {
-        for target in ["/opt/flotilla/cache", "/opt/flotilla", "/opt/drydock/bin", "/opt"] {
+    async fn provisioning_refuses_mounts_overlapping_the_crew_owned_tree() {
+        for target in ["/opt/drydock", "/opt/drydock/bin", "/opt"] {
             let root = tempfile::tempdir().unwrap();
             let requested = vec![ProvisionedMount::new(root.path().join("m"), target, ProvisionedMountMode::Ro)];
             let engine = Arc::new(Engine { requested, ..Default::default() });
@@ -2041,7 +2039,7 @@ mod agent_contract_tests {
             (EnvironmentToolAssetKind::UnixSocket, EnvironmentToolAssetAccess::ReadOnly),
         ] {
             let root = tempfile::tempdir().unwrap();
-            let state = "/opt/flotilla/state";
+            let state = "/opt/drydock/state";
             let tools =
                 vec![EnvironmentTool::new("state", state).with_asset(EnvironmentToolAsset::new(root.path(), state, kind, access, "state"))];
             let engine = Arc::new(Engine::default());
