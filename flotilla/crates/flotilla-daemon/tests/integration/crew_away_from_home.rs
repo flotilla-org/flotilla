@@ -7,7 +7,7 @@
 //! forward, as themselves.
 use crate::text;
 use flotilla_resources::convoy_reads::ConvoyRead;
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use flotilla_client::crew_verbs;
 use flotilla_daemon_testkit::{
@@ -40,9 +40,14 @@ pub(crate) struct Away {
 }
 
 pub(crate) async fn away() -> Away {
-    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+    away_shipping_to(None).await
+}
+
+/// [`away`], both hosts shipping session logs to `store`.
+pub(crate) async fn away_shipping_to(store: Option<Arc<dyn object_store::ObjectStore>>) -> Away {
+    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).maybe_session_logs_in(store.clone()).start().await;
     tokio::time::advance(Duration::from_secs(1)).await;
-    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).maybe_session_logs_in(store).start().await;
     TestDaemon::trust(&here, &there).await;
     here.at_least(&there.written()).await;
     there.at_least(&here.written()).await;
