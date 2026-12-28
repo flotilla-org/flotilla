@@ -7,8 +7,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use conversation_events::{Event, Page, Snapshot};
 use flotilla_address::{encode, Address, Kind};
 use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
-use flotilla_dummy_fleet::catalog::{dispatch, CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{AgentHookTerminalRef, CommandAction};
+use flotilla_dummy_fleet::catalog::{dispatch, CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_protocol::AgentHookTerminalRef;
 use flotilla_provider_runtime::ChannelLabel;
 use http_body_util::BodyExt;
 use hyper::StatusCode;
@@ -22,17 +22,17 @@ use crate::{
 };
 
 /// A crew whose transcript a test writes.
-struct Crew {
-    address: Address,
-    session: String,
-    environment: String,
-    transcript: PathBuf,
+pub(crate) struct Crew {
+    pub(crate) address: Address,
+    pub(crate) session: String,
+    pub(crate) environment: String,
+    pub(crate) transcript: PathBuf,
 }
 
 impl Crew {
     /// The crew of `convoy`, homed at `home`, once its session on `host` has written its thread's
     /// transcript.
-    async fn of(host: &TestDaemon, home: &str, convoy: &str) -> Self {
+    pub(crate) async fn of(host: &TestDaemon, home: &str, convoy: &str) -> Self {
         let session = host
             .wait_row("the crew's session identified", "agent_session", "", |row| {
                 text(row, "convoy") == convoy && !text(row, "thread_id").is_empty()
@@ -49,7 +49,7 @@ impl Crew {
         Self { address: address(home, convoy, text_role(convoy, host).await.as_str(), &session), session, environment, transcript }
     }
 
-    fn writes(&self, host: &TestDaemon, lines: &[Value]) {
+    pub(crate) fn writes(&self, host: &TestDaemon, lines: &[Value]) {
         let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
         assert!(host.vendor().append(&self.environment, &self.transcript, &lines), "{} is held", self.environment);
     }
@@ -74,12 +74,12 @@ async fn text_role(convoy: &str, host: &TestDaemon) -> String {
     text(&session, "role").to_owned()
 }
 
-fn address(home: &str, convoy: &str, role: &str, session: &str) -> Address {
+pub(crate) fn address(home: &str, convoy: &str, role: &str, session: &str) -> Address {
     flotilla_engine_messages::session_address(home, convoy, role, session).expect("a session's address")
 }
 
 /// A turn as Claude Code writes it: a prompt, a call and its result, and an answer.
-fn turn(n: usize) -> Vec<Value> {
+pub(crate) fn turn(n: usize) -> Vec<Value> {
     let agent = |id: String, stop: &str, block: Value| json!({"type": "assistant", "uuid": format!("u-{id}"), "message": {"id": id, "role": "assistant", "stop_reason": stop, "content": [block]}});
     vec![
         json!({"type": "user", "uuid": format!("prompt-{n}"), "message": {"role": "user", "content": format!("Prompt {n}.")}}),
@@ -94,16 +94,16 @@ fn turn(n: usize) -> Vec<Value> {
 }
 
 /// A daemon's main socket.
-struct Door {
+pub(crate) struct Door {
     socket: PathBuf,
     /// Tender carries what is read here in its own real time: the runtime waits on it as its own work.
-    relays: bool,
+    pub(crate) relays: bool,
     _serving: MainSocket,
     _directory: tempfile::TempDir,
 }
 
 impl Door {
-    fn of(daemon: &TestDaemon) -> Self {
+    pub(crate) fn of(daemon: &TestDaemon) -> Self {
         let directory = tempfile::Builder::new().prefix("cc-").tempdir_in("/tmp").expect("a socket directory");
         let socket = directory.path().join("main.sock");
         Self { _serving: daemon.serve_socket(&socket), socket, relays: false, _directory: directory }
@@ -124,7 +124,7 @@ async fn get(door: &Door, accept: &str, session: &str, query: &str) -> hyper::Re
 }
 
 /// What `session`'s stream or page is refused with: its status and reason.
-async fn refused(door: &Door, session: &str, query: &str) -> (StatusCode, String) {
+pub(crate) async fn refused(door: &Door, session: &str, query: &str) -> (StatusCode, String) {
     let response = get(door, "application/json, application/x-ndjson", session, query).await;
     let status = response.status();
     let body = response.into_body().collect().await.expect("a refusal").to_bytes();
@@ -132,26 +132,26 @@ async fn refused(door: &Door, session: &str, query: &str) -> (StatusCode, String
     (status, body.to_string())
 }
 
-async fn page(door: &Door, crew: &Crew, before: u64, limit: u32) -> Page {
-    let response = get(door, "application/json", crew.address.as_str(), &format!("?before={before}&limit={limit}")).await;
+pub(crate) async fn page(door: &Door, crew: &Address, before: u64, limit: u32) -> Page {
+    let response = get(door, "application/json", crew.as_str(), &format!("?before={before}&limit={limit}")).await;
     assert_eq!(response.status(), StatusCode::OK);
     serde_json::from_slice(&response.into_body().collect().await.expect("a page").to_bytes()).expect("a page")
 }
 
-struct Viewer {
+pub(crate) struct Viewer {
     body: hyper::body::Incoming,
     items: Items,
-    snapshot: Option<Snapshot>,
+    pub(crate) snapshot: Option<Snapshot>,
     relayed: bool,
 }
 
 impl Viewer {
-    async fn open(door: &Door, crew: &Crew, query: &str) -> Self {
+    pub(crate) async fn open(door: &Door, crew: &Address, query: &str) -> Self {
         Self::accepting(door, crew, query, "application/cbor-seq").await
     }
 
-    async fn accepting(door: &Door, crew: &Crew, query: &str, accept: &str) -> Self {
-        let response = get(door, accept, crew.address.as_str(), query).await;
+    async fn accepting(door: &Door, crew: &Address, query: &str, accept: &str) -> Self {
+        let response = get(door, accept, crew.as_str(), query).await;
         let kind = response.headers()[hyper::header::CONTENT_TYPE].to_str().expect("a content type").to_owned();
         assert_eq!((response.status(), kind.as_str()), (StatusCode::OK, accept));
         let items = Items::new(Encoding::of_sequence(&kind).expect("a sequence"));
@@ -164,7 +164,7 @@ impl Viewer {
     }
 
     /// The next event; none once the stream closes, and an error where it breaks off.
-    async fn next(&mut self) -> Option<Result<Event, String>> {
+    pub(crate) async fn next(&mut self) -> Option<Result<Event, String>> {
         loop {
             if let Some(event) = self.items.take::<Event>().expect("an event") {
                 return Some(Ok(event));
@@ -178,7 +178,7 @@ impl Viewer {
     }
 
     /// The events up to the end of text message `id`.
-    async fn until(&mut self, id: &str) -> Vec<Event> {
+    pub(crate) async fn until(&mut self, id: &str) -> Vec<Event> {
         let mut events = Vec::new();
         loop {
             let event = self.next().await.expect("the stream goes on").expect("and does not break off");
@@ -191,7 +191,7 @@ impl Viewer {
     }
 
     /// The events left, and what broke the stream off.
-    async fn rest(mut self) -> (Vec<Event>, Option<String>) {
+    pub(crate) async fn rest(mut self) -> (Vec<Event>, Option<String>) {
         let mut events = Vec::new();
         while let Some(event) = self.next().await {
             match event {
@@ -232,7 +232,7 @@ async fn whole(door: &Door, crew: &Crew, viewer: &mut Viewer, last: &str, limit:
     let (mut oldest, mut earlier) = (snapshot.oldest_seq, snapshot.earlier_items);
     while oldest > 1 {
         assert!(earlier > 0, "items are further back");
-        let page = page(door, crew, oldest, limit).await;
+        let page = page(door, &crew.address, oldest, limit).await;
         assert!(page.oldest_seq < oldest && page.events.iter().all(|event| (page.oldest_seq..oldest).contains(&event.seq())));
         let mut older = items(&page.events);
         older.append(&mut all);
@@ -240,7 +240,7 @@ async fn whole(door: &Door, crew: &Crew, viewer: &mut Viewer, last: &str, limit:
         (oldest, earlier) = (page.oldest_seq, page.earlier_items);
     }
     assert_eq!(earlier, 0, "nothing is before the start");
-    assert!(page(door, crew, oldest, limit).await.events.is_empty());
+    assert!(page(door, &crew.address, oldest, limit).await.events.is_empty());
     all
 }
 
@@ -257,8 +257,8 @@ async fn a_crews_conversation_is_followed_resumed_paged_and_read_once_it_has_fin
     let door = Door::of(&daemon);
     crew.writes(&daemon, &(0..40).flat_map(turn).collect::<Vec<_>>());
 
-    let _stopped_reading = Viewer::open(&door, &crew, "").await;
-    let mut viewer = Viewer::open(&door, &crew, "").await;
+    let _stopped_reading = Viewer::open(&door, &crew.address, "").await;
+    let mut viewer = Viewer::open(&door, &crew.address, "").await;
     let before = whole(&door, &crew, &mut viewer, "answer-39", 7).await;
     assert_eq!(texts(&before), said(0..40));
 
@@ -277,14 +277,14 @@ async fn a_crews_conversation_is_followed_resumed_paged_and_read_once_it_has_fin
     // Back after each event of the last two turns, whatever it is, with none missed or sent twice.
     let after: Vec<Event> = live.iter().chain(&more).cloned().collect();
     for (at, event) in after.iter().enumerate() {
-        let mut back = Viewer::accepting(&door, &crew, &format!("?after={}", event.seq()), "application/jsonl").await;
+        let mut back = Viewer::accepting(&door, &crew.address, &format!("?after={}", event.seq()), "application/jsonl").await;
         assert_eq!(back.snapshot, None, "it goes on from {event:?}");
         if at + 1 < after.len() {
             assert_eq!(items(&back.until("answer-41").await), items(&after[at + 1..]), "after {event:?}");
         }
     }
     // One from nowhere starts over.
-    assert!(Viewer::open(&door, &crew, "?after=5").await.snapshot.is_some());
+    assert!(Viewer::open(&door, &crew.address, "?after=5").await.snapshot.is_some());
 
     assert!(daemon.end_crew(&convoy, "coder"));
     let (ended, broke) = viewer.rest().await;
@@ -298,13 +298,13 @@ async fn a_crews_conversation_is_followed_resumed_paged_and_read_once_it_has_fin
 
     // Its record retires once nothing holds it, and it is read all the same.
     daemon.wait_logged("agent_session", &crew.session, "Retired").await;
-    let mut finished = Viewer::open(&door, &crew, "").await;
+    let mut finished = Viewer::open(&door, &crew.address, "").await;
     let all = whole(&door, &crew, &mut finished, "answer-41", 7).await;
     let live: Vec<_> = before.into_iter().chain(items(&after)).collect();
     assert_eq!(all, live, "the shipped log numbers each item as the live file did");
     assert_eq!(finished.rest().await, (ended.clone(), None), "and ends as it did");
     let last = ended.last().expect("an end").seq();
-    let again = Viewer::open(&door, &crew, &format!("?after={last}")).await;
+    let again = Viewer::open(&door, &crew.address, &format!("?after={last}")).await;
     assert_eq!(again.snapshot, None);
     assert_eq!(again.rest().await, (Vec::new(), None), "one that had it all is sent no more");
 }
@@ -328,10 +328,10 @@ async fn a_crew_on_another_host_is_followed_through_that_host() {
         })
         .await;
 
-    let mut viewer = Viewer::open(&there, &crew, "").await;
+    let mut viewer = Viewer::open(&there, &crew.address, "").await;
     let read = whole(&there, &crew, &mut viewer, "answer-19", 7).await;
     assert_eq!(texts(&read), said(0..20));
-    assert_eq!(read, whole(&here, &crew, &mut Viewer::open(&here, &crew, "").await, "answer-19", 7).await);
+    assert_eq!(read, whole(&here, &crew, &mut Viewer::open(&here, &crew.address, "").await, "answer-19", 7).await);
     crew.writes(&hosts.here, &turn(20));
     assert_eq!(texts(&items(&viewer.until("answer-20").await)), said(20..21));
 
@@ -367,7 +367,7 @@ async fn a_log_saved_in_part_does_not_pass_as_the_whole_conversation() {
         tokio::time::sleep(Duration::from_secs(60)).await;
         uplink.now_serves(Serves::Refusing(REFUSED_AFTER));
         crew.writes(&daemon, &(3..5).flat_map(turn).collect::<Vec<_>>());
-        let mut viewer = Viewer::open(&door, &crew, "").await;
+        let mut viewer = Viewer::open(&door, &crew.address, "").await;
         assert_eq!(texts(&items(&viewer.until("answer-4").await)), said(0..5));
         (convoy, crew, viewer)
     };
@@ -377,15 +377,15 @@ async fn a_log_saved_in_part_does_not_pass_as_the_whole_conversation() {
     let (ended, broke) = viewer.rest().await;
     assert!(broke.is_none() && !cut_short(&ended), "the vessel's file has its end: {ended:?}, {broke:?}");
     crew.ended(&daemon).await;
-    let (whole, broke) = Viewer::open(&door, &crew, "").await.rest().await;
+    let (whole, broke) = Viewer::open(&door, &crew.address, "").await.rest().await;
     assert_eq!((texts(&items(&whole)), cut_short(&whole), broke), (said(0..5), false, None));
     let last = whole.last().expect("an event").seq();
 
     crew.loses_its_files(&daemon).await;
-    let (saved, broke) = Viewer::open(&door, &crew, "").await.rest().await;
+    let (saved, broke) = Viewer::open(&door, &crew.address, "").await.rest().await;
     assert_eq!((texts(&items(&saved)), cut_short(&saved), broke), (said(0..3), true, None));
     for (at, event) in saved.iter().enumerate() {
-        let back = Viewer::open(&door, &crew, &format!("?after={}", event.seq())).await;
+        let back = Viewer::open(&door, &crew.address, &format!("?after={}", event.seq())).await;
         assert_eq!(back.snapshot, None, "it goes on from {event:?}");
         let (left, broke) = back.rest().await;
         assert_eq!((items(&left), broke), (items(&saved[at + 1..]), None), "after {event:?}");
@@ -422,10 +422,10 @@ async fn a_log_saved_in_part_is_read_whole_at_the_host_that_ran_it() {
     assert!(hosts.here.end_crew(&convoy, "coder"));
     crew.ended(&hosts.there).await;
 
-    let (whole, broke) = Viewer::open(&there, &crew, "").await.rest().await;
+    let (whole, broke) = Viewer::open(&there, &crew.address, "").await.rest().await;
     assert_eq!((texts(&items(&whole)), cut_short(&whole), broke), (said(0..5), false, None));
     TestDaemon::cut(&hosts.here, &hosts.there).await;
-    let (saved, broke) = Viewer::open(&there, &crew, "").await.rest().await;
+    let (saved, broke) = Viewer::open(&there, &crew.address, "").await.rest().await;
     assert_eq!((texts(&items(&saved)), cut_short(&saved), broke), (said(0..3), true, None));
 }
 
@@ -439,17 +439,17 @@ async fn a_conversation_that_was_not_saved_ends_for_who_had_it_and_is_refused_to
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let crew = Crew::of(&daemon, &daemon.home(), &convoy).await;
     crew.writes(&daemon, &turn(0));
-    let mut viewer = Viewer::open(&door, &crew, "").await;
+    let mut viewer = Viewer::open(&door, &crew.address, "").await;
     let last = viewer.until("answer-0").await.last().expect("an event").seq();
     assert!(daemon.end_crew(&convoy, "coder"));
     crew.ended(&daemon).await;
     crew.loses_its_files(&daemon).await;
 
-    let back = Viewer::open(&door, &crew, &format!("?after={last}")).await;
+    let back = Viewer::open(&door, &crew.address, &format!("?after={last}")).await;
     assert_eq!(back.snapshot, None);
     let (left, broke) = back.rest().await;
     assert!(broke.is_none() && cut_short(&left) && left.len() == 2 && left[0].seq() > last, "{left:?}, {broke:?}");
-    let again = Viewer::open(&door, &crew, &format!("?after={}", left[1].seq())).await;
+    let again = Viewer::open(&door, &crew.address, &format!("?after={}", left[1].seq())).await;
     assert_eq!(again.rest().await, (Vec::new(), None), "it is told once");
     for query in ["", "?before=99"] {
         let (status, why) = refused(&door, crew.address.as_str(), query).await;
@@ -480,7 +480,7 @@ async fn a_delivered_message_is_shown_as_its_senders() {
             queued,
         ],
     );
-    let events = Viewer::open(&door, &crew, "").await.until("queued").await;
+    let events = Viewer::open(&door, &crew.address, "").await.until("queued").await;
     let said = |id: &str| {
         let start = events.iter().find_map(|event| match event {
             Event::TextMessageStart(start) if start.message_id == id => Some(json!([start.role, start.origin])),
@@ -493,7 +493,7 @@ async fn a_delivered_message_is_shown_as_its_senders() {
         (start.expect("a message"), text.expect("its text"))
     };
     assert_eq!(said("typed"), (json!(["user", null]), "Mine.".into()));
-    let peer = json!({"kind": "peer", "name": "aide/aide", "relation": "peer", "expects": "reply"});
+    let peer = json!({"kind": "peer", "name": "aide", "address": "aide/aide", "relation": "peer", "expects": "reply"});
     assert_eq!(said("peer"), (json!(["system", peer]), "Done.".into()));
     assert_eq!(said("operator"), (json!(["user", {"kind": "human", "relation": "supervisor"}]), "Go on.".into()));
     let rules = json!({"kind": "orchestrator", "name": "flotilla", "relation": "system", "rule": "turn rules", "subject": "PR #7"});
@@ -501,7 +501,7 @@ async fn a_delivered_message_is_shown_as_its_senders() {
 }
 
 // What cannot be shown is refused with its reason: a session nobody has, one that has started no
-// conversation, a Fearnought crew's, one Flotilla did not start, and a seq that is none.
+// conversation, one Flotilla did not start, and a seq that is none.
 #[tokio::test(start_paused = true)]
 async fn a_conversation_that_cannot_be_shown_says_why() {
     let daemon = TestDaemon::builder().agent("session_start_delay_ms = 600_000").start().await;
@@ -525,21 +525,13 @@ async fn a_conversation_that_cannot_be_shown_says_why() {
     ] {
         let (status, why) = refusals(unknown, "").await;
         assert_eq!((status, why.contains("unknown_session")), (StatusCode::NOT_FOUND, true), "{why}");
+        assert!(why.contains("ended over a week ago"), "{why}");
     }
     let outside = Address::root(Kind::Host, &daemon.home()).and_then(|host| host.child(Kind::Session, "outside-x")).expect("an address");
     assert_eq!(refusals(outside.to_string(), "").await.0, StatusCode::NOT_IMPLEMENTED);
     for query in ["?after=x", "?before=-1"] {
         assert_eq!(refusals(session.to_string(), query).await.0, StatusCode::BAD_REQUEST, "{query}");
     }
-
-    let mut fed = dispatch("fed", CrewMix::Coder.workflow_name(), DUMMY_FEEDER_FULFILMENT_KIND);
-    let CommandAction::ConvoyStart { intent } = &mut fed else { unreachable!("a convoy start") };
-    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
-    daemon.execute(fed).await;
-    let fed = daemon.wait_row("the feeder's session", "agent_session", "", |row| text(row, "harness") == "dummy").await;
-    let fed = address(&daemon.home(), text(&fed, "convoy"), text(&fed, "role"), text(&fed, "resource.name"));
-    let (status, why) = refusals(fed.to_string(), "").await;
-    assert_eq!((status, why.contains("not served yet")), (StatusCode::NOT_IMPLEMENTED, true), "{why}");
 }
 
 // A clear moves the session to another thread, in another file: the stream of the old one breaks
@@ -552,7 +544,7 @@ async fn a_cleared_session_is_read_from_its_new_thread() {
     daemon.wait_row("the crew's turn stopped", "agent_session", "", |row| text(row, "activity_cause") == "Stop").await;
     let door = Door::of(&daemon);
     crew.writes(&daemon, &turn(0));
-    let mut viewer = Viewer::open(&door, &crew, "").await;
+    let mut viewer = Viewer::open(&door, &crew.address, "").await;
     let last = viewer.until("answer-0").await.last().expect("an event").seq();
 
     let cleared = "5f0c2a9e-1b7d-4c3a-9e8f-0a1b2c3d4e5f";
@@ -566,7 +558,7 @@ async fn a_cleared_session_is_read_from_its_new_thread() {
         .agent_hook(flotilla_agent::hook_event("claude-code", "session-start", payload.as_bytes(), Some(terminal), None).expect("a hook"))
         .await;
     assert!(viewer.rest().await.1.is_some(), "it breaks off");
-    let mut back = Viewer::open(&door, &crew, &format!("?after={last}")).await;
+    let mut back = Viewer::open(&door, &crew.address, &format!("?after={last}")).await;
     assert_eq!(back.snapshot, Some(Snapshot { earlier_items: 0, oldest_seq: 1 }));
     assert_eq!(texts(&items(&back.until("prompt-1").await)), ["Prompt 1."]);
 }

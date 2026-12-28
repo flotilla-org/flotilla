@@ -154,7 +154,7 @@ async fn a_starting_seat_is_told_its_childs_question_and_then_its_report() {
     assert_eq!(answer["phase"], json!("Landed"), "{answer}");
     let text = answer["report"]["text"].as_str().unwrap_or_default();
     assert!(text.contains("asks: Which file decides X?") && text.contains("landed: report follows"), "the starter was told both: {answer}");
-    assert!(text.contains("[from flotilla (system) · started convoys]"), "the turns are framed as the child's news: {text}");
+    assert!(text.contains("[from flotilla (system) · started convoys · until end]"), "the turns are framed as the child's news: {text}");
     assert_eq!(answer["report"]["truncated"], json!(false), "{answer}");
 }
 

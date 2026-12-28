@@ -1,5 +1,6 @@
 //! The harnesses whose connectors Flotilla knows, and an agent choice written against them.
 
+pub use flotilla_agent_connector::kept;
 use flotilla_agent_connector::{ChosenSegments, Launcher, Segments, SessionLog, SessionLogs, TUI_SHAPE};
 use flotilla_connector_claude_code::ClaudeCode;
 use flotilla_connector_codex::Codex;

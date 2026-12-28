@@ -9,7 +9,7 @@ mod lazy_http;
 pub use lazy_http::LazyHttpClient;
 pub mod ssh_runner;
 pub use rigging_http_client::http_execute;
-pub use rigging_http_client::{HttpClient, ReqwestHttpClient};
+pub use rigging_http_client::{HttpClient, ReqwestHttpClient, StreamingBody};
 pub use rigging_process::atomic_write;
 pub use rigging_process::busy;
 pub use rigging_process::check_working_directory;

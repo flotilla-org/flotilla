@@ -10,7 +10,11 @@ use axum::{
 };
 use conversation_events::Event;
 use flotilla_address::Address;
-use flotilla_core::{conversations::Unserved, in_process::InProcessDaemon, owner_calls::NoAnswer};
+use flotilla_core::{
+    conversations::{Unserved, UNKNOWN_SESSION},
+    in_process::InProcessDaemon,
+    owner_calls::NoAnswer,
+};
 use flotilla_protocol::versions::{Interface, HEADER};
 use futures::{stream, StreamExt};
 use rigging_http_wire::{self as wire, Encoding};
@@ -54,7 +58,7 @@ pub(super) async fn events(
         Err(error) => {
             return refuse(StatusCode::NOT_FOUND, "unknown_session", {
                 info!(%session, %error, "a conversation was asked for by no address");
-                "There is no such crew here."
+                UNKNOWN_SESSION
             })
         }
     };
@@ -92,6 +96,7 @@ pub(super) async fn events(
         Unserved::Unsupported(why) => refuse(StatusCode::NOT_IMPLEMENTED, "not_served", &why),
         Unserved::Unavailable(why) => refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why),
         Unserved::Unreadable(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "unreadable", &why),
+        Unserved::Renumbered(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "renumbered", &why),
         Unserved::NotSaved(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "not_saved", &why),
         // A host asks only the home it finds the session at, so none passes on what another asks.
         Unserved::At(_) if matches!(caller, CallerAuth::Host(_)) => {
