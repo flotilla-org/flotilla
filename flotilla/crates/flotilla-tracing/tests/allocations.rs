@@ -227,3 +227,24 @@ fn a_named_scope_is_an_operation() {
     assert!((8000..9000).contains(&held("scope.span carried")), "{}", held("scope.span carried"));
     assert_eq!(line(&report, "scope: carried").0, 1, "carrying starts no second run");
 }
+
+/// A read inside a named scope opens the scope again: what it allocates is still the work's of the
+/// span between the two.
+#[test]
+fn a_scope_opened_again_inside_itself_is_not_another_run() {
+    let _alone = alone();
+    let _subscriber = tracing::dispatcher::set_default(&counted());
+    let scope = caller("again: scope");
+    within(&scope, || {
+        info_span!("again.pass").in_scope(|| {
+            within(&scope, || allocate(100_000));
+            within(&caller("again: other"), || within(&scope, || allocate(50_000)));
+        });
+    });
+    let report = report();
+    // Making the other two spans allocates a little.
+    let pass = line(&report, "again.pass").1.bytes;
+    assert!((100_000..110_000).contains(&pass), "{pass}");
+    let (runs, allocated) = line(&report, "again: scope");
+    assert_eq!((runs, allocated.bytes), (2, 50_000), "another scope in between makes it a run of its own");
+}

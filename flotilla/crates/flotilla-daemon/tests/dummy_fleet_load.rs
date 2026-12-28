@@ -906,8 +906,12 @@ async fn load_baseline() {
     let allocations = std::env::var_os("FLOTILLA_LOAD_ALLOCATIONS").is_some();
     if allocations {
         let traces = flotilla_tracing::SdkTracerProvider::builder().build();
-        tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber("debug".into(), &traces, std::io::sink))
-            .expect("the daemon's subscriber");
+        tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber(
+            "debug,h2=info,hyper=info,reqwest=info,rustls=info".into(),
+            &traces,
+            std::io::sink,
+        ))
+        .expect("the daemon's subscriber");
     }
     let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
     // Production heartbeat, controller resync and probe cadences.

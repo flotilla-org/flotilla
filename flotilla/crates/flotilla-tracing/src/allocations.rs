@@ -186,8 +186,11 @@ impl Entered {
         let Some(counted) = rigging_alloc::thread().map(|totals| totals.inside) else { return };
         if let Some((_, innermost)) = self.spans.last() {
             let made = counted.since(&self.given);
-            innermost.own.add(&made);
-            innermost.operation.cost.add(&made);
+            // Threads share these counters, and most polls allocate nothing.
+            if made != Counts::default() {
+                innermost.own.add(&made);
+                innermost.operation.cost.add(&made);
+            }
         }
         self.given = counted;
     }
