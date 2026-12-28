@@ -137,6 +137,38 @@ pub struct Publication {
     pub audience: BTreeSet<Fingerprint>,
     pub generation: u64,
     pub availability: Availability,
+    /// Why its instance refuses every connection to it, while it does: its
+    /// service needs its callers named, and they can't be. It is then
+    /// `Unavailable`, which is all a Tender older than the field reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unnamed: Option<Unnamed>,
+}
+
+/// Why an instance can't name the callers of a service it publishes.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Unnamed {
+    /// Its runtime directory's path leaves no room for a caller's socket.
+    NoRoom,
+    /// No caller can be named on its platform.
+    Platform,
+    /// A cause newer than this version.
+    #[serde(other)]
+    Unknown,
+}
+
+/// Said of the instance: "it can't name its callers: ".
+impl fmt::Display for Unnamed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoRoom => {
+                "the path of its runtime directory is too long. There, set a shorter XDG_RUNTIME_DIR, or move TENDER_ROOT where that is \
+                 set, for Tender and the programs that use it, and start them again"
+            }
+            Self::Platform => "Tender names no callers on its platform, such as Windows. Publish the service from a Unix machine",
+            Self::Unknown => "that Tender is newer than this one, which can't read why. Its log says",
+        })
+    }
 }
 
 /// The instance carrying a Binding's streams, and the relay in between if any.
@@ -177,6 +209,17 @@ mod tests {
     use hegel::{TestCase, generators as gs};
 
     use super::*;
+
+    // Each cause reads back as it was sent, and one from a newer Tender still
+    // reads as one.
+    #[test]
+    fn a_newer_cause_of_unnamed_callers_still_reads() {
+        for (written, cause) in [("no_room", Unnamed::NoRoom), ("platform", Unnamed::Platform)] {
+            assert_eq!(serde_json::to_value(cause).expect("written"), written);
+            assert_eq!(serde_json::from_value::<Unnamed>(written.into()).expect("read"), cause);
+        }
+        assert_eq!(serde_json::from_value::<Unnamed>("not_yet_known".into()).expect("read"), Unnamed::Unknown);
+    }
 
     // Only `tender/<fingerprint>` names an instance.
     #[test]

@@ -127,6 +127,7 @@ fn entry(state: BindingState) -> BindingEntry {
         display: String::new(),
         local_endpoint: PathBuf::new(),
         protection: None,
+        unnamed: None,
         state,
     }
 }

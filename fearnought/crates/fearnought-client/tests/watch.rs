@@ -441,6 +441,7 @@ impl FakeTender {
                 local_endpoint: PathBuf::new(),
                 state: shared.lock().unwrap().clone(),
                 protection: None,
+                unnamed: None,
             }])
         };
         let diagnostics = Diagnostics {

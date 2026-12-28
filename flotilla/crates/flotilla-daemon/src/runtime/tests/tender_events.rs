@@ -50,6 +50,7 @@ async fn publish_door(dir: &TestSocketDir, there: &TestTender) -> UnixListener {
         display: String::new(),
         endpoint: socket,
         audience: None,
+        needs_caller: false,
     };
     TenderControl::open(&there.paths.runtime).expect("control").publish(&door).await.expect("published");
     listener
