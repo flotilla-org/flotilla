@@ -77,9 +77,10 @@ wm_window_first_paint(WM_Window window)
 {
 }
 
-internal void
+internal B32
 wm_window_focus(WM_Window window)
 {
+  return 0;
 }
 
 // Whether the windows have the keys, for a test that types.
@@ -89,48 +90,42 @@ global Vec2F32 wm_stub_size = {500, 500};
 // Where the pointer is in a focused one.
 global Vec2F32 wm_stub_mouse;
 
-internal B32
-wm_window_is_focused(WM_Window window)
+// A test's changes to the globals above show at once: nothing here reads
+// events to notice them by.
+internal WM_WindowFacts *
+wm_window_facts(WM_Window window)
 {
-  return wm_stub_focused;
+  local_persist WM_WindowFacts facts;
+  facts = wm_window_facts_nil;
+  facts.client_rect = facts.window_rect = r2f32(v2f32(0, 0), wm_stub_size);
+  facts.monitor.u64[0] = 1;
+  facts.focused = wm_stub_focused;
+  facts.shown = facts.visible = 1;
+  return &facts;
 }
 
 internal B32
-wm_window_is_fullscreen(WM_Window window)
-{
-  return 0;
-}
-
-internal void
 wm_window_set_fullscreen(WM_Window window, B32 fullscreen)
 {
-}
-
-internal B32
-wm_window_is_maximized(WM_Window window)
-{
   return 0;
 }
 
-internal void
+internal B32
 wm_window_set_maximized(WM_Window window, B32 maximized)
 {
+  return 0;
 }
 
 internal B32
-wm_window_is_minimized(WM_Window window)
+wm_window_set_minimized(WM_Window window, B32 minimized)
 {
   return 0;
 }
 
-internal void
-wm_window_set_minimized(WM_Window window, B32 minimized)
-{
-}
-
-internal void
+internal B32
 wm_window_set_monitor(WM_Window window, WM_Monitor monitor)
 {
+  return 0;
 }
 
 internal void
@@ -151,44 +146,6 @@ wm_window_push_custom_edges(WM_Window handle, F32 thickness)
 internal void
 wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect)
 {
-}
-
-internal B32
-wm_window_should_draw_custom_title_bar_controls(WM_Window window)
-{
-  return 1;
-}
-
-internal F32
-wm_window_native_title_bar_left_padding(WM_Window window)
-{
-  return 0;
-}
-
-internal Rng2F32
-wm_rect_from_window(WM_Window window)
-{
-  Rng2F32 rect = r2f32(v2f32(0, 0), wm_stub_size);
-  return rect;
-}
-
-internal Rng2F32
-wm_client_rect_from_window(WM_Window window)
-{
-  Rng2F32 rect = r2f32(v2f32(0, 0), wm_stub_size);
-  return rect;
-}
-
-internal F32
-wm_layout_scale_from_window(WM_Window window)
-{
-  return 1.f;
-}
-
-internal F32
-wm_backing_scale_from_window(WM_Window window)
-{
-  return 1.f;
 }
 
 internal WM_NativeSurface
@@ -222,9 +179,10 @@ wm_window_popup_open(WM_Window owner, U32 layer)
   return wm_window_zero();
 }
 
-internal void
+internal B32
 wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
 {
+  return 0;
 }
 
 internal Rng2F32
@@ -233,14 +191,16 @@ wm_window_popup_rect(WM_Window popup)
   return r2f32p(0, 0, 0, 0);
 }
 
-internal void
+internal B32
 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
 {
+  return 0;
 }
 
 internal Rng2F32
@@ -261,13 +221,6 @@ wm_push_monitors_array(Arena *arena)
 
 internal WM_Monitor
 wm_primary_monitor(void)
-{
-  WM_Monitor handle = {1};
-  return handle;
-}
-
-internal WM_Monitor
-wm_monitor_from_window(WM_Window window)
 {
   WM_Monitor handle = {1};
   return handle;
@@ -300,6 +253,12 @@ wm_send_wakeup_event(void)
 {
 }
 
+internal B32
+wm_send_frame_ready_event(WM_Window window)
+{
+  return 0;
+}
+
 internal WM_EventList
 wm_get_events(Arena *arena, B32 wait)
 {
@@ -330,9 +289,10 @@ wm_mouse_from_window(WM_Window window)
 ////////////////////////////////
 //~ @os_hooks Application Menu (Implemented Per-OS)
 
-internal void
+internal B32
 wm_set_main_menu(WM_MenuArray menu_array)
 {
+  return 0;
 }
 
 internal B32
@@ -341,19 +301,22 @@ wm_application_menu_bar_is_native(void)
   return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_window_decorations(B32 enabled)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_application_icon(Vec2S32 dim, U8 *rgba)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_native_menu_bar(B32 enabled)
 {
+  return 0;
 }
 
 ////////////////////////////////
@@ -381,14 +344,22 @@ wm_graphical_pick_file(Arena *arena, String8 initial_path)
 ////////////////////////////////
 //~ rjf: @os_hooks Shell Operations
 
-internal void
+internal B32
 wm_show_in_filesystem_ui(String8 path)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_open_in_browser(String8 url)
 {
+  return 0;
+}
+
+internal B32
+wm_quit_finished(void)
+{
+  return 0;
 }
 
 internal B32

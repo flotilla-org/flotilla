@@ -1637,7 +1637,7 @@ uishell_dispatch_window_command(String8 name)
     RD_WindowState *ws = rd_window_state_from_cfg(wcfg);
     if(ws != &rd_nil_window_state)
     {
-      wm_window_set_fullscreen(ws->os, !wm_window_is_fullscreen(ws->os));
+      wm_window_set_fullscreen(ws->os, !wm_window_facts(ws->os)->fullscreen);
     }
   }
   else if(str8_match(name, str8_lit("toggle_dev_menu"), 0))

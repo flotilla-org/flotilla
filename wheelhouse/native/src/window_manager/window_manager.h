@@ -62,9 +62,10 @@ struct WM_NativeSurface
     struct { void *display; U64 window; U64 visual_id; B32 transparent; } x11;
     // display is a wl_display *, surface a wl_surface *.
     struct { void *display; void *surface; B32 popup; } wayland;
-    struct { void *hwnd; } win32;
-    // view is an NSView *, layer its CAMetalLayer *.
-    struct { void *view; void *layer; } cocoa;
+    // hwnd is an HWND, hdc its HDC (0 for a popup, which OpenGL never draws).
+    struct { void *hwnd; void *hdc; B32 popup; } win32;
+    // view is the NSView * drawn into; its window is [view window].
+    struct { void *view; B32 popup; } cocoa;
   };
 };
 
@@ -82,6 +83,46 @@ struct WM_MonitorArray
 {
   WM_Monitor *v;
   U64 count;
+};
+
+////////////////////////////////
+//~ Window Facts
+
+// What a window manager knows of a window, together. wm_window_facts returns
+// them as they were last read: when the window opened, at the end of each
+// wm_get_events, before a frame the window manager itself asks for (a live
+// resize), and after each call here that changes the window. Between those a
+// frame sees one unchanging set. A system that doesn't say leaves the value
+// wm_window_facts_nil has, except where noted.
+typedef struct WM_WindowFacts WM_WindowFacts;
+struct WM_WindowFacts
+{
+  // The client area, from its own origin, and the window on its screen, frame
+  // included. In points on macOS and Wayland, pixels on Windows and X11.
+  Rng2F32 client_rect;
+  Rng2F32 window_rect;
+  // Units of client_rect per layout unit, and pixels per unit of client_rect.
+  F32 layout_scale;
+  F32 backing_scale;
+  WM_Monitor monitor;
+  // Its display's rate, or 0. Where the system only has one rate for all
+  // displays, that.
+  F32 refresh_hz;
+  // What the system rounds the window's corners to; 0 where it leaves them
+  // square or doesn't say.
+  F32 corner_radius;
+  // How far the system's own title-bar buttons reach over the client area,
+  // and whether we draw such buttons ourselves.
+  F32 title_bar_left_padding;
+  B32 draw_title_bar_controls;
+  B32 focused; // has the keyboard
+  // Both can hold at once on macOS.
+  B32 fullscreen;
+  B32 maximized;
+  B32 minimized; // never under Wayland, which doesn't tell a client
+  B32 shown;     // has been put on screen and not hidden
+  B32 visible;   // some part may be seen; where covering isn't reported, shown and not minimized
+  B32 live_resize;
 };
 
 ////////////////////////////////
@@ -241,6 +282,10 @@ internal B32 frame(void);
 internal WM_Window wm_window_zero(void);
 internal B32 wm_window_match(WM_Window a, WM_Window b);
 internal B32 wm_monitor_match(WM_Monitor a, WM_Monitor b);
+// One fact alone, for code that asks for no other.
+internal B32 wm_window_is_focused(WM_Window window);
+internal Rng2F32 wm_client_rect_from_window(WM_Window window);
+internal F32 wm_layout_scale_from_window(WM_Window window);
 
 ////////////////////////////////
 //~ rjf: Event Functions (Helpers, Implemented Once)
@@ -310,39 +355,30 @@ internal String8 wm_get_selection_text(Arena *arena);
 ////////////////////////////////
 //~ rjf: @os_hooks Windows (Implemented Per-OS)
 
+// Hooks that ask the system for something return whether this system can do
+// it, here and in the sections below: 0 is "it has no such thing", not "it
+// was refused". A caller that has no other way to do it may ignore that.
+
 internal WM_Window      wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title);
 internal void           wm_window_close(WM_Window window);
 internal void           wm_window_set_title(WM_Window window, String8 title);
 // Window managers that take the icon from the window, rather than from a bundle or resource, get these RGBA8 pixels.
-internal void           wm_set_application_icon(Vec2S32 dim, U8 *rgba);
+internal B32            wm_set_application_icon(Vec2S32 dim, U8 *rgba);
 internal void           wm_window_first_paint(WM_Window window);
-internal void           wm_window_focus(WM_Window window);
-internal B32            wm_window_is_focused(WM_Window window);
-internal B32            wm_window_is_fullscreen(WM_Window window);
-internal void           wm_window_set_fullscreen(WM_Window window, B32 fullscreen);
-internal B32            wm_window_is_maximized(WM_Window window);
-internal void           wm_window_set_maximized(WM_Window window, B32 maximized);
-internal B32            wm_window_is_minimized(WM_Window window);
-internal void           wm_window_set_minimized(WM_Window window, B32 minimized);
-internal void           wm_window_set_monitor(WM_Window window, WM_Monitor monitor);
+internal B32            wm_window_focus(WM_Window window);
+internal B32            wm_window_set_fullscreen(WM_Window window, B32 fullscreen);
+internal B32            wm_window_set_maximized(WM_Window window, B32 maximized);
+internal B32            wm_window_set_minimized(WM_Window window, B32 minimized);
+internal B32            wm_window_set_monitor(WM_Window window, WM_Monitor monitor);
 internal void           wm_window_clear_custom_border_data(WM_Window handle);
 internal void           wm_window_push_custom_title_bar(WM_Window handle, F32 thickness);
 internal void           wm_window_push_custom_edges(WM_Window handle, F32 thickness);
 internal void           wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect);
-internal B32            wm_window_should_draw_custom_title_bar_controls(WM_Window window);
-internal F32            wm_window_native_title_bar_left_padding(WM_Window window);
-internal Rng2F32        wm_rect_from_window(WM_Window window);
-internal Rng2F32        wm_client_rect_from_window(WM_Window window);
-internal F32            wm_layout_scale_from_window(WM_Window window);
-internal F32            wm_backing_scale_from_window(WM_Window window);
+// Never 0; wm_window_facts_nil for a zero window.
+internal WM_WindowFacts *wm_window_facts(WM_Window window);
 // For a zero window, the connection alone: kind and display, as a render
 // backend needs before the first window opens.
 internal WM_NativeSurface wm_native_surface(WM_Window window);
-#if OS_LINUX && !WM_STUB
-// Popups can only use an ARGB visual that the active renderer can present to.
-internal B32              wm_x11_has_argb_visual(U64 visual_id);
-internal void             wm_x11_set_popup_visual(U64 visual_id);
-#endif
 // The frame loop calls this after r_window_end_frame has handed a frame to
 // the window: the window manager may now tell the compositor the frame for
 // its last configure exists (X11: the _NET_WM_SYNC_REQUEST counter).
@@ -384,7 +420,7 @@ WM_PopupAdjust;
 // rect itself), which flips mirror around. Where wm_window_popup_bounds is
 // known the UI has already fitted the rect and it is used as is; elsewhere
 // the window manager fits it with `adjust` (WM_PopupAdjust).
-internal void           wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);
+internal B32            wm_window_popup_place(WM_Window popup, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust);
 // Where the popup really is, in owner client coordinates. It may differ from
 // the rect asked for, and lag it, where the window manager fits popups
 // itself; the UI then moves what it shows to match. Empty while unknown.
@@ -392,13 +428,13 @@ internal void           wm_window_popup_place(WM_Window popup, B32 shown, Rng2F3
 internal Rng2F32        wm_window_popup_rect(WM_Window popup);
 // Blurs what lies behind `rect` (owner client coordinates, rounded by
 // `radius`), seen through the popup at `opacity`; an empty rect blurs nothing.
-internal void           wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);
+internal B32            wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);
 // Where the popup takes the pointer: its parts' rects, in the coordinates of
 // the rect last placed. Elsewhere (the margin its parts' shadows draw in)
 // clicks go to whatever lies below. No rects: the whole popup. A tooltip
 // takes no input wherever its rects are. Window managers without input
 // regions keep the whole popup.
-internal void           wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);
+internal B32            wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);
 // Where a popup may go, in the owner's client coordinates: the usable part of
 // the owner's screen, or the owner's client rect without popups. Where the
 // window manager won't say where the owner is (Wayland), a rect far past the
@@ -407,11 +443,31 @@ internal void           wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U
 internal Rng2F32        wm_window_popup_bounds(WM_Window owner);
 
 ////////////////////////////////
+//~ One System's Own Entries
+
+// What only one system has, called under its #if. Everything else outside the
+// window managers goes through the hooks; diagnostics that stand in for the
+// system's input use the lists in mac_wm_test.h, win32_wm_test.h and
+// linux_wm_test.h.
+#if OS_LINUX && !WM_STUB
+// X11 visuals: popups can only use an ARGB visual that the active renderer
+// can present to, and only the renderer knows which.
+internal B32 wm_x11_has_argb_visual(U64 visual_id);
+internal void wm_x11_set_popup_visual(U64 visual_id);
+#endif
+#if OS_WINDOWS && !WM_STUB
+// WM_GETOBJECT must be answered inside the window procedure, by the
+// accessibility layer (docs/accessibility.md): whether it did, with its
+// result. Unset, or not answered, DefWindowProc does.
+typedef B32 WM_Win32GetObject(HWND hwnd, WPARAM wparam, LPARAM lparam, LRESULT *result);
+internal void wm_win32_set_get_object(WM_Win32GetObject *answer);
+#endif
+
+////////////////////////////////
 //~ rjf: @os_hooks Monitors (Implemented Per-OS)
 
 internal WM_MonitorArray wm_push_monitors_array(Arena *arena);
 internal WM_Monitor      wm_primary_monitor(void);
-internal WM_Monitor      wm_monitor_from_window(WM_Window window);
 internal String8         wm_name_from_monitor(Arena *arena, WM_Monitor monitor);
 internal Vec2F32         wm_dim_from_monitor(WM_Monitor monitor);
 internal F32             wm_dpi_from_monitor(WM_Monitor monitor);
@@ -420,6 +476,10 @@ internal F32             wm_dpi_from_monitor(WM_Monitor monitor);
 //~ rjf: @os_hooks Events (Implemented Per-OS)
 
 internal void           wm_send_wakeup_event(void);
+// The renderer's: the display is ready for this window's next frame. Ends a
+// wait with an event list's frame_ready, and dirties nothing. During a live
+// resize the frame is built inside the call.
+internal B32            wm_send_frame_ready_event(WM_Window window);
 internal WM_EventList   wm_get_events(Arena *arena, B32 wait);
 internal WM_Modifiers   wm_get_modifiers(void);
 internal B32            wm_key_is_down(WM_Key key);
@@ -435,10 +495,10 @@ internal B32 wm_events_cancel_key_recording(WM_EventList *events);
 
 //~ @os_hooks Application Menu (Implemented Per-OS)
 
-internal void           wm_set_main_menu(WM_MenuArray menu_array);
+internal B32            wm_set_main_menu(WM_MenuArray menu_array);
 internal B32            wm_application_menu_bar_is_native(void);
-internal void           wm_set_preferred_window_decorations(B32 enabled);
-internal void           wm_set_preferred_native_menu_bar(B32 enabled);
+internal B32            wm_set_preferred_window_decorations(B32 enabled);
+internal B32            wm_set_preferred_native_menu_bar(B32 enabled);
 
 ////////////////////////////////
 //~ rjf: @os_hooks Cursors (Implemented Per-OS)
@@ -454,8 +514,11 @@ internal String8        wm_graphical_pick_file(Arena *arena, String8 initial_pat
 ////////////////////////////////
 //~ rjf: @os_hooks Shell Operations
 
-internal void           wm_show_in_filesystem_ui(String8 path);
-internal void           wm_open_in_browser(String8 url);
+internal B32            wm_show_in_filesystem_ui(String8 path);
+internal B32            wm_open_in_browser(String8 url);
+// Exit's teardown is done: agrees to a quit the system asked for (logout,
+// shutdown, Quit from the Dock), which waits for this answer.
+internal B32            wm_quit_finished(void);
 // The system asks for less motion (macOS Reduce Motion, Windows client
 // area animations off); animations that move things should cut instead.
 internal B32            wm_reduce_motion(void);

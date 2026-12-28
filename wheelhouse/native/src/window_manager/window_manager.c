@@ -31,6 +31,31 @@ wm_monitor_match(WM_Monitor a, WM_Monitor b)
   return result;
 }
 
+read_only global WM_WindowFacts wm_window_facts_nil =
+{
+  .layout_scale = 1.f,
+  .backing_scale = 1.f,
+  .draw_title_bar_controls = 1,
+};
+
+internal B32
+wm_window_is_focused(WM_Window window)
+{
+  return wm_window_facts(window)->focused;
+}
+
+internal Rng2F32
+wm_client_rect_from_window(WM_Window window)
+{
+  return wm_window_facts(window)->client_rect;
+}
+
+internal F32
+wm_layout_scale_from_window(WM_Window window)
+{
+  return wm_window_facts(window)->layout_scale;
+}
+
 ////////////////////////////////
 //~ rjf: Event Functions (Helpers, Implemented Once)
 

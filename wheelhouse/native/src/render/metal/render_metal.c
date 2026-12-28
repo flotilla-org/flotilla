@@ -17,7 +17,7 @@
     window->ready_drawable = [update.drawable retain];
     window->target_presentation_time = update.targetPresentationTimestamp;
     window->link_heard_us = now_time_us();
-    if(wake) { mac_wm_send_frame_ready_event(window->os_window); }
+    if(wake) { wm_send_frame_ready_event(window->os_window); }
   }
 }
 @end
@@ -538,24 +538,12 @@ r_mtl_upload_buffer(void *data, U64 size, U64 align, U64 *out_offset)
   return result;
 }
 
-internal F32
-r_mtl_contents_scale_from_window(WM_Window window)
-{
-  MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-  F32 result = 1.f;
-  if(mac_window != 0)
-  {
-    result = (F32)[mac_window->ns_window backingScaleFactor];
-  }
-  result = ClampBot(1.f, result);
-  return result;
-}
-
 internal Vec2S32
 r_mtl_drawable_size_from_window(WM_Window window)
 {
-  Rng2F32 rect = wm_client_rect_from_window(window);
-  F32 scale = r_mtl_contents_scale_from_window(window);
+  WM_WindowFacts *facts = wm_window_facts(window);
+  Rng2F32 rect = facts->client_rect;
+  F32 scale = facts->backing_scale;
   Vec2S32 result =
   {
     (S32)ceil_f32((rect.x1 - rect.x0)*scale),
@@ -972,9 +960,9 @@ r_window_equip(WM_Window window)
       MemoryZeroStruct(result);
       result->os_window = window;
 
-      MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-      NSView *content_view = mac_wm_render_view(mac_window);
-      result->transparent = (mac_window->owner != 0);
+      WM_NativeSurface native = wm_native_surface(window);
+      NSView *content_view = (NSView *)native.cocoa.view;
+      result->transparent = native.cocoa.popup;
       result->layer = [CAMetalLayer layer];
       result->layer.opaque = !result->transparent;
       result->layer.device = r_mtl_state->device;
@@ -986,7 +974,7 @@ r_window_equip(WM_Window window)
       result->geo_pass = [MTLRenderPassDescriptor new];
       result->composite_pass = [MTLRenderPassDescriptor new];
       result->final_pass = [MTLRenderPassDescriptor new];
-      result->contents_scale = r_mtl_contents_scale_from_window(window);
+      result->contents_scale = wm_window_facts(window)->backing_scale;
       result->layer.contentsScale = result->contents_scale;
       result->drawable_size = r_mtl_drawable_size_from_window(window);
       result->layer.drawableSize = CGSizeMake(result->drawable_size.x, result->drawable_size.y);
@@ -1025,8 +1013,7 @@ r_window_unequip(WM_Window window, R_Handle window_equip)
       mtl_window->display_delegate = 0;
       mtl_window->ready_drawable = 0;
       r_mtl_window_set_pending_since(mtl_window, 0);
-      MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-      NSView *content_view = mac_wm_render_view(mac_window);
+      NSView *content_view = (NSView *)wm_native_surface(window).cocoa.view;
       if([content_view layer] == mtl_window->layer)
       {
         [content_view setLayer:0];
@@ -1395,25 +1382,25 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
   R_MTL_Window *mtl_window = r_mtl_window_from_handle(window_equip);
   if(mtl_window != 0 && mtl_window->display_link != 0)
   {
-    MAC_WM_Window *native = mac_wm_window_from_handle(window);
+    WM_WindowFacts *facts = wm_window_facts(window);
     // Apply geometry before acquiring the next drawable. Input/resize can have
     // arrived after an earlier opportunity; discard that obsolete drawable.
     // Not during live resize: the size moves between any delivery and the
     // build, so every drawable would be obsolete and the window would freeze
     // until mouse-up. The final pass scales the stage into whatever drawable
     // it is given, so presenting one a few pixels off is a frame scaled once.
-    F32 scale = r_mtl_contents_scale_from_window(window);
+    F32 scale = facts->backing_scale;
     Vec2S32 size = r_mtl_drawable_size_from_window(window);
     if(scale != mtl_window->contents_scale || size.x != mtl_window->drawable_size.x || size.y != mtl_window->drawable_size.y)
     {
-      if(!mac_wm_window_in_live_resize(window))
+      if(!facts->live_resize)
       {
         [mtl_window->ready_drawable release];
         mtl_window->ready_drawable = 0;
       }
       r_window_begin_frame(window, window_equip);
     }
-    S32 hz = (S32)[[native->ns_window screen] maximumFramesPerSecond];
+    S32 hz = (S32)facts->refresh_hz;
     if(hz > 0 && hz != mtl_window->display_hz)
     {
       mtl_window->display_hz = hz;
@@ -1421,8 +1408,7 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
     }
     mtl_window->frame_requested = requested;
     B32 was_paused = mtl_window->display_link.paused;
-    mtl_window->display_link.paused = !requested ||
-                                     ![native->ns_window isVisible] || [native->ns_window isMiniaturized];
+    mtl_window->display_link.paused = !requested || !facts->shown || facts->minimized;
     U64 now = now_time_us();
     if(was_paused && !mtl_window->display_link.paused) { mtl_window->link_heard_us = now; }
     // A link can stop for good while AppKit still runs the window (after the
@@ -1464,9 +1450,8 @@ r_hook B32
 r_window_frame_ready(WM_Window window, R_Handle window_equip)
 {
   R_MTL_Window *mtl_window = r_mtl_window_from_handle(window_equip);
-  MAC_WM_Window *native = mac_wm_window_from_handle(window);
-  if(mtl_window != 0 && mtl_window->display_link != 0 &&
-     (![native->ns_window isVisible] || [native->ns_window isMiniaturized])) { return 0; }
+  WM_WindowFacts *facts = wm_window_facts(window);
+  if(mtl_window != 0 && mtl_window->display_link != 0 && (!facts->shown || facts->minimized)) { return 0; }
   return !r_mtl_window_uses_display_link(window, mtl_window) || mtl_window->ready_drawable != 0;
 }
 
@@ -1478,9 +1463,8 @@ r_window_frame_pending(WM_Window window, R_Handle window_equip)
   // AppKit may stop display callbacks for a window with no visible part
   // (covered, or its display asleep). Nothing it builds can be seen, so
   // waiting for that window would only stall input and content.
-  NSWindow *ns_window = mac_wm_window_from_handle(window)->ns_window;
   B32 pending = mtl_window->frame_requested && !mtl_window->display_link.paused && mtl_window->ready_drawable == 0 &&
-                ([ns_window occlusionState] & NSWindowOcclusionStateVisible) && mtl_window->pending_since_us != 0;
+                wm_window_facts(window)->visible && mtl_window->pending_since_us != 0;
   // A display link can also stop firing for a window AppKit still reports
   // visible. Past the limit this wait ends: the frame builds without a
   // drawable, and the next one's wait starts when it is requested, so builds
@@ -1519,7 +1503,7 @@ r_window_begin_frame(WM_Window window, R_Handle window_equip)
     R_MTL_Window *mtl_window = r_mtl_window_from_handle(window_equip);
     if(mtl_window != 0)
     {
-      F32 contents_scale = r_mtl_contents_scale_from_window(window);
+      F32 contents_scale = wm_window_facts(window)->backing_scale;
       Vec2S32 drawable_size = r_mtl_drawable_size_from_window(window);
       if(contents_scale != mtl_window->contents_scale ||
          drawable_size.x != mtl_window->drawable_size.x ||
@@ -1727,9 +1711,9 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
       if(drawable != 0)
       {
         id<MTLCommandBuffer> command_buffer = [r_mtl_state->command_queue commandBuffer];
-        Rng2F32 viewport_rect = wm_client_rect_from_window(window);
+        Rng2F32 viewport_rect = wm_window_facts(window)->client_rect;
         Vec2F32 viewport_dim = dim_2f32(viewport_rect);
-        F32 scale = r_mtl_contents_scale_from_window(window);
+        F32 scale = wm_window_facts(window)->backing_scale;
 
       MTLRenderPassDescriptor *stage_clear_pass = mtl_window->stage_clear_pass;
       stage_clear_pass.colorAttachments[0].texture = mtl_window->stage_color;
@@ -1808,7 +1792,7 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
         if(trace_fd >= 0 && r_mtl_state->presentation_log_serial < 600)
         {
           U64 serial = ++r_mtl_state->presentation_log_serial;
-          S64 number = [mac_wm_window_from_handle(window)->ns_window windowNumber];
+          S64 number = [[(NSView *)wm_native_surface(window).cocoa.view window] windowNumber];
           double submitted = CACurrentMediaTime();
           double target = display_driven ? mtl_window->target_presentation_time : 0;
           [drawable addPresentedHandler:^(id<MTLDrawable> shown)

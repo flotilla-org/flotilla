@@ -113,6 +113,7 @@ struct WAY_WM_Window
 {
   WAY_WM_Window *next;
   WAY_WM_Window *prev;
+  WM_WindowFacts facts;
   struct wl_surface *surface;
   struct xdg_surface *xdg_surface;
   struct xdg_toplevel *toplevel;
@@ -241,5 +242,8 @@ struct WAY_WM_State
 //~ Globals
 
 global WAY_WM_State *way_wm_state = 0;
+
+internal void way_wm_read_window_facts(WAY_WM_Window *w);
+internal void way_wm_read_facts(void);
 
 #endif // LINUX_WAYLAND_WINDOW_MANAGER_H

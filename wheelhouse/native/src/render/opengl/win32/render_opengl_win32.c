@@ -104,9 +104,7 @@ internal R_Handle
 r_ogl_os_window_equip(WM_Window window)
 {
   //- rjf: unpack window
-  W32_WM_Window *w = w32_wm_window_from_handle(window);
-  HWND hwnd = w->hwnd;
-  HDC hdc = w->hdc;
+  HDC hdc = (HDC)wm_native_surface(window).win32.hdc;
   
   //- rjf: select in ctx
   wglMakeCurrent(hdc, r_ogl_w32_hglrc);
@@ -162,24 +160,15 @@ r_ogl_os_window_unequip(WM_Window os, R_Handle r)
 internal void
 r_ogl_os_select_window(WM_Window os, R_Handle r)
 {
-  W32_WM_Window *w = w32_wm_window_from_handle(os);
-  if(w != 0)
-  {
-    HWND hwnd = w->hwnd;
-    HDC hdc = w->hdc;
-    wglMakeCurrent(hdc, r_ogl_w32_hglrc);
-  }
+  HDC hdc = (HDC)wm_native_surface(os).win32.hdc;
+  if(hdc != 0) { wglMakeCurrent(hdc, r_ogl_w32_hglrc); }
 }
 
 internal void
 r_ogl_os_window_swap(WM_Window os, R_Handle r)
 {
-  W32_WM_Window *w = w32_wm_window_from_handle(os);
-  if(w != 0)
-  {
-    HDC dc = w->hdc;
-    SwapBuffers(dc);
-  }
+  HDC hdc = (HDC)wm_native_surface(os).win32.hdc;
+  if(hdc != 0) { SwapBuffers(hdc); }
 }
 
 // The swap paces frames.
