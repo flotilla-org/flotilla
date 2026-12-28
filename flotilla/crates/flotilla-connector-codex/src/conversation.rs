@@ -18,7 +18,7 @@ use conversation_events::{
     ToolCallResult, ToolCallStart, ToolKind, ToolStatus, Truncated, ANSI, COMPACTION, DIFF, MARKDOWN, PLAIN, STATUS, STATUS_IDLE,
     STATUS_RUNNING,
 };
-use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
+use flotilla_agent_connector::{shorten, Conversation, Start, ThreadId, Translate, OUTPUT_CAP};
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
@@ -29,9 +29,6 @@ const RUN_STARTED: u64 = 2;
 /// The first of an item's events: it has four at most.
 const ITEM: u64 = 3;
 const STATUS_CHANGED: u64 = 7;
-
-const OUTPUT_CAP: usize = 64 * 1024;
-const TITLE_CAP: usize = 120;
 
 const PART_MISSING: &str = "This conversation began earlier, and what came before is not shown here.";
 const NOT_ITEMIZED: &str = "Codex kept this conversation in an older form, which is not shown here.";
@@ -485,14 +482,6 @@ fn camel(name: &str) -> String {
         let mut letters = word.chars();
         name + &letters.next().map(|first| first.to_ascii_uppercase()).into_iter().chain(letters).collect::<String>()
     })
-}
-
-fn shorten(text: &str) -> String {
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= TITLE_CAP {
-        return text;
-    }
-    text.chars().take(TITLE_CAP - 1).chain(['…']).collect()
 }
 
 /// `raw` JSON over lines, its fields in the order they came.
