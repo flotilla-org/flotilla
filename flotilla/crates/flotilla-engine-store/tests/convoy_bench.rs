@@ -23,8 +23,9 @@
 //! store keeps one object for all 10,000 convoys. Per event, the `pr` kind's ready and kept rules
 //! are judged over in-memory observations.
 
-use std::{collections::BTreeMap, env, sync::Arc, time::Instant};
+use std::{env, sync::Arc, time::Instant};
 
+use flotilla_engine_store::stream::Watermark;
 use flotilla_engine_store::{convoy_registry, views::Views, StoreLog};
 use flotilla_schema::{Address, Frozen, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreHandle};
@@ -194,16 +195,29 @@ async fn convoy_load() {
     loop {
         let events = remote.lock().expect("remote").read().expect("read").changes_since("remote", after, 1_000).expect("changes");
         let Some(last) = events.last() else { break };
+        let applied = after;
         after = last.home_seq;
-        let changes = remote.lock().expect("remote").read().expect("read").changes_of(&events).expect("changes");
+        // Every change, for a launch's reservation is one that no entry names.
+        let changes: Vec<_> = {
+            let mut remote = remote.lock().expect("remote");
+            let mut read = remote.read().expect("read");
+            let between = read.change_seqs("remote", applied, after).expect("changes");
+            between.into_iter().map(|seq| read.change("remote", seq).expect("read").expect("a change")).collect()
+        };
         let mut store = local.lock().expect("local");
         let mut write = store.write().expect("write");
-        let mut changes: BTreeMap<u64, _> = changes.iter().map(|change| (change.seq, change)).collect();
+        // A receiver takes a home's entries in order, each after its change (#4024).
+        let mut changes = changes.iter().peekable();
         for event in &events {
-            if let Some(change) = changes.remove(&event.change) {
+            while let Some(change) = changes.next_if(|change| change.seq < event.home_seq) {
                 write.record_change(change).expect("recorded");
             }
             write.apply(event).expect("replicated");
+        }
+        // As replication does in the same write: the store holds, and its views load, the homes it
+        // has a watermark for.
+        for home_seq in applied + 1..=after {
+            write.advance_watermark("remote", Watermark { home_seq, applied_through: Timestamp(2) }).expect("watermark");
         }
         write.commit().expect("commit");
         replicated += events.len();
