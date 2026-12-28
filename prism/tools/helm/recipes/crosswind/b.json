@@ -1,0 +1,13 @@
+{
+  "occurrence": "orbiting",
+  "follow": "key-8",
+  "signals": {
+    "bindings": {
+      "key-8": {"source":"strip-3"},
+      "wing.ink": {"source":"key-6"},
+      "wing.fold": {"source":"strip-3"},
+      "wing.turn": {"source":"strip-2"},
+      "wing.lift": {"source":"strip-1","range":[1,0]}
+    }
+  }
+}

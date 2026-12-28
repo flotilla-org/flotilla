@@ -1,0 +1,18 @@
+{
+  "occurrence": "orbiting",
+  "follow": "key-9",
+  "signals": {
+    "nodes": {
+      "lagoon": {"constant": 0.98},
+      "reverse": {"map":{"source":"strip-2","range":[1,0]}}
+    },
+    "bindings": {
+      "strip-4": {"source":"reverse"},
+      "key-5": {"source":"key-2","range":[1,0]},
+      "wing.lift": {"source":"reverse"},
+      "wing.fold": {"source":"key-2"},
+      "wing.turn": {"source":"strip-6","range":[1,0]},
+      "wing.ink": {"source":"lagoon"}
+    }
+  }
+}

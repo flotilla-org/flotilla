@@ -200,10 +200,22 @@ branches, changes one appearance and checks the hit map. The default
 wheelhouse-ffi tree without features excludes Prism and wgpu. Prism Core
 also checked for wasm32-unknown-unknown.
 
-This establishes scalar reuse and safe replacement of small local mappings.
-The recipe cannot yet address a particular anchor or change a producer.
-Next, use Helm to replace one of two placements with a pick in flight.
-Keep the old display and its input identity together until the replacement
-is actually shown. Test late arrivals and withdrawal under load before
-introducing cross-process delivery. Neither sampled pixels nor a successful
-swap establish frame pacing, hardware response or safe execution of foreign code.
+The scalar recipe covers values. Helm supplies placement identity, named
+anchors and source replacement separately. Keeping these responsibilities
+apart let the application trials reuse the scalar graph without inheriting
+a boat, a mixer, a shader or a transport.
+
+## Evidence against the three stages
+
+| Stage | What ran | Boundary |
+| --- | --- | --- |
+| 1 · Author | [Helm Pool](../tools/helm/AUTHORING.md) exercised two separately authored pairs, repeated sources, replacement under pending picks and rewind. All 24 local and child captures matched. The fixed half stayed unchanged. | The host supplies the glider and validates its anchor vocabulary. Wheelhouse beacons above exercise unrelated objects. |
+| 1 · Interpret | Orbit companion commit 8e72c5c0 in orbit/tools/prism/MAPPINGS.md records four signed synthetic runs. Slipstream wings use fast attack. Camera bias waits for sustained contribution. Nightbloom held focus through silence. A seek produced zero attack. | Mixer contribution is an estimate. Grid support is diagnostic. Real hardware calibration and the cropped wing tips in Mix remain open. |
+| 2 · Replace | [Native Helm show](../tools/helm/SHOW.md) rehearsed on the GPU while the original continued. The host held A past B’s missed cue, rejected invalid and over-budget input, changed lens manually, looped, lost and restarted the source, retired a viewer and withdrew. Recorded decisions replayed without proposals. | Twenty launches measured the cost. Four failed strict display timestamp ordering. Native view teardown exceeds a frame. The trusted local worker has no isolation against malicious code. |
+| 3 · Deliver | [Pose transport and Loom comparison](../tools/helm/TRANSPORT.md) exercised a separate producer and a 24 fps film host. [Depth experiment](../tools/helm/SHOW.md) tested analytic geometry under two cameras and four depth configurations. | Shared model knowledge enables local relighting. Loom supplies a finished surface. The analytic object still lacks shadow and reflection passes. |
+
+Keep timing and interaction as release gates. First investigate view
+teardown and display ordering, then reduce preview residency and repeat
+under prolonged load. Keep broader lighting, character and device work
+independent. These experiments require neither a plugin runtime decision
+nor changes to the public Jackstay protocol.

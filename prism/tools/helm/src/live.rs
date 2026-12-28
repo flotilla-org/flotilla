@@ -1,7 +1,8 @@
 //! Native host. The rehearsal driver uses the same normalized pointer path as the window.
 use super::*;
+use crate::relationship::Relationship;
 use glam::Vec2;
-use prism_world::contact::GeometryMark;
+use prism_world::{contact::GeometryMark, rehearsal::Rehearsal};
 use std::{
     io::{self, BufRead, Write},
     sync::Arc,
@@ -132,6 +133,9 @@ struct Stage {
     sea: Sea,
     base: Option<(Mount, GeometryMark)>,
     panel: Panel,
+    source: Option<Sample>,
+    relationship: Option<Relationship>,
+    binding: Option<Rehearsal<Option<Relationship>>>,
     publication: Option<publication::Snapshot>,
     prepared: Option<(u64, Option<Sample>, bool)>,
     proof: Option<PathBuf>,
@@ -188,6 +192,24 @@ impl Stage {
                 sea: Sea::default(),
                 base: None,
                 panel: Panel::default(),
+                source: None,
+                relationship: None,
+                binding: std::env::var_os("HELM_BINDING")
+                    .filter(|_| std::env::args().nth(1).as_deref() != Some("--cadence"))
+                    .and_then(|path| {
+                        Rehearsal::watch(path.into(), |text| {
+                            if text.trim() == "null" {
+                                return Ok(None);
+                            }
+                            let next = Relationship::compile(text)?;
+                            if next.occurrence() != "orbiting" {
+                                return Err("expected orbiting placement".into());
+                            }
+                            Ok(Some(next))
+                        })
+                        .map_err(|e| eprintln!("Binding unavailable: {e}"))
+                        .ok()
+                    }),
                 publication: publication.map(|p| p.join().unwrap()),
                 prepared: None,
                 proof,
@@ -331,7 +353,17 @@ impl Stage {
         self.base = Some((m, self.sea.world.output.mesh.geometry_mark()));
         m
     }
+    fn adopt(&mut self) {
+        let Some(binding) = &self.binding else { return };
+        let mut slot = self.relationship.take().map(Some);
+        if binding.adopt(&mut slot) {
+            self.panel.invalidate();
+            self.prepared = None;
+        }
+        self.relationship = slot.flatten();
+    }
     fn advance(&mut self) {
+        self.adopt();
         if let Some((start, tick)) = self.clock {
             self.tick = tick + (start.elapsed().as_secs_f64() * 60.) as u64;
         }
@@ -356,12 +388,16 @@ impl Stage {
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return false,
             other => panic!("surface unavailable: {other:?}"),
         };
-        let sample = self.panel.observe(self.tick);
+        let observation = self.source.unwrap_or_else(|| self.panel.observe(self.tick));
+        let sample = self
+            .relationship
+            .as_mut()
+            .map_or(observation, |r| r.apply("orbiting", observation));
         // Camera movement alone only changes a lens. New geometry or a different
         // set of snapshot participants must begin a fresh preparation.
         let key = (
             self.tick,
-            self.panel.mounted.then_some(sample),
+            self.panel.mounted.then_some(observation),
             self.panel.mounted && self.optics.is_some(),
         );
         let prepare = !self.reuse || self.prepared != Some(key);
@@ -401,6 +437,9 @@ impl Stage {
             let mesh = &mut self.sea.world.output.mesh;
             if self.panel.mounted {
                 publication::attach(&mut self.publication, mount, mesh, &sample.playback());
+                if let Some(r) = &mut self.relationship {
+                    r.append("orbiting", observation, mount, mesh);
+                }
             } else {
                 publication::detach(&self.publication, mesh);
             }
@@ -584,7 +623,7 @@ impl ApplicationHandler<String> for App {
         #[cfg(all(feature = "display", target_os = "macos"))]
         if demand::enabled() {
             assert!(paired && !stage.batch);
-            self.demand = Some(demand::Trial::default());
+            self.demand = Some(demand::Trial::new(&stage));
         }
         self.stage = Some(stage);
         self.views = views;
@@ -606,6 +645,7 @@ impl ApplicationHandler<String> for App {
             return;
         }
         let stage = self.stage.as_mut().unwrap();
+        stage.adopt();
         let (i, cmd) = cmd
             .strip_prefix("other ")
             .map_or((0, cmd.as_str()), |c| (1, c));
