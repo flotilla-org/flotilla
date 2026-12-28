@@ -14,9 +14,9 @@ until the read retires. The receiver imports on each frame.
 From prism/tools/helm with a fresh output directory
 
 ```sh
-cargo build --locked --release --manifest-path delivery/Cargo.toml
+cargo build --locked --release --features delivery --bin helm-delivery
 python3 -B delivery/verify.py \
-  "${CARGO_TARGET_DIR:-delivery/target}/release/helm-delivery" \
+  "${CARGO_TARGET_DIR:-target}/release/helm-delivery" \
   /path/to/take.json /path/to/new-directory
 ```
 
