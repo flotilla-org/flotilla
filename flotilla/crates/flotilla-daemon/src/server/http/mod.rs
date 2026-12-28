@@ -39,7 +39,7 @@ use std::sync::{Arc, OnceLock};
 
 use axum::{
     body::Body,
-    extract::{RawQuery, Request, State},
+    extract::{MatchedPath, RawQuery, Request, State},
     http::{header, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -49,6 +49,7 @@ use axum::{
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::versions::Interface;
 use futures::StreamExt;
+use tracing::Instrument;
 
 pub(in crate::server) use auth::CallerAuth;
 pub(in crate::server) use commands::CREW_COMMAND_REFUSAL;
@@ -254,6 +255,7 @@ impl HttpRouter {
             .route("/", get(root::handle))
             .route("/metrics", get(metrics::handle))
             .route(HELLO_PATH, get(hello))
+            .route("/v1/allocations", get(allocations))
             .route("/tables", get(table_api::list))
             .route("/tables/{table}", get(table_api::describe))
             .route("/tables/{table}/rows", get(table_api::rows))
@@ -278,7 +280,8 @@ impl HttpRouter {
             .route("/v1/shutdown", axum::routing::any(commands::handle))
             .fallback(resource_api)
             .with_state(RouterState(Arc::new(self)))
-            .layer(middleware::from_fn(caller_from_listener));
+            .layer(middleware::from_fn(caller_from_listener))
+            .layer(middleware::from_fn(as_operation));
         // Tests stand in for the kernel's peer evidence on the main socket.
         #[cfg(test)]
         let router = router.layer(middleware::from_fn(auth::inject_evidence));
@@ -313,6 +316,21 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(CallerAuth::Anonymous);
     }
     next.run(request).await
+}
+
+/// Answers each request as an operation named by its method and route.
+async fn as_operation(request: Request, next: Next) -> Response {
+    let route = request.extensions().get::<MatchedPath>().map_or("/apis", MatchedPath::as_str);
+    let operation = flotilla_schema::reads::operation(&format!("{} {route}", request.method()));
+    next.run(request).instrument(operation).await
+}
+
+/// What each of the daemon's operations has allocated.
+async fn allocations(Extension(caller): Extension<CallerAuth>) -> Response {
+    if let Some(refused) = caller.refusal_unless_authenticated() {
+        return refused;
+    }
+    Json(flotilla_tracing::allocations::report()).into_response()
 }
 
 /// The daemon's build identity and the version range of each interface it serves.

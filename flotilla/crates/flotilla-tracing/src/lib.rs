@@ -1,4 +1,6 @@
 //! Process-local tracing context. No context belongs in a stored resource.
+pub mod allocations;
+
 use std::{
     cell::Cell,
     fmt,
@@ -18,6 +20,7 @@ use sha2::{Digest, Sha256};
 use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::{
+    filter::filter_fn,
     fmt::{
         format::{FormatEvent, FormatFields, Writer},
         FmtContext,
@@ -135,7 +138,8 @@ impl<S: tracing::Subscriber> Layer<S> for TraceDispatch {
 
 /// A JSON log layer that resolves IDs through its own subscriber, including
 /// scoped dispatchers and explicitly parented events. Keeping only a weak
-/// dispatch avoids a subscriber/formatter reference cycle.
+/// dispatch avoids a subscriber/formatter reference cycle. A span that only names an operation
+/// ([`allocations::traced`]) is no part of a log line.
 pub fn json_layer<S, W>(writer: W) -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
@@ -144,6 +148,7 @@ where
     let dispatch = Arc::new(OnceLock::new());
     TraceDispatch(Arc::clone(&dispatch))
         .and_then(tracing_subscriber::fmt::layer().json().event_format(JsonWithTrace(dispatch)).with_ansi(false).with_writer(writer))
+        .with_filter(filter_fn(allocations::traced))
 }
 impl<S, N> FormatEvent<S, N> for JsonWithTrace
 where
