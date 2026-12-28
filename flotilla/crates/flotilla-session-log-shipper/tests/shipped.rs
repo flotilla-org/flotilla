@@ -85,5 +85,13 @@ async fn a_launchs_transcript_is_read_at_any_offset() {
     assert!(replaced.len() < second.len());
     assert_reads(&store, &key, "three", &replaced).await;
     assert_reads(&store, &key, "two", &second).await;
-    assert!(Shipped::open(store, &key, "four").await.expect("a readable log").is_none());
+    assert!(Shipped::open(Arc::clone(&store), &key, "four").await.expect("a readable log").is_none());
+
+    let mut open = Stream::open(Arc::clone(&store), key.clone(), "five", CHUNK).await.expect("the stream opens");
+    transcript.append(3);
+    open.flush(&transcript).await.expect("a flush");
+    for (launch, closed, newest) in [("one", true, false), ("three", true, false), ("five", false, true)] {
+        let shipped = Shipped::open(Arc::clone(&store), &key, launch).await.expect("a readable log").expect("the launch's log");
+        assert_eq!((shipped.closed(), shipped.newest()), (closed, newest), "{launch}");
+    }
 }

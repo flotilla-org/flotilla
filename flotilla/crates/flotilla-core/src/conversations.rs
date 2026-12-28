@@ -19,6 +19,8 @@ pub trait Conversations: Send + Sync {
 /// reader asks again from the last it had. Nothing is read but as they are taken.
 pub struct Watched {
     pub hello: Hello,
+    /// The home that may hold more of a conversation this host has only the saved start of.
+    pub more_at: Option<String>,
     pub events: BoxStream<'static, Result<Event, String>>,
 }
 

@@ -56,6 +56,7 @@ pub(super) async fn events(
     let Some((daemon, conversations)) = reader else {
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "this host reads no conversations yet");
     };
+    let target = uri.path_and_query().map_or(uri.path(), |target| target.as_str());
     let refused = match before {
         Some(before) => {
             let limit = query.get("limit").and_then(|limit| limit.parse::<u32>().ok()).filter(|limit| *limit > 0).unwrap_or(50).min(500);
@@ -66,6 +67,12 @@ pub(super) async fn events(
         }
         None => match conversations.watch(&address, after).await {
             Ok(watched) => {
+                if let Some(home) = watched.more_at.as_ref().filter(|_| !matches!(caller, CallerAuth::Host(_))) {
+                    let answer = relayed(daemon, home, target, &headers).await;
+                    if let Some(answer) = answer.ok().filter(|answer| answer.status().is_success()) {
+                        return answer;
+                    }
+                }
                 let events = stream::iter([Ok(Event::Hello(watched.hello))]).chain(watched.events);
                 let body = events.map(move |event| encoding.encode_item(&event?));
                 return streamed(encoding.sequence_type(), Body::from_stream(body.map(|item| item.map_err(io::Error::other))));
@@ -83,12 +90,9 @@ pub(super) async fn events(
         Unserved::At(home) if matches!(caller, CallerAuth::Host(_)) => {
             refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &format!("the session is at home {home}"))
         }
-        Unserved::At(home) => {
-            let target = uri.path_and_query().map_or(uri.path(), |target| target.as_str());
-            relayed(daemon, &home, target, &headers)
-                .await
-                .unwrap_or_else(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why))
-        }
+        Unserved::At(home) => relayed(daemon, &home, target, &headers)
+            .await
+            .unwrap_or_else(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why)),
     }
 }
 

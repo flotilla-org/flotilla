@@ -2,19 +2,24 @@
 //! main socket, decoded as Fearnought's clients decode theirs. Each crew's transcript is grown as
 //! its Claude Code would grow it.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use conversation_events::{Event, Page, Snapshot};
 use flotilla_address::{encode, Address, Kind};
 use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
 use flotilla_dummy_fleet::catalog::{dispatch, CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{AgentHookTerminalRef, CommandAction};
+use flotilla_provider_runtime::ChannelLabel;
 use http_body_util::BodyExt;
 use hyper::StatusCode;
 use rigging_http_wire::{Encoding, Items};
 use serde_json::{json, Value};
 
-use crate::{crew_away_from_home::away, text};
+use crate::{
+    crew_away_from_home::{away, away_shipping_to},
+    moved_crews::{Serves, Uplink},
+    text,
+};
 
 /// A crew whose transcript a test writes.
 struct Crew {
@@ -37,7 +42,7 @@ impl Crew {
         let (environment, transcript) = loop {
             match host.vendor().find(&name) {
                 Some(found) => break found,
-                None => tokio::time::sleep(std::time::Duration::from_secs(1)).await,
+                None => tokio::time::sleep(Duration::from_secs(1)).await,
             }
         };
         let session = text(&session, "resource.name").to_owned();
@@ -47,6 +52,15 @@ impl Crew {
     fn writes(&self, host: &TestDaemon, lines: &[Value]) {
         let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
         assert!(host.vendor().append(&self.environment, &self.transcript, &lines), "{} is held", self.environment);
+    }
+
+    /// The harness home goes, with the transcript, as with a lost vessel's disk.
+    async fn loses_its_files(&self, host: &TestDaemon) {
+        let home = self.transcript.ancestors().find(|path| path.ends_with("projects")).and_then(|projects| projects.parent());
+        let home = home.expect("a harness home").to_str().expect("a path");
+        let runner = host.vendor().runner(&self.environment).expect("the crew's vessel");
+        let removed = runner.run("rm", &["-rf", home], std::path::Path::new("/"), &ChannelLabel::Default).await;
+        removed.expect("the home is removed");
     }
 
     async fn ended(&self, at: &TestDaemon) {
@@ -327,6 +341,92 @@ async fn a_crew_on_another_host_is_followed_through_that_host() {
     let (status, why) = refused(&there, crew.address.as_str(), "").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{why}");
     assert!(why.contains("here"), "{why}");
+}
+
+/// How long the store takes to refuse a crew's last lines, its session not yet ended.
+const REFUSED_AFTER: Duration = Duration::from_secs(20);
+
+/// Whether `events` end by saying the log was not closed, the crew no longer shown at work.
+fn cut_short(events: &[Event]) -> bool {
+    let [.., Event::StateSnapshot(status), Event::RunError(error)] = events else { return false };
+    status.snapshot == "idle" && error.code.as_deref() == Some("log_not_closed")
+}
+
+// The store refuses a crew's last lines, so its log is never closed. While its vessel's file is
+// there that is read, whole; once it is gone the saved part is shown, and says that it is cut short.
+#[tokio::test(start_paused = true)]
+async fn a_log_saved_in_part_does_not_pass_as_the_whole_conversation() {
+    let uplink = Uplink::to(&Arc::default());
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").session_logs_in(Arc::new(uplink.clone())).start().await;
+    let door = Door::of(&daemon);
+    let partly_saved = async || {
+        uplink.now_serves(Serves::Promptly);
+        let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        let crew = Crew::of(&daemon, &daemon.home(), &convoy).await;
+        crew.writes(&daemon, &(0..3).flat_map(turn).collect::<Vec<_>>());
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        uplink.now_serves(Serves::Refusing(REFUSED_AFTER));
+        crew.writes(&daemon, &(3..5).flat_map(turn).collect::<Vec<_>>());
+        let mut viewer = Viewer::open(&door, &crew, "").await;
+        assert_eq!(texts(&items(&viewer.until("answer-4").await)), said(0..5));
+        (convoy, crew, viewer)
+    };
+
+    let (convoy, crew, viewer) = partly_saved().await;
+    assert!(daemon.end_crew(&convoy, "coder"));
+    let (ended, broke) = viewer.rest().await;
+    assert!(broke.is_none() && !cut_short(&ended), "the vessel's file has its end: {ended:?}, {broke:?}");
+    crew.ended(&daemon).await;
+    let (whole, broke) = Viewer::open(&door, &crew, "").await.rest().await;
+    assert_eq!((texts(&items(&whole)), cut_short(&whole), broke), (said(0..5), false, None));
+    let last = whole.last().expect("an event").seq();
+
+    crew.loses_its_files(&daemon).await;
+    let (saved, broke) = Viewer::open(&door, &crew, "").await.rest().await;
+    assert_eq!((texts(&items(&saved)), cut_short(&saved), broke), (said(0..3), true, None));
+    for (at, event) in saved.iter().enumerate() {
+        let back = Viewer::open(&door, &crew, &format!("?after={}", event.seq())).await;
+        assert_eq!(back.snapshot, None, "it goes on from {event:?}");
+        let (left, broke) = back.rest().await;
+        assert_eq!((items(&left), broke), (items(&saved[at + 1..]), None), "after {event:?}");
+        assert_eq!(cut_short(&left), at + 2 < saved.len(), "after {event:?}");
+    }
+    let (status, why) = refused(&door, crew.address.as_str(), &format!("?before={last}")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "a page of what is lost: {why}");
+
+    // Its files go as it ends, under a viewer that has read more than was saved.
+    let (convoy, crew, viewer) = partly_saved().await;
+    assert!(daemon.end_crew(&convoy, "coder"));
+    let stopped = |row: &flotilla_protocol::table::Row| text(row, "convoy") == convoy && !text(row, "ending").is_empty();
+    daemon.wait_row("the crew stopped", "terminal_session", "", stopped).await;
+    crew.loses_its_files(&daemon).await;
+    let (ended, broke) = viewer.rest().await;
+    assert!(broke.is_none() && cut_short(&ended), "{ended:?}, {broke:?}");
+}
+
+// A partly saved log of a crew on another host: that host has the whole file, and is asked for it;
+// out of reach, the saved part is shown for what it is.
+#[tokio::test(start_paused = true)]
+async fn a_log_saved_in_part_is_read_whole_at_the_host_that_ran_it() {
+    let uplink = Uplink::to(&Arc::default());
+    let hosts = away_shipping_to(Some(Arc::new(uplink.clone()))).await;
+    let started = hosts.there.execute(dispatch("away", CrewMix::Coder.workflow_name(), crate::crew_away_from_home::ON_HERE)).await;
+    let flotilla_protocol::CommandValue::ConvoyStarted { .. } = &started else { panic!("not started: {started:?}") };
+    let convoy = hosts.there.convoy_of("away").launch.name;
+    let crew = Crew::of(&hosts.here, &hosts.there.home(), &convoy).await;
+    let there = Door { relays: true, ..Door::of(&hosts.there) };
+    crew.writes(&hosts.here, &(0..3).flat_map(turn).collect::<Vec<_>>());
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    uplink.now_serves(Serves::Refusing(REFUSED_AFTER));
+    crew.writes(&hosts.here, &(3..5).flat_map(turn).collect::<Vec<_>>());
+    assert!(hosts.here.end_crew(&convoy, "coder"));
+    crew.ended(&hosts.there).await;
+
+    let (whole, broke) = Viewer::open(&there, &crew, "").await.rest().await;
+    assert_eq!((texts(&items(&whole)), cut_short(&whole), broke), (said(0..5), false, None));
+    TestDaemon::cut(&hosts.here, &hosts.there).await;
+    let (saved, broke) = Viewer::open(&there, &crew, "").await.rest().await;
+    assert_eq!((texts(&items(&saved)), cut_short(&saved), broke), (said(0..3), true, None));
 }
 
 // What cannot be shown is refused with its reason: a session nobody has, one that has started no

@@ -10,7 +10,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use conversation_events::{Capabilities, Event, Hello, Page, Snapshot, CONTRACT};
+use conversation_events::{Capabilities, Event, Hello, Page, RunError, Snapshot, StateSnapshot, CONTRACT, STATUS, STATUS_IDLE};
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
 use flotilla_core::conversations::{Conversations, Unserved, Watched};
@@ -62,6 +62,55 @@ struct Live {
     home: PathBuf,
 }
 
+/// How a transcript's last line stands to the conversation's end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// More is to come, or was asked for only so far.
+    Open,
+    Whole,
+    /// The session has ended, and what it wrote after this may be lost.
+    Cut,
+}
+
+impl End {
+    /// The events that end `reading`, whose last line ends at `at`.
+    fn events(self, seat: &Seat, reading: &mut dyn Translate, at: u64) -> Vec<Event> {
+        match self {
+            Self::Open => Vec::new(),
+            Self::Whole => reading.end(at),
+            Self::Cut => {
+                let (thread_id, seq) = (seat.thread.to_string(), seat.conversation.seq_at(at));
+                let mut events = reading.flush();
+                // Idle first, on the seq before: no line's event has it, so a reader is never past one it has not had.
+                events.push(Event::StateSnapshot(StateSnapshot {
+                    thread_id: thread_id.clone(),
+                    seq: seq - 1,
+                    key: Some(STATUS.to_owned()),
+                    media_type: None,
+                    snapshot: STATUS_IDLE.into(),
+                }));
+                events.push(Event::RunError(RunError {
+                    thread_id,
+                    seq,
+                    message: "The saved conversation stops here. Its log was not closed, so what followed may be missing.".into(),
+                    code: Some("log_not_closed".into()),
+                    resets_at: None,
+                }));
+                events
+            }
+        }
+    }
+}
+
+/// A finished conversation's transcript.
+struct Finished {
+    source: Box<dyn ByteSource>,
+    file: SourceFile,
+    end: End,
+    /// The home whose vessel may hold the rest.
+    more_at: Option<String>,
+}
+
 impl Reader {
     pub(super) fn new(state: &Arc<ControllerRuntimeState>, stores: Stores) -> Self {
         Self { state: Arc::downgrade(state), stores }
@@ -93,39 +142,66 @@ impl Reader {
         Ok(Live { source: follow, files: source.files, home: source.home })
     }
 
-    /// The transcript of `seat` as its launch left it in the first store that holds it.
+    /// The transcript of `seat` as its launch left it in a store: one that closed it, else the one
+    /// that holds most.
     async fn shipped(&self, seat: &Seat) -> Result<Option<Shipped>, String> {
         let key = stream_key(&seat.harness, seat.thread.as_str())?;
         let mut failed = None;
+        let mut found: Option<Shipped> = None;
         for (store, objects) in &self.stores {
             match Shipped::open(Arc::clone(objects), &key, &seat.name).await {
-                Ok(Some(shipped)) => return Ok(Some(shipped)),
+                Ok(Some(shipped)) if shipped.closed() => return Ok(Some(shipped)),
+                Ok(Some(shipped)) => {
+                    if found.as_ref().is_none_or(|found| found.file().len < shipped.file().len) {
+                        found = Some(shipped);
+                    }
+                }
                 Ok(None) => {}
                 Err(error) => failed = Some(format!("{store}: {error}")),
             }
         }
-        failed.map_or(Ok(None), Err)
+        match (found, failed) {
+            (None, Some(failed)) => Err(failed),
+            (found, _) => Ok(found),
+        }
     }
 
-    /// The transcript of `seat` once its session has ended: its shipped log, or its vessel's file
-    /// where none was shipped.
-    async fn finished(&self, seat: &Seat) -> Result<(Box<dyn ByteSource>, SourceFile), Unserved> {
+    /// The transcript of `seat` once its session has ended: its shipped log where that was closed,
+    /// else its vessel's file, else what was shipped of it.
+    async fn finished(&self, seat: &Seat) -> Result<Finished, Unserved> {
         let shipped = self.shipped(seat).await;
-        if let Ok(Some(shipped)) = shipped {
-            let file = shipped.file().clone();
-            return Ok((Box::new(shipped), file));
-        }
+        let of = |shipped: Shipped, end, more_at| Finished { file: shipped.file().clone(), source: Box::new(shipped), end, more_at };
+        let shipped = match shipped {
+            Ok(Some(shipped)) if shipped.closed() => return Ok(of(shipped, End::Whole, None)),
+            shipped => shipped,
+        };
         if seat.home != self.home()? {
-            return Err(Unserved::At(seat.home.clone()));
+            return match shipped {
+                Ok(Some(shipped)) => Ok(of(shipped, End::Cut, Some(seat.home.clone()))),
+                _ => Err(Unserved::At(seat.home.clone())),
+            };
         }
-        // A store that failed may answer later; one that holds nothing will not.
-        if let Err(error) = shipped {
-            return Err(Unserved::Unavailable(format!("the shipped log could not be read: {error}")));
+        // Once a later launch has carried the thread on, the file no longer says where this one ended.
+        if !matches!(&shipped, Ok(Some(shipped)) if !shipped.newest()) {
+            let live = self.live(seat).await.ok();
+            let file = match &live {
+                Some(live) => live.source.transcript().await.ok().flatten(),
+                None => None,
+            };
+            let holds = |file: &SourceFile| match &shipped {
+                Ok(Some(shipped)) => file.path == shipped.file().path && file.len >= shipped.file().len,
+                _ => true,
+            };
+            if let (Some(live), Some(file)) = (live, file.filter(holds)) {
+                return Ok(Finished { source: Box::new(live.source), file, end: End::Whole, more_at: None });
+            }
         }
-        let kept_nowhere = || Unserved::Unreadable(format!("{} has ended and its transcript was not shipped", seat.name));
-        let live = self.live(seat).await.map_err(|_| kept_nowhere())?;
-        let file = live.source.transcript().await.ok().flatten().ok_or_else(kept_nowhere)?;
-        Ok((Box::new(live.source), file))
+        match shipped {
+            Ok(Some(shipped)) => Ok(of(shipped, End::Cut, None)),
+            Ok(None) => Err(Unserved::Unreadable(format!("{} has ended and its transcript was not shipped", seat.name))),
+            // A store that failed may answer later; one that holds nothing will not.
+            Err(error) => Err(Unserved::Unavailable(format!("the shipped log could not be read: {error}"))),
+        }
     }
 
     fn home(&self) -> Result<String, Unserved> {
@@ -214,13 +290,13 @@ impl Conversations for Reader {
         let watch = EngineWatch::start(service, [Sessions::CODE]).map_err(|error| Unserved::Unavailable(error.to_string()))?;
         let seat = self.seat(address).await?;
         if seat.ended {
-            let (source, file) = self.finished(&seat).await?;
-            let opened = Opened::watched(source.as_ref(), &file, &seat, after).await?;
+            let Finished { source, file, end, more_at } = self.finished(&seat).await?;
+            let opened = Opened::watched(source.as_ref(), &file, &seat, after, end).await?;
             let hello = opened.hello(&seat);
-            return Ok(Watched { hello, events: stream::iter(opened.events.into_iter().map(Ok)).boxed() });
+            return Ok(Watched { hello, more_at, events: stream::iter(opened.events.into_iter().map(Ok)).boxed() });
         }
         let (live, file) = self.running(&seat).await?;
-        let opened = Opened::watched(&live.source, &file, &seat, after).await?;
+        let opened = Opened::watched(&live.source, &file, &seat, after, End::Open).await?;
         let follow = live.files.follow(&live.home.join(&file.path), opened.end).await;
         let follow = follow.map_err(|error| Unserved::Unavailable(error.to_string()))?;
         let hello = opened.hello(&seat);
@@ -248,13 +324,19 @@ impl Conversations for Reader {
                 Err(error) => vec![Err(error)],
             })
         });
-        Ok(Watched { hello, events: opening.chain(rest).boxed() })
+        Ok(Watched { hello, more_at: None, events: opening.chain(rest).boxed() })
     }
 
     async fn page(&self, address: &Address, before: u64, limit: u32) -> Result<Page, Unserved> {
         let seat = self.seat(address).await?;
         let (source, file): (Box<dyn ByteSource>, _) = if seat.ended {
-            self.finished(&seat).await?
+            let finished = self.finished(&seat).await?;
+            if finished.end == End::Cut && seat.conversation.byte_of(before) > finished.file.len {
+                // The reader had more, from the vessel's file.
+                let lost = || Unserved::Unavailable("only the start of this conversation is held here".into());
+                return Err(finished.more_at.map_or_else(lost, Unserved::At));
+            }
+            (finished.source, finished.file)
         } else {
             let (live, file) = self.running(&seat).await?;
             (Box::new(live.source), file)
@@ -262,7 +344,7 @@ impl Conversations for Reader {
         let to = seat.conversation.byte_of(before).min(file.len);
         let to = line_end(source.as_ref(), &file, to).await?;
         let want = Want::Items { limit, before };
-        let opened = open(source.as_ref(), &file, &seat, to, want, false).await?;
+        let opened = open(source.as_ref(), &file, &seat, to, want, End::Open).await?;
         let opened = opened.ok_or_else(|| Unserved::Unavailable("the transcript changed as it was read".into()))?;
         Ok(Page { events: opened.events, earlier_items: opened.earlier_items, oldest_seq: opened.oldest_seq })
     }
@@ -275,7 +357,7 @@ struct Following {
     seat: Seat,
     file: SourceFile,
     watch: EngineWatch,
-    /// None once the file ended, with all it held taken.
+    /// None once the file ended.
     follow: Option<Followed>,
     lines: Lines,
 }
@@ -329,35 +411,30 @@ impl Following {
 
     /// The events left of a conversation whose session has ended, to its end.
     async fn rest(&mut self) -> Result<Vec<Event>, String> {
-        let at = self.lines.at + self.lines.held.len() as u64;
-        let whole = |file: &SourceFile| file.path == self.file.path && file.len >= at;
-        let shipped = self.reader.shipped(&self.seat).await.ok().flatten();
-        let left: Option<(Box<dyn ByteSource>, SourceFile)> = match shipped {
-            Some(shipped) if whole(shipped.file()) => {
-                let file = shipped.file().clone();
-                Some((Box::new(shipped), file))
-            }
-            _ if self.follow.is_none() => None,
-            _ => {
-                let live = self.reader.live(&self.seat).await.map_err(|why| format!("the transcript's end could not be read: {why:?}"))?;
-                let file = live.source.transcript().await.map_err(|error| error.to_string())?.filter(whole);
-                let file = file.ok_or("the transcript's end could not be read: its file is gone")?;
-                Some((Box::new(live.source), file))
-            }
+        let mut at = self.lines.at + self.lines.held.len() as u64;
+        let finished = match self.reader.finished(&self.seat).await {
+            Ok(finished) => Some(finished),
+            Err(Unserved::Unreadable(_)) => None,
+            Err(why) => return Err(format!("the transcript's end could not be read: {why:?}")),
         };
         let mut events = Vec::new();
-        if let Some((source, file)) = left {
-            let mut at = at;
-            while at < file.len {
-                let bytes = source.read(&file, at, FIRST_READ as usize).await.map_err(|error| error.to_string())?;
-                if bytes.is_empty() {
-                    return Err(format!("{} ended early", file.path));
+        let end = match finished {
+            Some(Finished { source, file, end, .. }) if file.path == self.file.path && file.len >= at => {
+                while at < file.len {
+                    let bytes = source.read(&file, at, FIRST_READ as usize).await.map_err(|error| error.to_string())?;
+                    if bytes.is_empty() {
+                        return Err(format!("{} ended early", file.path));
+                    }
+                    at += bytes.len() as u64;
+                    events.extend(self.lines.take(&bytes));
                 }
-                at += bytes.len() as u64;
-                events.extend(self.lines.take(&bytes));
+                end
             }
-        }
-        events.extend(self.lines.reading.end(self.lines.at));
+            Some(Finished { end: End::Whole, file, .. }) => return Err(format!("{} is not the file that was followed", file.path)),
+            // More was read from the vessel than was saved.
+            _ => End::Cut,
+        };
+        events.extend(end.events(&self.seat, self.lines.reading.as_mut(), self.lines.at));
         Ok(events)
     }
 }
@@ -410,17 +487,17 @@ struct Opened {
 impl Opened {
     /// The opening of a followed stream: from `after` where that can be gone on from, else from a
     /// snapshot.
-    async fn watched(source: &dyn ByteSource, file: &SourceFile, seat: &Seat, after: Option<u64>) -> Result<Self, Unserved> {
+    async fn watched(source: &dyn ByteSource, file: &SourceFile, seat: &Seat, after: Option<u64>, end: End) -> Result<Self, Unserved> {
         if let Some(after) = after.filter(|after| {
             let at = seat.conversation.byte_of(*after);
             at < file.len.saturating_add(1) && file.len - at.min(file.len) <= READ_ENOUGH
         }) {
-            if let Some(opened) = open(source, file, seat, file.len, Want::After(after), seat.ended).await? {
+            if let Some(opened) = open(source, file, seat, file.len, Want::After(after), end).await? {
                 return Ok(opened);
             }
         }
         let want = Want::Items { limit: SNAPSHOT_ITEMS, before: u64::MAX };
-        let opened = open(source, file, seat, file.len, want, seat.ended).await?;
+        let opened = open(source, file, seat, file.len, want, end).await?;
         opened.ok_or_else(|| Unserved::Unavailable("the transcript changed as it was read".into()))
     }
 
@@ -455,25 +532,18 @@ async fn read(source: &dyn ByteSource, file: &SourceFile, from: u64, to: u64) ->
     }
 }
 
-/// Reads `file` back from byte `to` until it holds what `want` asks, and translates that; `ended`
-/// where the conversation ends there. None where there is no event to go on from.
-async fn open(
-    source: &dyn ByteSource,
-    file: &SourceFile,
-    seat: &Seat,
-    to: u64,
-    want: Want,
-    ended: bool,
-) -> Result<Option<Opened>, Unserved> {
+/// Reads `file` back from byte `to` until it holds what `want` asks, and translates that, ending
+/// it as `ends`. None where there is no event to go on from.
+async fn open(source: &dyn ByteSource, file: &SourceFile, seat: &Seat, to: u64, want: Want, ends: End) -> Result<Option<Opened>, Unserved> {
     let (mut from, mut bytes) = (to, Vec::new());
     loop {
         let back = from.saturating_sub(FIRST_READ.max(to - from));
         let mut earlier = read(source, file, back, from).await?;
         earlier.append(&mut bytes);
         (from, bytes) = (back, earlier);
-        let (conversation, thread) = (seat.conversation, seat.thread.clone());
+        let seat = seat.clone();
         // A megabyte of JSON is work for a thread that may block.
-        let translated = spawn_blocking(move || (translated(conversation, &thread, &bytes, from, want, ended), bytes));
+        let translated = spawn_blocking(move || (translated(&seat, &bytes, from, want, ends), bytes));
         let (translated, read) = translated.await.map_err(|error| Unserved::Unavailable(error.to_string()))?;
         match translated {
             Translated::More => bytes = read,
@@ -491,7 +561,8 @@ enum Translated {
     Opened(Box<Opened>),
 }
 
-fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], from: u64, want: Want, ended: bool) -> Translated {
+fn translated(seat: &Seat, bytes: &[u8], from: u64, want: Want, ends: End) -> Translated {
+    let (conversation, thread) = (seat.conversation, &seat.thread);
     let mut at = from;
     let mut lines = Vec::new();
     for line in bytes.split_inclusive(|byte| *byte == b'\n') {
@@ -519,9 +590,7 @@ fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], 
     let read_from = |start: u64| {
         let mut reading = conversation.translate(thread);
         let mut events: Vec<Event> = lines.iter().filter(|(at, _)| *at >= start).flat_map(|(at, line)| reading.line(*at, line)).collect();
-        if ended {
-            events.extend(reading.end(end));
-        }
+        events.extend(ends.events(seat, reading.as_mut(), end));
         (events, reading)
     };
     let opened = |start: u64, events: Vec<Event>, snapshot, earlier_items, reading| {
@@ -541,7 +610,7 @@ fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], 
             // A turn's line, or the conversation's end, first ends the run before, which a reading begun
             // since that started does not know.
             let turn = line.is_some_and(|(at, line)| conversation.seq_at(*at) == after && conversation.start(line) == Some(Start::Turn));
-            let ends_run = turn || (ended && conversation.seq_at(end) == after);
+            let ends_run = turn || (ends != End::Open && conversation.seq_at(end) == after);
             if !ends_run && !events.iter().chain(&own).any(|event| event.seq() == after) {
                 return Translated::Absent;
             }

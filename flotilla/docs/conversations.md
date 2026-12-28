@@ -22,5 +22,10 @@ closes when the session has ended. Any other end is an error in the body: ask ag
 | 503 | `unavailable` | It cannot be read now, as while its host is out of reach |
 | 500 | `unreadable` | It cannot be read: it was never shipped, or its vessel cannot follow a file |
 
+A crew's log is closed once all of it is saved. Where it was not (its store or its vessel was lost
+at the end), the vessel's file is read instead while it is there, at the crew's own host. Otherwise
+the saved part is sent and ends with a `RunError` whose `code` is `log_not_closed`: what followed
+may be missing.
+
 A subagent's own conversation is not served, nor are the checklist and background-task documents
 Fearnought's feeders keep: those add up a whole transcript, and this reads one from its end.

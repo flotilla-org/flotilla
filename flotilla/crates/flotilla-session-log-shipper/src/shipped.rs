@@ -30,6 +30,8 @@ pub struct Shipped {
     /// The chunk read last.
     chunk: Mutex<Option<(Cursor, Header, Vec<u8>)>>,
     file: SourceFile,
+    closed: bool,
+    newest: bool,
 }
 
 impl Shipped {
@@ -43,13 +45,15 @@ impl Shipped {
             let (generation, seq) = key.parse_chunk(&location).ok_or_else(|| malformed(&location, "not a chunk key".into()))?;
             sizes.insert(Cursor { generation, seq }, meta.size);
         }
-        let mut newest = sizes.last_key_value().map(|(at, _)| *at);
+        let last = sizes.last_key_value().map(|(at, _)| *at);
+        let mut newest = last;
         while let Some(at) = newest {
             let (header, _) = fetch(store.as_ref(), &key.chunk(at.generation, at.seq)).await?;
             if header.launch == launch {
                 let file = SourceFile { path: header.file.clone(), len: header.end };
+                let (closed, newest) = (header.close, last == Some(at));
                 let parts = Mutex::new(vec![(at.generation, header)]);
-                return Ok(Some(Self { store, key: key.clone(), sizes, parts, chunk: Mutex::default(), file }));
+                return Ok(Some(Self { store, key: key.clone(), sizes, parts, chunk: Mutex::default(), file, closed, newest }));
             }
             newest = sizes.range(..Cursor { generation: at.generation, seq: 0 }).next_back().map(|(at, _)| *at);
         }
@@ -58,6 +62,16 @@ impl Shipped {
 
     pub fn file(&self) -> &SourceFile {
         &self.file
+    }
+
+    /// The launch closed its log. One left open may lack the launch's last lines.
+    pub fn closed(&self) -> bool {
+        self.closed
+    }
+
+    /// No later launch has shipped more of the thread.
+    pub fn newest(&self) -> bool {
+        self.newest
     }
 
     /// The generation holding byte `offset`, and its last chunk's header.

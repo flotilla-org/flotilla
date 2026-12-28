@@ -565,7 +565,7 @@ impl DummyVendor {
     }
 
     /// The commands and files inside `environment`'s backing.
-    pub(crate) fn runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
+    pub fn runner(&self, environment: &str) -> Option<Arc<dyn CommandRunner>> {
         self.each().find_map(|vendor| vendor.runner(environment))
     }
 
