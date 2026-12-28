@@ -117,7 +117,6 @@ jobs:
         shell: /bin/bash -e {0}
         run: |
           set -euo pipefail
-          rm -rf "$FLEET_BUILD_ROOT"
           mkdir "$FLEET_BUILD_ROOT"
           cd "$FLEET_BUILD_ROOT"
           git init orchestration
