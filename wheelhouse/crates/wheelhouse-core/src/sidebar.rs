@@ -709,9 +709,6 @@ impl Sidebar {
     pub fn set_provider_stale(&mut self, provider: &str, stale: bool) -> bool {
         let changed = self.state.set_provider_stale(provider, stale);
         if changed {
-            if !stale {
-                self.ask_outcomes_again(provider);
-            }
             self.maintain(true);
         }
         changed

@@ -250,12 +250,6 @@ fn a_crew_whose_outcome_cant_be_read_says_only_that_it_finished() {
     assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Finished))]));
     host.show("beta");
     assert_eq!(asked(&host.follow()), [], "it isn't asked over and over");
-    // Another connection may know.
-    host.fleet.sidebar.set_provider_stale(PROVIDER, true);
-    host.fleet.sidebar.set_provider_stale(PROVIDER, false);
-    let requests = asked(&host.follow());
-    host.fleet.sidebar.complete_outcome(requests[0].0, Some("Landed"));
-    assert_eq!(host.rows()[1..], rows(&[(0, GROUP, None), (1, "beta", Some(Outcome::Landed))]));
 }
 
 #[test]

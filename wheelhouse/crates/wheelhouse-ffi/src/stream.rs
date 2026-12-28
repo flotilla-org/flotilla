@@ -7,7 +7,7 @@
 //! both calls; a host that gets one follows again from a new subscription.
 use super::*;
 use wheelhouse_core::{
-    lifecycle::{CloseKind, Home, HomeEdit},
+    lifecycle::{CloseKind, Home, HomeEdit, Outcome},
     presentation::{Content, Presented, Role},
     sidebar::{Intent, IntentReceipt, LevelMenuKind},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
@@ -56,12 +56,12 @@ pub const WHEELHOUSE_INTENT_RENAME_WORKSPACE: u32 = 10;
 pub const WHEELHOUSE_INTENT_SET_WORKSPACE_MOOD: u32 = 11;
 pub const WHEELHOUSE_INTENT_DISMISS_CONVOY: u32 = 12;
 pub const WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY: u32 = 13;
+pub const WHEELHOUSE_INTENT_CLOSE_FINISHED: u32 = 14;
 
-/// How a level menu item shows: a Show filter, on or off; one of the
-/// level's orders, the chosen one checked; or Reset.
+/// How a level menu item shows: a Show filter, on or off; or one of the
+/// level's orders, the chosen one checked.
 pub const WHEELHOUSE_LEVEL_MENU_CHECK: u32 = 0;
 pub const WHEELHOUSE_LEVEL_MENU_RADIO: u32 = 1;
-pub const WHEELHOUSE_LEVEL_MENU_ACTION: u32 = 2;
 
 /// What a node's close control offers: nothing; close its workspace and
 /// keep it (CLOSE_WORKSPACE with keep); close and destroy it (without
@@ -165,6 +165,7 @@ struct StreamNode {
     openable: bool,
     has_url: bool,
     dismissible: bool,
+    outcome: &'static str,
     close: u32,
     collapsed: bool,
     pinned: bool,
@@ -333,6 +334,7 @@ impl WheelhouseDelta {
             openable: false,
             has_url: false,
             dismissible: false,
+            outcome: "",
             close: WHEELHOUSE_CLOSE_NONE,
             collapsed: false,
             pinned: section.pinned,
@@ -374,6 +376,7 @@ impl WheelhouseDelta {
             openable: openable || node.has_url,
             has_url: node.has_url,
             dismissible: node.dismissible,
+            outcome: node.outcome.map_or("", Outcome::label),
             close: close_code(node.close),
             collapsed: node.collapsed,
             pinned: false,
@@ -488,6 +491,9 @@ pub struct StreamNodeView {
     pub has_url: u32,
     /// Its subject is a failed convoy: DISMISS_CONVOY of its entity abandons it.
     pub dismissible: u32,
+    /// How the crew it presents ended, in the words its row says it with
+    /// (Landed, Abandoned, Finished); empty for any other node.
+    pub outcome: Text,
     /// What its close control offers (WHEELHOUSE_CLOSE_*).
     pub close: u32,
     pub collapsed: u32,
@@ -550,6 +556,7 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         openable: n.openable as u32,
         has_url: n.has_url as u32,
         dismissible: n.dismissible as u32,
+        outcome: Text::borrowed(n.outcome),
         close: n.close,
         collapsed: n.collapsed as u32,
         pinned: n.pinned as u32,
@@ -683,7 +690,8 @@ pub unsafe extern "C" fn wheelhouse_delta_release(d: *mut WheelhouseDelta) {
 }
 
 /// An intent (WHEELHOUSE_INTENT_*). Each kind reads some fields:
-/// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`; COPY_SUBJECT_URL,
+/// ACTIVATE_PLACEMENT and TOGGLE_PLACEMENT a node's `key`, and
+/// CLOSE_FINISHED a finished group's; COPY_SUBJECT_URL,
 /// ACTIVATE, REMOVE_ENDED and DISMISS_CONVOY an `entity`; SET_VARIABLE `key`, the variable's `name`, and
 /// `value` when `has_value` (none resets it); TOGGLE_DISPLAY_VARIABLE `name`.
 /// A key is one a delta gave. NEW_WORKSPACE reads `workspace_id` (the
@@ -720,6 +728,7 @@ impl IntentView {
             WHEELHOUSE_INTENT_ACTIVATE_PLACEMENT => Intent::ActivatePlacement { key: decode_key(&self.key.read()?)? },
             WHEELHOUSE_INTENT_ACTIVATE => Intent::Activate { entity: self.entity.read()? },
             WHEELHOUSE_INTENT_TOGGLE_PLACEMENT => Intent::TogglePlacement { key: decode_key(&self.key.read()?)? },
+            WHEELHOUSE_INTENT_CLOSE_FINISHED => Intent::CloseFinished { key: decode_key(&self.key.read()?)? },
             WHEELHOUSE_INTENT_SET_VARIABLE => {
                 Intent::SetVariable { key: decode_key(&self.key.read()?)?, name: self.name.read()?, value: self.optional_value()? }
             }
@@ -829,7 +838,7 @@ pub struct LevelMenuItemView {
 
 /// Read the view menu of the level under the node with `key` (a key a delta
 /// gave; empty: the top level), and return how many items it has: Show
-/// filters, then orders, then Reset (sidebar-rules.md, decision 10). Its
+/// filters, then orders (sidebar-rules.md, decision 10). Its
 /// items stay readable, and choosable, until the next call; read it again
 /// as a menu opens, since a choice is what the item said when read. Asked
 /// again with nothing changed, it allocates nothing.
@@ -861,7 +870,6 @@ pub unsafe extern "C" fn wheelhouse_level_menu_item(h: *mut WheelhouseCore, inde
     let kind = match item.kind {
         LevelMenuKind::Check => WHEELHOUSE_LEVEL_MENU_CHECK,
         LevelMenuKind::Radio => WHEELHOUSE_LEVEL_MENU_RADIO,
-        LevelMenuKind::Action => WHEELHOUSE_LEVEL_MENU_ACTION,
     };
     *out = LevelMenuItemView { label: Text::borrowed(&item.label), kind, checked: item.checked as u32 };
     1

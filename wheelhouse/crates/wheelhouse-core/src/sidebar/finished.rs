@@ -26,10 +26,12 @@ impl Sidebar {
     /// The open workspaces in which something a person started is still
     /// running, such as a terminal of their own: none of a finished crew's
     /// closes by itself or by Close all while it is one of these.
-    pub fn observe_running(&mut self, workspaces: impl IntoIterator<Item = WorkspaceId>) {
-        let running = workspaces.into_iter().collect();
-        if self.finished.running != running {
-            self.finished.running = running;
+    /// Told the same again, it allocates nothing.
+    pub fn observe_running(&mut self, workspaces: impl IntoIterator<Item = WorkspaceId, IntoIter: Clone>) {
+        let workspaces = workspaces.into_iter();
+        let running = &mut self.finished.running;
+        if workspaces.clone().count() != running.len() || !workspaces.clone().all(|id| running.contains(&id)) {
+            *running = workspaces.collect();
             self.finished.followed = None;
         }
     }
@@ -99,13 +101,6 @@ impl Sidebar {
             self.invalidate();
             self.refresh_workspace_records();
         }
-    }
-
-    /// Ask `provider` again how its crews ended: it was away, and may now
-    /// say what it couldn't.
-    pub(super) fn ask_outcomes_again(&mut self, provider: &str) {
-        self.finished.asked.retain(|crew| crew.provider != provider);
-        self.finished.followed = None;
     }
 
     /// Follow which crew is shown, for the place of one that finishes

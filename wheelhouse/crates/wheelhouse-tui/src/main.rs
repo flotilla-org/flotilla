@@ -79,6 +79,8 @@ mod native {
                 | HostEffect::ShowWorkspace { .. }
                 | HostEffect::OpenInSplit { .. }
                 | HostEffect::RunCommand { .. }
+                | HostEffect::Say { .. }
+                | HostEffect::ReadOutcome { .. }
                 | HostEffect::InvokeVerb { .. } => Err(io::Error::other("workspace lifecycle effects are not implemented")),
             }
         }
@@ -111,10 +113,12 @@ mod native {
         match effect {
             HostEffect::Focus { request_id, .. }
             | HostEffect::Materialize { request_id, .. }
+            | HostEffect::ReadOutcome { request_id, .. }
             | HostEffect::InvokeVerb { request_id, .. } => Some(*request_id),
             HostEffect::Inspect { .. }
             | HostEffect::OpenUrl { .. }
             | HostEffect::CopyUrl { .. }
+            | HostEffect::Say { .. }
             | HostEffect::RunCommand { .. }
             | HostEffect::OpenWorkspace { .. }
             | HostEffect::CloseWorkspace { .. }

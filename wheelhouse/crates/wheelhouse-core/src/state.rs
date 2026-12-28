@@ -2674,7 +2674,7 @@ impl ControllerState {
 
     /// What the tool strip of `subject`'s workspace lists: its kind's `strip`
     /// loops matched over the catalog with the subject bound by its kind's
-    /// name, by the same rules as the sidebar's (visibility, Show finished,
+    /// name, by the same rules as the sidebar's (visibility,
     /// providers). Empty for an entity not in the catalog or a kind without a
     /// strip.
     /// Whether `subject`'s kind declares a strip, as the template its facts

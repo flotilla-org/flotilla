@@ -216,6 +216,17 @@ impl Subjects {
         self.tables.iter().map(|t| (t.id, t.name.as_str()))
     }
 
+    /// The table whose rows are the subjects of `kind`, with their state, and
+    /// its field that holds their addresses.
+    pub(crate) fn stating(&self, kind: &str) -> Option<(&str, &str)> {
+        self.tables.iter().find_map(|table| {
+            let schema = table.source.schema()?;
+            let subject = schema.subject.as_ref().filter(|subject| subject.kind.as_deref() == Some(kind))?;
+            schema.role_fields("state").next()?;
+            Some((table.name.as_str(), subject.field.as_str()))
+        })
+    }
+
     /// The kinds these name every subject of, once every table is read: a
     /// table over the row cap leaves some out, and one that names no kind
     /// may hold any.
