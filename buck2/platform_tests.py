@@ -47,7 +47,7 @@ PLATFORMS = {
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "jackstay-wgpu", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
-        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios"],
+        "build": ["//cleat:protocol-ios", "//jackstay:frame-ios", "//rigging:tender-client-ios"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
