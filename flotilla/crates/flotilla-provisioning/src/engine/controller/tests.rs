@@ -40,6 +40,7 @@ use crate::{
     stored::{
         environment::{EnvironmentKind, EnvironmentRequest, HostDirectRecipe, Recipe},
         image_build::{Architecture, Delivery, ImageBuildKind, ImageBuildRequest, Reservation},
+        Holder,
     },
 };
 
@@ -121,6 +122,8 @@ struct Script {
     kept: BTreeSet<String>,
     /// The convoy each key's release is about; `convoy-<key>` when unset.
     convoys: BTreeMap<String, String>,
+    /// The keys whose release is about nothing read any longer.
+    untold: BTreeSet<String>,
     /// How many times the controller has read a holder, as it does for each resource it looks at.
     reads: usize,
     /// `reads` at the latest try at realising: a later read is the look the try's end leads to.
@@ -224,6 +227,9 @@ impl Actuator<EnvironmentKind> for Scripted {
 
     fn told_about(&self, _: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let key = key(request);
+        if self.script().untold.contains(&key) {
+            return Ok(None);
+        }
         let convoy = self.script().convoys.get(&key).cloned().unwrap_or_else(|| format!("convoy-{key}"));
         Ok(Some((convoy, Reclaiming::Convoy)))
     }
@@ -866,6 +872,37 @@ async fn a_release_still_failing_after_another_about_its_subject_succeeds_is_tol
     assert!(raised.iter().all(|(subject, reason)| *subject == about && reason.contains("rm: device busy")), "{raised:?}");
     world.until_within(backoff, "a released", |world| world.state("a").gone()).await;
     assert!(world.told.open.lock().expect("open").is_empty());
+}
+
+// Two things of one vessel, whose record is read no longer, are released together: what a person
+// was told of them is withdrawn, though neither release saw the other's recorded.
+#[tokio::test(start_paused = true)]
+async fn releases_that_end_together_withdraw_what_was_told_of_their_vessel() {
+    let mut world = World::open();
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    world.actuator.script().release_gate = Some((Arc::default(), Arc::clone(&permits)));
+    world.start();
+    for key in ["a", "b"] {
+        world.actuator.script().untold.insert(key.into());
+        world.record(&format!("holder-{key}"));
+        let held = EnvironmentRequest { holder: Some(Holder("vessel:convoy-work".into())), ..environment(key) };
+        world.environments.request(key, held, World::now()).expect("request");
+    }
+    world.until("both realised", |world| world.state("a").realised() && world.state("b").realised()).await;
+    for key in ["a", "b"] {
+        world.record_step(&format!("holder-{key}"), Step::Released);
+    }
+    world.until("both releasing", |world| world.state("a").releasing() && world.state("b").releasing()).await;
+    // A controller started again takes both to have been told of.
+    world.backing = None;
+    tokio::task::yield_now().await;
+    let about = Subject::Vessel { convoy: "convoy".into(), vessel: "work".into() };
+    world.told.open.lock().expect("open").insert(about.clone(), "could not be removed".into());
+    world.start();
+    permits.add_permits(2);
+    world.until("both gone", |world| world.state("a").gone() && world.state("b").gone()).await;
+    world.until("the message withdrawn", |world| world.told.open.lock().expect("open").is_empty()).await;
+    assert_eq!(*world.told.cleared.lock().expect("cleared"), [about]);
 }
 
 // A release that fails fewer times than a person is told after tells no one.

@@ -476,7 +476,7 @@ A running ConvoyEnsure keeps the configuration captured at admission. Changes
 to repositories, workflow, placement, agent overrides or presentation raise
 configuration-drift attention while its crew continues working. At a suitable
 boundary, use `flotilla ensure roll <ensure-name>` to admit the current
-configuration. `flotilla ensure roll --drifted` rolls all ensures currently
+configuration, or **Relaunch** on the message in your inbox. `flotilla ensure roll --drifted` rolls all ensures currently
 reported as drifted in the namespace; `--namespace` selects another namespace.
 Admission is validated before the previous generation is abandoned. Its record
 remains as history, and ordinary lifecycle reconciliation reclaims its backing.

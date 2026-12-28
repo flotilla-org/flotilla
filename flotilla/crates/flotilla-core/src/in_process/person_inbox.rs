@@ -22,7 +22,7 @@ use flotilla_resources::{
 };
 use flotilla_state_machines::machines::message::MessageBody;
 use flotilla_state_machines::{machines::message::Message, Resource};
-use flotilla_store::keyed_table::KeyedTable;
+use flotilla_store::{keyed_table::KeyedTable, ConvoyName};
 
 use super::InProcessDaemon;
 
@@ -140,6 +140,17 @@ impl InProcessDaemon {
     pub async fn message_answer(&self, caller: &CommandCaller, message: &Address, text: &str) -> Result<Address, String> {
         let namespace = self.message_namespace(caller).await;
         self.answer_in(&namespace, message, &Self::taker(caller, message), text).await
+    }
+
+    /// `message.relaunch`: relaunches the standing role `message`, in a person's inbox, says runs
+    /// with old settings, as `flotilla ensure roll` does. What was done.
+    pub async fn message_relaunch(&self, caller: &CommandCaller, message: &Address) -> Result<String, String> {
+        let namespace = self.message_namespace(caller).await;
+        let address = self.message_primitives().drifted_convoy(&namespace, message).await?;
+        let convoy = ConvoyName::of(&address).lookup(self.lifecycle_reads().as_ref())?;
+        let ensure = convoy.as_ref().and_then(|convoy| convoy.launch.ensured_from()).map(str::to_owned);
+        let ensure = ensure.ok_or_else(|| format!("no standing convoy `{address}` is held here"))?;
+        self.convoy_ensures.roll_convoy_ensure(self, &namespace, &ensure).await
     }
 
     async fn answer_in(&self, namespace: &str, message: &Address, taker: &Taker, text: &str) -> Result<Address, String> {
