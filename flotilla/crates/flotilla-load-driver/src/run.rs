@@ -377,7 +377,7 @@ async fn drive(target: &dyn FleetTarget, plan: &LoadPlan) -> Result<LoadReport, 
             dispatched += 1;
             let home = (index % homes as u64) as usize;
             let mix = plan.mix_for(index);
-            let name = format!("load-{index}");
+            let name = format!("{}-{index}", plan.names);
             // Capacity limits apply to starts, but the due time remains the rate schedule.
             backlog.record(Instant::now().saturating_duration_since(began));
             admitting.push(Box::pin(async move {
