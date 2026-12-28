@@ -584,6 +584,26 @@ impl Daemon {
         let declaration = status.providers.iter().find(|p| p.provider == name)?;
         self.config.pull_contradiction(name, &declaration.capabilities).map(|reason| crate::configuration_refused(&reason))
     }
+    /// Adds the time drydockd's own long steps around an operation may take to
+    /// what its host's provider declares: staging an image before a prepare,
+    /// and putting the agent in a vessel after a provision or a resume.
+    fn allow_own_steps(&self, declaration: &mut ProviderDeclaration) {
+        let staged =
+            self.config.providers.get(&declaration.provider).is_some_and(|p| !p.pull_from.is_empty()) || declaration.ports.push_access;
+        let staging = if staged { LONG_OPERATION_SECONDS } else { 0 };
+        let upload = match self.uploads(&declaration.provider) {
+            true => time_limit(&declaration.time_limits, "files").map_or(0, |limit| limit.as_secs()),
+            false => 0,
+        };
+        for limit in &mut declaration.time_limits {
+            let own = match limit.operation.as_str() {
+                "prepare" => staging,
+                "provision" | "resume" => upload,
+                _ => 0,
+            };
+            limit.seconds = limit.seconds.saturating_add(own);
+        }
+    }
     /// What the provider's host declares, or why there is no declaration.
     fn declared(&self, name: &str, statuses: &[crate::HostStatus]) -> ProviderDeclaration {
         let carrier = self.carrier(name);
@@ -602,6 +622,7 @@ impl Daemon {
                 module: module.clone(),
                 capabilities: conservative_capabilities(),
                 rate_limits: vec![],
+                time_limits: vec![],
                 readiness: Readiness::Unknown { reason: "provider absent from its host".into() },
                 ports: Ports::default(),
                 ways_in: None,
@@ -617,6 +638,7 @@ impl Daemon {
             declaration.capabilities.quota = true;
             declaration.ports.quota = true;
         }
+        self.allow_own_steps(&mut declaration);
         if let Some(readiness) = self.unavailable.get(name) {
             declaration.readiness = readiness.clone();
         } else if let Some(status) = status
@@ -1032,7 +1054,9 @@ impl ProviderApi for Daemon {
     }
     async fn provider(&self, p: &str) -> Result<ProviderDeclaration, Error> {
         if self.credential.is_some() {
-            return self.runtime(p)?.provider(p).await;
+            let mut declaration = self.runtime(p)?.provider(p).await?;
+            self.allow_own_steps(&mut declaration);
+            return Ok(declaration);
         }
         let declaration = Daemon::providers(self).into_iter().find(|d| d.provider == p);
         declaration.ok_or_else(|| Error::Protocol(ProtocolError::unknown_provider()))

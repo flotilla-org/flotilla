@@ -556,6 +556,9 @@ impl Provider for Firecracker {
             ..Capabilities::default()
         }
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![TimeLimit::new("suspend", self.settings.snapshot_seconds), TimeLimit::new("resume", self.settings.snapshot_seconds)]
+    }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
     }

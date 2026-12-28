@@ -706,6 +706,9 @@ impl Provider for DockerEngine {
             ..remote
         }
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![TimeLimit::new("prepare", self.settings.pull_seconds), TimeLimit::new("files", self.settings.upload_seconds)]
+    }
     fn ways_in(&self) -> Vec<WayIn> {
         // The list repairs what the stream misses: it states no heartbeat, so
         // a silent one cannot be told from a dead one.

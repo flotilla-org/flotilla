@@ -97,9 +97,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Command::Validate { external_host } = args.command {
         return validate(&config, external_host).await;
     }
-    let client = drydock::local::connect(&std::path::absolute(config)?, &std::path::absolute(socket)?)
-        .await?
-        .with_request_timeout(Duration::from_secs(600));
+    let client = drydock::local::connect(&std::path::absolute(config)?, &std::path::absolute(socket)?).await?;
     let launch = matches!(args.command, Command::Launch { .. });
     let output = match args.command {
         Command::Providers => call(&client, Method::GET, &["v1", "providers"], None).await?,
@@ -107,6 +105,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Command::Inspect { provider, id } => serde_json::to_value(client.inspect(&provider, &id).await?)?,
         Command::Prepare { provider, options } | Command::Launch { provider, options } => {
             let body = serde_json::to_value(options)?;
+            // A launch is a prepare and a provision in one call.
+            let mut limit = client.wait_for(&provider, "prepare").await?;
+            if launch {
+                limit = limit.saturating_add(client.wait_for(&provider, "provision").await?);
+            }
+            let client = client.clone().with_request_timeout(limit);
             progress(
                 if launch { "Preparing image and launching environment…" } else { "Preparing image…" },
                 call(&client, Method::POST, &["v1", "providers", &provider, if launch { "launch" } else { "prepare" }], Some(&body)),
@@ -118,6 +122,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Command::Shell { provider, id } => {
+            // Its route asks the provider for the environment's reach.
+            let client = client.clone().with_request_timeout(client.wait_for(&provider, "reach").await?);
             let session: drydock::shell::Session =
                 call(&client, Method::POST, &["v1", "providers", &provider, "environments", &id, "shell"], None).await?;
             let status = drydock::shell::SshCommand::new(session)?.run().await?;

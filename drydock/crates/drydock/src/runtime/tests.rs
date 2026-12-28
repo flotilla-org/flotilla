@@ -223,6 +223,82 @@ mod operation_tests {
         }
     }
 
+    /// A vendor whose prepare takes `takes`, of a module that allows it `declares` seconds.
+    struct Slow {
+        inner: Arc<dyn Provider>,
+        takes: std::time::Duration,
+        declares: Option<u64>,
+    }
+    #[async_trait::async_trait]
+    impl Provider for Slow {
+        fn ways_in(&self) -> Vec<WayIn> {
+            self.inner.ways_in()
+        }
+        fn capabilities(&self) -> Capabilities {
+            Basic(self.inner.clone(), false).capabilities()
+        }
+        fn time_limits(&self) -> Vec<TimeLimit> {
+            self.declares.map(|seconds| TimeLimit::new("prepare", seconds)).into_iter().collect()
+        }
+        async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
+            tokio::time::sleep(self.takes).await;
+            self.inner.prepare(r, c).await
+        }
+        async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> module::ProvisionResult {
+            self.inner.provision(r, c).await
+        }
+        async fn list(&self, c: &Credentials) -> Result<Vec<Environment>> {
+            self.inner.list(c).await
+        }
+        async fn inspect(&self, id: &str, c: &Credentials) -> Result<Environment> {
+            self.inner.inspect(id, c).await
+        }
+        async fn destroy(&self, id: &str, c: &Credentials) -> Result<()> {
+            self.inner.destroy(id, c).await
+        }
+        async fn reach(&self, id: &str, c: &Credentials) -> Result<Reach> {
+            self.inner.reach(id, c).await
+        }
+        async fn relay(&self, id: &str, c: &Credentials) -> Result<ByteStream> {
+            self.inner.relay(id, c).await
+        }
+    }
+
+    // #5666: a prepare may take what its module's settings allow, and the calls around it,
+    // even past the limit of a module that declares none; and the declaration tells a client
+    // the very deadline the server keeps.
+    #[tokio::test(start_paused = true)]
+    async fn an_operation_has_the_time_its_module_declares() {
+        for (declares, allowed) in [(None, 600), (Some(60), 600), (Some(900), 930), (Some(u64::MAX), u64::MAX)] {
+            for overruns in [false, true] {
+                if overruns && allowed == u64::MAX {
+                    continue;
+                }
+                let takes = std::time::Duration::from_secs(if overruns { allowed + 1 } else { allowed.min(100_000) - 1 });
+                let mut i = instance("list").await;
+                let own = Arc::get_mut(&mut i).unwrap();
+                own.provider = Arc::new(Slow { inner: own.provider.clone(), takes, declares });
+                own.capabilities = own.provider.capabilities();
+                let declared = i.time_limits();
+                assert_eq!(time_limit(&declared, "prepare"), Some(std::time::Duration::from_secs(allowed)));
+                assert_eq!(time_limit(&declared, "provision"), Some(std::time::Duration::from_secs(600)));
+                assert_eq!(time_limit(&declared, "list"), None);
+                let request: PrepareRequest = serde_json::from_value(serde_json::json!({
+                    "image_digest": "image", "tools_digest": "tools", "size": {"cpus": 1.0, "memory_bytes": 1024}
+                }))
+                .unwrap();
+                let prepared = i.call(Gate::Prepare, None, |p, c| async move { prepare_for_platform(&*p, request, &c).await }).await;
+                match overruns {
+                    false => assert!(prepared.is_ok(), "{prepared:?}"),
+                    true => assert!(
+                        matches!(&prepared, Err(ProtocolError::Unavailable { reason, .. }) if reason.contains(&format!("timed out after {allowed}s"))),
+                        "{prepared:?}"
+                    ),
+                }
+            }
+        }
+    }
+
     // Registration accepts a core-only module and transactionally refuses a
     // module advertising optional capabilities without the corresponding ports.
     #[tokio::test]
@@ -765,6 +841,9 @@ mod semantics_layer {
             c.destroys_stopped_only = self.1.stopping.load(std::sync::atomic::Ordering::SeqCst) > 0;
             c
         }
+        fn time_limits(&self) -> Vec<TimeLimit> {
+            vec![TimeLimit::new("provision", 700)]
+        }
         async fn prepare(&self, r: PrepareRequest, c: &Credentials) -> Result<Prepared> {
             self.0.prepare(r, c).await
         }
@@ -907,6 +986,17 @@ mod semantics_layer {
     }
     fn refused(result: &std::result::Result<(), crate::client::Error>) -> bool {
         matches!(result, Err(crate::client::Error::Protocol(ProtocolError::Refused { .. })))
+    }
+
+    // #5666: what drydockd waits for around the module's own step, an environment to settle or to
+    // stop, is in the limit it keeps and declares.
+    #[tokio::test]
+    async fn a_limit_includes_the_wait_for_an_environment_to_settle() {
+        let vendor = Arc::new(Vendor { stopping: 1.into(), ..Default::default() });
+        let host = configured(&vendor, serde_json::json!({"semantics": {"wait_seconds": 50}})).await;
+        let declared = ProviderApi::provider(&host, "a").await.unwrap().time_limits;
+        let limit = |operation| time_limit(&declared, operation).map(|limit| limit.as_secs());
+        assert_eq!((limit("provision"), limit("destroy"), limit("prepare")), (Some(780), Some(80), Some(600)));
     }
 
     // On a shared account, every by-id operation on an environment the

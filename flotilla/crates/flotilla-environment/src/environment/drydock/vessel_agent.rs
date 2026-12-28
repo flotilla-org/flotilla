@@ -66,7 +66,11 @@ impl VesselAgent for DrydockVesselAgent {
             return Err(format!("drydock exposes no guest TCP listener {tcp} beside {}", guest.display()));
         }
         let name = exposures::path_name("socket", guest);
-        self.exposures.outward(&name, exposures::outward_unix(guest, self.runner.user(), controller)).await.map(drop)
+        self.exposures
+            .outward(&name, exposures::outward_unix(guest, self.runner.user(), controller))
+            .await
+            .map(drop)
+            .map_err(|error| error.to_string())
     }
     /// An outward exposure at a name of flotillad's own, which drydock gives a loopback address in
     /// the vessel. In a vessel on this machine's own filesystem that name would be the machine's.
@@ -79,7 +83,7 @@ impl VesselAgent for DrydockVesselAgent {
             guest: wire::Guest::Name { name: CONTROLLER_HOSTNAME.into(), port },
             destination: wire::OutwardDestination::Unix(exposures::unix(controller)),
         };
-        self.exposures.outward("flotillad-http", request).await?;
+        self.exposures.outward("flotillad-http", request).await.map_err(|error| error.to_string())?;
         Ok(Some(format!("http://{CONTROLLER_HOSTNAME}:{port}")))
     }
     async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {

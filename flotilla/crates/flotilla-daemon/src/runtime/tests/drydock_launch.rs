@@ -661,6 +661,95 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     running.abort();
 }
 
+// #5666: a crew whose image takes longer to pull than a read may take still starts, and once: one
+// prepare, one provision, one environment and one session.
+#[tokio::test(start_paused = true)]
+async fn a_crew_starts_once_when_its_images_first_pull_is_slow() {
+    const PULL: u64 = 90;
+    let (stand_in, wire) = stand_in_over(vec![("prepare", Fate::Slow(Duration::from_secs(PULL)))]).await;
+    let environments = engine_environments(&stand_in.state.daemon);
+    let name = stand_in.env_id.as_str();
+    let reading = || environments.environments.get(name, None).expect("read").map(|record| record.reading);
+    let (running, _backings) = controlling_environments(&stand_in);
+
+    // The call holds the paused clock (`busy`), so the test moves it.
+    wire.slow.notified().await;
+    for second in 0..PULL {
+        assert!(!matches!(reading(), Some(LifecycleReading::Exhausted { .. })), "given up {second} s into the pull: {:?}", reading());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+    }
+    settled("the environment runs", || async { matches!(reading(), Some(LifecycleReading::Ready { .. })) }).await;
+
+    let session = TerminalLaunchRequest {
+        session: "terminal-demo-work-coder".into(),
+        environment: name.to_owned(),
+        vessel: Some(stand_in.vessel.clone()),
+        role: "coder".to_string(),
+        pool: "fake-terminals".to_string(),
+        cwd: stand_in.root().display().to_string(),
+        env: BTreeMap::new(),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some("claude-code".to_string()),
+            model: None,
+            brief: flotilla_resources::TerminalBrief {
+                artifact_digest: None,
+                path: ".flotilla/briefs/coder.md".to_string(),
+                content: "Implement the issue.".to_string(),
+                copies: Vec::new(),
+            },
+        },
+    };
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+        .await
+        .expect("the crew's terminal session starts");
+    assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
+    assert_eq!((wire.asked("prepare"), wire.asked("provision")), (1, 1), "asked once");
+    assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), 1, "one environment");
+    running.abort();
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #5666: an answer that is lost, of the prepare or of the provision, is no failure of the crew.
+// Asked again, drydock answers with the environment it made.
+#[tokio::test(start_paused = true)]
+async fn an_environment_whose_answer_was_lost_is_found_again() {
+    let (stand_in, wire) = stand_in_over(vec![("prepare", Fate::Lost), ("provision", Fate::Lost)]).await;
+    let environments = engine_environments(&stand_in.state.daemon);
+    let reading = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").map(|record| record.reading);
+    let (running, _backings) = controlling_environments(&stand_in);
+    settled("the environment runs", || async { matches!(reading(), Some(LifecycleReading::Ready { .. })) }).await;
+    assert_eq!((wire.asked("prepare"), wire.asked("provision")), (3, 2));
+    assert_eq!(held(stand_in.provider.list_backings()).await.expect("inventory").len(), 1, "never a second environment");
+    running.abort();
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+}
+
+// #5666: a pull that fails is one failure, not asked again; answers that never come end too, after
+// the kind's limit. Both say why.
+#[tokio::test(start_paused = true)]
+async fn a_failed_pull_fails_once_and_lost_answers_end() {
+    let limit =
+        <flotilla_provisioning::stored::environment::EnvironmentKind as flotilla_state_machines::machines::lifecycle::LifecycleKind>::policy()
+            .max_failures as usize;
+    for (fates, asked, why) in
+        [(vec![("prepare", Fate::Refused)], 1, "manifest unknown"), (vec![("prepare", Fate::Lost); 10], limit, "drydock gave no answer: ")]
+    {
+        let (stand_in, wire) = stand_in_over(fates).await;
+        let environments = engine_environments(&stand_in.state.daemon);
+        let reading = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").map(|record| record.reading);
+        let (running, _backings) = controlling_environments(&stand_in);
+        settled("the environment failed", || async { matches!(reading(), Some(LifecycleReading::Exhausted { .. })) }).await;
+        // Past every backoff, nothing more is asked.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let Some(LifecycleReading::Exhausted { cause }) = reading() else { panic!("{:?}", reading()) };
+        assert!(cause.contains(why), "{cause}");
+        assert_eq!((wire.asked("prepare"), wire.asked("provision")), (asked, 0));
+        running.abort();
+    }
+}
+
 // #3981: a vessel layer that fails discards a vessel this provision created,
 // with its crew socket, and retains a vessel it adopted, with its socket, for
 // the retry.
@@ -1423,6 +1512,29 @@ async fn settled<F: Future<Output = bool>>(what: &str, mut probe: impl FnMut() -
     .expect(what);
 }
 
+/// The runtime the Environment controller provisions through, each call [`held`].
+struct HeldRuntime(DockerControllerRuntime);
+
+#[async_trait]
+impl flotilla_provisioning::reconcilers::EnvironmentRuntime for HeldRuntime {
+    async fn provision_environment(
+        &self,
+        name: &str,
+        spec: &EnvironmentSpec,
+    ) -> Result<flotilla_provisioning::reconcilers::EnvironmentProvisioning, EnvironmentProvisionError> {
+        held(self.0.provision_environment(name, spec)).await
+    }
+    async fn destroy(&self, environment_ref: &str, backing_id: &str) -> Result<(), String> {
+        held(self.0.destroy(environment_ref, backing_id)).await
+    }
+    async fn destroy_unrecorded(&self, environment_ref: &str) -> Result<(), String> {
+        held(self.0.destroy_unrecorded(environment_ref)).await
+    }
+    async fn cleanup(&self, environment_ref: &str) -> Result<(), String> {
+        held(self.0.cleanup(environment_ref)).await
+    }
+}
+
 /// Runs the Environment controller over the stand-in's environments, while what it returns is held.
 fn controlling_environments(
     stand_in: &StandIn,
@@ -1430,17 +1542,16 @@ fn controlling_environments(
     use flotilla_provisioning::engine::{
         controller::{Controller, DoorChanges},
         environment_actuator::{EnvironmentActuator, NoLaunchEnvironment},
-        launch_log::StagedFacts,
         reads::StoreReads,
     };
 
     let daemon = &stand_in.state.daemon;
     let service = daemon.decided_store();
     let actuator = EnvironmentActuator::new(
-        Arc::new(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }),
+        Arc::new(HeldRuntime(DockerControllerRuntime { state: Arc::clone(&stand_in.state) })),
         StoreReads::new(service.store()),
         service.home().to_owned(),
-        StagedFacts::default(),
+        engine_environments(daemon).staged.clone(),
         Arc::new(NoLaunchEnvironment),
     );
     let controller = Controller::start(
@@ -1520,8 +1631,13 @@ impl StandIn {
     /// Replaces flotillad with one that has just started beside the running vessel: it knows what
     /// is stored and holds no handle, connection or socket of the last one's.
     fn restart(&mut self) {
+        self.restart_over(flotilla_drydock::api::provider_api(self.drydock.clone()));
+    }
+
+    /// [`Self::restart`], reaching drydock through `api`.
+    fn restart_over(&mut self, api: Arc<dyn ProviderApi>) {
         self.state.daemon.remove_provisioned_environment(&self.env_id);
-        self.provider = stand_in_provider(flotilla_drydock::api::provider_api(self.drydock.clone()), self.temp.path());
+        self.provider = stand_in_provider(api, self.temp.path());
         let (sockets, crew_connections) = crew_sockets(self.temp.path());
         let last = &self.state;
         let mut state = ControllerRuntimeState::new(
@@ -1542,6 +1658,91 @@ impl StandIn {
         self.state = Arc::new(state);
         self.crew_connections = crew_connections;
     }
+}
+
+/// What becomes of a request on the [`Wire`].
+#[derive(Clone, Copy)]
+enum Fate {
+    /// Drydock takes this long over it.
+    Slow(Duration),
+    /// Drydock does it, and its answer is lost.
+    Lost,
+    /// Drydock refuses it: the image's pull failed.
+    Refused,
+}
+
+/// The HTTP between flotilla's own drydock client and drydock's own routes. Each prepare and
+/// provision, by the last segment of its path, meets the next of its fates; without one it is
+/// served at once.
+struct Wire {
+    routes: axum::Router,
+    fates: StdMutex<Vec<(&'static str, Fate)>>,
+    asked: StdMutex<Vec<&'static str>>,
+    /// Told as drydock starts on a slow request.
+    slow: tokio::sync::Notify,
+    _serving: tokio::sync::watch::Sender<bool>,
+}
+
+impl Wire {
+    fn new(drydock: Arc<Daemon>, fates: Vec<(&'static str, Fate)>) -> Arc<Self> {
+        let (serving, stopping) = tokio::sync::watch::channel(false);
+        let routes = ::drydock::api::server_router(drydock, stopping);
+        Arc::new(Self { routes, fates: StdMutex::new(fates), asked: StdMutex::default(), slow: Default::default(), _serving: serving })
+    }
+    fn asked(&self, step: &str) -> usize {
+        self.asked.lock().expect("asked").iter().filter(|asked| **asked == step).count()
+    }
+}
+
+#[async_trait]
+impl flotilla_provider_runtime::HttpClient for Wire {
+    async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
+        use tower::ServiceExt;
+        let path = request.url().path().to_owned();
+        let step = match (request.method(), path.rsplit('/').next()) {
+            (&reqwest::Method::POST, Some("prepare")) => Some("prepare"),
+            (&reqwest::Method::POST, Some("environments")) => Some("provision"),
+            _ => None,
+        };
+        let fate = step.and_then(|step| {
+            self.asked.lock().expect("asked").push(step);
+            let mut fates = self.fates.lock().expect("fates");
+            let next = fates.iter().position(|(of, _)| *of == step)?;
+            Some(fates.remove(next).1)
+        });
+        match fate {
+            Some(Fate::Slow(takes)) => {
+                self.slow.notify_one();
+                tokio::time::sleep(takes).await;
+            }
+            Some(Fate::Refused) => {
+                let refusal = drydock_protocol::ProtocolError::Refused { reason: "Docker Engine pull failed: manifest unknown".into() };
+                let body = serde_json::to_vec(&refusal).expect("a refusal");
+                return Ok(http::Response::builder().status(refusal.status()).body(body.into()).expect("a response"));
+            }
+            Some(Fate::Lost) | None => {}
+        }
+        let mut served = http::Request::builder().method(request.method()).uri(request.url().as_str());
+        served.headers_mut().expect("headers").extend(request.headers().clone());
+        let body = request.body().and_then(|body| body.as_bytes()).unwrap_or_default().to_vec();
+        let answer = self.routes.clone().oneshot(served.body(axum::body::Body::from(body)).expect("a request")).await;
+        let (parts, body) = answer.expect("a router answers").into_parts();
+        let body = axum::body::to_bytes(body, usize::MAX).await.map_err(|error| error.to_string())?;
+        if matches!(fate, Some(Fate::Lost)) {
+            return Err("connection reset".into());
+        }
+        Ok(http::Response::from_parts(parts, body))
+    }
+}
+
+/// A stand-in whose flotilla reaches drydock over a [`Wire`] with these fates, by a client made
+/// as flotillad makes its own.
+async fn stand_in_over(fates: Vec<(&'static str, Fate)>) -> (StandIn, Arc<Wire>) {
+    let mut stand_in = stand_in_declaring(Some(&this_user())).await;
+    let wire = Wire::new(stand_in.drydock.clone(), fates);
+    let client = ::drydock::client::Client::local("/unused").expect("client").with_http(wire.clone());
+    stand_in.restart_over(flotilla_drydock::api::provider_api(Arc::new(client)));
+    (stand_in, wire)
 }
 
 /// Drydock's provider API as a drydock before drydock#379 answered it: the environments it makes
