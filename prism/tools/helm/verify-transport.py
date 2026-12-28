@@ -17,6 +17,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("release", type=Path, help="Cargo release directory")
     parser.add_argument("output", type=Path, help="fresh output directory")
+    parser.add_argument("--independent", action="store_true")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True)
@@ -24,7 +25,10 @@ def main():
     film = release / "examples/pose-film"
     worker = release / "prism-helm"
     env = {**os.environ, "HELM_POSE": "local"}
-    env.pop("HELM_RECIPES", None)
+    if args.independent:
+        env["HELM_RECIPES"] = str(Path(__file__).resolve().parent / "recipes/independent")
+    else:
+        env.pop("HELM_RECIPES", None)
 
     def render(path, *args):
         with (out / "capture.log").open("ab") as log:

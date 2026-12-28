@@ -190,7 +190,10 @@ pub(crate) fn wait_for_export(source: &mut Poses, epoch: u64, tick: u64) -> io::
         }
         // A prefetched reply may still belong to the epoch before a seek.
         // Let sample select by key again after consuming that reply.
-        match peer.reply.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        match peer
+            .reply
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
             Ok(block) => peer.accept(block),
             Err(reason) => {
                 peer.disconnect();

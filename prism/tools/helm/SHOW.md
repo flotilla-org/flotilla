@@ -35,9 +35,10 @@ This is the [trusted local file reader](../../crates/world/src/rehearsal.rs).
 It watches the parent directory for replacements. Malformed replacements leave the incumbent and its
 grip intact. Adoption before the next draw group invalidates old input.
 A click still referring to a displayed image from the retired placement
-cannot grab the new one. This editable path uses stock geometry and skips
-the scheduled trial's extra GPU preview. The scripted trial below owns
-admission and timeline recording. It does not listen to live file edits.
+cannot grab the new one. Both paths run the same geometry checks and offscreen GPU rehearsal.
+Use the scheduled trial below to record a replay. Its editable mode
+accepts proposals created after launch. The interactive window also
+accepts a plain recipe without a cue.
 
 ## Run the scheduled show
 
@@ -123,7 +124,7 @@ as trusted inputs.
   Viewer, process failures, the narrower pose protocol and the comparison
   to a finished Loom surface.
 
-## Native results on the M4
+## Original M4 measurements before sharing
 
 Four releases of each mode ran in alternating forward and reverse order,
 20 launches in total. Each launch requested six seconds of motion.
@@ -178,3 +179,119 @@ candidates matched the original in all 23. Withdrawing them restored the
 reference. The six-second film renders the recorded decisions at 60 fps.
 Use the CSV for actual timing. The timing binary predates removal of an
 unreachable second retirement block in the idle-frame loop.
+
+## Live file offers in the scheduled host
+
+An external author can use [the spatial inventory](recipes/independent/inventory.json)
+to define an object and its bindings. No recompilation or file list at
+startup is required. The two bundled alternatives still exercise the
+original scheduled experiment when HELM_BINDING is absent.
+
+Run from this directory with the release display binary built as above.
+The last trial takes about two minutes. Run it without other GPU trials.
+
+```sh
+HELM_TEST_SPATIAL=1 HELM_SHARE=1 python3 -B verify-window.py "$bin" . "$out/pick"
+python3 -B verify-contribution.py "$bin" "$out/live"
+python3 -B verify-show.py "$bin" "$out/film-live" --movie "$out/live/live.json"
+python3 -B verify-transport.py "$CARGO_TARGET_DIR/release" "$out/poses" --independent
+python3 -B verify-cost.py "$bin" "$out/cost"
+```
+
+Build the pose-film example as described in [Transport](TRANSPORT.md) before
+the second-host check. The timed trial accepts one private file updated
+by atomic rename. The file may contain a complete relationship, literal
+null for withdrawal, or a JSON object with an integer `at` and a `recipe`
+holding either value. A bare value takes effect at the next observed
+boundary after preparation. In the six-second show `at` counts primary
+frames from zero, independently of seeks. In the unrestricted interactive
+window it means the first draw at or after the source tick. A scheduled
+frame missed in the scripted show leaves the incumbent in place. The reader
+watches for directory events and checks the file again after rehearsal. It is
+a latest-value mailbox, so intermediate changes may never be seen.
+
+The reader validates the mapping, projects the mesh over 360 ticks and
+renders both cameras at three poses. Host policy limits geometry to 8 KiB
+in the default study. HELM_PREVIEW_MS optionally limits wall time. The
+worker checks elapsed time before creating the renderer, between encodes
+and after completion. It cannot preempt a submitted command. Set the limit
+to zero to deny any added object. A superseded preview cannot replace the
+newer observation. The host decides on the frame boundary. No callback
+waits for a file, a pose reply or a preview fence.
+
+HELM_SHARE=1 reuses immutable World programs on the same device and
+format. The worker has its own simulation, images, camera history, binding
+groups, sky and finish layers. Its scratch renderer retires after a file
+preview or the second scheduled candidate. Held alternatives keep their
+preview targets. HELM_DIRECT_CLOSE=1 suppresses native window animation
+for the timing experiment. The two flags are independent and opt-in.
+
+The recorded take embeds committed revisions and stores observed rejections.
+The reader can coalesce input, so this is not an audit of every filesystem
+write. The fixed drag script assumes known control visibility and cue times.
+It only runs with the bundled pair and schedule. The interactive test
+routes clicks through the actual windows. The paced file trial checks
+cue timing, source loss, manual camera commands and exact replay separately.
+
+### Acceptance checks
+
+* Publish the lantern only after frame 54. Admit it at 108. Reject a
+  withdrawal for frame 100 arriving after 114 and a malformed replacement.
+  At 246 install the star, then withdraw at 336. Remove the source before
+  replay. Both observers share preparation. Compare 24 sampled views and
+  require the admitted interval to differ from a denied run on equal input.
+* Use both lenses to tap each shape, check that the anchor moves, tap
+  again, reset and compare. Put an opaque cover in front of a lowered
+  lantern. Only the uncovered object may change its pad.
+* Repeat the independent pair in Shot Viewer. The film host renders the
+  local model against an independent or child pose source. A video alone
+  cannot prove correct picking or continuous delivery.
+
+### Repeated native measurements on M4
+
+Run verify-cost.py above with display enabled. Four orders (ABCD, DCBA,
+BADC, CDAB) give four launches per configuration. Each requests 360
+frames at 60 Hz, 1280×720, on a 100 Hz display. A second 320×180 window
+requests 10 Hz, pauses, resumes and closes. Timing runs omit readback.
+Each row reports medians across launches, in milliseconds except MiB.
+
+| Variant | First preview | Second | Peer drop | Input to shown | Display p99 | Gaps >25 ms | Host MiB | Metal MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A Separate |137.60|35.82|22.12|22.90|30|4.5|466.90|188.48|
+| B Shared |55.08|35.70|23.00|22.68|30|5|455.85|182.65|
+| C Separate, animation disabled |145.99|33.08|18.84|23.29|30|6|449.13|183.43|
+| D Shared, animation disabled |51.81|35.80|20.27|22.67|30|5.5|447.02|189.57|
+
+The first preview prepared seven effect jobs in A/C and zero in B/D.
+Sharing also changes the target format policy and scratch lifetime.
+This measures that combination. The second preview already reused work
+in A/C. Memory columns are sampled maxima per launch. Host footprint
+excludes the child and may overlap Metal device allocations. Do not add
+them. All 27 injected drags per launch had matching positive display
+timestamps within four frames.
+
+**The strict delivery check failed.** Five repeated positive timestamps
+in four shared runs (0-b, 1-b, 1-d and 3-d) occurred at frames 2–5.
+In 1-d the callbacks for frames 1 through 3 reported the same presentation
+time. No stamps ran backwards. Intervals use sorted unique positive
+timestamps. Keep the separate failure even if p99 looks similar.
+Record the first visible window transaction and compare a readiness
+barrier with immediate startup before changing defaults.
+
+Retiring the observer and retaining its receipts took under 0.1 ms in
+every run. Dropping the remaining native view still exceeded one frame
+at the median in every arm. Disabling animation did not resolve it.
+Trace drawable release, surface destruction and native window close
+separately before moving ownership between threads.
+
+### Following native close into its owners
+
+The release row splits the drop in declaration order. In four M4 runs
+(separate/shared/shared/separate), total median drop was 25.08 ms.
+Dropping the window handle took 25.01 ms, the wgpu surface 0.083 ms
+and the remaining groups each under 0.001 ms. Logical observer
+retirement took 0.072 ms. All four runs had a 30 ms display p99.
+This localises the synchronous delay to the window call. A trace inside
+the platform window implementation is still needed to distinguish AppKit
+work from a wait triggered by closing the window. Do not retain a hidden
+window indefinitely to move the delay outside the measurement.

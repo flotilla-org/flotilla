@@ -4,6 +4,7 @@ use prism_world::{Effect, RendererOptions};
 
 pub(super) struct Preview {
     renderer: Renderer,
+    format: TextureFormat,
     sky: dawn::Dawn,
     film: dawn::Film,
     device: Device,
@@ -11,16 +12,26 @@ pub(super) struct Preview {
     tickets: usize,
 }
 
-impl Preview {
-    pub(super) fn new(device: Device, queue: Queue) -> Self {
-        let renderer = Renderer::with_options(
-            &device,
-            TextureFormat::Rgba8UnormSrgb,
-            RendererOptions {
-                defer_effects: true,
-                ..Default::default()
-            },
-        );
+pub(super) fn builder(stage: &Stage, share: bool) -> impl Fn() -> Preview + Send + 'static {
+    let device = stage.device.clone();
+    let queue = stage.queue.clone();
+    let shared = share.then(|| stage.renderer.companion_builder());
+    move || {
+        let (format, renderer) = match &shared {
+            Some((format, build)) => (*format, build()),
+            None => {
+                let format = TextureFormat::Rgba8UnormSrgb;
+                let renderer = Renderer::with_options(
+                    &device,
+                    format,
+                    RendererOptions {
+                        defer_effects: true,
+                        ..Default::default()
+                    },
+                );
+                (format, renderer)
+            }
+        };
         let (sky, film) = dawn::layers(&device);
         let mut tickets = 0;
         for effect in [
@@ -33,17 +44,25 @@ impl Preview {
                 tickets += usize::from(job.prepare());
             }
         }
-        Self {
+        Preview {
             renderer,
+            format,
             sky,
             film,
-            device,
-            queue,
+            device: device.clone(),
+            queue: queue.clone(),
             tickets,
         }
     }
+}
 
-    pub(super) fn render(&mut self, candidate: &mut Candidate) -> Result<Vec<TextureView>, String> {
+impl Preview {
+    pub(super) fn render(
+        &mut self,
+        candidate: &mut Candidate,
+        within_budget: impl Fn() -> Result<(), String>,
+    ) -> Result<Vec<TextureView>, String> {
+        within_budget()?;
         let mut sea = Sea::default();
         let mut targets = Vec::with_capacity(2);
         for [width, height] in [SIZE, [320, 180]] {
@@ -57,7 +76,7 @@ impl Preview {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: TextureDimension::D2,
-                format: TextureFormat::Rgba8UnormSrgb,
+                format: self.format,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -75,6 +94,7 @@ impl Preview {
                 .relationship
                 .append("orbiting", input, mount, mesh);
             for (i, target) in targets.iter().enumerate() {
+                within_budget()?;
                 let mut encoder = self.device.create_command_encoder(&Default::default());
                 if !self.renderer.compose_layered(
                     &self.device,
