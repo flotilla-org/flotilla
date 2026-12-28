@@ -129,7 +129,8 @@ fn an_authoring_surface_still_names_each_unknown_field() {
     value["phase"]["lost"]["atempts"] = json!(3);
     value["typo"] = json!({"deep": true});
     let mut unknown = Vec::new();
-    let read: Session = serde_ignored::deserialize(value, |path| unknown.push(path.to_string())).expect("reads");
+    let mut note = |path: serde_ignored::Path<'_>| unknown.push(path.to_string());
+    let read: Session = read(serde_ignored::Deserializer::new(value, &mut note)).expect("reads");
     assert_eq!(read.phase, Phase::Lost { attempts: 2 });
     unknown.sort();
     assert_eq!(unknown, ["phase.lost.atempts", "typo"]);
