@@ -3,6 +3,7 @@
 #![allow(clippy::double_must_use)]
 
 pub mod command_target;
+pub mod conversations;
 pub mod convert;
 pub mod host_identity;
 pub mod in_process;

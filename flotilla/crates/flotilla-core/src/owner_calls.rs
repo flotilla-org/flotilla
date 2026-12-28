@@ -2,9 +2,10 @@
 //! and a message to an inbox there is admitted there. The daemon reaches another home through its
 //! front door; this port is that way there.
 
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use flotilla_address::Address;
 use flotilla_engine_messages::ports::{Delivery, Undelivered};
 use flotilla_protocol::{
@@ -12,6 +13,7 @@ use flotilla_protocol::{
     Command, CommandAction, CommandValue,
 };
 use flotilla_schema::Tokens;
+use futures::stream::BoxStream;
 
 /// What came of a call to another home.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,12 +32,31 @@ pub enum Called {
     Lost(String),
 }
 
+/// Another home's answer to a read, its body as it comes: an error in it is an answer cut short.
+pub struct HomeAnswer {
+    pub status: u16,
+    pub content_type: String,
+    pub body: BoxStream<'static, io::Result<Bytes>>,
+}
+
+/// Why another home gave no answer to a read, said for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoAnswer {
+    Unreachable(String),
+    /// The two hosts speak no common version.
+    Incompatible(String),
+}
+
 /// The way to another home.
 #[async_trait]
 pub trait OwnerCalls: Send + Sync {
     /// Runs `call` at `home` until it finishes there, passing each event of its progress to
     /// `progress`. Dropping the returned future ends the call, which cancels the command there.
     async fn call(&self, home: &str, call: CommandCall, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Called;
+
+    /// GETs `target`, a path and query, at `home`, accepting `accept`; an error says why there is no
+    /// answer. Dropping its body ends the read there.
+    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, NoAnswer>;
 
     /// The name this host's way there gives `home`, for when no Host record of it is held.
     async fn name_of(&self, _home: &str) -> Option<String> {

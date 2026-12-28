@@ -113,6 +113,7 @@ use tokio::sync::{broadcast, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
+use crate::conversations::Conversations;
 use crate::host_identity::resolve_local_environment_state_dir;
 use crate::host_identity::resolve_local_host_id;
 use crate::host_identity::resolve_local_node_id;
@@ -849,6 +850,8 @@ pub struct DaemonState {
     held_blobs: std::sync::OnceLock<Arc<dyn HeldBlobs>>,
     /// The shipped session logs and the seats' turns, once the runtime installs its reader.
     session_logs: std::sync::OnceLock<Arc<dyn SessionLogReads>>,
+    /// The agent sessions' conversations, once the runtime installs its reader.
+    conversations: std::sync::OnceLock<Arc<dyn Conversations>>,
     /// What admits a message at its receiver's home; the crew refers to it weakly.
     message_publisher: std::sync::OnceLock<Arc<dyn flotilla_crew::leaf_engine::ResourceIntentPublisher>>,
     /// The engine's provisioning readings (#3629 layer 4), installed with the decided store's
@@ -1909,6 +1912,7 @@ impl InProcessDaemon {
             fleet_name: std::sync::OnceLock::new(),
             held_blobs: std::sync::OnceLock::new(),
             session_logs: std::sync::OnceLock::new(),
+            conversations: std::sync::OnceLock::new(),
             change_stream_rounds: Default::default(),
             lifecycle_reads: Arc::clone(&lifecycle_reads),
             accounts,
@@ -5211,6 +5215,16 @@ impl InProcessDaemon {
     /// The session-log reader, once the runtime has installed it.
     pub fn session_logs(&self) -> Result<&Arc<dyn SessionLogReads>, String> {
         self.session_logs.get().ok_or_else(|| "session logs are not read on this host: its runtime is not running".to_owned())
+    }
+
+    /// Installs the reader of agent sessions' conversations; the first install stands.
+    pub fn install_conversations(&self, conversations: Arc<dyn Conversations>) {
+        let _ = self.conversations.set(conversations);
+    }
+
+    /// The reader of agent sessions' conversations, once the runtime has installed it.
+    pub fn conversations(&self) -> Option<&Arc<dyn Conversations>> {
+        self.conversations.get()
     }
 
     /// A session-log query's answer; a refusal is its value's error.

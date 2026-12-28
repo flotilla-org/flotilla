@@ -20,6 +20,8 @@ All are `GET`. The caller must be a user (socket, bearer or session); anonymous 
 - `/tables/{table}` describes one table (below).
 - `/tables/{table}/rows` streams row messages.
 
+An agent session's [conversation](conversations.md) is a route of its own.
+
 ## Formats
 
 A format comes from `?format=` or, when that is absent, from `Accept` (media ranges with `q` values; the first listed type below wins a tie, and an empty `Accept` selects the first).

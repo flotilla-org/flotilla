@@ -49,7 +49,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use super::{crew_launch::vessel_harness_version, state::ControllerRuntimeState};
+use super::{conversations::Reader, crew_launch::vessel_harness_version, state::ControllerRuntimeState};
 use crate::blobs::FleetStore;
 
 /// The fleet's blob stores, by location.
@@ -79,6 +79,7 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Sto
         ..Settings::default()
     };
     state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
+    state.daemon.install_conversations(Arc::new(Reader::new(&state, stores.clone())));
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");

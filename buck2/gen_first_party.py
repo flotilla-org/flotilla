@@ -186,6 +186,9 @@ TEST_RUN_ENV = {
     "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
     "drydock-host": DRYDOCK_AGENT,
     "flotilla": WORKSPACE_GRAPH,
+    "flotilla-connector-claude-code": {
+        "CLAUDE_CODE_RECORDINGS": "$(location //fearnought:claude-code-recordings)/crates/conversation-events/fixtures/claude-code",
+    },
     "flotilla-daemon": {
         "FEARNOUGHT_TEST_BIN": "$(location //fearnought:fearnought-bin-fearnought)",
         "FEARNOUGHT_TEST_FEEDER_BIN": "$(location //fearnought:fearnought-bin-fearnought-test-feeder)",
@@ -208,7 +211,10 @@ DOCUMENTED = {"binnacle"}
 # Files of a project that another project's tests read, as a filegroup.
 EXPORTED_FILES = {
     "cleat": {"ghostty-terminfo-emitter": ["tools/emit-ghostty-terminfo.zig"]},
-    "fearnought": {"feeders": ["feeders/**"]},
+    "fearnought": {
+        "claude-code-recordings": ["crates/conversation-events/fixtures/claude-code/**"],
+        "feeders": ["feeders/**"],
+    },
 }
 # Programs a crate's tests expect to fail to compile, with rustc's diagnostics
 # in a directory of `<case>.txt` (buck2/defs.bzl): trybuild's cases under Cargo.
