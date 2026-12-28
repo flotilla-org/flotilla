@@ -2635,7 +2635,7 @@ impl CrewService {
             return Ok(Some(format!("its holder `{}` failed provisioning and cannot be revived", holder.name())));
         }
         let Some(Party::Seat { convoy, .. }) = &request.receiver else { return Ok(None) };
-        let ended = convoy_reads::get(self.lifecycle_reads.as_ref(), convoy)?.is_some_and(|convoy| convoy.is_over());
+        let ended = convoy_reads::is_over(self.lifecycle_reads.as_ref(), convoy)?.unwrap_or(false);
         Ok(ended.then(|| terminal_convoy_refusal(convoy, "is terminal")))
     }
 

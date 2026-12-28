@@ -13,8 +13,8 @@ use std::{
 };
 
 use flotilla_schema::{
-    Cause, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, CreatedAt, Effect, Event, Hash, Identity, KindCode, KindRegistry, Row,
-    Rows, Timestamp, Value, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN,
+    held_code, Cause, Cell, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, CreatedAt, Effect, Event, Hash, Identity, KindCode,
+    KindRegistry, Row, Rows, Timestamp, Value, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN,
 };
 use rusqlite::{
     params, params_from_iter, types::Value as SqlValue, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
@@ -178,6 +178,42 @@ impl Read<'_> {
 
     pub(crate) fn load_snapshot(&mut self, id: ResourceId) -> Result<Option<Snapshot>, StoreError> {
         self.ctx().snapshot(id)
+    }
+
+    /// The records `kind`'s `index` holds under `eq`, its leading columns, in its order.
+    pub(crate) fn indexed(&mut self, kind: KindCode, index: &str, eq: &[Cell<'_>]) -> Result<Vec<ResourceId>, StoreError> {
+        self.ctx().indexed(kind, index, eq)
+    }
+
+    /// The records of `kind` whose state is a code it does not declare: a scan of its table.
+    pub(crate) fn undeclared(&mut self, kind: KindCode) -> Result<Vec<ResourceId>, StoreError> {
+        let ctx = self.ctx();
+        ctx.sql(kind)?.undeclared.as_ref().map_or(Ok(Vec::new()), |(every, _)| ctx.ids(every, Vec::new()))
+    }
+
+    /// The held records of `kind` called `name`, by home.
+    pub(crate) fn named(&mut self, kind: KindCode, name: &str) -> Result<Vec<ResourceId>, StoreError> {
+        let mut ctx = self.ctx();
+        let string = ctx.string_id(RESOURCE_NAME_DOMAIN, name)?;
+        let sql = &ctx.sql(kind)?.named;
+        string.map_or(Ok(Vec::new()), |name| ctx.ids(sql, vec![SqlValue::Integer(name)]))
+    }
+
+    /// Whether `home` holds any record of `kind`.
+    pub(crate) fn holds_any(&mut self, kind: KindCode, home: &str) -> Result<bool, StoreError> {
+        let mut ctx = self.ctx();
+        let Some(home) = ctx.string_id(HOME_DOMAIN, home)? else { return Ok(false) };
+        let sql = &ctx.sql(kind)?.any_at;
+        Ok(!ctx.ids(sql, vec![SqlValue::Integer(home)])?.is_empty())
+    }
+
+    /// See [`Ctx::table_rows`].
+    pub(crate) fn table_rows(&mut self, kind: KindCode, id: ResourceId, table: usize) -> Result<Vec<Row>, StoreError> {
+        self.ctx().table_rows(kind, id, table)
+    }
+
+    pub(crate) fn object(&mut self, hash: Hash) -> Result<Option<Vec<u8>>, StoreError> {
+        self.ctx().object(hash)
     }
 
     /// Up to `limit` logged events homed at `home` after sequence `after`, in home order; page with
@@ -388,6 +424,16 @@ impl Write<'_> {
     /// an entry at or past the version are already here.
     pub(crate) fn restore(&mut self, snapshot: &Snapshot) -> Result<Stamp, StoreError> {
         self.guarded(|ctx| ctx.restore(snapshot))
+    }
+
+    /// Whether `record` is held in a state its kind does not declare. None of a kind this build does
+    /// not register is.
+    pub(crate) fn is_undeclared(&mut self, record: &Identity) -> Result<bool, StoreError> {
+        self.guarded(|ctx| {
+            let Some((_, one)) = ctx.runtime.sql.get(&record.kind).and_then(|sql| sql.undeclared.clone()) else { return Ok(false) };
+            let Some(id) = ctx.resolve(record)? else { return Ok(false) };
+            Ok(!ctx.ids(&one, vec![SqlValue::Integer(id.0)])?.is_empty())
+        })
     }
 
     pub(crate) fn commit(self) -> Result<(), StoreError> {
@@ -1361,15 +1407,12 @@ impl Ctx<'_> {
         let mut rows = Rows::with_tables(raw.len());
         for (index, table_rows) in raw.into_iter().enumerate() {
             for stored in table_rows {
-                let row = self.logical_row(identity.kind, index, stored, &mut rows.objects)?;
+                let row = self.logical_row(identity.kind, index, stored, Some(&mut rows.objects))?;
                 rows.tables[index].push(row);
             }
         }
         rows.sort();
-        let unread = match &self.sql(identity.kind)?.unread {
-            Some((_, read)) => conn.prepare_cached(read)?.query_row([id.0], |row| row.get(0))?,
-            None => false,
-        };
+        let unread = self.marked(identity.kind, id)?;
         Ok(Some(Snapshot {
             kind: identity.kind,
             name: identity.name,
@@ -1385,13 +1428,72 @@ impl Ctx<'_> {
         }))
     }
 
-    /// Maps stored values back to logical ones, collecting the objects the row names.
+    fn object(&self, hash: Hash) -> Result<Option<Vec<u8>>, StoreError> {
+        Ok(self.conn.prepare_cached(OBJECT_BYTES)?.query_row([&hash.0[..]], |row| row.get(0)).optional()?)
+    }
+
+    fn ids(&self, sql: &str, params: Vec<SqlValue>) -> Result<Vec<ResourceId>, StoreError> {
+        let mut statement = self.conn.prepare_cached(sql)?;
+        let ids = statement.query_map(params_from_iter(params), |row| row.get(0).map(ResourceId))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    fn indexed(&mut self, kind: KindCode, index: &str, eq: &[Cell<'_>]) -> Result<Vec<ResourceId>, StoreError> {
+        let unknown = || StoreError::UnknownIndex { kind, index: index.to_owned() };
+        let found = self.sql(kind)?.indexes.iter().find(|held| held.name == index).ok_or_else(unknown)?;
+        if eq.is_empty() && !found.eq.is_empty() || eq.len() > found.eq.len() {
+            return Err(unknown());
+        }
+        let (columns, sql) = (found.eq.clone(), found.under[eq.len()].clone());
+        let mut params = Vec::with_capacity(eq.len());
+        for (column, cell) in columns.iter().zip(eq) {
+            let param = match (*cell, &column.ty) {
+                (Cell::Null, _) => None,
+                // A string or record no row was written with is in none.
+                (Cell::Str(string), ColumnType::Interned(domain)) => self.string_id(*domain, string)?.map(SqlValue::Integer),
+                (Cell::Ref(record), _) => self.resolve(&record.identity())?.map(|id| SqlValue::Integer(id.0)),
+                (Cell::Int(int), _) => Some(SqlValue::Integer(int)),
+                (Cell::Text(text), _) => Some(SqlValue::Text(text.to_owned())),
+                (Cell::Code(tag), _) => Some(SqlValue::Text(held_code(tag).as_str().to_owned())),
+                (Cell::Blob(bytes), _) => Some(SqlValue::Blob(bytes.to_vec())),
+                (Cell::Object(hash), _) => Some(SqlValue::Blob(hash.0.to_vec())),
+                (Cell::Str(_), _) => return Err(unknown()),
+            };
+            let Some(param) = param else { return Ok(Vec::new()) };
+            params.push(param);
+        }
+        self.ids(&sql, params)
+    }
+
+    /// The rows `id`, of `kind`, has in `table`, in key order; none when it is not held.
+    fn table_rows(&mut self, kind: KindCode, id: ResourceId, table: usize) -> Result<Vec<Row>, StoreError> {
+        let conn = self.conn;
+        let sql = self.sql(kind)?.tables.get(table).ok_or(StoreError::UnknownKind { code: kind })?;
+        // The root's rows lead with their version.
+        let (first, columns) = (usize::from(sql.parent.is_none()), sql.columns.len());
+        let mut statement = conn.prepare_cached(&sql.select)?;
+        let stored = statement.query_map([id.0], |row| (first..first + columns).map(|n| row.get::<_, SqlValue>(n)).collect())?;
+        let stored = stored.collect::<Result<Vec<Vec<SqlValue>>, _>>()?;
+        let mut rows = stored.into_iter().map(|row| self.logical_row(kind, table, row, None)).collect::<Result<Vec<_>, _>>()?;
+        rows.sort_by(|left, right| left.key.cmp(&right.key));
+        Ok(rows)
+    }
+
+    /// Whether a closed kind's record was marked unread as it was written.
+    fn marked(&self, kind: KindCode, id: ResourceId) -> Result<bool, StoreError> {
+        match &self.sql(kind)?.unread {
+            Some((_, read)) => Ok(self.conn.prepare_cached(read)?.query_row([id.0], |row| row.get(0))?),
+            None => Ok(false),
+        }
+    }
+
+    /// Maps stored values back to logical ones, collecting in `objects` those the row names.
     fn logical_row(
         &mut self,
         code: KindCode,
         table: usize,
         stored: Vec<SqlValue>,
-        objects: &mut BTreeMap<Hash, Vec<u8>>,
+        mut objects: Option<&mut BTreeMap<Hash, Vec<u8>>>,
     ) -> Result<Row, StoreError> {
         let (key_len, columns, name) = {
             let table = &self.sql(code)?.tables[table];
@@ -1408,14 +1510,8 @@ impl Ctx<'_> {
                 (ColumnType::Ref, SqlValue::Integer(id)) => Value::Ref(self.identity_of(ResourceId(id))?.ok_or_else(corrupt)?),
                 (ColumnType::Frozen, SqlValue::Blob(bytes)) => {
                     let hash = Hash(bytes.try_into().map_err(|_| corrupt())?);
-                    if let Entry::Vacant(slot) = objects.entry(hash) {
-                        let bytes: Vec<u8> = self
-                            .conn
-                            .prepare_cached(OBJECT_BYTES)?
-                            .query_row([&hash.0[..]], |row| row.get(0))
-                            .optional()?
-                            .ok_or_else(corrupt)?;
-                        slot.insert(bytes);
+                    if let Some(Entry::Vacant(slot)) = objects.as_mut().map(|objects| objects.entry(hash)) {
+                        slot.insert(self.object(hash)?.ok_or_else(corrupt)?);
                     }
                     Value::Object(hash)
                 }

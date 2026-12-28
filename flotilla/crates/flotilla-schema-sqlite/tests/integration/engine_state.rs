@@ -7,14 +7,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_schema::{
     engine::{
         snapshot::{SnapshotDocument, SnapshotTable},
-        DocumentSource, EngineState, Entry, SnapshotPart, StateRecord, Why,
+        EngineState, Entry, SnapshotPart, StateRecord, Why,
     },
-    ChangeHeader, Hash, Kind, KindCode, KindRegistry, Value,
+    Hash, Kind, KindCode, KindRegistry, Value,
 };
 use flotilla_schema_sqlite::{MemoryState, ResourceId, SqliteState, Stamp, Store, StoreOptions, Write};
 use hegel::{generators as gs, TestCase};
 use rusqlite::Connection;
 
+pub(crate) use crate::fixtures::states::{apply_all, changes_of, entries_of, Documents};
 use crate::fixtures::{
     message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource,
     Service, TerminalSession, Ticket, Vessel, LOCAL,
@@ -133,61 +134,6 @@ fn write_run(tc: &TestCase, most: usize, mut committed: Option<&mut dyn FnMut(&m
     }
     write.commit().expect("commit");
     source
-}
-
-/// Every entry of `home` in `source`, changes and events, in position order.
-pub(crate) fn entries_of(source: &mut Store, home: &str) -> Vec<Entry> {
-    let mut read = source.read().expect("read");
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut after = 0;
-    loop {
-        let page = read.changes_since(home, after, 256).expect("events");
-        let Some(last) = page.last() else { break };
-        after = last.home_seq;
-        entries.extend(page.into_iter().map(Entry::Event));
-    }
-    for seq in read.change_seqs(home, 0, u64::MAX).expect("changes") {
-        entries.push(Entry::Change(read.change(home, seq).expect("change").expect("held")));
-    }
-    entries.sort_by_key(Entry::position);
-    entries
-}
-
-/// Every document the entries carry.
-#[derive(Default)]
-pub(crate) struct Documents(pub BTreeMap<Hash, Vec<u8>>);
-
-impl Documents {
-    pub(crate) fn of(entries: &[Entry]) -> Documents {
-        Documents(entries.iter().flat_map(|entry| entry.documents().map(|(hash, bytes)| (*hash, bytes.clone()))).collect())
-    }
-}
-
-impl DocumentSource for Documents {
-    fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, String> {
-        Ok(hashes.iter().filter_map(|hash| self.0.get(hash).map(|bytes| (*hash, bytes.clone()))).collect())
-    }
-}
-
-/// Applies `entries` to `state`, each event with its change.
-pub(crate) fn apply_all(state: &mut dyn EngineState, entries: &[Entry], changes: &BTreeMap<u64, ChangeHeader>) {
-    for entry in entries {
-        let change = match entry {
-            Entry::Event(event) => changes.get(&event.change),
-            Entry::Change(_) => None,
-        };
-        state.apply(entry, change).unwrap_or_else(|error| panic!("apply {entry:?}: {error}"));
-    }
-}
-
-pub(crate) fn changes_of(entries: &[Entry]) -> BTreeMap<u64, ChangeHeader> {
-    entries
-        .iter()
-        .filter_map(|entry| match entry {
-            Entry::Change(change) => Some((change.seq, change.clone())),
-            Entry::Event(_) => None,
-        })
-        .collect()
 }
 
 /// Each record of `code` the store holds at `home`, as a state should hold it, and the deleted ones.

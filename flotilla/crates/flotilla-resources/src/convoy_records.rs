@@ -628,6 +628,58 @@ pub fn several_projects<P: AsRef<str>>(name: &str, projects: impl IntoIterator<I
     format!("convoy `{name}` is held in several projects; name one: {}", candidates.join(", "))
 }
 
+/// Whether a convoy is over, as far as its own record and its vessels' say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// It ended.
+    Ended,
+    /// It is open, and nothing of it failed.
+    Open,
+    /// It is open, and a seat or a work's vessel of it failed or may have: it is over as its works'
+    /// phases say, which read its crew's sessions too ([`crate::convoy_reads::is_over`]).
+    AsItsWorksRead,
+}
+
+/// A convoy not yet retired, as a listing tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedConvoy {
+    pub name: String,
+    pub home: String,
+    /// `None` when its record does not read.
+    pub read: Option<ListedRecord>,
+}
+
+/// What a listing tells of a convoy whose record reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedRecord {
+    /// Whether it has not ended.
+    pub open: bool,
+    pub project: String,
+    pub title: Option<String>,
+    /// The address of the session that started it, when one did.
+    pub started_by: Option<String>,
+}
+
+impl ListedConvoy {
+    /// What people call it: its title, else its name.
+    pub fn called(&self) -> &str {
+        let title = self.read.as_ref().and_then(|read| read.title.as_deref());
+        title.filter(|title| !title.is_empty()).unwrap_or(&self.name)
+    }
+}
+
+impl From<&ConvoyRecord> for ListedConvoy {
+    fn from(record: &ConvoyRecord) -> Self {
+        let read = ListedRecord {
+            open: record.ended.is_none(),
+            project: record.project.clone(),
+            title: record.title.clone(),
+            started_by: record.started_by.as_ref().map(|starter| starter.session.clone()),
+        };
+        Self { name: record.name.clone(), home: record.home.clone(), read: Some(read) }
+    }
+}
+
 /// The convoys' records at this home and the replicas of other homes', with this home's notes.
 pub trait ConvoyRecords: Send + Sync {
     /// The stored kinds these launches are read from: a log entry of any other kind changes none.
@@ -653,6 +705,22 @@ pub trait ConvoyRecords: Send + Sync {
     /// What holds launch `name` held at `home`, or at this home when `None`, from retiring; none
     /// when no such launch is held.
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String>;
+    /// Whether launch `name` is over, and the home whose copy says so: this home's, else the
+    /// lexically first that holds one; `None` when none does. `Err` when that copy's state does not
+    /// read.
+    fn over(&self, name: &str) -> Result<Option<(String, Over)>, String>;
+    /// Whether this home holds a vessel: a launch of a work here, its newest, neither released nor,
+    /// having ended otherwise, of a convoy that is over. One that does not read counts: it is
+    /// there, and its crew may be at work. `works_over` says whether the open convoy of that name and
+    /// home is over, where [`Over::AsItsWorksRead`] leaves that to it.
+    fn holds_vessel(&self, works_over: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String>;
+    /// Every launch at every home this store holds that has not retired, by home then name: what a
+    /// reader that needs no whole record lists. The default tells [`ConvoyRecords::every`]'s.
+    fn unretired(&self) -> Result<Vec<ListedConvoy>, String> {
+        let ConvoyListing { records, unreadable } = self.every()?;
+        let unread = unreadable.into_iter().map(|launch| ListedConvoy { name: launch.name, home: launch.home, read: None });
+        Ok(records.iter().map(ListedConvoy::from).chain(unread).collect())
+    }
     /// The newest launch, at any home this store holds and retired or not, that holds `role` in
     /// `project`, or in whichever one project holds it when `None`: what a plain name names once
     /// no live or unretired launch answers for it. `Err` ([`several_projects`]) when `project` is

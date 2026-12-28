@@ -1943,6 +1943,7 @@ dependencies = [
  "displaydoc",
  "ed25519",
  "ed25519-dalek",
+ "equivalent",
  "errno",
  "flate2",
  "foldhash 0.2.0",
