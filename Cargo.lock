@@ -3316,6 +3316,7 @@ dependencies = [
  "bon",
  "bytes",
  "chrono",
+ "conversation-events",
  "ed25519-dalek",
  "flotilla-address",
  "flotilla-admission",
