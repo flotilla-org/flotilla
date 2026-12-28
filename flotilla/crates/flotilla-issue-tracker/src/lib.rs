@@ -1,6 +1,5 @@
-//! Forge-neutral source-addressed issue providers and mission-field decoding.
+//! Forge-neutral source-addressed issue providers.
 pub mod match_fields;
-pub mod mission_fields;
 
 use std::sync::Arc;
 
@@ -42,26 +41,6 @@ pub trait IssueProvider: Send + Sync {
     async fn query(&self, source: &IssueSource, params: &IssueQuery, page: u32, count: usize) -> Result<IssueResultPage, String>;
 
     async fn fetch_by_id(&self, reference: &IssueRef) -> Result<Issue, String>;
-
-    /// Native dependencies and serving PRs. Unsupported trackers fail closed.
-    async fn dispatch_board(&self, _source: &IssueSource) -> Result<flotilla_protocol::DispatchBoardRepository, String> {
-        Err("board facts unavailable for this issue provider".into())
-    }
-
-    /// True when dispatch_board already includes field observations for every issue.
-    /// Consumers must not issue redundant per-ticket reads for these providers.
-    fn board_includes_mission_fields(&self) -> bool {
-        false
-    }
-
-    /// Normalized optional mission fields. Unsupported sources use labels/charter.
-    async fn mission_fields(&self, _reference: &IssueRef) -> Result<flotilla_protocol::MissionFields, String> {
-        Ok(Default::default())
-    }
-
-    async fn dispatch_facts(&self, _reference: &IssueRef) -> Result<flotilla_protocol::DispatchIssueFacts, String> {
-        Err("native dispatch facts unavailable for this issue provider".into())
-    }
 
     async fn fetch_by_ids(&self, source: &IssueSource, ids: &[String]) -> Result<Vec<Issue>, String> {
         let fetches = ids.iter().cloned().map(|id| {

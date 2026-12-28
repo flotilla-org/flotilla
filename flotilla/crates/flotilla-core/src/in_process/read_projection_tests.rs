@@ -47,8 +47,8 @@ mod tests {
     use flotilla_resources::{convoy_notes::NotePatch, convoy_reads::ConvoyRead, crew_sessions};
     use flotilla_resources::{
         ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ConvoyPhase, ConvoySpec, CrewWorkState, DeclaredSubject,
-        DispatchQueueEntry, FulfilmentKindSpec, HostSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
-        ObservedMergeability, ObservedReviewDecision, ProjectSpec, ProjectStatus,
+        FulfilmentKindSpec, HostSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks, ObservedMergeability,
+        ObservedReviewDecision, ProjectSpec,
     };
     use hegel::generators as gs;
 
@@ -1684,15 +1684,9 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn project_and_dispatch_queries_project_in_memory_records() {
+    async fn project_list_projects_in_memory_records() {
         let resources = flotilla_provisioning_testkit::EngineReads::open("home");
         let projects = resources.listed::<Project>();
-        let earlier = flotilla_resources::clock::now() - ChronoDuration::minutes(3);
-        let observed_at = earlier + ChronoDuration::minutes(2);
-        let issue = flotilla_protocol::IssueRef {
-            source: flotilla_protocol::IssueSource { service: "https://github.com".into(), scope: "acme/app".into() },
-            id: "42".into(),
-        };
         projects
             .create(
                 "flotilla",
@@ -1701,47 +1695,12 @@ mod tests {
             )
             .await
             .expect("create project");
-        let current = resources.keyed::<Project>().get("flotilla", "app").await.expect("read project");
-        resources
-            .keyed::<Project>()
-            .set_status(
-                "flotilla",
-                "app",
-                &current.metadata.resource_version,
-                &ProjectStatus {
-                    dispatch_queue: vec![DispatchQueueEntry {
-                        score: None,
-                        issue: issue.clone(),
-                        title: "Fix query".into(),
-                        issue_as_of: earlier,
-                        ready_observed_at: earlier,
-                        observed_at: earlier,
-                        provenance: "test".into(),
-                    }],
-                    ..ProjectStatus::default()
-                },
-            )
-            .await
-            .expect("publish dispatch status");
-
         let listed = ReadProjections::list_projects(&ProjectionReads::live(&resources), "flotilla", flotilla_resources::clock::now())
             .await
             .expect("project list");
         assert_eq!(listed.projects.len(), 1);
         assert_eq!(listed.projects[0].name, "app");
         assert_eq!(listed.projects[0].display_name, "App");
-        let queued = ReadProjections::dispatch_queue(&*resources.listed::<Project>(), "flotilla", Some("app"), observed_at)
-            .await
-            .expect("dispatch queue");
-        assert_eq!(queued.entries.len(), 1);
-        assert_eq!(queued.entries[0].issue, issue);
-        assert_eq!(queued.entries[0].age_seconds, 120);
-        assert!(!queued.entries[0].attention);
-        assert!(ReadProjections::dispatch_queue(&*resources.listed::<Project>(), "flotilla", Some("other"), observed_at)
-            .await
-            .expect("filtered queue")
-            .entries
-            .is_empty());
     }
     // Listing a fixed project or crew scope reads and decodes the same as unrelated convoys,
     // sessions and messages grow.

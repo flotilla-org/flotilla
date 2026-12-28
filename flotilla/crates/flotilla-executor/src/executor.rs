@@ -205,8 +205,6 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::QueryExplainProject { .. }
         | CommandAction::QueryProjectList {}
         | CommandAction::QueryCliList { .. }
-        | CommandAction::QueryDispatchBoard { .. }
-        | CommandAction::QueryDispatchQueue { .. }
         | CommandAction::QueryFleetHealth {}
         | CommandAction::FleetPostInstall { .. }
         | CommandAction::FleetForgetHome { .. }

@@ -1908,7 +1908,6 @@ async fn tracking_repo_does_not_widen_project_name_or_overwrite_custom_project()
         default_workflow_ref: "custom-workflow".to_string(),
         supervision: None,
         issue_source_bindings: Vec::new(),
-        dispatch_policy: None,
         repositories: vec![flotilla_resources::ProjectRepositorySpec {
             charter_store: None,
             repo: RepositoryKey("other-repository".to_string()),
@@ -1951,7 +1950,6 @@ async fn tracking_repo_does_not_use_naming_cascade_when_slug_candidates_collide(
                     default_workflow_ref: "custom-workflow".to_string(),
                     supervision: None,
                     issue_source_bindings: Vec::new(),
-                    dispatch_policy: None,
                     repositories: vec![flotilla_resources::ProjectRepositorySpec {
                         charter_store: None,
                         repo: RepositoryKey(repo_ref.to_string()),

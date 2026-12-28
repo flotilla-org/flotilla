@@ -64,7 +64,6 @@ use super::StartupRestoration;
 use crate::{
     artifact::ArtifactService,
     blobs::TieredBlobStore,
-    dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReconciler},
     resource_manifest::{materialize_bound_manifest_root, ResourceManifestReconciler},
     sleep_inhibitor,
     supervisor::{supervise, ControllerSupervision},
@@ -1224,94 +1223,6 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
             .await;
         }
     })
-}
-
-/// Failed dispatch passes back off from one second to a minute; a pass gives up after this many
-/// failures until the next change.
-const DISPATCH_RETRY_LIMIT: u32 = 10;
-const DISPATCH_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
-
-/// Dispatch passes wake on board probe changes, on Project, Repository, WorkflowTemplate and Convoy
-/// changes, and when a queue goes stale. Project and Repository changes also read every Project's
-/// boards, which enrols their sources in the probe and retires removed ones. Its watches end only
-/// with their stores; ones it cannot make stop it, with the reason.
-pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
-    let issues = Arc::new(DaemonDispatchIssueSource::new(Arc::clone(&daemon))) as Arc<dyn DispatchIssueSource>;
-    let surface = daemon.resource_reads();
-    let reads = daemon.lifecycle_reads();
-    let reconciler = DispatchReconciler::new(surface.listed(), daemon.node_id().clone(), namespace.clone(), issues, Arc::clone(&reads));
-    tokio::spawn(attributed(caller("DispatchReconciler"), async move {
-        let mut boards = daemon.dispatch_board_changes();
-        let mut enrol = true;
-        let mut pass_failures = 0_u32;
-        // Subscribe before the pass so a change during it wakes the next one. Each event says
-        // whether it changes the board sources.
-        let watches = async {
-            // A convoy's change is its record's, heard from the engine's log by name: what its
-            // vessels and sessions do moves no queue. A lagged follower missed changes but not the
-            // next pass, which reads every queue.
-            let convoys = futures::stream::unfold(reads.convoys().map_err(ResourceError::other)?.changes(), |mut changes| async move {
-                match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((false, changes)),
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
-                }
-            })
-            .boxed();
-            Ok::<_, ResourceError>(futures::stream::select_all([
-                convoys,
-                wakes::<Project, _>(&surface, true).await?,
-                wakes::<Repository, _>(&surface, true).await?,
-                wakes::<WorkflowTemplate, _>(&surface, false).await?,
-            ]))
-        };
-        let mut watches = match watches.await {
-            Ok(watches) => watches.ready_chunks(64),
-            Err(error) => {
-                error!(%error, %namespace, "could not watch the dispatch inputs; dispatch does not run until the daemon restarts");
-                return;
-            }
-        };
-        loop {
-            // Until every board has been read once, the probe's first observations wake this
-            // pass to finish enrolling and retiring.
-            if enrol {
-                match daemon.refresh_dispatch_boards_internal().await {
-                    Ok(()) => enrol = false,
-                    Err(error) => debug!(%error, "dispatch board observation unavailable"),
-                }
-            }
-            let (failed, due) = match reconciler.reconcile_once().await {
-                Ok(pass) => (pass.project_errors > 0, pass.next_due),
-                Err(error) => {
-                    warn!(%error, "dispatch reconciliation pass failed");
-                    (true, None)
-                }
-            };
-            pass_failures = if failed { pass_failures.saturating_add(1) } else { 0 };
-            if pass_failures == DISPATCH_RETRY_LIMIT {
-                error!(%namespace, failures = pass_failures, "dispatch passes failed repeatedly; waiting for the next change");
-            }
-            let retry = (failed && pass_failures < DISPATCH_RETRY_LIMIT).then(|| DISPATCH_RETRY.delay(pass_failures));
-            let due = due.map(|due| due.signed_duration_since(flotilla_resources::clock::now()).to_std().unwrap_or_default());
-            let wake = retry.into_iter().chain(due).min();
-            tokio::select! {
-                events = watches.next() => match events {
-                    Some(events) => enrol |= events.into_iter().any(|sources| sources),
-                    None => return,
-                },
-                changed = boards.changed() => {
-                    if changed.is_err() {
-                        return;
-                    }
-                }
-                _ = tokio::time::sleep(wake.unwrap_or_default()), if wake.is_some() => continue,
-            }
-            // A change revives a pass that gave up.
-            if pass_failures >= DISPATCH_RETRY_LIMIT {
-                pass_failures = 0;
-            }
-        }
-    }))
 }
 
 /// `R`'s changes as wakes each carrying `value`.

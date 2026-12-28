@@ -32,8 +32,6 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Read::<Supervise>(run(), std::marker::PhantomData))?;
     registry.register(Read::<PromiseVerdict>(run(), std::marker::PhantomData))?;
     registry.register(Read::<ExplainProject>(run(), std::marker::PhantomData))?;
-    registry.register(Read::<DispatchBoard>(run(), std::marker::PhantomData))?;
-    registry.register(Read::<DispatchQueue>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Fleet>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Stalls>(run(), std::marker::PhantomData))?;
     registry.register(Read::<SessionLogs>(run(), std::marker::PhantomData))?;
@@ -518,32 +516,6 @@ struct ExplainProject {}
 impl SubjectVerb for ExplainProject {
     async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         host.explain_project(project(call)?).await.map(CommandValue::ProjectExplanation).map_err(Failure::Refused)
-    }
-}
-
-/// The project's dispatch board: its tracked issues and how each ranks.
-#[derive(Verb, serde::Deserialize)]
-#[verb(name = "project.dispatch_board", subject = "project", effect = "read", idempotent, crew(supervised))]
-struct DispatchBoard {}
-
-#[async_trait]
-impl SubjectVerb for DispatchBoard {
-    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
-        let board = host.dispatch_board(project(call)?).await.map_err(Failure::Refused)?;
-        Ok(CommandValue::DispatchBoard(Box::new(board)))
-    }
-}
-
-/// The project's dispatch queue: what it would start next.
-#[derive(Verb, serde::Deserialize)]
-#[verb(name = "project.dispatch_queue", subject = "project", effect = "read", idempotent, crew(supervised))]
-struct DispatchQueue {}
-
-#[async_trait]
-impl SubjectVerb for DispatchQueue {
-    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
-        let queue = host.dispatch_queue(project(call)?).await.map_err(Failure::Refused)?;
-        Ok(CommandValue::DispatchQueue(Box::new(queue)))
     }
 }
 
