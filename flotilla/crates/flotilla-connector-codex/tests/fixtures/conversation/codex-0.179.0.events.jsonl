@@ -1,0 +1,59 @@
+{"type":"RunStarted","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-43af-7343-b90d-c147a623955f"}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-43fd-7570-aa0b-44b6fa93dbd5","role":"user"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-43fd-7570-aa0b-44b6fa93dbd5","delta":"Look around and take a note."}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-43fd-7570-aa0b-44b6fa93dbd5"}
+{"type":"ReasoningMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"rs_14"}
+{"type":"ReasoningMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"rs_14","delta":"Looking first."}
+{"type":"ReasoningMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"rs_14"}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_29","role":"assistant"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_29","delta":"I will look at the directory."}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_29"}
+{"type":"ToolCallStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_ls","toolCallName":"commandExecution","title":"/bin/bash -lc \"printf 'a\\\\nb\\\\n'\"","kind":"shell"}
+{"type":"ToolCallArgs","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_ls","delta":"{\"command\":\"/bin/bash -lc \\\"printf 'a\\\\\\\\nb\\\\\\\\n'\\\"\",\"cwd\":\"/workspace/example/work\"}"}
+{"type":"ToolCallEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_ls"}
+{"type":"ToolCallResult","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_ls","messageId":"call_ls-result","status":"ok","mediaType":"text/x-ansi","content":"a\nb\n"}
+{"type":"ToolCallStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_two","toolCallName":"commandExecution","title":"/bin/bash -lc 'echo two'","kind":"shell"}
+{"type":"ToolCallArgs","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_two","delta":"{\"command\":\"/bin/bash -lc 'echo two'\",\"cwd\":\"/workspace/example/work\"}"}
+{"type":"ToolCallEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_two"}
+{"type":"ToolCallResult","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_two","messageId":"call_two-result","status":"ok","mediaType":"text/x-ansi","content":"two\n"}
+{"type":"ToolCallStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_fail","toolCallName":"commandExecution","title":"/bin/bash -lc 'echo nope >&2; exit 3'","kind":"shell"}
+{"type":"ToolCallArgs","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_fail","delta":"{\"command\":\"/bin/bash -lc 'echo nope >&2; exit 3'\",\"cwd\":\"/workspace/example/work\"}"}
+{"type":"ToolCallEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_fail"}
+{"type":"ToolCallResult","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_fail","messageId":"call_fail-result","status":"failed","mediaType":"text/x-ansi","content":"nope\n"}
+{"type":"ToolCallStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch","toolCallName":"fileChange","title":"/workspace/example/work/notes.txt","kind":"edit"}
+{"type":"ToolCallArgs","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch","delta":"{}"}
+{"type":"ToolCallEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch"}
+{"type":"ToolCallResult","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch","messageId":"call_patch-result","status":"ok","mediaType":"text/x-diff","content":"--- a//workspace/example/work/notes.txt\n+++ b//workspace/example/work/notes.txt\none\ntwo\n"}
+{"type":"ToolCallStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch2","toolCallName":"fileChange","title":"/workspace/example/work/notes.txt","kind":"edit"}
+{"type":"ToolCallArgs","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch2","delta":"{}"}
+{"type":"ToolCallEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch2"}
+{"type":"ToolCallResult","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"call_patch2","messageId":"call_patch2-result","status":"ok","mediaType":"text/x-diff","content":"--- a//workspace/example/work/notes.txt\n+++ b//workspace/example/work/notes.txt\n@@ -1,2 +1,2 @@\n one\n-two\n+three\n"}
+{"type":"ToolCallStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"ws_1","toolCallName":"webSearch","title":"rust 1.99","kind":"web"}
+{"type":"ToolCallArgs","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"ws_1","delta":"{}"}
+{"type":"ToolCallEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"ws_1"}
+{"type":"ToolCallResult","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"toolCallId":"ws_1","messageId":"ws_1-result","status":"ok","title":"rust 1.99","mediaType":"text/markdown","content":""}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_5","role":"assistant"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_5","delta":"Done."}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_5"}
+{"type":"RunFinished","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-43af-7343-b90d-c147a623955f"}
+{"type":"RunStarted","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4453-70c0-a776-bc0d403d9686"}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4458-7310-a147-004f96acfe0a","role":"user"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4458-7310-a147-004f96acfe0a","delta":"Wait a while."}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4458-7310-a147-004f96acfe0a"}
+{"type":"RunFinished","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4453-70c0-a776-bc0d403d9686","outcome":{"type":"cancelled"}}
+{"type":"RunStarted","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4a3a-7f90-8be1-1cd74b391f9d"}
+{"type":"Custom","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"name":"compaction","value":{}}
+{"type":"RunFinished","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4a3a-7f90-8be1-1cd74b391f9d"}
+{"type":"RunStarted","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4a4b-7002-b527-40f661e8307e"}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4a50-7413-b63a-0d6784eb178e","role":"user"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4a50-7413-b63a-0d6784eb178e","delta":"Go on."}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4a50-7413-b63a-0d6784eb178e"}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_2","role":"assistant"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_2","delta":"OK"}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"msg_2"}
+{"type":"RunFinished","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4a4b-7002-b527-40f661e8307e"}
+{"type":"RunStarted","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"runId":"01a2bb4a-4a5d-7210-999a-72014819e937"}
+{"type":"TextMessageStart","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4a62-7491-975a-29d44353e5d6","role":"user"}
+{"type":"TextMessageContent","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4a62-7491-975a-29d44353e5d6","delta":"Fail now."}
+{"type":"TextMessageEnd","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"messageId":"01a2bb4a-4a62-7491-975a-29d44353e5d6"}
+{"type":"RunError","threadId":"01a2bb4a-43a7-7602-91f4-10829fbb4f3c","seq":0,"message":"The stand-in model refused this.","code":"other"}

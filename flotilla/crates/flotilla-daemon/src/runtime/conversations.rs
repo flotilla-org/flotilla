@@ -6,28 +6,38 @@
 //! forwards. A viewer's stream does the work: it reads the vessel's file, or the log, only as its
 //! events are taken, and dropping it ends the read. The session's record says when it has ended,
 //! which is once its log is whole.
+//!
+//! A crew that runs in Fearnought is [passed on](super::passed_on) from its vessel's server while it
+//! runs, and is read from its harness's transcript, which is shipped as a terminal's is, once it has ended.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    path::PathBuf,
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use conversation_events::{Capabilities, Event, Hello, Page, RunError, Snapshot, StateSnapshot, CONTRACT, STATUS, STATUS_IDLE};
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
-use flotilla_core::conversations::{Conversations, Unserved, Watched};
+use flotilla_core::{
+    conversations::{Conversations, Unserved, Watched, UNKNOWN_SESSION},
+    in_process::InProcessDaemon,
+};
 use flotilla_engine_store::{follow::Followed as Change, watch::EngineWatch};
-use flotilla_resources::{crew_sessions, outside_session};
+use flotilla_resources::{crew_sessions, feeder_records::FeederRecord, outside_session};
 use flotilla_schema::{reads::carry, Kind};
 use flotilla_session_log_shipper::{ByteSource, Follow, Followed, Shipped, SourceFile, VesselFiles};
-use flotilla_state_machines::{
-    machines::{agent_session::AgentSession, convoy::Convoy},
-    Resource,
-};
-use futures::{future::pending, stream, StreamExt};
+use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
+use futures::{future::pending, stream, stream::BoxStream, Stream, StreamExt};
 use tokio::task::spawn_blocking;
 use tracing::info;
 
 use super::{
-    delivered::Delivered,
+    delivered::{self, Delivered},
+    fearnought::server_socket,
+    passed_on,
     session_logs::{stream_key, transcript_source, CrewLaunch, Stores},
     state::ControllerRuntimeState,
 };
@@ -40,8 +50,12 @@ const FIRST_READ: u64 = 256 * 1024;
 /// opens anew rather than going on.
 const READ_ENOUGH: u64 = 8 * 1024 * 1024;
 
+/// The number an event had at its crew's server, and what it is passed on as.
+type Passed = Result<(u64, Vec<Event>), String>;
+
 type Sessions = Resource<AgentSession>;
 
+#[derive(Clone)]
 pub(super) struct Reader {
     /// Weak: the daemon holds its reader, and the runtime's state holds the daemon.
     state: std::sync::Weak<ControllerRuntimeState>,
@@ -60,6 +74,20 @@ struct Seat {
     ended: bool,
     launch: Option<crew_sessions::CrewLaunch>,
     conversation: &'static dyn Conversation,
+}
+
+/// A session as it is read: from its transcript, or while it runs in Fearnought, from there.
+enum Told {
+    Transcript(Seat),
+    Fearnought(Box<Fed>),
+}
+
+/// A running session whose conversation its vessel's Fearnought server has.
+struct Fed {
+    name: String,
+    home: String,
+    thread: String,
+    feeder: FeederRecord,
 }
 
 /// Where a crew's transcript is followed in its vessel.
@@ -137,12 +165,20 @@ impl Reader {
         self.state.upgrade().ok_or_else(|| Unserved::Unavailable("This host is stopping. Try again in a moment.".into()))
     }
 
+    /// The session at `address`, read from its transcript.
     async fn seat(&self, address: &Address) -> Result<Seat, Unserved> {
+        match self.told(address).await? {
+            Told::Transcript(seat) => Ok(seat),
+            Told::Fearnought(fed) => Err(unread(format!("{} runs in Fearnought now", fed.name))),
+        }
+    }
+
+    async fn told(&self, address: &Address) -> Result<Told, Unserved> {
         let daemon = Arc::clone(&self.state()?.daemon);
         let address = address.clone();
         spawn_blocking(carry(move || {
             let read = daemon.views().read().map_err(unread)?;
-            seat(&read, daemon.lifecycle_reads().as_ref(), &address)
+            told(&daemon, &read, &address)
         }))
         .await
         .map_err(unread)?
@@ -221,6 +257,48 @@ impl Reader {
         }
     }
 
+    /// Where the server that has `fed`'s conversation is reached, at the home the crew runs at.
+    async fn server(&self, fed: &Fed) -> Result<PathBuf, Unserved> {
+        if fed.home != self.home()? {
+            return Err(Unserved::At(fed.home.clone()));
+        }
+        server_socket(&self.state()?, &fed.feeder.environment, &fed.feeder.vessel).await.map_err(unread)
+    }
+
+    async fn passed_on(&self, address: &Address, fed: Fed, watch: EngineWatch, after: Option<u64>) -> Result<Watched, Unserved> {
+        let socket = self.server(&fed).await?;
+        let (hello, read, events) = passed_on::watch(&socket, &fed.thread, after).await.map_err(unread)?;
+        let feed = Feed {
+            reader: self.clone(),
+            address: address.clone(),
+            fed,
+            socket,
+            watch,
+            events: Some(events.boxed()),
+            read,
+            settled: None,
+            last: None,
+        };
+        Ok(Watched { hello, more_at: None, events: feed.events().boxed() })
+    }
+
+    /// `events`, each delivered Message's sender named with its convoy where that is another.
+    async fn named(&self, mut events: Vec<Event>) -> Vec<Event> {
+        let convoys: BTreeSet<String> = events.iter().filter_map(delivered::other_convoy).collect();
+        let Some(state) = self.state.upgrade().filter(|_| !convoys.is_empty()) else { return events };
+        let called = move || -> BTreeMap<String, String> {
+            let called = |convoy: String| Some((state.daemon.convoy_caption(&convoy).ok()??, convoy));
+            convoys.into_iter().filter_map(called).map(|(called, convoy)| (convoy, called)).collect()
+        };
+        let called = spawn_blocking(carry(called)).await.unwrap_or_default();
+        for event in &mut events {
+            if let Some(called) = delivered::other_convoy(event).and_then(|convoy| called.get(&convoy)) {
+                delivered::name_convoy(event, called);
+            }
+        }
+        events
+    }
+
     fn home(&self) -> Result<String, Unserved> {
         Ok(self.state()?.daemon.message_primitives().home().to_owned())
     }
@@ -243,29 +321,27 @@ fn unread(error: impl std::fmt::Display) -> Unserved {
     Unserved::Unavailable("This conversation could not be read just now. Try again in a moment.".into())
 }
 
-/// The crew at `address`: its role, and its convoy by its title, else its name.
-fn crew_at(read: &flotilla_engine_store::views::ViewRead, address: &Address) -> String {
+/// The crew at `address`: its role, and its convoy as its card names it.
+fn crew_at(daemon: &InProcessDaemon, address: &Address) -> String {
     let (Some(convoy), Some(role)) = (address.get(AddressKind::Convoy), address.get(AddressKind::Role)) else { return "This crew".into() };
-    let title = read.named::<Resource<Convoy>>(convoy).found.into_iter().find_map(|found| found.value.spec().title.clone());
-    let title = title.map(|title| title.to_string()).filter(|title| !title.trim().is_empty());
-    format!("The {role} of \"{}\"", title.as_deref().unwrap_or(convoy))
+    let called = daemon.convoy_caption(convoy).unwrap_or_else(|error| {
+        info!(%convoy, %error, "a convoy's name could not be read");
+        None
+    });
+    called.map_or_else(|| format!("The {role}"), |called| format!("The {role} of \"{called}\""))
 }
 
 /// The session at `address`, as the views hold it.
-fn seat(
-    read: &flotilla_engine_store::views::ViewRead,
-    launches: &dyn flotilla_resources::lifecycle_reads::LifecycleReads,
-    address: &Address,
-) -> Result<Seat, Unserved> {
+fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead, address: &Address) -> Result<Told, Unserved> {
     if outside_session(address).is_some() {
         return Err(Unserved::Unsupported("This session was not started by flotilla, and its conversation is not served.".into()));
     }
-    let unknown = || Unserved::UnknownSession("There is no such crew here.".into());
+    let unknown = || Unserved::UnknownSession(UNKNOWN_SESSION.into());
     if address.kind() != AddressKind::Session {
         return Err(unknown());
     }
     let name = address.name();
-    let crew = crew_at(read, address);
+    let crew = crew_at(daemon, address);
     let held = read.named::<Sessions>(name);
     let named = held.found.into_iter().filter(|session| {
         let spec = session.value.spec();
@@ -283,30 +359,33 @@ fn seat(
             None => unknown(),
         });
     };
-    let launches = crew_sessions::launches_named(launches, name).map_err(unread)?;
+    let launches = crew_sessions::launches_named(daemon.lifecycle_reads().as_ref(), name).map_err(unread)?;
     let launch = launches.into_iter().find(|launch| launch.crew_id() == Some(name) && launch.home() == &*session.home);
     let unsupported = |of: &str| Unserved::Unsupported(format!("{crew} runs in {of}, whose conversations are not served yet."));
-    if launch.as_ref().is_some_and(|launch| launch.feeder().is_some()) {
-        return Err(unsupported("Fearnought"));
-    }
     let state = session.value.state();
+    let ended = state.end_reason().is_some();
+    let feeder = launch.as_ref().and_then(|launch| launch.feeder()).filter(|_| !ended);
+    if let (Some(feeder), Some((_, thread))) = (feeder, state.identity()) {
+        let (home, thread) = (session.home.to_string(), thread.to_owned());
+        return Ok(Told::Fearnought(Box::new(Fed { name: name.to_owned(), home, thread, feeder: feeder.clone() })));
+    }
     let ran = launch.as_ref().and_then(|launch| launch.agent()).map(|agent| agent.adapter.as_str());
     let harness = state.identity().map(|(harness, _)| harness).or(ran);
     let conversation = match harness {
-        Some(harness) => {
+        // What it runs is said once it has a conversation: Fearnought serves any.
+        Some(harness) if feeder.is_none() => {
             let logs = flotilla_protocol::agent_choice::session_logs(harness);
             Some(logs.and_then(|logs| logs.latest().conversation()).ok_or_else(|| unsupported(harness))?)
         }
-        None => None,
+        _ => None,
     };
-    let ended = state.end_reason().is_some();
     let (Some((harness, thread)), Some(conversation)) = (state.identity(), conversation) else {
         return Err(Unserved::NotStarted(match ended {
             true => format!("{crew} ended before it started a conversation."),
             false => format!("{crew} has not started its conversation yet."),
         }));
     };
-    Ok(Seat {
+    Ok(Told::Transcript(Seat {
         name: name.to_owned(),
         crew,
         home: session.home.to_string(),
@@ -315,7 +394,7 @@ fn seat(
         ended,
         launch,
         conversation,
-    })
+    }))
 }
 
 #[async_trait]
@@ -324,7 +403,10 @@ impl Conversations for Reader {
         // Before the session is read, so no change of it is missed.
         let service = self.state()?.daemon.decided_store();
         let watch = EngineWatch::start(service, [Sessions::CODE]).map_err(unread)?;
-        let seat = self.seat(address).await?;
+        let seat = match self.told(address).await? {
+            Told::Transcript(seat) => seat,
+            Told::Fearnought(fed) => return self.passed_on(address, *fed, watch, after).await,
+        };
         if seat.ended {
             let finished = match (self.finished(&seat).await, after) {
                 // One that comes back has what it had, and is told that is all.
@@ -334,16 +416,17 @@ impl Conversations for Reader {
             let Finished { source, file, end, more_at } = finished;
             let opened = Opened::watched(source.as_ref(), &file, &seat, after, end).await?;
             let hello = opened.hello(&seat);
-            return Ok(Watched { hello, more_at, events: stream::iter(opened.events.into_iter().map(Ok)).boxed() });
+            let events = self.named(opened.events).await;
+            return Ok(Watched { hello, more_at, events: stream::iter(events.into_iter().map(Ok)).boxed() });
         }
         let (live, file) = self.running(&seat).await?;
         let opened = Opened::watched(&live.source, &file, &seat, after, End::Open).await?;
         let follow = live.files.follow(&live.home.join(&file.path), opened.end).await;
         let follow = follow.map_err(unread)?;
         let hello = opened.hello(&seat);
-        let opening = stream::iter(opened.events.into_iter().map(Ok));
+        let opening = stream::iter(self.named(opened.events).await.into_iter().map(Ok));
         let following = Following {
-            reader: Self { state: self.state.clone(), stores: self.stores.clone() },
+            reader: self.clone(),
             address: address.clone(),
             seat,
             file,
@@ -351,25 +434,22 @@ impl Conversations for Reader {
             follow: Some(follow),
             lines: Lines { at: opened.end, held: Vec::new(), reading: opened.reading },
         };
-        let rest = stream::unfold(Some(following), |following| async move {
-            let mut following = following?;
-            match following.next().await {
-                Ok((events, true)) => Some((Ok(events), Some(following))),
-                Ok((events, false)) => Some((Ok(events), None)),
-                Err(error) => Some((Err(error), None)),
-            }
-        });
-        let rest = rest.flat_map(|events| {
-            stream::iter(match events {
-                Ok(events) => events.into_iter().map(Ok).collect(),
-                Err(error) => vec![Err(error)],
-            })
-        });
-        Ok(Watched { hello, more_at: None, events: opening.chain(rest).boxed() })
+        Ok(Watched { hello, more_at: None, events: opening.chain(following.events()).boxed() })
     }
 
     async fn page(&self, address: &Address, before: u64, limit: u32) -> Result<Page, Unserved> {
-        let seat = self.seat(address).await?;
+        let seat = match self.told(address).await? {
+            Told::Transcript(seat) => seat,
+            Told::Fearnought(fed) => {
+                let socket = self.server(&fed).await?;
+                let page = passed_on::page(&socket, &fed.thread, before, limit).await.map_err(unread)?;
+                return Ok(Page { events: self.named(page.events).await, ..page });
+            }
+        };
+        if passed_on::is_place(before) {
+            // Its transcript numbers it otherwise, and does not say where the reader was.
+            return Err(Unserved::Renumbered(format!("{} has ended. Open its conversation again to read further back.", seat.crew)));
+        }
         let (source, file): (Box<dyn ByteSource>, _) = if seat.ended {
             let finished = self.finished(&seat).await?;
             if finished.end == End::Cut && seat.conversation.byte_of(before) > finished.file.len {
@@ -387,7 +467,146 @@ impl Conversations for Reader {
         let want = Want::Items { limit, before };
         let opened = open(source.as_ref(), &file, &seat, to, want, End::Open).await?;
         let opened = opened.ok_or_else(|| unread("the transcript changed as it was read"))?;
-        Ok(Page { events: opened.events, earlier_items: opened.earlier_items, oldest_seq: opened.oldest_seq })
+        Ok(Page { events: self.named(opened.events).await, earlier_items: opened.earlier_items, oldest_seq: opened.oldest_seq })
+    }
+}
+
+/// A conversation being followed.
+trait Steps: Send + Sized + 'static {
+    /// The next events, and whether more follow.
+    fn step(&mut self) -> impl Future<Output = Result<(Vec<Event>, bool), String>> + Send;
+
+    fn reader(&self) -> &Reader;
+
+    /// The events of each step, to the last or the one that fails.
+    fn events(self) -> impl Stream<Item = Result<Event, String>> + Send {
+        let steps = stream::unfold(Some(self), |following| async move {
+            let mut following = following?;
+            match following.step().await {
+                Ok((events, more)) => {
+                    let events = following.reader().named(events).await;
+                    Some((events.into_iter().map(Ok).collect(), more.then_some(following)))
+                }
+                Err(error) => Some((vec![Err(error)], None)),
+            }
+        });
+        steps.flat_map(stream::iter)
+    }
+}
+
+/// A running Fearnought crew's conversation being passed on.
+struct Feed {
+    reader: Reader,
+    address: Address,
+    fed: Fed,
+    socket: PathBuf,
+    watch: EngineWatch,
+    /// None once its server closed it: the session's record then says that it has ended.
+    events: Option<BoxStream<'static, Passed>>,
+    /// The newest of the server's events read, or the one the reader had.
+    read: u64,
+    /// Whether the agent was idle after what was passed on; none where nothing was.
+    settled: Option<bool>,
+    /// The newest there is, once the session has ended.
+    last: Option<u64>,
+}
+
+impl Steps for Feed {
+    fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    async fn step(&mut self) -> Result<(Vec<Event>, bool), String> {
+        loop {
+            if self.last.is_some_and(|last| last <= self.read) {
+                return Ok((Vec::new(), false));
+            }
+            let event = async {
+                match &mut self.events {
+                    Some(events) => events.next().await,
+                    None => pending().await,
+                }
+            };
+            tokio::select! {
+                biased;
+                () = self.watch.woken(), if self.last.is_none() => {
+                    let changed = self.watch.take().into_iter().any(|change| match change {
+                        Change::Changed(changed) => changed.name == self.fed.name,
+                        Change::Rescan(home) => home == self.fed.home,
+                    });
+                    if !changed {
+                        continue;
+                    }
+                    let ended = self.ended().await?;
+                    if self.events.is_none() {
+                        match ended {
+                            true => return self.closed(),
+                            false => self.fell_behind().await?,
+                        }
+                    } else if ended {
+                        // What its server has still to say, if that is there: it says no more once closed.
+                        self.last = Some(passed_on::newest(&self.socket, &self.fed.thread).await.unwrap_or(u64::MAX));
+                    }
+                }
+                event = event => match event {
+                    Some(Ok((seq, events))) => {
+                        self.read = self.read.max(seq);
+                        for event in &events {
+                            self.settled = Some(match event {
+                                Event::StateSnapshot(state) if state.key.as_deref() == Some(STATUS) => state.snapshot == STATUS_IDLE,
+                                Event::RunStarted(_) => false,
+                                _ => self.settled.unwrap_or(false),
+                            });
+                        }
+                        if !events.is_empty() {
+                            return Ok((events, true));
+                        }
+                    }
+                    // One that broke off has more, in what the crew's harness kept.
+                    Some(Err(why)) => return Err(why),
+                    None => match self.last {
+                        None => {
+                            self.fell_behind().await?;
+                            self.events = None;
+                        }
+                        Some(u64::MAX) => return self.closed(),
+                        Some(_) => return Err("its server closed the stream before its end".into()),
+                    },
+                },
+            }
+        }
+    }
+}
+
+impl Feed {
+    /// An error where the server closed the stream on a reader too far behind, as it does by itself: an
+    /// event is then there that was not sent. One that does not answer is closing.
+    async fn fell_behind(&mut self) -> Result<(), String> {
+        match passed_on::newest(&self.socket, &self.fed.thread).await {
+            Ok(newest) if newest > self.read => Err("its server closed the stream on a reader that fell behind".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// The end of a stream whose session has ended and whose server is no longer there to say what
+    /// its last event was. An agent left at work had more to say.
+    fn closed(&self) -> Result<(Vec<Event>, bool), String> {
+        match self.settled.unwrap_or(true) {
+            true => Ok((Vec::new(), false)),
+            false => Err("its server went before the conversation settled".into()),
+        }
+    }
+
+    /// Whether the session has ended; an error where it has another conversation now.
+    async fn ended(&mut self) -> Result<bool, String> {
+        match self.reader.told(&self.address).await {
+            Ok(Told::Fearnought(fed)) if fed.thread == self.fed.thread => Ok(false),
+            Ok(Told::Transcript(seat)) => Ok(seat.ended),
+            // It ended, and nothing here reads its harness's transcript.
+            Err(Unserved::Unsupported(_)) => Ok(true),
+            Ok(_) => Err(format!("{} moved to another thread", self.fed.name)),
+            Err(why) => Err(format!("{why:?}")),
+        }
     }
 }
 
@@ -403,9 +622,12 @@ struct Following {
     lines: Lines,
 }
 
-impl Following {
-    /// The next events, and whether more follow.
-    async fn next(&mut self) -> Result<(Vec<Event>, bool), String> {
+impl Steps for Following {
+    fn reader(&self) -> &Reader {
+        &self.reader
+    }
+
+    async fn step(&mut self) -> Result<(Vec<Event>, bool), String> {
         loop {
             let bytes = async {
                 match &mut self.follow {
@@ -449,7 +671,9 @@ impl Following {
             }
         }
     }
+}
 
+impl Following {
     /// The events left of a conversation whose session has ended, to its end.
     async fn rest(&mut self) -> Result<Vec<Event>, String> {
         let mut at = self.lines.at + self.lines.held.len() as u64;
@@ -552,7 +776,8 @@ fn hello(seat: &Seat, snapshot: Option<Snapshot>) -> Hello {
 }
 
 fn translate(seat: &Seat) -> Box<dyn Translate> {
-    Box::new(Delivered(seat.conversation.translate(&seat.thread)))
+    let byte = seat.conversation.seq_at(1) - seat.conversation.seq_at(0);
+    Box::new(Delivered { reading: seat.conversation.translate(&seat.thread), byte })
 }
 
 /// Where the line holding byte `at` of `file` ends; `at` itself where a line starts there.

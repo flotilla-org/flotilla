@@ -78,6 +78,8 @@ static BUILTIN: LazyLock<Environment<'static>> = LazyLock::new(|| {
             subject_prefix => turn_header::SUBJECT_PREFIX,
             reply_expected => turn_header::REPLY_EXPECTED,
             outcome_expected => turn_header::OUTCOME_EXPECTED,
+            ending_prefix => turn_header::ENDING_PREFIX,
+            end => turn_header::END,
             relations => MessageRelation::ALL.map(MessageRelation::header_word),
         },
     );
@@ -177,7 +179,9 @@ mod tests {
     fn header_legend_speaks_the_framers_vocabulary() {
         let legend =
             BUILTIN.render_str(r#"{% import "builtin/partials.md" as say %}{{ say.header_legend() }}"#, ()).expect("legend renders");
-        assert!(legend.contains(&format!("`{}<sender> (<relation>){}<facts>]`", turn_header::OPEN, turn_header::FACT_SEPARATOR)));
+        let (separator, until, end) = (turn_header::FACT_SEPARATOR, turn_header::ENDING_PREFIX, turn_header::END);
+        let form = format!("`{}<sender> (<relation>){separator}<facts>{separator}{until}{end}]`", turn_header::OPEN);
+        assert!(legend.contains(&form), "{legend}");
         for relation in MessageRelation::ALL {
             assert!(legend.contains(&format!("`{}`", relation.header_word())), "{relation:?} is missing from {legend}");
         }
@@ -188,6 +192,7 @@ mod tests {
             turn_header::OUTCOME_EXPECTED,
             &format!("{}<name>", turn_header::NAMED_OPERATOR_PREFIX),
             &format!("{}<subject>", turn_header::SUBJECT_PREFIX),
+            &format!("[{end}]"),
         ] {
             assert!(legend.contains(&format!("`{word}`")), "`{word}` is missing from {legend}");
         }

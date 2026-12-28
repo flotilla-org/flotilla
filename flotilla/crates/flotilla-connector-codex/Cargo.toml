@@ -6,8 +6,12 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+conversation-events = {workspace = true}
 flotilla-agent-connector = {workspace = true}
-serde_json = {workspace = true}
+percent-encoding = {workspace = true}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true, features = ["raw_value"]}
+shlex = "2"
 
 [lints.rust.unexpected_cfgs]
 level = "warn"
