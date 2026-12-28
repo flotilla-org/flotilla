@@ -1609,7 +1609,8 @@ mac_signal_handler(int sig, siginfo_t *info, void *arg)
     dladdr(ips[i], &info);
 
     char cmd[2048];
-    snprintf(cmd, sizeof(cmd), "llvm-symbolizer --relative-address -f -e %s %lu", info.dli_fname, (unsigned long)ips[i] - (unsigned long)info.dli_fbase);
+    snprintf(cmd, sizeof(cmd), "llvm-symbolizer --relative-address -f -e %s %lu 2>/dev/null", info.dli_fname, (unsigned long)ips[i] - (unsigned long)info.dli_fbase);
+    B32 symbolized = 0;
     FILE *f = popen(cmd, "r");
     if(f)
     {
@@ -1628,12 +1629,16 @@ mac_signal_handler(int sig, siginfo_t *info, void *arg)
         if(no_file) { file = str8_zero(); }
 
         fprintf(stderr, "%llu. [0x%016lx] %.*s%s%.*s %.*s\n", i+1, (unsigned long)ips[i], (int)module.size, module.str, (!no_func || !no_file) ? ", " : "", (int)func.size, func.str, (int)file.size, file.str);
+        symbolized = 1;
       }
       pclose(f);
     }
-    else
+    // Few machines have llvm-symbolizer: name the nearest symbol, and the
+    // offset in the module that one can be read from later.
+    if(!symbolized)
     {
-      fprintf(stderr, "%llu. [0x%016lx] %s\n", i+1, (unsigned long)ips[i], info.dli_fname);
+      fprintf(stderr, "%llu. [0x%016lx] %s+0x%lx %s\n", i+1, (unsigned long)ips[i], info.dli_fname ? info.dli_fname : "?",
+              (unsigned long)ips[i] - (unsigned long)info.dli_fbase, info.dli_sname ? info.dli_sname : "");
     }
   }
   fprintf(stderr, "\nVersion: %s%s\n\n", BUILD_VERSION_STRING_LITERAL, BUILD_GIT_HASH_STRING_LITERAL_APPEND);

@@ -1269,6 +1269,17 @@ state_title_rect(RD_WindowState *ws, String8 key)
   return ui_box_from_key(uishell_sidebar_header_entry_key(state_heading_key(key), uishell_sidebar_region_view(cfg_node_from_id(ws->cfg_id), key)))->rect;
 }
 
+// The first box drawn with `label`, or nil.
+internal UI_Box *
+state_box_labelled(RD_WindowState *ws, String8 label)
+{
+  ui_select_state(ws->ui);
+  UI_Box *root = ui_root_from_state(ws->ui);
+  for(UI_Box *box = root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, root).next)
+  { if(str8_match(ui_box_display_string(box), label, 0)) { return box; } }
+  return &ui_nil_box;
+}
+
 // The keys of each of the sidebar's panels, from the top.
 internal String8
 state_sidebar_keys(Arena *arena, CFG_Node *window)
@@ -4105,7 +4116,8 @@ entry_point(CmdLine *cmdline)
 
     // Its convoy finishes with a terminal of the person's still running:
     // Close all leaves it open. Once that program exits, though it isn't
-    // drawn and nothing else changes, Close all closes it.
+    // drawn and nothing else changes, Close all closes it, on screen by then,
+    // and the frame it was clicked in goes on drawing it.
     RD_ViewAddress attached_address = rd_view_address_from_cfg(attached);
     uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(attached_address), .tab = attached_address);
     String8 stop = push_str8f(scratch.arena, "%S/stop_terminal", dir);
@@ -4126,14 +4138,28 @@ entry_point(CmdLine *cmdline)
     }
     UIShell_SidebarIntent close_all = {.some = 1, .kind = WHEELHOUSE_INTENT_CLOSE_FINISHED, .key = push_str8_copy(scratch.arena, uishell_sidebar_string(group.key))};
     state_click(ws, close_all);
+    uishell_sidebar_poll_live();
     StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0));
     write_data_to_file_path(stop, str8_lit("stop"));
     for(U32 wait = 0; wait < 500 && uishell_terminal_program_state(tvs[2], 0) == CLEAT_PROGRAM_RUNNING; wait++) { sleep_ms(20); }
     StateCheck(uishell_terminal_program_state(tvs[2], 0) == CLEAT_PROGRAM_EXITED);
     uishell_sidebar_poll_live();
-    state_click(ws, close_all);
+    RD_ViewAddress last_address = rd_view_address_from_cfg(terminals[2]);
+    StateCheck(state_has_view_state(last_address));
+    uishell_cmd("select_workspace", .window = window->id, .cfg = workspace->id);
+    rd_state->headless_views = 0;
+    state_window_frame(ws);
+    state_window_frame(ws);
+    UI_Box *button = state_box_labelled(ws, str8_lit(UIShell_SidebarCloseAll));
+    StateCheck(!ui_box_is_nil(button) && ws->root_controlled_split_selected_workspace_id == workspace->id);
+    state_press(ws, center_2f32(button->rect));
+    StateCheck(ws->sidebar->close_request.some && str8_match(workspace->string, str8_lit("workspace"), 0));
+    uishell_sidebar_poll_live();
+    state_window_frame(ws);
+    rd_state->headless_views = 1;
+    state_frame(ws);
     StateCheck(!str8_match(workspace->string, str8_lit("workspace"), 0));
-    StateCheck(state_runtimes_released == released+6);
+    StateCheck(!state_has_view_state(last_address));
   }
 
   scratch_end(scratch);

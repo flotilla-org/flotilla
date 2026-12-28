@@ -43,7 +43,8 @@ uishell_workspace_lifecycle_apply(CFG_Node *window, WheelhouseIntent *intent)
   char *error = 0;
   // A close or removal that leaves no workspace open opens a fresh one in
   // the same receipt (the core's rule); the host makes its ID.
-  if(intent->kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE || intent->kind == WHEELHOUSE_INTENT_REMOVE_ENDED)
+  if(intent->kind == WHEELHOUSE_INTENT_CLOSE_WORKSPACE || intent->kind == WHEELHOUSE_INTENT_REMOVE_ENDED ||
+     intent->kind == WHEELHOUSE_INTENT_CLOSE_FINISHED)
   { wheelhouse_set_spare_workspace(state->core, uishell_sidebar_workspace(uishell_workspace_id_make()), 0); }
   B32 accepted = wheelhouse_apply_intent(state->core, intent, &uishell_workspace_lifecycle_request, &error) == WHEELHOUSE_INTENT_ACCEPTED;
   // A refusal (a workspace not open, say) is no error to show, but the

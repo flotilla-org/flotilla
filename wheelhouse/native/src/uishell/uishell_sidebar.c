@@ -360,6 +360,10 @@ struct UIShell_SidebarState
   WheelhouseEntity order_row, order_anchor;
   B32 order_after, order_at;
   U64 order_index;
+  // Closing ended crews' workspaces waits until nothing is being drawn: the
+  // frame under way still draws them (uishell_sidebar_close_requested).
+  Arena *close_arena;
+  UIShell_SidebarIntent close_request;
   // Renaming a local section or group (uishell_local_groups.c): which, by
   // its handle (uishell_sidebar_local_handle), the edit, and whether the
   // field still needs focus. A delete awaiting confirmation, because
@@ -2787,6 +2791,26 @@ uishell_sidebar_row_menu_width(UIShell_SidebarNode node, UIShell_SidebarCloseKin
 }
 
 internal void
+uishell_sidebar_request_close(UIShell_SidebarState *state, UIShell_SidebarIntent intent)
+{
+  if(state->close_arena == 0) { state->close_arena = arena_alloc(); }
+  arena_clear(state->close_arena);
+  state->close_request = (UIShell_SidebarIntent){.some = 1, .kind = intent.kind, .key = push_str8_copy(state->close_arena, intent.key),
+                                                 .entity = uishell_sidebar_card_entity_copy(state->close_arena, intent.entity)};
+  rd_request_frame();
+}
+
+internal void
+uishell_sidebar_close_requested(UIShell_SidebarState *state, RD_WindowState *ws)
+{
+  UIShell_SidebarIntent request = state->close_request;
+  if(!request.some) { return; }
+  state->close_request = (UIShell_SidebarIntent){0};
+  WheelhouseIntent intent = {.kind = request.kind, .key = uishell_sidebar_text(request.key), .entity = request.entity};
+  if(!uishell_workspace_lifecycle_apply(cfg_node_from_id(ws->cfg_id), &intent)) { uishell_sidebar_say(state, uishell_workspace_lifecycle_refusal); }
+}
+
+internal void
 uishell_sidebar_close_workspace(RD_WindowState *ws, UIShell_SidebarNode node, UIShell_SidebarCloseKind kind)
 {
   // uishell_cmd takes a string literal: str8_lit of a ternary is a pointer's size.
@@ -2797,7 +2821,8 @@ uishell_sidebar_close_workspace(RD_WindowState *ws, UIShell_SidebarNode node, UI
     uishell_sidebar_pin_remove(cfg_node_from_id(ws->cfg_id), uishell_sidebar_string(node.entity.id));
     rd_request_frame();
   }
-  if(kind == UIShell_SidebarCloseKind_Remove) { uishell_workspace_remove_ended(cfg_node_from_id(ws->cfg_id), node.entity); }
+  if(kind == UIShell_SidebarCloseKind_Remove)
+  { uishell_sidebar_request_close(ws->sidebar, (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_REMOVE_ENDED, .entity = node.entity}); }
 }
 
 // A detached workspace keeps its layout; its menu also offers to discard it.
@@ -4033,6 +4058,7 @@ internal void
 uishell_sidebar_perform(UIShell_SidebarState *state, UIShell_ControlledSplit *split, UIShell_SidebarIntent intent)
 {
   if(!intent.some) { return; }
+  if(intent.kind == WHEELHOUSE_INTENT_CLOSE_FINISHED) { uishell_sidebar_request_close(state, intent); return; }
   char *error = 0;
   B32 ok = uishell_sidebar_intend(state, intent, &error);
   if(uishell_sidebar_result(state, ok, error)) { uishell_sidebar_effects(state, split); }
@@ -6863,6 +6889,7 @@ uishell_sidebar_poll_live(void)
     // Follow what changed, so the signature sees it; a window not drawn yet
     // subscribes when it is.
     if(state->core != 0) { uishell_sidebar_follow_own_terminals(state, ws); }
+    if(state->core != 0) { uishell_sidebar_close_requested(state, ws); }
     if(state->core != 0 && state->subscribed) { uishell_sidebar_follow_finished(state, ws); uishell_sidebar_refresh(state); }
     // Records whose generation moved are written once they are due.
     if(state->core != 0) { uishell_sidebar_records_save(state, now, 0); }
