@@ -231,6 +231,15 @@ impl Page {
         }
     }
 
+    /// Asks for the conversation shown from its newest part, as the page has
+    /// dropped what it had of it.
+    #[wasm_bindgen(js_name = streamReopen)]
+    pub fn stream_reopen(&mut self, now: f64) {
+        if let Some(conversation) = self.fleet.conversation_mut() {
+            conversation.reopen(at(now));
+        }
+    }
+
     /// Sends the one whose conversation is shown `text`: why it can't be
     /// sent, or `undefined` once it is on its way.
     pub fn reply(&mut self, text: &str) -> Option<String> {

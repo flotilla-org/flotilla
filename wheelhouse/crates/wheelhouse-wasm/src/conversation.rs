@@ -270,6 +270,15 @@ impl Conversation {
         }
     }
 
+    /// The page shows it afresh and has nothing of it any more: it is asked
+    /// for now, though it ended.
+    pub fn reopen(&mut self, now: Duration) {
+        if let Some(stream) = &mut self.stream {
+            stream.phase = Phase::Waiting(now);
+            stream.lost = None;
+        }
+    }
+
     fn asked(&mut self, number: u64) -> Option<&mut Stream> {
         let last = self.number == number;
         self.stream.as_mut().filter(|stream| last && matches!(stream.phase, Phase::Asked | Phase::Open(_)))
@@ -503,6 +512,30 @@ mod tests {
         open.opened(stream, AT);
         open.ended(stream, None, r#"{"type":"RunError","message":"It broke.","code":"overloaded"}"#, AT);
         assert_eq!(open.view(None).follows, Follows::Lost);
+    }
+
+    #[test]
+    fn one_opened_again_is_asked_for_though_it_ended_and_its_old_stream_counts_for_nothing() {
+        let not_closed = r#"{"type":"RunError","code":"log_not_closed"}"#;
+        for last in [Some(""), Some(not_closed), None] {
+            let (mut open, mut coder, old) = opened();
+            open.opened(old, AT);
+            coder.running = false;
+            open.staffed(crew(&coder, &[&coder]), true, AT);
+            if let Some(last) = last {
+                open.ended(old, None, last, AT);
+                open.retry(AT);
+                assert_eq!(open.due(), None, "only opening it again reads an ended one");
+            }
+            open.reopen(AT);
+            open.ended(old, None, "", AT);
+            let (stream, session) = followed(&mut open, AT);
+            assert_eq!(session, coder.address);
+            open.refused(old, 500, "", AT);
+            open.opened(stream, AT);
+            open.ended(stream, None, "", AT);
+            assert_eq!((open.view(None).follows, open.due()), (Follows::Finished, None));
+        }
     }
 
     #[test]

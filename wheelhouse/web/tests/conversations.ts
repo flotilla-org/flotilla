@@ -45,16 +45,21 @@ export const notClosed = (seq: number): Event[] => [
 export async function conversations(page: Page, events: Record<string, Event[]>) {
   const open = new Set<{ session: string; response: Response }>();
   const requests: { session: string; after?: number; before?: number }[] = [];
-  let refusal: { status: number; body: unknown } | undefined;
+  let refusal: { status: number; body: unknown; earlier: boolean } | undefined;
+  let held = Promise.resolve();
+  const renumbered = new Map<string, unknown>();
   const jsonl = (events: object[]) => events.map((event) => `${JSON.stringify(event)}\n`).join("");
 
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     const url = new URL(request.url!, "http://played");
     const session = decodeURIComponent(url.pathname.split("/")[3]);
     const number = (name: string) => (url.searchParams.has(name) ? Number(url.searchParams.get(name)) : undefined);
     const [after, before] = [number("after"), number("before")];
     requests.push({ session, after, before });
-    const refuse = refusal ?? (session in events ? undefined : { status: 404, body: { error: "its agent has not started" } });
+    const old = before !== undefined && renumbered.has(session) && before < events[session][0].seq;
+    const gone = old ? { status: 500, body: renumbered.get(session) } : undefined;
+    const refuse = gone ?? (refusal?.earlier && before === undefined ? undefined : refusal) ?? (session in events ? undefined : { status: 404, body: { error: "its agent has not started" } });
+    if (before !== undefined) await held;
     if (refuse) {
       response.writeHead(refuse.status, { "Content-Type": "application/json" });
       return response.end(JSON.stringify(refuse.body));
@@ -66,8 +71,9 @@ export async function conversations(page: Page, events: Record<string, Event[]>)
       response.writeHead(200, { "Content-Type": "application/json" });
       return response.end(JSON.stringify({ events: part, earlierItems: 0, oldestSeq: part[0]?.seq ?? before }));
     }
-    const part = after === undefined ? all.slice(-60) : all.filter((event) => event.seq > after);
-    const snapshot = after === undefined ? { snapshot: { earlierItems: 0, oldestSeq: part[0]?.seq ?? 0 } } : {};
+    const afresh = after === undefined || renumbered.has(session);
+    const part = afresh ? all.slice(-60) : all.filter((event) => event.seq > after);
+    const snapshot = afresh ? { snapshot: { earlierItems: 0, oldestSeq: part[0]?.seq ?? 0 } } : {};
     response.writeHead(200, { "Content-Type": "application/jsonl" });
     response.write(jsonl([{ type: "Hello", contract: 2, threadId: THREAD, input: false, ...snapshot }, ...part]));
     const stream = { session, response };
@@ -104,7 +110,28 @@ export async function conversations(page: Page, events: Record<string, Event[]>)
     },
     /// Refuses every request from here on, or serves them again.
     refuse(status?: number, body?: unknown) {
-      refusal = status === undefined ? undefined : { status, body };
+      refusal = status === undefined ? undefined : { status, body, earlier: false };
+    },
+    /// Refuses only those for earlier events.
+    refuseEarlier(status: number, body: unknown) {
+      refusal = { status, body, earlier: true };
+    },
+    /// Leaves requests for earlier events unanswered from here on.
+    holdEarlier() {
+      let answer!: () => void;
+      held = new Promise((resolve) => (answer = resolve));
+      return {
+        /// Answers later ones at once, and not those held.
+        pass: () => (held = Promise.resolve()),
+        answer,
+      };
+    },
+    /// `session`'s events are these now, with other numbers: whoever comes
+    /// back with an old one is started over, and has nothing from before it but
+    /// `body`.
+    renumber(session: string, as: Event[], body: unknown = {}) {
+      events[session] = as;
+      renumbered.set(session, body);
     },
   };
 }

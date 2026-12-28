@@ -472,6 +472,119 @@ test("a saved conversation without its end says so", async ({ page }) => {
   expect(talk.requests.filter((request) => request.before === undefined)).toHaveLength(1);
 });
 
+// What came before a finished conversation can't be had by its old numbers:
+// why is said though there is no reply box, and opening it again reads it by
+// its new ones, back to its start.
+test("a finished conversation whose earlier messages can't be loaded is opened again", async ({ page }) => {
+  const fleet = await flotillad(page);
+  const talk = await conversations(page, { [reviewer]: recorded(HISTORY) });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  fleet.upsert("agent_session", "reviewer#4", session("reviewer", 4, "Ended"), 2);
+  fleet.remove("crew", `${CONVOY}/role:reviewer`, 2);
+  await follows(page, "finished");
+  talk.end();
+  await expect.poll(() => talk.open.size).toBe(0);
+  await expect(page.getByLabel("Message reviewer")).toBeHidden();
+
+  const why = "This conversation was numbered anew when its crew finished. Open it again.";
+  talk.renumber(reviewer, recorded(HISTORY, 100_000), { code: "unreadable", message: why });
+  const events = page.locator(".events .fn-scroller");
+  const asked = () => talk.requests.filter((request) => request.before !== undefined).map((request) => request.before!);
+  await expect(async () => {
+    await events.press("Home");
+    expect(asked()).not.toEqual([]);
+  }).toPass();
+  await expect(page.getByText(why)).toBeVisible();
+
+  await page.getByRole("button", { name: "Open again" }).click();
+  await expect(page.getByText(why)).toBeHidden();
+  await expect.poll(() => talk.requests.filter((request) => request.before === undefined)).toEqual([
+    { session: reviewer, after: undefined, before: undefined },
+    { session: reviewer, after: undefined, before: undefined },
+  ]);
+  await follows(page, "finished");
+  talk.end();
+  await expect(async () => {
+    await events.press("Home");
+    expect(asked().at(-1)).toBe(100_007);
+  }).toPass();
+  await events.press("Home");
+  await expect(events.locator(".fn-user").first()).toContainText("Find where the config is loaded and run the tests.");
+  const again = talk.requests.map((request) => request.before).lastIndexOf(undefined);
+  expect(talk.requests.slice(again + 1).filter((request) => request.before! < 100_007)).toEqual([]);
+  await expect(page.getByRole("button", { name: "Open again" })).toBeHidden();
+});
+
+// Opening again leaves a reply as it is typed, and what was asked for before
+// it counts for nothing after.
+test("opening a conversation again keeps the reply and drops what was on its way", async ({ page }) => {
+  await flotillad(page);
+  const talk = await conversations(page, { [reviewer]: recorded(HISTORY) });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  const events = page.locator(".events .fn-scroller");
+  const asked = () => talk.requests.filter((request) => request.before !== undefined).length;
+  const back = async (than: number) =>
+    expect(async () => {
+      await events.press("End");
+      await events.press("Home");
+      expect(asked()).toBeGreaterThan(than);
+    }).toPass();
+  talk.refuseEarlier(500, { message: "its log is damaged" });
+  await back(0);
+  const failed = page.getByText("its log is damaged");
+  await expect(failed).toBeVisible();
+  const words = page.getByLabel("Message reviewer");
+  await words.fill("The north");
+  await expect(failed).toBeVisible();
+
+  const held = talk.holdEarlier();
+  await back(asked());
+  held.pass();
+  talk.refuse();
+  const earlier = (status: number) => page.waitForResponse((response) => response.url().includes("before=") && response.status() === status);
+  const [late, loaded] = [earlier(500), earlier(200)];
+  await page.getByRole("button", { name: "Open again" }).click();
+  await expect(failed).toBeHidden();
+  await follows(page, "live");
+  // It loads a page of its own, which would take back what the old one says.
+  await (await loaded).finished();
+  held.answer();
+  await (await late).finished();
+  talk.say(reviewer, said("new", "assistant", "The north berth is clear.", 90_000));
+  await expect(events.getByText("The north berth is clear.")).toHaveCount(1);
+  await expect(failed).toBeHidden();
+  await expect(words).toHaveValue("The north");
+});
+
+// A stream resumed after a number that no longer holds is started over by the
+// server: only what it sends now is shown, once.
+test("a conversation the server starts over leaves nothing of the old one", async ({ page }) => {
+  await page.clock.install();
+  await flotillad(page);
+  const both = "The north berth is clear.";
+  const talk = await conversations(page, { [reviewer]: [...said("a", "assistant", "Only in the old one.", 20), ...said("b", "assistant", both, 40)] });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  const events = page.locator(".events .fn-scroller");
+  await expect(events).toContainText(both);
+  talk.refuse(503, { message: "its machine is away" });
+  talk.cut();
+  await expect(page.getByText("its machine is away")).toBeVisible();
+  talk.renumber(reviewer, [...said("c", "assistant", both, 5), ...said("d", "assistant", "Only in the new one.", 15)]);
+  talk.refuse();
+  await page.clock.fastForward(60_000);
+  await expect(events).toContainText("Only in the new one.");
+  expect(talk.requests.filter((request) => request.before === undefined).at(-1)).toMatchObject({ after: 49 });
+  await expect(events.getByText(both)).toHaveCount(1);
+  await expect(events).not.toContainText("Only in the old one.");
+  await follows(page, "live");
+  // It is followed by its new numbers.
+  talk.say(reviewer, said("e", "assistant", "And the south.", 30));
+  await expect(events).toContainText("And the south.");
+});
+
 // Each message is headed by who sent it; only the operator's are "You".
 test("a message from another crew or from flotilla names its sender", async ({ page }) => {
   await flotillad(page);

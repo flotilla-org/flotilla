@@ -17,6 +17,7 @@ interface Draft {
 
 interface Shown {
   session: string;
+  label: string;
   widget: ConversationWidget;
   leave?: () => void;
 }
@@ -29,19 +30,29 @@ export function createConversation(root: HTMLElement, page: Page, streams: Strea
     page.streamRetry(performance.now());
     acted();
   });
+  const [unloaded, unloadedWhy] = [element("p", "unloaded"), element("output")];
+  const afresh = button("again", "Open again", () => {
+    if (!shown) return;
+    open(shown.session, shown.label);
+    page.streamReopen(performance.now());
+    acted();
+  });
   const [form, words, send, note] = [element("form", "reply"), element("textarea"), element("button", "send"), element("output", "note")];
   crew.setAttribute("aria-label", "Crew");
   words.rows = 1;
   head.append(title, role, crew);
   follows.append(says, again);
+  unloaded.append(unloadedWhy, afresh);
+  unloaded.hidden = true;
   form.append(words, send, note);
-  root.replaceChildren(head, body, follows, form);
+  root.replaceChildren(head, body, unloaded, follows, form);
 
   let shown: Shown | undefined;
   function close() {
     shown?.leave?.();
     shown?.widget.destroy();
     shown = undefined;
+    unloaded.hidden = true;
     delete root.dataset.read;
   }
 
@@ -49,17 +60,21 @@ export function createConversation(root: HTMLElement, page: Page, streams: Strea
     close();
     const mine: Shown = {
       session,
+      label,
       widget: new ConversationWidget(body, core, {
         label,
         onLoadEarlier(request) {
           streams.earlier(session, request.before).then(
             (part) => {
+              if (shown !== mine) return;
               mine.widget.loadedEarlier(request, part);
-              if (shown === mine && note.textContent!.startsWith(UNLOADED)) say(note, "");
+              unloaded.hidden = true;
             },
             (error: unknown) => {
+              if (shown !== mine) return;
               mine.widget.loadEarlierFailed(request);
-              if (shown === mine) say(note, `${UNLOADED}: ${error instanceof Error ? error.message : error}`);
+              say(unloadedWhy, `${UNLOADED}: ${error instanceof Error ? error.message : error}`);
+              unloaded.hidden = false;
             },
           );
         },

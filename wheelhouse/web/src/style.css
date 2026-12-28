@@ -267,7 +267,7 @@ body {
 .conversation {
   --width: 50rem;
   display: grid;
-  grid-template: auto minmax(0, 1fr) auto auto / minmax(0, 1fr);
+  grid-template: auto minmax(0, 1fr) auto auto auto / minmax(0, 1fr);
   min-height: 0;
   --fearnought-text: var(--fg);
   --fearnought-muted: var(--muted);
@@ -278,7 +278,7 @@ body {
   --fearnought-width: var(--width);
   --fearnought-inset: 24px;
 }
-.conversation > :is(header, .follows, .reply) {
+.conversation > :is(header, .unloaded, .follows, .reply) {
   box-sizing: border-box;
   width: 100%;
   max-width: var(--width);
@@ -325,8 +325,13 @@ body {
   grid-area: 2 / 1;
   min-height: 0;
 }
-.follows {
+.unloaded {
   grid-row: 3;
+  padding-block: 6px;
+  color: var(--attention);
+}
+.follows {
+  grid-row: 4;
   padding-block: 6px;
 }
 /* With nothing read yet it is all there is to see, over the empty conversation. */
@@ -348,7 +353,7 @@ body {
   text-decoration: underline;
 }
 .conversation > .reply {
-  grid-row: 4;
+  grid-row: 5;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 6px 8px;
