@@ -1,5 +1,5 @@
-//! The scripts that keep a crew's Rust builds within its share of the machine. Every published
-//! version of the tools holds them ([`crate::tools`]).
+//! The scripts that keep a crew's Rust builds within its share of the machine. They are
+//! published beside the tools ([`crate::tools`]).
 
 /// Cargo invokes this with the rustc path as its first argument. Keeping the
 /// linker option in a wrapper leaves repository Cargo config and RUSTFLAGS to
@@ -11,6 +11,6 @@ pub const RUSTC_WRAPPER: &str = include_str!("scripts/rustc-wrapper");
 /// Builds dependencies without debug information.
 pub const CARGO_SHIM: &str = include_str!("scripts/cargo");
 
-/// Where a version of the tools holds them. The shim's directory is for `PATH`.
+/// Where they are published. The shim's directory is for `PATH`.
 pub const DIRECTORY: &str = "rust-build-limits";
 pub const SCRIPTS: [(&str, &str); 2] = [("cargo", CARGO_SHIM), ("rustc-wrapper", RUSTC_WRAPPER)];

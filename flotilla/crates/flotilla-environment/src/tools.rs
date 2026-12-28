@@ -30,6 +30,7 @@ impl Version {
     pub fn new(composition: &Composition, files: impl IntoIterator<Item = (PathBuf, PathBuf, String)>) -> Self {
         let recorded = files.into_iter().map(|(path, source, sha256)| (path, (source, sha256))).collect::<BTreeMap<_, _>>();
         let mut name = Sha256::new();
+        // The build limits count too: a vessel is sent them only with another version.
         let scripts = rust_build_limits::SCRIPTS.iter().flat_map(|(script, contents)| [script.as_bytes(), contents.as_bytes()]);
         for part in recorded.iter().flat_map(|(path, (_, sha256))| [path.as_os_str().as_encoded_bytes(), sha256.as_bytes()]).chain(scripts)
         {
@@ -45,7 +46,7 @@ impl Version {
 
     /// The directories a vessel has of the published tools, relative to where they are published.
     pub fn directories(&self) -> impl Iterator<Item = &Path> {
-        std::iter::once(Path::new("tools")).chain(self.exposed.iter().map(PathBuf::as_path))
+        [Path::new("tools"), Path::new(rust_build_limits::DIRECTORY)].into_iter().chain(self.exposed.iter().map(PathBuf::as_path))
     }
 
     /// The stable entry points: what each exposed directory holds directly.
@@ -64,15 +65,27 @@ impl Version {
             fs::create_dir_all(destination.parent().expect("a published path has a parent"))?;
             fs::copy(source, &destination).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", source.display())))?;
         }
-        let scripts = directory.join(rust_build_limits::DIRECTORY);
-        fs::create_dir_all(&scripts)?;
-        for (script, contents) in rust_build_limits::SCRIPTS {
-            let destination = scripts.join(script);
-            fs::write(&destination, contents)?;
-            fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))?;
-        }
         Ok(())
     }
+}
+
+/// Write the build limits where vessels' variables name them. They lie beside the versions, not in
+/// one: `current` may come to name a version of an older release, which would have none, and a
+/// vessel's builds need them still.
+fn write_build_limits(root: &Path) -> io::Result<()> {
+    let directory = root.join(rust_build_limits::DIRECTORY);
+    fs::create_dir_all(&directory)?;
+    for (script, contents) in rust_build_limits::SCRIPTS {
+        let destination = directory.join(script);
+        if fs::read(&destination).is_ok_and(|held| held == contents.as_bytes()) {
+            continue;
+        }
+        let staged = directory.join(".next");
+        fs::write(&staged, contents)?;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+        fs::rename(staged, destination)?;
+    }
+    Ok(())
 }
 
 /// How an entry point at `link` (relative to where the tools are published) names the current version.
@@ -93,6 +106,7 @@ pub fn publish(root: &Path, version: &Version) -> io::Result<PathBuf> {
         version.write(&staging)?;
         fs::rename(&staging, &target)?;
     }
+    write_build_limits(root)?;
     let links = version.entry_points();
     for path in &links {
         fs::create_dir_all(root.join(path).parent().expect("an entry point has a parent"))?;
@@ -342,8 +356,11 @@ mod tests {
         write_source(&source, b"new");
         assert_ne!(publish(&root, &version(&source)).unwrap(), first);
         assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"new");
+        // An older release's version has no build limits, and vessels keep them when it is current.
+        fs::create_dir(root.join("tools/older")).unwrap();
+        link(&root.join("tools/current"), Path::new("older")).unwrap();
         for (script, contents) in rust_build_limits::SCRIPTS {
-            let script = root.join("tools/current").join(rust_build_limits::DIRECTORY).join(script);
+            let script = root.join(rust_build_limits::DIRECTORY).join(script);
             assert_eq!(fs::read_to_string(&script).unwrap(), contents);
             assert_eq!(fs::metadata(script).unwrap().permissions().mode() & 0o777, 0o755);
         }

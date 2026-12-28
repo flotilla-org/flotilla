@@ -33,8 +33,8 @@ const ENVIRONMENT_GUEST_PREFIX: &str = "/opt/flotilla";
 /// `contained-cleat/<environment>`. A vessel layer delivered through its agent (drydock) names
 /// its own prefix instead, which the vessel's user owns (#4750).
 pub(crate) const ENVIRONMENT_CLEAT_RUNTIME_DIR: &str = "/var/lib/flotilla/cleat";
-/// The Rust build limits a container runs, in whichever version of the tools it has.
-pub(crate) const CONTAINED_RUST_BUILD_LIMITS: &str = "/opt/flotilla/tools/current/rust-build-limits";
+/// The Rust build limits a container runs, whichever version of the tools it has.
+pub(crate) const CONTAINED_RUST_BUILD_LIMITS: &str = "/opt/flotilla/rust-build-limits";
 
 #[async_trait]
 pub(crate) trait EnvironmentToolFactory: Send + Sync {
@@ -234,7 +234,7 @@ pub(crate) async fn stage_local_rustc_wrapper_async(state_dir: PathBuf) -> Resul
         .map_err(|error| format!("stage rustc wrapper task: {error}"))?
 }
 
-/// Its scripts come with the generation tools; what is this vessel's own is its share.
+/// Its scripts are published beside the generation tools; what is this vessel's own is its share.
 struct RustBuildLimitsTool;
 #[async_trait]
 impl EnvironmentToolFactory for RustBuildLimitsTool {
@@ -320,11 +320,13 @@ pub(crate) mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             mapped,
-            ["tools", "bin", "lib", "share/terminfo"].map(|directory| (factory.root.join(directory), prefix.join(directory))).to_vec()
+            ["tools", "rust-build-limits", "bin", "lib", "share/terminfo"]
+                .map(|directory| (factory.root.join(directory), prefix.join(directory)))
+                .to_vec()
         );
         assert!(layer.assets.iter().all(|asset| asset.kind == EnvironmentToolAssetKind::Directory && !asset.requires_mount()));
         assert!(layer.environment.is_empty());
-        // The build limits a container is told of are in the version it has.
+        // The build limits a container is told of are published where it mounts them.
         let limits = RustBuildLimitsTool.prepare("vessel", &TestToolContext).await.unwrap();
         let wrapper = limits.executable.as_path().strip_prefix(ENVIRONMENT_GUEST_PREFIX).unwrap();
         assert_eq!(fs::read_to_string(factory.root.join(wrapper)).unwrap(), RUSTC_WRAPPER);

@@ -917,10 +917,10 @@ upgrade in place. The delivered library uses the Linux SONAME
 A native macOS dylib is not a Linux Docker vessel runtime asset.
 
 Local Docker binds the provider-owned `environment-tools/fleet` directories
-`tools`, `bin`, `lib`, and `share/terminfo` to matching `/opt/flotilla` children,
+`tools`, `rust-build-limits`, `bin`, `lib`, and `share/terminfo` to matching `/opt/flotilla` children,
 read-only to the vessel. This preserves the image's sibling harness paths. The
 provider publishes immutable `tools/<version>/` trees containing
-`bin`, `lib`, `share/terminfo` and `rust-build-limits`. A version is named by the
+`bin`, `lib` and `share/terminfo`. A version is named by the
 checksums in the release's guest catalog, which the installer verified, so one
 already published is not read or copied again. Relative entries in the stable real delivery
 directories follow one atomically replaced `tools/current` link. CLI invocations see the new generation immediately. Cleat's candidate RPATH
