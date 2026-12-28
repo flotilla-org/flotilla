@@ -143,6 +143,7 @@ const CSS_TEXT = `
   .fearnought .fn-strong, .fearnought legend { font-weight: 600; }
   .fearnought .fn-detail { color: var(--_muted); font-size: 0.9em; }
   .fearnought .fn-choice { display: grid; grid-template-columns: auto 1fr; column-gap: 0.6em; padding: 0.45em 0.6em; border: 1px solid var(--_border); border-radius: 6px; cursor: pointer; }
+  .fearnought .fn-choice:not(:has(:enabled)) { cursor: default; }
   .fearnought .fn-choice:has(:checked) { border-color: var(--_accent); }
   .fearnought .fn-choice input { margin: 0.35em 0 0; accent-color: var(--_accent); }
   .fearnought .fn-choice .fn-detail { grid-column: 2; }
