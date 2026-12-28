@@ -405,6 +405,47 @@ mod tests {
             let refused = expand(&syn::parse2(case.clone()).expect("parse")).expect_err("refused").to_string();
             assert!(refused.contains(SUPPORTED), "{case} was refused without naming the list: {refused}");
         }
+        for case in [
+            quote!(
+                #[serde(rename_all = "camelCase")]
+                struct A {
+                    a: u8,
+                }
+            ),
+            quote!(
+                #[serde(tag = "kind")]
+                struct A {
+                    a: u8,
+                }
+            ),
+            quote!(
+                #[serde(content = "value")]
+                struct A {
+                    a: u8,
+                }
+            ),
+            quote!(
+                enum A {
+                    #[serde(rename_all = "camelCase")]
+                    B { a: u8 },
+                }
+            ),
+            quote!(
+                enum A {
+                    #[serde(tag = "kind")]
+                    B { a: u8 },
+                }
+            ),
+            quote!(
+                enum A {
+                    #[serde(content = "value")]
+                    B { a: u8 },
+                }
+            ),
+        ] {
+            let refused = expand(&syn::parse2(case.clone()).expect("parse")).expect_err("refused").to_string();
+            assert!(refused.contains(ENUM_ALONE), "{case} was refused for another reason: {refused}");
+        }
         let numbered = quote!(
             struct A {
                 #[shape(number = 1)]
