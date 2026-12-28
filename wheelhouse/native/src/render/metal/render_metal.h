@@ -78,6 +78,9 @@ struct R_MTL_Tex2D
   const void *read_lease;
   void (*hold_read)(const void *);
   void (*end_read)(const void *);
+#if WH_PRISM_PAGES
+  void (*read_result)(const void *, U32);
+#endif
   R_ResourceKind kind;
   R_Tex2DFormat format;
   Vec2S32 size;
