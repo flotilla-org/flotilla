@@ -1049,7 +1049,7 @@ uishell_sidebar_cards_ui_at(RD_WindowState *ws, U64 now, B32 window_focused, B32
       Rng2F32 title = r2f32p(visible.x0, visible.y0, visible.x1, Min(visible.y1, visible.y0+ui_top_font_size()*2.f));
       over = ui_pointed_at(box) && contains_2f32(had_cap ? visible : title, mouse);
       UI_Box *cap = ui_box_from_key(c->cap.key);
-      over |= had_cap && (ui_pointed_at(cap) || (ui_state->pointer_is_pressed && ui_box_has_holder(cap)));
+      over |= had_cap && ui_engaged(cap);
       over |= !ui_key_match(c->menu, ui_key_zero()) && ui_ctx_menu_is_open(c->menu);
       // Not while a card above it has the pointer.
       for(U64 i = 0; i < ArrayCount(state->cards); i++)

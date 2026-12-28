@@ -1128,6 +1128,7 @@ internal U64               ui_box_char_pos_from_xy(UI_Box *box, Vec2F32 xy);
 internal void ui_pointer_holder_update(void);
 internal B32 ui_box_has_holder(UI_Box *box);
 internal B32 ui_pointed_at(UI_Box *box);
+internal B32 ui_engaged(UI_Box *box);
 internal UI_Signal ui_signal_from_box(UI_Box *box);
 
 ////////////////////////////////
