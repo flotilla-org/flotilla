@@ -17,8 +17,11 @@ pub use rigging_stream::{ByteStream, RawStream};
 use serde::{Deserialize, Serialize};
 pub use tender_types::{
     Availability, BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Route, Scope, UnavailableReason, api, paths,
+    protection,
 };
 use tokio::sync::mpsc;
+
+use crate::protection::Carried;
 
 pub mod authorized;
 pub mod bridge;
@@ -83,6 +86,11 @@ pub struct Lease {
 #[async_trait]
 pub trait Dial: Send + Sync {
     async fn dial(&self, instance: &Fingerprint) -> io::Result<ByteStream>;
+
+    /// What carries the streams this opens, as far as it sees. `None` is not known.
+    fn carried(&self) -> Option<Carried> {
+        None
+    }
 }
 
 /// Routes for relaying. The next hop toward `host` is either `host` itself or
@@ -105,6 +113,10 @@ pub struct Published {
 pub struct Incoming {
     pub caller: Fingerprint,
     pub via: Option<Fingerprint>,
+    /// What carried it on this instance's own link, where this instance saw
+    /// that: it opened the stream itself. A stream that arrived at the peer
+    /// socket may have come over SSH or not, which nothing there says.
+    pub carried: Option<Carried>,
     pub stream: ByteStream,
 }
 

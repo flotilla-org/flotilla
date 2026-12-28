@@ -94,6 +94,12 @@ if [ -n "${wheelhouse+x}" ]; then
   overview_flags=""
   if [[ "$host_os" = Darwin && "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]]; then
     overview_flags="$overview_flags --features wheelhouse-ffi/prism"
+    if [[ "${WHEELHOUSE_PRISM_PAGES:-0}" = 1 ]]; then
+      overview_flags="$overview_flags --features wheelhouse-ffi/world-pages"
+    fi
+    if [[ "${WHEELHOUSE_PRISM_CONTROLS:-0}" = 1 ]]; then
+      overview_flags="$overview_flags --features wheelhouse-ffi/prism-controls"
+    fi
   fi
   cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi $overview_flags -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
   core_lib_dir="$core_target_dir/$core_target/$cargo_profile"
@@ -240,6 +246,9 @@ then
   fi
   if [[ "$host_os" = Darwin && "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]]; then
     compile="$compile -DWH_PRISM=1"
+    if [[ "${WHEELHOUSE_PRISM_PAGES:-0}" = 1 ]]; then
+      compile="$compile -DWH_PRISM_PAGES=1"
+    fi
     if [[ -n "${ingress_replay+x}" ]]; then
       compile="$compile -DWH_INGRESS_REPLAY=1"
     fi

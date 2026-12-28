@@ -164,8 +164,7 @@ pub enum LocalRecipe {
     },
     /// An agent thread watched through the Tender publication `name` in
     /// `scope` of its producer, whose label is `agent-view`. The viewer binds
-    /// it through its own Tender instance, so it is a socket on this machine
-    /// whichever host carries the producer (`wheelhouse-ffi` computes the path).
+    /// it through its own Tender instance, whichever host carries the producer.
     AgentBinding {
         scope: String,
         name: String,

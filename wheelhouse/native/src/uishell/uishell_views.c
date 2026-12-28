@@ -3267,6 +3267,9 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
             for(U32 j = 0; j < b->count; j++)
             {
               if(b->views[j] != view_cfg->id) {continue;}
+#if WH_PRISM_PAGES
+              b->bucket_frame[j]=rd_state->frame_index;
+#endif
               fprintf(stderr,"Bucket shell=%llu slot=%u generation=%llu\n",
                       (unsigned long long)rd_state->frame_index,j,(unsigned long long)tv->cell_cache.render_generation);
               break;

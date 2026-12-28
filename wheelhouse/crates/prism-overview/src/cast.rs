@@ -188,6 +188,16 @@ impl Models {
         let source = self.source(group, current);
         self.name.clear();
         write!(self.name, "platform/{group}").unwrap();
+        self.put(placements, source, origin);
+    }
+
+    pub fn backdrop(&mut self, placements: &mut Assemblies, source: std::sync::Arc<Mesh>) {
+        self.name.clear();
+        self.name.push_str("background");
+        self.put(placements, source, Vec3::ZERO);
+    }
+
+    fn put(&mut self, placements: &mut Assemblies, source: std::sync::Arc<Mesh>, origin: Vec3) {
         let here = placements.entries().nth(self.next).map(|(id, _)| id);
         let id = match here.filter(|&id| placements.name(id) == Some(self.name.as_str())).or_else(|| placements.resolve(&self.name)) {
             Some(id) => {

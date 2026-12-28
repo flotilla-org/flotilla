@@ -4,7 +4,8 @@
 //! reach is a relay has no agent socket at the guest path (drydock's `local`
 //! module keeps one in each vessel's directory): its host carries the
 //! connection, so the agent is opened through drydock's relay route instead,
-//! as drydock's own agent client does.
+//! as drydock's own agent client does. Drydock installs the vessel's agent, and
+//! alone decides which build it runs.
 use super::*;
 use crate::environment::agent::{
     client::{AgentClient, ByteStream},
@@ -25,8 +26,6 @@ pub(super) struct DrydockAgentConnector {
     pub socket: PathBuf,
     pub timeout: Duration,
     pub platform: wire::Platform,
-    /// The agent build for `platform`, read once and shared by the instance's vessels.
-    pub executable: Arc<tokio::sync::OnceCell<Vec<u8>>>,
     /// Where the latest connection went.
     pub report: Arc<std::sync::Mutex<Option<AgentConnectionReport>>>,
     /// Whether the vessel's reach is a relay, asked of drydock once: a provider
@@ -37,7 +36,6 @@ pub(super) struct DrydockAgentConnector {
 #[async_trait]
 impl AgentConnector for DrydockAgentConnector {
     async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
-        let build = agent_build(&self.executable, &self.platform).await?;
         let exposures = &self.exposures;
         let (connected, endpoint, mode) = if self.relayed().await? {
             // Each attempt is its own relayed connection.
@@ -52,7 +50,7 @@ impl AgentConnector for DrydockAgentConnector {
             };
             let connected = self
                 .link
-                .connect(&mut open, &self.platform, build, self.timeout)
+                .connect_running(&mut open, &self.platform, self.timeout)
                 .await
                 .map_err(|cause| format!("agent through drydock relay: {cause}"))?;
             (connected, RELAY_MODE.to_string(), RELAY_MODE)
@@ -63,7 +61,7 @@ impl AgentConnector for DrydockAgentConnector {
                 let local = local.clone();
                 Box::pin(async move { Ok(Box::new(tokio::net::UnixStream::connect(&local).await?) as ByteStream) }) as _
             };
-            let connected = self.link.connect(&mut open, &self.platform, build, self.timeout).await.map_err(|cause| match &error {
+            let connected = self.link.connect_running(&mut open, &self.platform, self.timeout).await.map_err(|cause| match &error {
                 Some(error) => format!("agent through drydock: {cause}; exposure {:?}: {}", error.code, error.reason),
                 None => format!("agent through drydock: {cause}"),
             })?;
@@ -92,17 +90,4 @@ impl DrydockAgentConnector {
             .await
             .copied()
     }
-}
-
-/// The agent build for `platform`: the installed generation's companion, read
-/// once into `cell` unless the instance was given one.
-pub(super) async fn agent_build<'a>(cell: &'a tokio::sync::OnceCell<Vec<u8>>, platform: &wire::Platform) -> Result<&'a [u8], String> {
-    cell.get_or_try_init(|| async { installed_agent_build(platform).await }).await.map(Vec::as_slice)
-}
-
-/// The installed generation's agent companion for `platform`: the one build
-/// both drydock and this adapter push, so neither replaces the other's.
-pub async fn installed_agent_build(platform: &wire::Platform) -> Result<Vec<u8>, String> {
-    let path = crate::guest_tools::GuestTools::installed(platform)?.agent();
-    tokio::fs::read(&path).await.map_err(|cause| format!("drydock-agent companion {} unavailable: {cause}", path.display()))
 }

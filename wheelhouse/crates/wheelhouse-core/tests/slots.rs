@@ -190,7 +190,6 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
         role: None,
     };
     let tab = |key: &str, spec: Option<ViewSpec>| SyncTab { key: key.into(), spec: spec.map(Ok), docked: false, overridden: false };
-    let socket = |_: &str, _: &str| None;
     // The user closed b's tab, and a new View, u:1, opened beside a. Nothing
     // was placed and no space changed: the host has nothing to follow. The
     // provider's a follows it, and b's slot is a provider's, so it is
@@ -202,7 +201,7 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
         doc: doc.clone(),
         expected: None,
     };
-    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    let synced = sidebar.sync_workspace(worker(), &sync).unwrap();
     assert_eq!(synced.follows, [Follows::Yes, Follows::No]);
     assert!(synced.errors.is_empty());
     assert!(synced.commit.unwrap().is_ok());
@@ -223,7 +222,7 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
         doc,
         expected: Some(1),
     };
-    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    let synced = sidebar.sync_workspace(worker(), &sync).unwrap();
     assert_eq!(synced.follows, [Follows::No, Follows::No]);
     assert!(synced.commit.unwrap().is_ok());
     assert!(synced.follow);
@@ -239,7 +238,7 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
         doc: row(vec![tabs("1", &["a", "u:1"])]),
         expected: None,
     };
-    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    let synced = sidebar.sync_workspace(worker(), &sync).unwrap();
     assert!(synced.commit.unwrap().is_ok() && synced.follow);
     assert_eq!(keys(&sidebar), ["a", "u:1", "u:2"]);
 
@@ -252,14 +251,14 @@ fn a_sync_sets_slots_removes_closed_ones_and_commits() {
         doc: row(vec![tabs("1", &["a", "u:1"])]),
         expected: None,
     };
-    let synced = sidebar.sync_workspace(worker(), &sync, &socket).unwrap();
+    let synced = sidebar.sync_workspace(worker(), &sync).unwrap();
     assert_eq!(synced.follows, [Follows::Unchanged, Follows::No]);
     assert_eq!(synced.errors, ["unusable"]);
     assert!(synced.commit.is_none());
     assert_eq!(sidebar.arrangement(worker()).unwrap().generation, generation);
     assert_eq!(keys(&sidebar), ["a", "u:1", "u:2"]);
     // A workspace the core doesn't know fails.
-    assert!(sidebar.sync_workspace("01920a6b-0000-7000-8000-000000000000".parse().unwrap(), &sync, &socket).is_err());
+    assert!(sidebar.sync_workspace("01920a6b-0000-7000-8000-000000000000".parse().unwrap(), &sync).is_err());
 }
 
 #[test]

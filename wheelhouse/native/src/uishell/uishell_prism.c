@@ -6,23 +6,24 @@ extern void wh_prism_free(void *);
 extern _Bool wh_prism_pending(void *, U64 *);
 
 internal R_Handle
-uishell_prism_retain(UIShell_SidebarState *s,void *raw)
+uishell_prism_import(void *raw,const void *lease,void (*hold)(const void *),void (*release)(const void *))
 {
   id<MTLTexture> image = (id<MTLTexture>)raw;
   R_Handle handle = {0};
-  if(!image || image.device != r_mtl_state->device) { return handle; }
+  if(!image || image.device != r_mtl_state->device)
+  {
+    if(lease) {release(lease);}
+    return handle;
+  }
   MutexScopeW(r_mtl_state->device_rw_mutex)
   {
     R_MTL_Tex2D *tex = r_mtl_state->free_tex2d;
     if(tex) { SLLStackPop(r_mtl_state->free_tex2d); }
     else { tex = push_array_no_zero(r_mtl_state->arena, R_MTL_Tex2D, 1); }
     MemoryZeroStruct(tex);
-    if(s->prism_pool)
-    {
-      tex->read_lease = wh_prism_acquire(s->prism);
-      tex->hold_read = wh_prism_hold;
-      tex->end_read = wh_prism_complete;
-    }
+    tex->read_lease = lease;
+    tex->hold_read = hold;
+    tex->end_read = release;
     tex->texture = [image retain];
     tex->kind = R_ResourceKind_Dynamic;
     tex->format = R_Tex2DFormat_RGBA8;
@@ -30,6 +31,14 @@ uishell_prism_retain(UIShell_SidebarState *s,void *raw)
     handle = r_mtl_handle_from_tex2d(tex);
   }
   return handle;
+}
+
+internal R_Handle
+uishell_prism_retain(UIShell_SidebarState *s,void *raw)
+{
+  const void *lease = s->prism_pool ? wh_prism_acquire(s->prism) : 0;
+  if(s->prism_pool && !lease) {return r_handle_zero();}
+  return uishell_prism_import(raw,lease,wh_prism_hold,wh_prism_complete);
 }
 
 typedef struct { R_Handle image; Rng2F32 local, uv; } UIShell_PrismDraw;

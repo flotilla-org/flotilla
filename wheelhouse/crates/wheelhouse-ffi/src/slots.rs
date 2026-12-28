@@ -1,6 +1,7 @@
 //! A workspace's slots, their plans, portable Target Resolutions and its
 //! Workspace Overlay. Every call names a registered workspace.
 use super::*;
+use tender_types::PublicationId;
 use wheelhouse_core::managed::SlotPlan;
 use wheelhouse_core::slots::SlotInfo;
 use wheelhouse_core::suggested_layout::{
@@ -24,10 +25,10 @@ pub const WHEELHOUSE_SLOT_FACET: u32 = 4;
 /// daemon's publication (cleat_scope, cleat_name, cleat_session; cleat_socket
 /// is the Binding's socket on this machine, output only).
 pub const WHEELHOUSE_SLOT_CLEAT_BINDING: u32 = 5;
-/// An agent thread watched over the Agent View protocol (endpoint, a Local
-/// Endpoint's socket, agent_thread, and agent_transport and agent_host). A
-/// thread published through Tender plans as a local endpoint at the
-/// publication's Binding socket, empty when this machine has none to compute.
+/// An agent thread watched over the Agent View protocol (endpoint,
+/// agent_thread, and agent_transport and agent_host). endpoint is a Local
+/// Endpoint's socket or, where agent_transport is "tender", the producer's
+/// Tender publication, <scope>:<name>, whichever host carries it.
 pub const WHEELHOUSE_SLOT_AGENT_SESSION: u32 = 6;
 /// State document document_key of the agent session the host slot
 /// relative_to shows now (#706): it follows the host, and is HELD while the
@@ -119,8 +120,9 @@ pub struct ViewSpecView {
     pub cleat_runtime_root: Text,
     pub cleat_daemon: Text,
     pub agent_thread: Text,
-    /// WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty) or "ssh", and the
-    /// ssh destination, empty when local.
+    /// WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty), "tender", or "ssh",
+    /// which a saved View may still name and nothing reads; and the ssh
+    /// destination, empty for any other.
     pub agent_transport: Text,
     pub agent_host: Text,
     /// WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
@@ -203,24 +205,29 @@ impl ViewSpecView {
                 name: self.cleat_name.read()?,
                 session: self.cleat_session.read()?,
             }),
-            WHEELHOUSE_SLOT_AGENT_SESSION => Content::Local(LocalRecipe::AgentSession {
-                transport: agent_transport(&self.agent_transport.read()?)?,
-                host: self.agent_host.read()?,
-                endpoint: self.endpoint.read()?,
-                thread: self.agent_thread.read()?,
-            }),
+            WHEELHOUSE_SLOT_AGENT_SESSION => {
+                let thread = self.agent_thread.read()?;
+                Content::Local(match agent_endpoint(&self.agent_transport.read()?, self.endpoint.read()?)? {
+                    AgentEndpoint::Published(id) => LocalRecipe::AgentBinding { scope: id.scope.0, name: id.name, thread },
+                    AgentEndpoint::At(transport, endpoint) => {
+                        LocalRecipe::AgentSession { transport, host: self.agent_host.read()?, endpoint, thread }
+                    }
+                })
+            }
             WHEELHOUSE_SLOT_HOST_DOCUMENT => {
                 Content::HostDocument { relative_to: self.relative_to.read()?, key: self.document_key.read()? }
             }
             WHEELHOUSE_SLOT_SELECTION => Content::Selection { of: self.relative_to.read()? },
             WHEELHOUSE_SLOT_TEXT => Content::Local(LocalRecipe::Text { markdown: self.text.read()? }),
-            WHEELHOUSE_SLOT_AGENT_DOCUMENT => Content::Local(LocalRecipe::AgentDocument {
-                transport: agent_transport(&self.agent_transport.read()?)?,
-                host: self.agent_host.read()?,
-                endpoint: self.endpoint.read()?,
-                thread: self.agent_thread.read()?,
-                key: self.document_key.read()?,
-            }),
+            WHEELHOUSE_SLOT_AGENT_DOCUMENT => {
+                let (thread, key) = (self.agent_thread.read()?, self.document_key.read()?);
+                Content::Local(match agent_endpoint(&self.agent_transport.read()?, self.endpoint.read()?)? {
+                    AgentEndpoint::Published(id) => LocalRecipe::AgentBindingDocument { scope: id.scope.0, name: id.name, thread, key },
+                    AgentEndpoint::At(transport, endpoint) => {
+                        LocalRecipe::AgentDocument { transport, host: self.agent_host.read()?, endpoint, thread, key }
+                    }
+                })
+            }
             other => return Err(format!("unknown slot content kind {other}")),
         };
         Ok(ViewSpec {
@@ -232,22 +239,24 @@ impl ViewSpecView {
 }
 
 /// Output text a ViewSpecView borrows: argv as a Text array and as the line
-/// the shell runs, and a computed Binding socket.
+/// the shell runs, a computed Binding socket, and a publication as text.
 #[derive(Default)]
 pub(crate) struct SpecStorage {
     argv: Vec<Text>,
     line: String,
     socket: String,
+    publication: String,
 }
 
 /// The Local Endpoint of the Tender Binding of the publication `name` in
 /// `scope`, on this machine whichever host carries the daemon: a socket path,
 /// or a pipe name on Windows. None where there is no Tender runtime directory
-/// to compute it under.
+/// to compute it under. Only for Cleat, which is handed a path until it takes
+/// a stream (flotilla-org/cleat#435); anything else opens the publication.
 #[cfg(any(unix, windows))]
 pub(crate) fn binding_socket(scope: &str, name: &str) -> Option<String> {
     let runtime = tender_types::paths::runtime_dir_from_env().ok()?;
-    let path = tender_types::paths::binding_path(&runtime, &tender_types::PublicationId::new(scope, name));
+    let path = tender_types::paths::binding_path(&runtime, &PublicationId::new(scope, name));
     // Tender hashes a name that would not fit an endpoint, but a runtime
     // directory too long for any Binding leaves nothing to attach through.
     path.into_os_string().into_string().ok().filter(|path| path.len() <= tender_types::paths::MAX_ENDPOINT)
@@ -308,16 +317,16 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
         }
         LocalRecipe::AgentBinding { scope, name, thread } => {
             out.content = WHEELHOUSE_SLOT_AGENT_SESSION;
-            storage.socket = binding_socket(scope, name).unwrap_or_default();
-            out.endpoint = Text::borrowed(&storage.socket);
-            out.agent_transport = Text::borrowed(CleatTransport::Local.as_str());
+            storage.publication = PublicationId::new(scope, name).to_string();
+            out.endpoint = Text::borrowed(&storage.publication);
+            out.agent_transport = Text::borrowed(TENDER);
             out.agent_thread = Text::borrowed(thread);
         }
         LocalRecipe::AgentBindingDocument { scope, name, thread, key } => {
             out.content = WHEELHOUSE_SLOT_AGENT_DOCUMENT;
-            storage.socket = binding_socket(scope, name).unwrap_or_default();
-            out.endpoint = Text::borrowed(&storage.socket);
-            out.agent_transport = Text::borrowed(CleatTransport::Local.as_str());
+            storage.publication = PublicationId::new(scope, name).to_string();
+            out.endpoint = Text::borrowed(&storage.publication);
+            out.agent_transport = Text::borrowed(TENDER);
             out.agent_thread = Text::borrowed(thread);
             out.document_key = Text::borrowed(key);
         }
@@ -333,13 +342,24 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
     storage
 }
 
-/// An agent session's transport as a host passes it: empty is local, as
-/// from a host that predates it (#737).
-pub(crate) fn agent_transport(text: &str) -> Result<CleatTransport, String> {
-    match text {
-        "" => Ok(CleatTransport::Local),
-        text => CleatTransport::parse(text).ok_or_else(|| format!("unknown agent transport {text:?}")),
-    }
+/// The agent transport whose endpoint is a Tender publication.
+const TENDER: &str = "tender";
+
+/// Where an agent session is, as a host names it.
+pub(crate) enum AgentEndpoint {
+    Published(PublicationId),
+    At(CleatTransport, String),
+}
+
+/// `endpoint` over `transport` as a host passes them: empty is local, as from
+/// a host that predates it (#737).
+pub(crate) fn agent_endpoint(transport: &str, endpoint: String) -> Result<AgentEndpoint, String> {
+    let transport = match transport {
+        TENDER => return endpoint.parse().map(AgentEndpoint::Published).map_err(|error| format!("{error}")),
+        "" => CleatTransport::Local,
+        text => CleatTransport::parse(text).ok_or_else(|| format!("unknown agent transport {text:?}"))?,
+    };
+    Ok(AgentEndpoint::At(transport, endpoint))
 }
 
 fn spec_view(spec: &ViewSpec) -> (ViewSpecView, SpecStorage) {

@@ -1627,7 +1627,6 @@ fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> Arc<DrydockEnvir
     Arc::new(
         DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
             .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
-            .with_agent_build(BUILD.to_vec())
             .with_guest_agent_socket(root.join("vessel/agent.sock")),
     )
 }

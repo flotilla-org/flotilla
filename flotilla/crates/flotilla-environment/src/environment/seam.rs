@@ -44,9 +44,19 @@ pub enum UnknownReason {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ObservationState {
     Running,
-    Stopped { cause: StoppedCause },
-    Gone { cause: GoneCause },
-    Unknown { reason: UnknownReason },
+    /// `cause` is none where the provider states none: it is not known, and never guessed.
+    Stopped {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<StoppedCause>,
+    },
+    /// `cause` is none as for `Stopped`.
+    Gone {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cause: Option<GoneCause>,
+    },
+    Unknown {
+        reason: UnknownReason,
+    },
 }
 
 /// Runtime-only observation payload; not a wire or stored resource shape.

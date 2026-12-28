@@ -1,10 +1,9 @@
 //! `flotilla web`: browser access to the daemon's loopback HTTP listener (ADR 0065).
 
-#[cfg(unix)]
-use std::path::Path;
-
 use color_eyre::{eyre::eyre, Result};
 use flotilla_cli::cli::args::{Cli, WebSubCommand};
+#[cfg(unix)]
+use flotilla_client::DaemonEndpoint;
 
 /// The router path that mints one-time login codes; only the main Unix socket may call it.
 #[cfg(unix)]
@@ -16,7 +15,7 @@ pub(crate) async fn run_web_command(cli: &Cli, command: WebSubCommand) -> Result
             cli.require_local_daemon("web login")?;
             #[cfg(unix)]
             {
-                println!("{}", mint_login_url(&cli.socket_path()).await?);
+                println!("{}", mint_login_url(&DaemonEndpoint::Local(cli.socket_path())).await?);
                 Ok(())
             }
             #[cfg(not(unix))]
@@ -27,11 +26,11 @@ pub(crate) async fn run_web_command(cli: &Cli, command: WebSubCommand) -> Result
     }
 }
 
-/// Ask the daemon over its Unix socket for a one-time login URL on its HTTP listener.
+/// Ask this host's daemon for a one-time login URL on its HTTP listener.
 #[cfg(unix)]
-async fn mint_login_url(socket: &Path) -> Result<String> {
+async fn mint_login_url(daemon: &DaemonEndpoint) -> Result<String> {
     let body = flotilla_cli::frontend::daemon_http::request_json(
-        socket,
+        daemon,
         flotilla_cli::frontend::daemon_http::Method::POST,
         LOGIN_CODES_PATH,
         "a login code",
@@ -50,12 +49,12 @@ mod tests {
 
     // An in-process stand-in for the daemon's route: it serves only POST on the login-codes
     // path, so a wrong method or path fails the request, and its refusal reaches the user.
-    async fn stand_in(dir: &TestSocketDir, answer: (StatusCode, serde_json::Value)) -> std::path::PathBuf {
+    async fn stand_in(dir: &TestSocketDir, answer: (StatusCode, serde_json::Value)) -> DaemonEndpoint {
         let socket = dir.socket_path("daemon.sock");
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind stand-in");
         let router = Router::new().route(LOGIN_CODES_PATH, post(move || async move { (answer.0, Json(answer.1)) }));
         tokio::spawn(async move { axum::serve(listener, router).await });
-        socket
+        DaemonEndpoint::Local(socket)
     }
 
     #[tokio::test]
@@ -76,7 +75,7 @@ mod tests {
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind stand-in");
         let router = Router::new().route(LOGIN_CODES_PATH, post(|| async { (StatusCode::FORBIDDEN, "not on this socket") }));
         tokio::spawn(async move { axum::serve(listener, router).await });
-        let error = mint_login_url(&socket).await.expect_err("plain refusal").to_string();
+        let error = mint_login_url(&DaemonEndpoint::Local(socket)).await.expect_err("plain refusal").to_string();
         assert!(error.contains("403") && error.contains("not on this socket"), "{error}");
     }
 }

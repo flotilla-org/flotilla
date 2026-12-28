@@ -382,6 +382,17 @@ r_mtl_hold_read(R_MTL_Tex2D *tex, id<MTLCommandBuffer> buffer)
     const void *lease = tex->read_lease;
     void (*end_read)(const void *) = tex->end_read;
     tex->hold_read(lease);
+#if WH_PRISM_PAGES
+    if(tex->read_result)
+    {
+      void (*result)(const void *, U32) = tex->read_result;
+      [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed){
+        result(lease,completed.status==MTLCommandBufferStatusCompleted);
+        end_read(lease);
+      }];
+      return;
+    }
+#endif
     [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed){end_read(lease);}];
   }
 }
@@ -1661,6 +1672,11 @@ r_mtl_encode_ui_pass(id<MTLCommandBuffer> command_buffer, MTLRenderPassDescripto
     }
   }
   [encoder endEncoding];
+#if WH_PRISM_PAGES
+  // The observer can replace the native mesh, so a sample of this atlas
+  // is optional. Acknowledge its write on the submitting command buffer.
+  if(to_surface && target->read_result) {r_mtl_hold_read(target,command_buffer);}
+#endif
 }
 
 // Encodes one effect: a fullscreen triangle from params->source into
