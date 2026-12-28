@@ -9,8 +9,8 @@ use std::{
 
 use parley::{
     setting::Tag, Alignment, AlignmentOptions, BaseDirection, Cluster as ParleyCluster, FontContext, FontFamily, FontFeature, FontFeatures,
-    FontStyle, FontWeight, InlineBox as ParleyBox, InlineBoxKind, Layout, LayoutContext, OverflowWrap, PositionedLayoutItem, TextStyle,
-    VerticalAlign,
+    FontStyle, FontWeight, InlineBox as ParleyBox, InlineBoxKind, Layout, LayoutContext, LineHeight, OverflowWrap, PositionedLayoutItem,
+    TextStyle, VerticalAlign,
 };
 
 use crate::{
@@ -32,11 +32,13 @@ pub struct Style<'a> {
     pub features: &'a [Feature],
     /// In points.
     pub letter_spacing: f32,
+    /// In points, whatever the fonts say; None for as they say.
+    pub line_height: Option<f32>,
 }
 
 impl Default for Style<'_> {
     fn default() -> Self {
-        Self { family: Family::Main, size: 16.0, weight: 400.0, italic: false, features: &[], letter_spacing: 0.0 }
+        Self { family: Family::Main, size: 16.0, weight: 400.0, italic: false, features: &[], letter_spacing: 0.0, line_height: None }
     }
 }
 
@@ -124,7 +126,7 @@ impl Display for Error {
             Error::BoxOutOfBounds(i) => write!(f, "inline box {i} is past the text, inside a character, or out of order"),
             Error::BadSize(i) => write!(f, "style {i} has a size that is not positive and finite"),
             Error::BadStyle(i) => {
-                write!(f, "style {i} has a weight or letter spacing that is not finite, or a weight that is not positive")
+                write!(f, "style {i} has a weight, letter spacing or line height that is not finite, or a weight or line height that is not positive")
             }
             Error::BadBox(i) => write!(f, "inline box {i} has a size or baseline that is not finite, or a negative size"),
             Error::BadWidth => write!(f, "the width is NaN"),
@@ -456,6 +458,9 @@ fn validate(input: &Input<'_>, width: f32) -> Result<Vec<StyleRun>, Error> {
     if let Some(i) = input.styles.iter().position(|s| !(s.weight.is_finite() && s.weight > 0.0 && s.letter_spacing.is_finite())) {
         return Err(Error::BadStyle(i));
     }
+    if let Some(i) = input.styles.iter().position(|s| s.line_height.is_some_and(|h| !(h.is_finite() && h > 0.0))) {
+        return Err(Error::BadStyle(i));
+    }
     if let Some(i) = input
         .boxes
         .iter()
@@ -509,6 +514,7 @@ fn text_style<'a>(style: &Style<'a>, family: &FontFamily<'static>) -> TextStyle<
             style.features.iter().map(|f| FontFeature { tag: Tag::new(&f.tag), value: f.value }).collect(),
         )),
         letter_spacing: style.letter_spacing,
+        line_height: style.line_height.map_or_else(LineHeight::default, LineHeight::Absolute),
         // A word wider than the line breaks between graphemes.
         overflow_wrap: OverflowWrap::Anywhere,
         ..TextStyle::default()

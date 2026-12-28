@@ -147,6 +147,7 @@ impl Case {
                 italic,
                 features: if no_ligatures { &NO_LIGATURES } else { &[] },
                 letter_spacing,
+                ..Style::default()
             })
             .collect::<Vec<_>>();
         let input = Input {

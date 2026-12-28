@@ -9733,6 +9733,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigging-text-field"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "rigging-text",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "rigging-tls"
 version = "0.1.0"
 dependencies = [

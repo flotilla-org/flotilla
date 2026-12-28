@@ -371,6 +371,7 @@ pub unsafe extern "C" fn wh_text_layout(
                             italic: s.italic != 0,
                             features,
                             letter_spacing: s.letter_spacing,
+                            line_height: None,
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
