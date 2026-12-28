@@ -7943,12 +7943,6 @@ third_party.rust_library(
     ],
 )
 
-alias(
-    name = "equivalent",
-    actual = ":equivalent-1",
-    visibility = ["PUBLIC"],
-)
-
 http_archive(
     name = "equivalent-1.0.3.crate",
     sha256 = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826",

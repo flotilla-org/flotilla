@@ -129,46 +129,6 @@ impl AdmissionDocument {
     }
 }
 
-/// What an admission document says of the standing role its convoy is a run of. The rest is passed
-/// over.
-#[derive(Deserialize)]
-struct Ensured {
-    #[serde(default)]
-    ensure_admission: Option<EnsuredRole>,
-    #[serde(default)]
-    provenance: BTreeMap<String, String>,
-}
-
-#[derive(Deserialize)]
-struct EnsuredRole {
-    project_ref: String,
-    role: String,
-}
-
-/// The standing role a convoy is a run of, and the ConvoyEnsure that admitted or adopted it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StandingRun {
-    pub ensure: String,
-    /// The project and role it was admitted for; an ensure's own record always says them.
-    pub role: Option<(String, String)>,
-}
-
-impl StandingRun {
-    /// Whether `stored`, an admission document or bytes holding one, may be a standing run's: its key
-    /// is written as its own bytes, so one without them is not, and need not be decoded.
-    pub fn may_be_in(stored: &[u8]) -> bool {
-        memchr::memmem::find(stored, super::ENSURED_FROM_ANNOTATION.as_bytes()).is_some()
-    }
-
-    /// Reads it from `convoy`'s admission `document`; `None` when no ensure admitted it.
-    pub fn of(convoy: &str, document: &[u8]) -> Result<Option<StandingRun>, AdmissionDocumentError> {
-        let mut read: Ensured = flotilla_cbor::from_slice(document, &flotilla_cbor::DEFAULT_LIMITS)
-            .map_err(|error| AdmissionDocumentError::Decode { convoy: convoy.to_owned(), reason: error.to_string() })?;
-        let ensure = read.provenance.remove(super::ENSURED_FROM_ANNOTATION);
-        Ok(ensure.map(|ensure| StandingRun { ensure, role: read.ensure_admission.map(|admitted| (admitted.project_ref, admitted.role)) }))
-    }
-}
-
 /// An admission document that could not be encoded, or a convoy whose document does not decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionDocumentError {

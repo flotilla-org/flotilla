@@ -75,10 +75,7 @@ impl KindRegistry {
     }
 
     pub fn register<K: Kind + Send + Sync + 'static>(&mut self) -> Result<(), RegistryError> {
-        let set = K::table_set();
-        // Reads in place find a column by it.
-        debug_assert_eq!(set.tables[0].columns.len(), K::COLUMNS, "`COLUMNS` counts the columns `{}` lays out", K::KIND);
-        self.register_table_set(set)?;
+        self.register_table_set(K::table_set())?;
         self.typed.insert(K::CODE, Typed { decode: decode_as::<K>, encode: encode_as::<K>, arguments: K::ARGUMENTS });
         Ok(())
     }

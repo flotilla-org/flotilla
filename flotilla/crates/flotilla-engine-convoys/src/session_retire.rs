@@ -38,7 +38,6 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::reads::in_place;
 use super::session_holds::{holds, holds_disconnected, started_by};
 
 /// The homes the fleet lists, as this host knows them: `None` while it does not know them all.
@@ -262,7 +261,7 @@ fn retire_each(
         if let Some(address) = outside_address(&home, &name) {
             let held = sessions.end_disconnected(
                 &name,
-                |_| in_place(service, |read| holds_disconnected(read, &address))?.map_err(|error| error.to_string()),
+                |_| Views::of(&service.store()).and_then(|views| holds_disconnected(&views.read()?, &address)),
                 now,
             );
             let outcome = match held {

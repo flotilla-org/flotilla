@@ -33,7 +33,6 @@ pub mod later_build;
 pub mod message;
 pub mod person;
 pub mod service;
-pub mod states;
 pub mod synthetic;
 pub mod terminal;
 pub mod ticket;

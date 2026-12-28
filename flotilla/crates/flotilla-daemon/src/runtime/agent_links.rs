@@ -104,7 +104,7 @@ impl AgentLinks {
                 continue;
             };
             let Link::Down { since, last, reason } = link else { continue };
-            if convoy_reads::is_over(reads, &vessel.launch.convoy)?.unwrap_or(true) {
+            if convoy_reads::get(reads, &vessel.launch.convoy)?.is_none_or(|convoy| convoy.is_over()) {
                 continue;
             }
             let subject = subject_of(&vessel);

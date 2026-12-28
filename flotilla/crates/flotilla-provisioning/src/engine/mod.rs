@@ -343,13 +343,13 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
 /// A lifecycle kind whose live resources (Requested, Realised or Releasing) a declared partial
 /// index holds: its home reads them there, never the whole kind.
 pub trait LiveKind: LifecycleKind {
-    fn live() -> IndexQuery<'static, Self::Request>;
+    fn live() -> IndexQuery<Self::Request>;
 }
 
 macro_rules! live_kind {
     ($($kind:ty),*) => {$(
         impl LiveKind for $kind {
-            fn live() -> IndexQuery<'static, Self::Request> {
+            fn live() -> IndexQuery<Self::Request> {
                 <Self as LifecycleKind>::Request::live()
             }
         }

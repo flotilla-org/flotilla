@@ -62,7 +62,6 @@ pub mod adapt;
 pub mod __private {
     pub use serde_json::json;
 }
-mod cell;
 mod code;
 mod codec;
 mod describe;
@@ -78,7 +77,6 @@ mod history;
 mod inline;
 mod layout;
 mod query;
-pub mod read;
 mod records;
 mod reference;
 mod registry;
@@ -90,7 +88,6 @@ mod traits;
 mod value;
 mod view;
 
-pub use cell::{held_code, AsCell, Cell, RecordName};
 #[doc(hidden)]
 pub use code::{code_value, decode_code, decode_open_code};
 pub use code::{Code, CodeError, Unknown, ADDRESS_DOMAIN, HOME_DOMAIN, RESOURCE_NAME_DOMAIN, WRITER_DOMAIN};
@@ -115,10 +112,7 @@ pub use frozen::{Freezable, Frozen};
 pub use history::{EdgeEvent, Labelled};
 pub use inline::{Cbor, INLINE_LIMITS};
 pub use layout::{snake_case, DatumColumns, Layout};
-#[doc(hidden)]
-pub use query::interned;
-pub use query::{Arg, EqCells, IndexQuery};
-pub use read::ReadError;
+pub use query::{interned_value, key_value, IndexQuery};
 pub use records::{Position, RecordRow, Records, RecordsFull};
 pub use reference::Ref;
 pub use registry::{AnyValue, KindRegistry, RegistryError, Typed};

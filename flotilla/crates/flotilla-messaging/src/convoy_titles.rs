@@ -2,11 +2,7 @@
 //! convoy; a message always names the address the title resolved to, never the title.
 
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_resources::{
-    convoy::engine::convoy_reference_address,
-    convoy_records::{ListedConvoy, ListedRecord},
-    lifecycle_reads::LifecycleReads,
-};
+use flotilla_resources::{convoy::engine::convoy_reference_address, convoy_records::ConvoyRecord, lifecycle_reads::LifecycleReads};
 use serde::{Deserialize, Serialize};
 
 /// Who asks: the crew's convoy (its record name), its role there and its project.
@@ -51,27 +47,26 @@ pub struct TitledContacts {
 }
 
 /// Every convoy listed, to resolve a title over.
-pub fn listed_convoys(reads: &dyn LifecycleReads) -> Result<Vec<ListedConvoy>, String> {
-    reads.convoys()?.unretired()
+pub fn listed_convoys(reads: &dyn LifecycleReads) -> Result<Vec<ConvoyRecord>, String> {
+    Ok(reads.convoys()?.every()?.records)
 }
 
 /// The convoys among `convoys` titled `title` (ignoring case and surrounding space), at the
 /// level nearest `caller` that holds one: what the caller started, its own convoy, its project,
 /// then the fleet. A convoy that has no title is called by its name, so it matches its name.
-pub fn resolve_title<'a>(convoys: impl IntoIterator<Item = &'a ListedConvoy>, caller: &TitleCaller<'_>, title: &str) -> TitledContacts {
+pub fn resolve_title<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRecord>, caller: &TitleCaller<'_>, title: &str) -> TitledContacts {
     let wanted = title.trim().to_lowercase();
     let mut nearest: Option<TitleLevel> = None;
     let mut candidates = Vec::new();
     for convoy in convoys {
-        let Some(record) = &convoy.read else { continue };
         let name = convoy.name.as_str();
         let called = convoy.called();
         if called.trim().to_lowercase() != wanted {
             continue;
         }
         // A convoy with no address cannot be messaged, so it is no candidate.
-        let Ok(address) = convoy_reference_address(name, &record.project).map(|address| address.to_string()) else { continue };
-        let level = level_of(&convoy.name, record, caller);
+        let Ok(address) = convoy_reference_address(name, &convoy.project).map(|address| address.to_string()) else { continue };
+        let level = level_of(convoy, caller);
         if nearest.is_some_and(|nearest| level > nearest) {
             continue;
         }
@@ -79,16 +74,16 @@ pub fn resolve_title<'a>(convoys: impl IntoIterator<Item = &'a ListedConvoy>, ca
             nearest = Some(level);
             candidates.clear();
         }
-        candidates.push(TitledConvoy { address, name: name.to_owned(), title: called.to_owned(), project: record.project.clone() });
+        candidates.push(TitledConvoy { address, name: name.to_owned(), title: called.to_owned(), project: convoy.project.clone() });
     }
     candidates.sort_by(|a, b| a.address.cmp(&b.address));
     TitledContacts { title: title.trim().to_owned(), level: nearest, candidates }
 }
 
-fn level_of(name: &str, convoy: &ListedRecord, caller: &TitleCaller<'_>) -> TitleLevel {
-    if convoy.started_by.as_ref().is_some_and(|starter| started_by(starter, caller)) {
+fn level_of(convoy: &ConvoyRecord, caller: &TitleCaller<'_>) -> TitleLevel {
+    if convoy.started_by.as_ref().is_some_and(|starter| started_by(&starter.session, caller)) {
         TitleLevel::StartedByYou
-    } else if name == caller.convoy {
+    } else if convoy.name == caller.convoy {
         TitleLevel::OwnConvoy
     } else if convoy.project == caller.project {
         TitleLevel::Project

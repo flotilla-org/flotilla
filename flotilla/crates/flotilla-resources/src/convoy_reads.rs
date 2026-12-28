@@ -13,7 +13,7 @@ use flotilla_protocol::{Relationship, Subject};
 
 use crate::{
     convoy_compose::joined,
-    convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, Over, UnreadableLaunch, WorkFacts},
+    convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, UnreadableLaunch, WorkFacts},
     lifecycle_reads::LifecycleReads,
     promises::Promise,
     unreadable::{crew_codes, no_launch, refused_by},
@@ -241,28 +241,6 @@ pub fn get(reads: &dyn LifecycleReads, name: &str) -> Result<Option<ConvoyRead>,
     }
     records.truncate(1);
     Ok(of_launches(reads, records)?.pop())
-}
-
-/// Whether launch `name`, as [`get`] finds it, is over; `None` when no home holds it. Its works are
-/// read only where its record and its vessels leave it to them.
-pub fn is_over(reads: &dyn LifecycleReads, name: &str) -> Result<Option<bool>, String> {
-    let Some((home, over)) = reads.convoys()?.over(name)? else { return Ok(None) };
-    Ok(Some(match over {
-        Over::Ended => true,
-        Over::Open => false,
-        Over::AsItsWorksRead => works_over(reads, name, &home)?,
-    }))
-}
-
-/// Whether the works of launch `name` of `home` make it over. One not read here is not known to be.
-fn works_over(reads: &dyn LifecycleReads, name: &str, home: &str) -> Result<bool, String> {
-    Ok(named(reads, name, Some(home))?.convoys.pop().is_some_and(|convoy| convoy.is_over()))
-}
-
-/// Whether this home holds a vessel, as [`ConvoyRecords::holds_vessel`] says: only its own hold its
-/// host awake.
-pub fn holds_vessel(reads: &dyn LifecycleReads) -> Result<bool, String> {
-    reads.convoys()?.holds_vessel(&|name, home| works_over(reads, name, home))
 }
 
 /// Launch `name` of this home, retired or not. One that cannot be read is an error saying why.

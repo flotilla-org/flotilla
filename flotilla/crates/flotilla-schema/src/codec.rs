@@ -395,7 +395,6 @@ mod tests {
 
     impl Element for Nested {
         const TABLES: usize = 3;
-        const COLUMNS: usize = 1;
 
         fn layout_row(_layout: &mut Layout) {}
 
@@ -530,7 +529,6 @@ mod tests {
         struct Two;
         impl Element for Two {
             const TABLES: usize = 0;
-            const COLUMNS: usize = 2;
             fn layout_row(_layout: &mut Layout) {}
             fn encode_row(&self, e: &mut Encoder) -> Result<(), EncodeError> {
                 let bytes = b"frozen".to_vec();

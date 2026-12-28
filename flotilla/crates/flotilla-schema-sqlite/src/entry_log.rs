@@ -28,6 +28,7 @@ use flotilla_schema::{
         snapshot::digest, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page,
         PageLimit, Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What,
     },
+    reads::operation,
     ChangeHeader, Event, Hash, Timestamp, LOG_LIMITS,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -840,7 +841,7 @@ impl Writer {
                     Err(_) => break,
                 }
             }
-            self.commit(group);
+            operation("engine log writer").in_scope(|| self.commit(group));
         }
     }
 

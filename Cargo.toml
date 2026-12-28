@@ -215,7 +215,6 @@ drydock-provider = {path = "drydock/crates/drydock-provider"}
 drydock-transport = {path = "drydock/crates/drydock-transport"}
 ed25519 = {version = "2", default-features = false}
 ed25519-dalek = "2"
-equivalent = "1"
 errno = "0.3"
 fearnought = {path = "fearnought/crates/fearnought"}
 fearnought-client = {path = "fearnought/crates/fearnought-client"}
@@ -424,6 +423,7 @@ regex-syntax = "0.8"
 reqwest = {version = "0.13.2", default-features = false}
 rich-text = {path = "fearnought/crates/rich-text"}
 rigging-address = {path = "rigging/crates/rigging-address"}
+rigging-alloc = {path = "rigging/crates/rigging-alloc"}
 rigging-condition = {path = "rigging/crates/rigging-condition"}
 rigging-http-client = {path = "rigging/crates/rigging-http-client", default-features = false}
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}

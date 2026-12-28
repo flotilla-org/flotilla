@@ -24,8 +24,8 @@ impl LifecycleKind for CheckoutKind {
 }
 
 impl super::Launches for CheckoutKind {
-    fn by_launch(of: &str) -> IndexQuery<'_, CheckoutRequest> {
-        CheckoutRequest::by_launch(of)
+    fn by_launch(of: &str) -> IndexQuery<CheckoutRequest> {
+        CheckoutRequest::by_launch(&Text::from(of))
     }
 }
 

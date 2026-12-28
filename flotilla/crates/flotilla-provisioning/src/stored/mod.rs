@@ -85,7 +85,7 @@ impl Holder {
 /// home only: a name's newest launch is read at a home, through its `by_launch` index.
 pub trait Launches: LifecycleKind {
     /// The kind's `by_launch` index for the launches of `of`, in launch order.
-    fn by_launch(of: &str) -> IndexQuery<'_, Self::Request>;
+    fn by_launch(of: &str) -> IndexQuery<Self::Request>;
 }
 
 /// One second, in the engine's microseconds: the unit of an `AttemptPolicy`'s delays.

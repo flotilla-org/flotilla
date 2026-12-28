@@ -30,8 +30,8 @@ impl LifecycleKind for ImageBuildKind {
 }
 
 impl super::Launches for ImageBuildKind {
-    fn by_launch(of: &str) -> IndexQuery<'_, ImageBuildRequest> {
-        ImageBuildRequest::by_launch(of)
+    fn by_launch(of: &str) -> IndexQuery<ImageBuildRequest> {
+        ImageBuildRequest::by_launch(&Text::from(of))
     }
 }
 

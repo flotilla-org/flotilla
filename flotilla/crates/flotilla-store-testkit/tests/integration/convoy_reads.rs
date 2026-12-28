@@ -170,12 +170,6 @@ impl ConvoyRecords for Convoys {
     fn holds(&self, _: &str, _: Option<&str>) -> Result<Option<flotilla_resources::convoy_records::LaunchHolds>, String> {
         unreachable!("a reader reads no holds")
     }
-    fn over(&self, _: &str) -> Result<Option<(String, flotilla_resources::convoy_records::Over)>, String> {
-        unreachable!("these readers read each convoy whole")
-    }
-    fn holds_vessel(&self, _: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
-        unreachable!("a convoy's readers ask for no vessel held")
-    }
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
         let held = |record: &ConvoyRecord| {
             record.role() == role && !record.project.is_empty() && project.is_none_or(|project| record.project == project)

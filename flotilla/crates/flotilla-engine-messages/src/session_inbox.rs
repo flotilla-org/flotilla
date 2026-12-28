@@ -15,18 +15,15 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind};
+use flotilla_engine_store::{store::StoreError, views::ViewRead};
 use flotilla_inbox::Observations;
 use flotilla_messaging::{AskedSession, OutsideSession, SessionQuestion};
 use flotilla_resources::outside_session;
-use flotilla_schema::{
-    read::{EngineRead, HeldRecord, Record},
-    reads::carry,
-    ReadError, Timestamp,
-};
+use flotilla_schema::{reads::carry, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionSpec, StartedBy},
-        convoy::{ConvoyLabel, ConvoySpec},
+        agent_session::AgentSession,
+        convoy::{Convoy, ConvoyLabel},
         message::{Expectation, Message, MessageLabel, MessageSpec, MessageState},
     },
     Resource,
@@ -182,33 +179,27 @@ impl MessagePrimitives {
     }
 }
 
-/// Whether `convoy`, once ended, still owes the session that started it the news of its end: a
-/// session flotilla did not start, live as this replica holds it, whose inbox holds no such message
-/// at any home, open or ended. The convoy does not retire and the session does not end until it is
-/// sent.
-pub fn owes_its_end(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord>) -> Result<bool, ReadError> {
-    if !matches!(convoy.get(ConvoySpec::STATE)?, ConvoyLabel::Delivered | ConvoyLabel::Abandoned) {
+/// Whether ended `convoy`, launch `name`, still owes the session that started it the news of its
+/// end: a session flotilla did not start, live as this replica holds it, whose inbox holds no such
+/// message at any home, open or ended. The convoy does not retire and the session does not end
+/// until it is sent.
+pub fn owes_its_end(read: &ViewRead, name: &str, convoy: &Resource<Convoy>) -> Result<bool, StoreError> {
+    if !matches!(convoy.label(), ConvoyLabel::Delivered | ConvoyLabel::Abandoned) {
         return Ok(false);
     }
-    let Some(starter) = convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))? else { return Ok(false) };
-    let Ok(address) = starter.as_str().parse::<Address>() else { return Ok(false) };
-    let Some((home, session)) = outside_session(&address) else { return Ok(false) };
-    let Some(session) = read.get::<AgentSessionSpec>(session, home)? else { return Ok(false) };
-    if session.get(AgentSessionSpec::STATE)? != AgentSessionLabel::Live {
+    let Some(starter) = convoy.spec().started_by.as_ref().map(|starter| &starter.session) else { return Ok(false) };
+    let Some((home, session)) = outside_session(starter) else { return Ok(false) };
+    if read.get::<Resource<AgentSession>>(session, home)?.is_none_or(|session| session.state().end_reason().is_some()) {
         return Ok(false);
     }
-    let Some(ended) = convoy.since(ConvoySpec::STATE)?.to_datetime() else { return Ok(false) };
-    let key = flotilla_resources::child_ended_key(convoy.name(), ended);
+    let Some(ended) = convoy.since().to_datetime() else { return Ok(false) };
+    let key = flotilla_resources::child_ended_key(name, ended);
     for label in [MessageLabel::Pending, MessageLabel::Awaiting, MessageLabel::Settled, MessageLabel::Dropped] {
-        for message in read.walk(MessageSpec::by_inbox(starter, &label))? {
-            let message = message?;
-            let sender = message.get(MessageSpec::SENDER)?.as_str();
-            // An address ends in its own name.
-            if sender.strip_suffix(STARTED_CONVOYS.name).is_none_or(|kind| !kind.ends_with(':')) {
-                continue;
-            }
-            let record = flotilla_address::message_record_name(starter.as_str(), sender, &key);
-            if Address::message(&address, &record).is_ok_and(|told| told.as_str() == message.name()) {
+        for message in read.query::<_, Resource<Message>>(&MessageSpec::by_inbox(starter, &label))? {
+            let sender = &message.value.spec().sender;
+            let record = flotilla_address::message_record_name(starter.as_str(), sender.as_str(), &key);
+            if sender.name() == STARTED_CONVOYS.name && Address::message(starter, &record).is_ok_and(|told| told.as_str() == &*message.name)
+            {
                 return Ok(false);
             }
         }

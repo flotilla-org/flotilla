@@ -93,7 +93,7 @@ fn sessions_holding(read: &ViewRead, inbox: &Address) -> Result<Vec<CrewSession>
     } else {
         let address = Address::project(project).map_err(|error| error.to_string())?;
         let mut open: Vec<Found<Resource<Convoy>>> =
-            read.query(&ConvoySpec::open_by_role(&address, role)).map_err(|error| error.to_string())?;
+            read.query(&ConvoySpec::open_by_role(&address, &role.into())).map_err(|error| error.to_string())?;
         open.retain(|convoy| stands_for(convoy.value.spec(), role));
         open
     };

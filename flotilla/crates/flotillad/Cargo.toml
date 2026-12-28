@@ -10,6 +10,7 @@ aws-lc-provider = ["flotilla-core/aws-lc-provider", "flotilla-daemon/aws-lc-prov
 
 # New external crates also belong in clippy.toml's absolute-paths-allowed-crates.
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-client = {workspace = true}
 flotilla-daemon-api = {workspace = true}
 

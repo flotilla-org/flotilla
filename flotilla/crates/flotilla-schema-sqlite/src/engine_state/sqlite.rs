@@ -6,25 +6,17 @@
 //! log's position and what its last snapshot held that this build does not declare, written in the
 //! same transactions.
 
-use std::{
-    cell::{OnceCell, RefCell},
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_schema::{
     engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
-    read::{EngineRead, HeldRecord, RowCells},
-    ChangeHeader, CreatedAt, EqCells, Hash, Identity, KindCode, KindRegistry, ReadError, RecordName, Rows,
+    ChangeHeader, Hash, Identity, KindCode, KindRegistry,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::{
-    codec::{row_documents, Codec, Extras, Held},
-    flat::{CodeColumns, Flat},
-};
+use super::codec::{row_documents, Codec, Extras, Held};
 use crate::{
-    index::Plans,
-    record::{ResourceId, Snapshot},
+    record::Snapshot,
     table_store::{Read, Store, Write},
     StoreError, MAX_PAGE,
 };
@@ -47,131 +39,6 @@ const STATE_LOGS: &str = "SELECT log FROM engine_state ORDER BY log";
 pub struct SqliteState {
     store: Store,
     codec: Codec,
-    plans: Plans,
-}
-
-/// One consistent state of the kind tables, read in place through one read transaction: an index
-/// lookup is one SQL query of its declared index, and a record's rows are read a table at a time, as
-/// they are asked for.
-pub struct SqliteReading<'a> {
-    // Each query is done before the next begins: none is borrowed while another runs.
-    read: RefCell<Read<'a>>,
-    codec: &'a Codec,
-    plans: &'a Plans,
-}
-
-/// A record of a [`SqliteReading`].
-pub struct SqliteHeld<'s, 'a> {
-    reading: &'s SqliteReading<'a>,
-    id: ResourceId,
-    identity: Identity,
-    /// What has been read of each of its kind's tables, packed as the state in memory packs it.
-    tables: Box<[OnceCell<Flat>]>,
-}
-
-impl SqliteState {
-    /// One consistent state, read in place.
-    pub fn reading(&mut self) -> Result<SqliteReading<'_>, StateError> {
-        Ok(SqliteReading { read: RefCell::new(self.store.read().map_err(storage)?), codec: &self.codec, plans: &self.plans })
-    }
-}
-
-impl<'a> SqliteReading<'a> {
-    fn held(&self, id: ResourceId) -> Result<SqliteHeld<'_, 'a>, ReadError> {
-        let missing = || ReadError::storage(format!("record {} has no identity", id.0));
-        let (identity, _) = self.read.borrow_mut().identity(id).map_err(ReadError::storage)?.ok_or_else(missing)?;
-        let tables = (0..self.codec.table_count(identity.kind)).map(|_| OnceCell::new()).collect();
-        Ok(SqliteHeld { reading: self, id, identity, tables })
-    }
-
-    fn each(&self, ids: Vec<ResourceId>) -> impl Iterator<Item = Result<SqliteHeld<'_, 'a>, ReadError>> + use<'_, 'a> {
-        ids.into_iter().map(|id| self.held(id))
-    }
-}
-
-impl HeldRecord for SqliteHeld<'_, '_> {
-    fn name(&self) -> RecordName<'_> {
-        (&self.identity).into()
-    }
-
-    fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
-        self.reading.read.borrow_mut().created(self.id).map_err(ReadError::storage)
-    }
-
-    fn unread(&self) -> Result<bool, ReadError> {
-        let (kind, mut read) = (self.identity.kind, self.reading.read.borrow_mut());
-        if read.marked(kind, self.id).map_err(ReadError::storage)? {
-            return Ok(true);
-        }
-        if !self.reading.codec.closed(kind) {
-            return Ok(false);
-        }
-        let state = read_state(read.transaction(), &self.identity.home).map_err(ReadError::storage)?;
-        Ok(state.is_some_and(|(_, extras)| extras.of(kind, &self.identity.name).holds_values()))
-    }
-
-    fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError> {
-        let kind = self.identity.kind;
-        let held = self.tables.get(table).ok_or_else(|| ReadError::storage(format!("kind {kind} has no table {table}")))?;
-        let flat = match held.get() {
-            Some(flat) => flat,
-            None => {
-                let mut rows = Rows::with_tables(self.tables.len());
-                rows.tables[table] = self.reading.read.borrow_mut().table_rows(kind, self.id, table).map_err(ReadError::storage)?;
-                let none = CodeColumns::default();
-                let flat = Flat::pack(None, &rows, self.reading.plans.code_columns(kind).unwrap_or(&none));
-                held.get_or_init(|| flat)
-            }
-        };
-        Ok(flat.rows(table))
-    }
-}
-
-impl<'a> EngineRead for SqliteReading<'a> {
-    type Held<'s>
-        = SqliteHeld<'s, 'a>
-    where
-        Self: 's;
-
-    fn find(&self, record: RecordName<'_>) -> Result<Option<SqliteHeld<'_, 'a>>, ReadError> {
-        let id = self.read.borrow_mut().resolve(record.kind, record.name, record.home).map_err(ReadError::storage)?;
-        let Some(held) = id.map(|id| self.held(id)).transpose()? else { return Ok(None) };
-        // A deleted record keeps its identity, and has no root row.
-        let present = held.table(0)?.next().is_some();
-        Ok(present.then_some(held))
-    }
-
-    fn copies<'s>(
-        &'s self,
-        kind: KindCode,
-        name: &'s str,
-    ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
-        let ids = self.read.borrow_mut().named(kind, name).map_err(ReadError::storage)?;
-        Ok(self.each(ids))
-    }
-
-    fn indexed<'s>(
-        &'s self,
-        kind: KindCode,
-        index: &str,
-        eq: EqCells<'s>,
-    ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
-        let ids = self.read.borrow_mut().indexed(kind, index, eq.cells()).map_err(ReadError::storage)?;
-        Ok(self.each(ids))
-    }
-
-    fn undeclared_of(&self, kind: KindCode) -> Result<impl Iterator<Item = Result<SqliteHeld<'_, 'a>, ReadError>>, ReadError> {
-        let ids = self.read.borrow_mut().undeclared(kind).map_err(ReadError::storage)?;
-        Ok(self.each(ids))
-    }
-
-    fn holds_any_of(&self, kind: KindCode, home: &str) -> Result<bool, ReadError> {
-        self.read.borrow_mut().holds_any(kind, home).map_err(ReadError::storage)
-    }
-
-    fn document(&self, hash: Hash) -> Result<Option<Vec<u8>>, ReadError> {
-        self.read.borrow_mut().object(hash).map_err(ReadError::storage)
-    }
 }
 
 fn storage(error: impl std::fmt::Display) -> StateError {
@@ -210,9 +77,9 @@ impl SqliteState {
     /// Opens the state on `conn`, creating the store's tables and its own.
     pub fn open(conn: Connection, kinds: KindRegistry) -> Result<SqliteState, StateError> {
         conn.execute_batch(STATE_DDL).map_err(storage)?;
-        let (codec, plans) = (Codec::new(&kinds), Plans::of(&kinds));
+        let codec = Codec::new(&kinds);
         let store = Store::open(conn, STATE_HOME, kinds).map_err(storage)?;
-        Ok(SqliteState { store, codec, plans })
+        Ok(SqliteState { store, codec })
     }
 
     fn held(read: &mut Read<'_>, kind: KindCode, id: crate::ResourceId, extras: &Extras) -> Result<Option<Held>, StoreError> {

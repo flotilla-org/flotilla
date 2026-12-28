@@ -9,7 +9,6 @@ license = "Apache-2.0 OR MIT"
 default = []
 
 [dependencies]
-memchr = {workspace = true}
 uuid = {workspace = true, features = ["v4"]}
 flotilla-address = {workspace = true}
 flotilla-cbor = {workspace = true}

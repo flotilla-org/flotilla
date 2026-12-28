@@ -3,9 +3,8 @@
 
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use flotilla_schema::{Code, ColumnDef, ColumnType, FieldColumns, Index, Table, TableRole, TableSet};
-
-use crate::{code_literal, quote_ident, IndexPredicateSql};
+use crate::quote_ident;
+use flotilla_schema::{Code, ColumnDef, ColumnType, FieldColumns, Table, TableRole, TableSet};
 
 pub(crate) struct TableSql {
     pub name: String,
@@ -67,7 +66,6 @@ pub(crate) struct GroupSql {
 }
 
 pub(crate) struct KindSql {
-    pub kind: String,
     pub tables: Vec<TableSql>,
     pub root_update_version: String,
     pub root_delete: String,
@@ -78,69 +76,6 @@ pub(crate) struct KindSql {
     pub edge_state: Option<(String, Vec<Code>)>,
     /// A closed kind's marking of a record unread, and its read: see [`flotilla_schema::TableSet::closed`].
     pub unread: Option<(String, String)>,
-    /// The kind's declared indexes, each root one before a nested one of its name.
-    pub indexes: Vec<IndexSql>,
-    /// The records whose state is a code its label's column does not declare, by id. Over the
-    /// kind's rows: no declared index holds them.
-    pub undeclared: Option<String>,
-    /// The records of one name (`?1`, its string's id), by home.
-    pub named: String,
-    /// One held record of the kind at a home: `(home)`.
-    pub(crate) any_at: String,
-}
-
-/// One declared index, as it is read by its leading columns.
-pub(crate) struct IndexSql {
-    pub name: String,
-    pub table: usize,
-    /// Its `eq` columns.
-    pub eq: Vec<ColumnDef>,
-    /// The ids of the records it holds under its first `n` `eq` columns, in its order, one a row.
-    pub under: Vec<String>,
-}
-
-impl IndexSql {
-    fn render(set: &TableSet, index: &Index) -> Option<IndexSql> {
-        let table = set.tables.iter().position(|table| table.name == index.table)?;
-        let described = &set.tables[table];
-        let column = |name: &String| described.key.iter().chain(&described.columns).find(|column| column.name == *name);
-        let columns = index.eq.iter().chain(&index.order).map(column).collect::<Option<Vec<_>>>()?;
-        let name = quote_ident(&index.table);
-        let owner = format!("{name}.{}", if table == 0 { "\"id\"".to_owned() } else { quote_ident(set.parent_key_column()) });
-        // A unique index of a nested table leads with its owner, so it is not read by its columns.
-        let by = match index.unique && table > 0 {
-            true => String::new(),
-            false => format!(" INDEXED BY {}", quote_ident(&index.object_name())),
-        };
-        let under = |given: usize| {
-            let eq = columns[..given].iter().enumerate().map(|(n, column)| format!("{name}.{} = ?{}", quote_ident(&column.name), n + 1));
-            let terms: Vec<String> = eq.chain(index.predicate_sql()).collect();
-            let terms = if terms.is_empty() { String::new() } else { format!(" WHERE {}", terms.join(" AND ")) };
-            let order: Vec<String> = columns[given..].iter().map(|column| order_expr(&name, column)).chain([owner.clone()]).collect();
-            // Rows of one record with one key are one row of the index.
-            format!("SELECT {owner} FROM {name}{by}{terms} GROUP BY {} ORDER BY {}", order.join(", "), order.join(", "))
-        };
-        Some(IndexSql {
-            name: index.name.clone(),
-            table,
-            eq: columns[..index.eq.len()].iter().map(|column| (*column).clone()).collect(),
-            under: (0..=index.eq.len()).map(under).collect(),
-        })
-    }
-}
-
-/// What orders a column as its logical value: an interned string by itself, a record by its key.
-fn order_expr(table: &str, column: &ColumnDef) -> String {
-    match column.ty {
-        ColumnType::Ref => {
-            let name = format!("{table}.{}", quote_ident(&column.name));
-            let part =
-                |expr: &str, join: &str| format!("(SELECT {expr} FROM \"resource_identity\" AS \"i\"{join} WHERE \"i\".\"id\" = {name})");
-            let string = |of: &str| part("\"s\".\"s\"", &format!(" JOIN \"strings\" AS \"s\" ON \"s\".\"id\" = \"i\".\"{of}\""));
-            [part("\"i\".\"kind\"", ""), string("name"), string("home")].join(", ")
-        }
-        _ => select_expr(table, column),
-    }
 }
 
 /// Interned columns read back as their strings through `strings`' primary key.
@@ -167,7 +102,6 @@ impl KindSql {
         let tables = set.tables.iter().map(|table| TableSql::render(set, table)).collect();
         let root = quote_ident(&set.tables[0].name);
         KindSql {
-            kind: set.kind.clone(),
             tables,
             root_update_version: format!("UPDATE {root} SET \"version\" = ?1 WHERE \"id\" = ?2 AND \"version\" = ?3"),
             root_delete: format!("DELETE FROM {root} WHERE \"id\" = ?1 AND \"version\" = ?2"),
@@ -180,27 +114,6 @@ impl KindSql {
                     format!("SELECT \"unread\" IS NOT NULL FROM {root} WHERE \"id\" = ?1"),
                 )
             }),
-            indexes: {
-                let mut indexes: Vec<IndexSql> = set.indexes.iter().filter_map(|index| IndexSql::render(set, index)).collect();
-                indexes.sort_by_key(|index| index.table > 0);
-                indexes
-            },
-            undeclared: set.edge_state().map(|(field, codes)| {
-                let label = quote_ident(&set.tables[0].columns[field.columns.start].name);
-                let codes: Vec<String> = codes.into_iter().map(code_literal).collect();
-                format!("SELECT \"id\" FROM {root} WHERE {label} NOT IN ({}) ORDER BY \"id\"", codes.join(", "))
-            }),
-            named: format!(
-                "SELECT \"i\".\"id\" FROM \"resource_identity\" AS \"i\" JOIN {root} ON {root}.\"id\" = \"i\".\"id\" \
-                 JOIN \"strings\" AS \"h\" ON \"h\".\"id\" = \"i\".\"home\" \
-                 WHERE \"i\".\"kind\" = {} AND \"i\".\"name\" = ?1 ORDER BY \"h\".\"s\"",
-                code_literal(set.code.0)
-            ),
-            any_at: format!(
-                "SELECT \"i\".\"id\" FROM \"resource_identity\" AS \"i\" CROSS JOIN {root} ON {root}.\"id\" = \"i\".\"id\" \
-                 WHERE \"i\".\"home\" = ?1 AND \"i\".\"kind\" = {} LIMIT 1",
-                code_literal(set.code.0)
-            ),
         }
     }
 }

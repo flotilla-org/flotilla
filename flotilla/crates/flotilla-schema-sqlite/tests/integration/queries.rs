@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Address, Cell, IndexQuery, Kind, Labelled, RecordName, Ref, State, Timestamp};
+use flotilla_schema::{Address, Identity, IndexQuery, Kind, Labelled, Ref, State, Timestamp, Value};
 use flotilla_schema_sqlite::{Cursor, Page, ResourceId, Store, StoreError, MAX_PAGE};
 use flotilla_state_machines::{
     machines::{
@@ -191,8 +191,7 @@ fn pending_admission_order_survives_replica_local_ids(tc: TestCase) {
         // The key-only lower-bound route returns the same home order without bodies,
         // excluding tied admissions at other homes before applying each page limit.
         for home in ["sender-a", "sender-b"] {
-            let to = project("inbox");
-            let query = MessageSpec::by_inbox(&to, &MessageLabel::Pending);
+            let query = MessageSpec::by_inbox(&project("inbox"), &MessageLabel::Pending);
             let mut after = 0;
             let mut keys = Vec::new();
             loop {
@@ -522,8 +521,8 @@ fn text_orders_by_its_bytes_and_eq_matches_whole_values() {
     };
     for convoy in ["c", "c\0", "c\0c", "", "c\0\0"] {
         let want = expected(&stored, |(of, ..)| *of == convoy, |(_, launch_of, launch)| (*launch_of, *launch));
-        let reference = Cell::Ref(RecordName { kind: <Resource<Convoy> as Kind>::CODE, name: convoy, home: LOCAL });
-        let query = IndexQuery::<VesselSpec>::new(<Resource<Vessel> as Kind>::CODE, "by_launch", Ok([reference].into()));
+        let reference = Value::Ref(Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.into(), home: LOCAL.into() });
+        let query = IndexQuery::<VesselSpec>::new(<Resource<Vessel> as Kind>::CODE, "by_launch", Ok(vec![reference]));
         for limit in [1, 2, 7, 100] {
             pages_match(&mut store, &query, limit, want.clone(), &format!("by_launch of {convoy:?} by {limit}"));
         }
@@ -563,12 +562,10 @@ fn cursors_are_bound_to_their_query() {
     write.commit().expect("commit");
 
     let mut read = store.read().expect("read");
-    let to = project("inbox");
-    let inbox = MessageSpec::by_inbox(&to, &MessageLabel::Pending);
+    let inbox = MessageSpec::by_inbox(&project("inbox"), &MessageLabel::Pending);
     let cursor = read.page(&inbox, None, 1).expect("page").next.expect("more follow");
     assert_eq!(read.page(&inbox, Some(&cursor), 5).expect("continue").ids.len(), 2);
-    let other = project("other");
-    let other_inbox = MessageSpec::by_inbox(&other, &MessageLabel::Pending);
+    let other_inbox = MessageSpec::by_inbox(&project("other"), &MessageLabel::Pending);
     assert!(matches!(read.page(&other_inbox, Some(&cursor), 5), Err(StoreError::CursorMismatch { .. })));
     let deadline = MessageSpec::deadline();
     assert!(matches!(read.page(&deadline, Some(&cursor), 5), Err(StoreError::CursorMismatch { .. })));
@@ -583,8 +580,7 @@ fn limits_are_required_and_capped() {
     let mut store = store();
     insert_messages(&mut store, MAX_PAGE as usize + 1, |_| message::sample());
     let mut read = store.read().expect("read");
-    let to = project("inbox");
-    let inbox = MessageSpec::by_inbox(&to, &MessageLabel::Pending);
+    let inbox = MessageSpec::by_inbox(&project("inbox"), &MessageLabel::Pending);
     assert!(matches!(read.page(&inbox, None, 0), Err(StoreError::ZeroLimit)));
     assert!(matches!(read.scan::<Resource<Message>>(LOCAL, None, 0), Err(StoreError::ZeroLimit)));
     let page = read.page(&inbox, None, u32::MAX).expect("page");
@@ -610,8 +606,7 @@ fn page_boundaries_inside_a_run_of_equal_order_values() {
     write.commit().expect("commit");
     ids.sort();
     let want: Vec<ResourceId> = ids.into_iter().map(|(_, id)| id).collect();
-    let session = Ref::new("session", LOCAL);
-    let query = Referral::by_session(&session);
+    let query = Referral::by_session(&Ref::new("session", LOCAL));
     for limit in 1..=4 {
         let mut read = store.read().expect("read");
         let first = read.page(&query, None, limit).expect("page");

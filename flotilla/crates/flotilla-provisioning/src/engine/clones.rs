@@ -150,7 +150,7 @@ impl CloneRecords for EngineClones {
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CloneRecord>, String> {
         self.reads
             .read(|read| {
-                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(repository.to_string().as_str()))?;
+                let views = indexed::<CloneKind, _>(read, &CloneRequest::by_repository(&repository.to_string().into()))?;
                 views.into_iter().map(|view| record(read, view)).collect()
             })
             .map_err(|error| format!("engine clones of repository {repository}: {error}"))
