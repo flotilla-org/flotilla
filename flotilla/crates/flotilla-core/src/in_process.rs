@@ -728,12 +728,16 @@ pub trait HeldBlobs: Send + Sync {
     async fn held(&self, digest: &str) -> Result<Option<Vec<u8>>, String>;
 }
 
+/// What [`SessionLogReads::list`] answers: the stores' threads, and the crews not being saved.
+pub type SessionLogsListed = (Vec<flotilla_protocol::SessionLogListing>, Vec<flotilla_protocol::SessionLogUnsaved>);
+
 /// The session logs shipped to the fleet's stores, and the turns of a seat's conversation (#4960,
 /// #4971): the runtime's, which holds the stores and follows the crews it runs.
 #[async_trait]
 pub trait SessionLogReads: Send + Sync {
-    /// The threads the stores hold; with `convoy`, only those its sessions ran.
-    async fn list(&self, convoy: Option<&str>) -> Result<Vec<flotilla_protocol::SessionLogListing>, String>;
+    /// The threads the stores hold, and the crews running on this host whose logs it is not
+    /// saving; with `convoy`, only its sessions' and its crews.
+    async fn list(&self, convoy: Option<&str>) -> Result<SessionLogsListed, String>;
     /// A page of `harness`'s thread `thread` from cursor `from`; with `convoy`, only a thread its
     /// sessions ran.
     async fn read(
@@ -5231,7 +5235,7 @@ impl InProcessDaemon {
     async fn session_log_query(&self, action: &CommandAction) -> Option<CommandValue> {
         let answered = match action {
             CommandAction::QuerySessionLogs { convoy } => match self.session_logs() {
-                Ok(reads) => reads.list(convoy.as_deref()).await.map(|streams| CommandValue::SessionLogs { streams }),
+                Ok(reads) => reads.list(convoy.as_deref()).await.map(|(streams, unsaved)| CommandValue::SessionLogs { streams, unsaved }),
                 Err(error) => Err(error),
             },
             CommandAction::QuerySessionLog { harness, thread, from, convoy } => match self.session_logs() {
