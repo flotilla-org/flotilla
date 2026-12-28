@@ -2192,7 +2192,11 @@ impl Renderer {
         }
         if display_linear {
             // Part of the lens cache key, including deferred and masked views.
-            uniform.optics[1] = if self.display_linear_output && resolving == 0 { 3. } else { 2. };
+            uniform.optics[1] = if self.display_linear_output && resolving == 0 {
+                3.
+            } else {
+                2.
+            };
         }
         let attachment_usage = |store| {
             if store {
