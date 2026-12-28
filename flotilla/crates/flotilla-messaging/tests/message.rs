@@ -1,8 +1,9 @@
 use chrono::{TimeZone, Utc};
 use flotilla_messaging::*;
 use flotilla_resources::{
-    convoy_records::ConvoyRecord, AdmissionDocument, ConvoySpec, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference,
-    MessageRelation, MessageSpec, MessageStatus, Resource, WorkflowSnapshot,
+    convoy_records::{ConvoyRecord, ListedConvoy},
+    AdmissionDocument, ConvoySpec, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec,
+    MessageStatus, Resource, WorkflowSnapshot,
 };
 use hegel::generators as gs;
 
@@ -80,7 +81,7 @@ fn delivery_guards_distinguish_intents() {
 
 /// A convoy named `name` in `project`, titled `title`, started by the session of `starter`'s
 /// convoy and role when it has one.
-fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str, &str)>) -> ConvoyRecord {
+fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str, &str)>) -> ListedConvoy {
     use flotilla_address::{Address, Kind};
     let mut spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
     spec.title = title.map(str::to_owned);
@@ -101,7 +102,7 @@ fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str,
         vessels: Vec::new(),
     };
     let admission = AdmissionDocument::of(name, &spec, workflow);
-    ConvoyRecord::admitting(name, "home", spec, admission, at(0)).expect("a launch name")
+    ListedConvoy::from(&ConvoyRecord::admitting(name, "home", spec, admission, at(0)).expect("a launch name"))
 }
 
 fn resolved_names(contacts: &TitledContacts) -> Vec<&str> {
@@ -144,7 +145,9 @@ fn a_title_resolves_at_the_nearest_level_holding_it(tc: hegel::TestCase) {
     let mut names: Vec<_> = expected.iter().filter(|(level, _)| Some(*level) == nearest).map(|(_, name)| name.as_str()).collect();
     names.sort_by_key(|name| {
         let convoy = convoys.iter().find(|convoy| convoy.name == *name).expect("generated");
-        flotilla_resources::convoy::engine::convoy_reference_address(name, &convoy.project).expect("address").to_string()
+        flotilla_resources::convoy::engine::convoy_reference_address(name, &convoy.read.as_ref().expect("it reads").project)
+            .expect("address")
+            .to_string()
     });
     assert_eq!((resolved.level, resolved_names(&resolved)), (nearest, names));
     for candidate in &resolved.candidates {

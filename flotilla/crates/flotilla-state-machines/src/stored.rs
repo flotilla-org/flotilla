@@ -94,6 +94,7 @@ where
     EdgePayload<M::Edge>: Cbor,
 {
     const TABLES: usize = <M::Spec as Element>::TABLES + <AsColumns as Adapter<StoredState<M>>>::TABLES;
+    const COLUMNS: usize = <M::Spec as Element>::COLUMNS + <AsColumns as Adapter<StoredState<M>>>::COLUMNS;
 
     fn layout_row(layout: &mut Layout) {
         <M::Spec as Element>::layout_row(layout);

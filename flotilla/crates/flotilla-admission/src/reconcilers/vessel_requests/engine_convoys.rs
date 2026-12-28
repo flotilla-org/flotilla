@@ -8,6 +8,7 @@ use flotilla_resources::{
     capabilities::CapabilityDeclarations,
     convoy::reconcile::is_ensured,
     convoy_reads::{self, ConvoyRead, ConvoyReads},
+    convoy_records::ListedConvoy,
     lifecycle_reads::LifecycleReads,
     WorkPhase,
 };
@@ -122,7 +123,8 @@ impl ConvoyWorks for EngineConvoyWorks {
     /// Every live launch at every home: read at the start and after missed changes alone.
     fn live(&self) -> Result<Vec<ConvoyKey>, String> {
         let convoys = self.reads.convoys()?;
-        Ok(convoys.every()?.records.into_iter().filter(|record| record.ended.is_none()).map(|record| (record.name, record.home)).collect())
+        let open = |convoy: &ListedConvoy| convoy.read.as_ref().is_some_and(|record| record.open);
+        Ok(convoys.unretired()?.into_iter().filter(open).map(|convoy| (convoy.name, convoy.home)).collect())
     }
 
     async fn convoy(&self, convoy: &str, convoy_home: &str) -> Result<Option<ConvoyWorksRead>, String> {

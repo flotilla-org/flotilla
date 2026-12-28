@@ -31,9 +31,10 @@ use flotilla_provisioning::stored::{
     terminal_session::{TerminalSession, TerminalSessionRequest},
 };
 use flotilla_resources::{convoy::engine::seat_address, promises::PromiseKind};
+use flotilla_schema::{read::EngineRead, IndexQuery, Kind, ReadError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::AgentSession,
+        agent_session::{AgentSession, StartedBy},
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         consumer::{ConsumerKind, Receiver},
         convoy::{Convoy, ConvoyLabel, ConvoySpec, Progress},
@@ -78,8 +79,8 @@ pub fn holds(
                 holds.insert(format!("message:{}", message.name));
             }
         }
-        first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
-        first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
+        first_in::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
+        first_in::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
     }
 
     for message in received {
@@ -108,22 +109,23 @@ pub fn holds(
 
 /// What keeps `address`, a disconnected session flotilla did not start, live: a convoy it started
 /// that is open, at whichever home, or whose end it is still to be told (#5459), and a message in its
-/// inbox that is not over. No index names a
-/// convoy's starter, so every convoy not yet retired is read, only while such a session waits.
-pub fn holds_disconnected(read: &ViewRead, address: &Address) -> Result<BTreeSet<String>, StoreError> {
+/// inbox that is not over. No index names a convoy's starter, so every convoy not yet retired is
+/// asked, only while such a session waits.
+pub fn holds_disconnected(read: &impl EngineRead, address: &Address) -> Result<BTreeSet<String>, ReadError> {
     let mut holds = BTreeSet::new();
-    for convoy in read.query::<_, Resource<Convoy>>(&ConvoySpec::unretired())? {
-        if !started_by(&convoy.value, address) {
+    for convoy in read.walk(ConvoySpec::unretired())? {
+        let convoy = convoy?;
+        if convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?.is_none_or(|starter| starter != *address) {
             continue;
         }
-        if convoy.value.label() == ConvoyLabel::Open {
-            holds.insert(format!("convoy:{}", convoy.name));
-        } else if owes_its_end(read, &convoy.name, &convoy.value)? {
-            holds.insert(format!("news:{}", convoy.name));
+        if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open {
+            holds.insert(format!("convoy:{}", convoy.name()));
+        } else if owes_its_end(read, &convoy)? {
+            holds.insert(format!("news:{}", convoy.name()));
         }
     }
     for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
-        first::<_, Resource<Message>>(read, &MessageSpec::by_inbox(address, &label), &mut holds, "message")?;
+        first(read, MessageSpec::by_inbox(address, &label), &mut holds, "message")?;
     }
     Ok(holds)
 }
@@ -131,4 +133,17 @@ pub fn holds_disconnected(read: &ViewRead, address: &Address) -> Result<BTreeSet
 /// Whether the session at `address` started `convoy`.
 pub fn started_by(convoy: &Resource<Convoy>, address: &Address) -> bool {
     convoy.spec().started_by.as_ref().is_some_and(|starter| starter.session == *address)
+}
+
+/// Names the first resource of kind `K` `query` finds as `<label>:<name>`.
+fn first_in<Q, K: Kind + Send + Sync + 'static>(
+    read: &ViewRead,
+    query: &IndexQuery<Q>,
+    holds: &mut BTreeSet<String>,
+    label: &str,
+) -> Result<(), StoreError> {
+    if let Some(found) = read.query::<_, K>(query)?.into_iter().next() {
+        holds.insert(format!("{label}:{}", found.name));
+    }
+    Ok(())
 }

@@ -407,13 +407,13 @@ mod tests {
         });
         for expected in [
             "< < MessageState as :: flotilla_schema :: Labelled > :: Label as :: flotilla_schema :: CodeEnum > :: code (& < < MessageState as :: flotilla_schema :: Labelled > :: Label > :: Pending)",
-            "pub fn open_by_inbox (inbox : & Ref < Inbox >) -> :: flotilla_schema :: IndexQuery < Self >",
-            "pub fn by_reply (reply : & Ref < Message > , sender : & Name)",
-            ":: flotilla_schema :: interned_value :: < Name > (sender)",
-            "Ref < Inbox > : :: flotilla_schema :: KeyColumn + :: flotilla_schema :: Element",
+            "pub fn open_by_inbox < '__q > (inbox : impl :: flotilla_schema :: Arg < '__q , Ref < Inbox > >) -> :: flotilla_schema :: IndexQuery < '__q , Self >",
+            "pub fn by_reply < '__q > (reply : impl :: flotilla_schema :: Arg < '__q , Ref < Message > > , sender : impl :: flotilla_schema :: Arg < '__q , Name >)",
+            ":: flotilla_schema :: interned (< _ as :: flotilla_schema :: Arg < '__q , Name >> :: cell (sender) ?)",
+            "Ref < Inbox > : :: flotilla_schema :: KeyColumn + :: flotilla_schema :: AsCell",
             ":: flotilla_schema :: Condition :: NotNull { column : :: std :: string :: String :: from (\"reply\") }",
-            "pub fn by_state (inbox : & Ref < Inbox > , state : & < MessageState as :: flotilla_schema :: Labelled > :: Label)",
-            ":: flotilla_schema :: key_value :: < < MessageState as :: flotilla_schema :: Labelled > :: Label > (state)",
+            "pub fn by_state < '__q > (inbox : impl :: flotilla_schema :: Arg < '__q , Ref < Inbox > > , state : impl :: flotilla_schema :: Arg < '__q , < MessageState as :: flotilla_schema :: Labelled > :: Label >)",
+            "< _ as :: flotilla_schema :: Arg < '__q , < MessageState as :: flotilla_schema :: Labelled > :: Label >> :: cell (state) ?",
             "order : :: std :: vec ! [:: std :: string :: String :: from (\"state_since\")]",
         ] {
             assert!(expanded.contains(expected), "missing {expected}");
@@ -603,7 +603,7 @@ mod tests {
             quote! { #[store(kind = "A", code = "k1")] struct A { r#tables: u32 } },
         ] {
             let message = error(case.clone());
-            assert!(message.contains(SUPPORTED) && message.contains("edge handle"), "{case}: {message}");
+            assert!(message.contains(SUPPORTED) && message.contains("its handle"), "{case}: {message}");
         }
         assert!(expanded(quote! { struct Part { kind: Kind, code: u32 } }).contains("const KIND"));
     }
@@ -649,7 +649,7 @@ mod tests {
 
     // Behaviour (#3392 ruling D5): a kind's spec (`state = S` beside `kind` and `code`) declares
     // the kind a generic holder stores: it is a row (`Element`) and a `KindSpec` naming its state,
-    // with no `Kind` and no edge handles of its own; its indexes may name the holder's `state`, and
+    // with no `Kind`; its handles name its fields and the holder's state; its indexes may name the holder's `state`, and
     // their queries carry the spec's kind code. A spec may be empty.
     #[test]
     fn specs_declare_a_holders_kind() {
@@ -670,16 +670,20 @@ mod tests {
             "column : :: std :: string :: String :: from (\"state\")",
             "< < MessageState as :: flotilla_schema :: Labelled > :: Label > :: Pending",
             "IndexQuery :: new (< Self as :: flotilla_schema :: KindSpec > :: CODE",
-            "pub fn by_state (inbox : & String , state : & < MessageState as :: flotilla_schema :: Labelled > :: Label)",
+            "pub fn by_state < '__q > (inbox : impl :: flotilla_schema :: Arg < '__q , String > , state : impl :: flotilla_schema :: Arg < '__q , < MessageState as :: flotilla_schema :: Labelled > :: Label >)",
             ":: std :: string :: String :: from (\"state_since\")",
             "order : :: std :: vec ! [:: std :: string :: String :: from (\"delivered_at\")]",
             ":: flotilla_schema :: Condition :: NotNull { column : :: std :: string :: String :: from (\"delivered_at\") }",
-            "pub fn delivered (inbox : & String)",
+            "pub fn delivered < '__q > (inbox : impl :: flotilla_schema :: Arg < '__q , String >)",
         ] {
             assert!(spec.contains(expected), "missing {expected} in {spec}");
         }
         assert!(!spec.contains(":: flotilla_schema :: Kind for"), "the holder is the kind");
-        assert!(!spec.contains("const INBOX"), "no edge handles on a spec");
+        for handle in ["const INBOX", "const DEADLINE", "const STATE", "placed (< Self as :: flotilla_schema :: Element > :: COLUMNS)"] {
+            assert!(spec.contains(handle), "missing {handle}");
+        }
+        let named = expanded(quote! { #[store(kind = "Session", code = "as", state = SessionState)] struct SessionSpec { kind: u8 } });
+        assert!(named.contains("const KIND_ :"), "a spec's handle steps aside for a trait's item");
         assert!(expanded(quote! { #[store(kind = "Session", code = "as", state = SessionState)] struct SessionSpec {} })
             .contains("KindSpec for SessionSpec"));
         for (case, problem) in [

@@ -13,7 +13,7 @@ use flotilla_resources::{
     agent_activity::AgentSessionReads,
     checkout_records::CheckoutRecords,
     clone_records::CloneRecords,
-    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords},
+    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, ListedConvoy, Over},
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords},
     feeder_records::FeederRecords,
     held_joins::HeldJoins,
@@ -300,6 +300,21 @@ impl ConvoyRecords for CountedConvoys {
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
         Meter::count(&self.meter.convoys);
         self.records.newest_holding(role, project)
+    }
+
+    fn over(&self, name: &str) -> Result<Option<(String, Over)>, String> {
+        Meter::count(&self.meter.convoys);
+        self.records.over(name)
+    }
+
+    fn holds_vessel(&self, works_over: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
+        Meter::count(&self.meter.vessels);
+        self.records.holds_vessel(works_over)
+    }
+
+    fn unretired(&self) -> Result<Vec<ListedConvoy>, String> {
+        Meter::count(&self.meter.convoy_listings);
+        self.records.unretired()
     }
 
     fn at(&self, home: &str) -> Result<ConvoyListing, String> {

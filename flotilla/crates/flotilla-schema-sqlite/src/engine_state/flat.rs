@@ -6,16 +6,21 @@
 //! - per run of rows of one table and shape: the table, its key's and its values' columns (`u16` each)
 //!   and how many rows (`u32`);
 //! - a tag byte per cell;
-//! - eight bytes per cell: an integer, or where its bytes start and how many there are (`u32` each);
+//! - eight bytes per cell: an integer, a code's ([`Code::tag`]), or where its bytes start and how many there are (`u32` each);
 //! - the bytes of every text, blob, reference and document hash.
 //!
 //! Cells are in order: table by table, row by row, each row's key and then its values. A table with
-//! no rows has no run. The tags say what each cell is, so a record is read without its descriptor.
+//! no rows has no run. The tags say what each cell is, so a record is read without its descriptor. A
+//! code column's text is packed as the integer it is ([`CodeColumns`]), whether or not this build
+//! declares it; text there that is no code stays text.
 //! Why the record is as it is comes first, as two tables of its own ([`WHY`], [`ITEMS`]).
 
 use std::{collections::BTreeSet, iter};
 
-use flotilla_schema::{engine::Why, ChangeItem, Code, Hash, Identity, KindCode, Row, Rows, Timestamp, Value};
+use flotilla_schema::{
+    engine::Why, read::RowCells, Cell, ChangeItem, Code, ColumnType, Hash, KindCode, RecordName as Named, Row, Rows, TableSet, Timestamp,
+    Value,
+};
 
 const HEADER: usize = 8;
 const RUN: usize = 10;
@@ -28,74 +33,15 @@ const ITEMS: usize = 1;
 /// The kind's own first table.
 const OWN: usize = 2;
 
-/// A record's name, borrowed: [`Identity`] without its strings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Named<'a> {
-    pub kind: KindCode,
-    pub name: &'a str,
-    pub home: &'a str,
+/// How a cell is packed: a tag byte, eight bytes, and the bytes beside them it needs.
+pub(crate) trait PackedCell {
+    fn tag(&self) -> u8;
+    fn len(&self) -> usize;
+    fn write(&self, into: &mut Vec<u8>);
 }
 
-impl Named<'_> {
-    pub(crate) fn identity(self) -> Identity {
-        Identity { kind: self.kind, name: self.name.to_owned(), home: self.home.to_owned() }
-    }
-}
-
-impl<'a> From<&'a Identity> for Named<'a> {
-    fn from(identity: &'a Identity) -> Named<'a> {
-        Named { kind: identity.kind, name: &identity.name, home: &identity.home }
-    }
-}
-
-/// One cell, read in place: a [`Value`] without its strings, in the same order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Cell<'a> {
-    Null,
-    Int(i64),
-    Text(&'a str),
-    Blob(&'a [u8]),
-    Str(&'a str),
-    Ref(Named<'a>),
-    Object(Hash),
-}
-
-impl<'a> From<&'a Value> for Cell<'a> {
-    fn from(value: &'a Value) -> Cell<'a> {
-        match value {
-            Value::Null => Cell::Null,
-            Value::Int(value) => Cell::Int(*value),
-            Value::Text(text) => Cell::Text(text),
-            Value::Blob(bytes) => Cell::Blob(bytes),
-            Value::Str(text) => Cell::Str(text),
-            Value::Ref(identity) => Cell::Ref(identity.into()),
-            Value::Object(hash) => Cell::Object(*hash),
-        }
-    }
-}
-
-impl From<Cell<'_>> for Value {
-    fn from(cell: Cell<'_>) -> Value {
-        match cell {
-            Cell::Null => Value::Null,
-            Cell::Int(value) => Value::Int(value),
-            Cell::Text(text) => Value::Text(text.to_owned()),
-            Cell::Blob(bytes) => Value::Blob(bytes.to_owned()),
-            Cell::Str(text) => Value::Str(text.to_owned()),
-            Cell::Ref(named) => Value::Ref(named.identity()),
-            Cell::Object(hash) => Value::Object(hash),
-        }
-    }
-}
-
-impl PartialEq<Value> for Cell<'_> {
-    fn eq(&self, other: &Value) -> bool {
-        *self == Cell::from(other)
-    }
-}
-
-impl Cell<'_> {
-    pub(crate) fn tag(&self) -> u8 {
+impl PackedCell for Cell<'_> {
+    fn tag(&self) -> u8 {
         match self {
             Cell::Null => 0,
             Cell::Int(_) => 1,
@@ -104,13 +50,14 @@ impl Cell<'_> {
             Cell::Str(_) => 4,
             Cell::Ref(_) => 5,
             Cell::Object(_) => 6,
+            Cell::Code(_) => 7,
         }
     }
 
     /// How many bytes it takes beside its eight.
     fn len(&self) -> usize {
         match self {
-            Cell::Null | Cell::Int(_) => 0,
+            Cell::Null | Cell::Int(_) | Cell::Code(_) => 0,
             Cell::Text(text) | Cell::Str(text) => text.len(),
             Cell::Blob(bytes) => bytes.len(),
             Cell::Ref(named) => 1 + named.kind.as_str().len() + 4 + named.name.len() + named.home.len(),
@@ -120,7 +67,7 @@ impl Cell<'_> {
 
     fn write(&self, into: &mut Vec<u8>) {
         match self {
-            Cell::Null | Cell::Int(_) => {}
+            Cell::Null | Cell::Int(_) | Cell::Code(_) => {}
             Cell::Text(text) | Cell::Str(text) => into.extend_from_slice(text.as_bytes()),
             Cell::Blob(bytes) => into.extend_from_slice(bytes),
             Cell::Ref(named) => {
@@ -177,6 +124,29 @@ impl<'a> From<&'a Why> for Reason<'a> {
     }
 }
 
+/// Which columns of a kind's tables hold codes: per table, by place in the row, its key first.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CodeColumns(Vec<Box<[bool]>>);
+
+impl CodeColumns {
+    pub(crate) fn of(set: &TableSet) -> CodeColumns {
+        let coded = |table: &flotilla_schema::Table| {
+            table.key.iter().chain(&table.columns).map(|column| matches!(column.ty, ColumnType::Code(_))).collect()
+        };
+        CodeColumns(set.tables.iter().map(coded).collect())
+    }
+
+    /// `value` of column `at` of `table`, as it is packed.
+    fn cell<'v>(&self, table: usize, at: usize, value: &'v Value) -> Cell<'v> {
+        match value {
+            Value::Text(text) if self.0.get(table).is_some_and(|columns| columns.get(at) == Some(&true)) => {
+                Code::parse(text).map_or(Cell::Text(text), |code| Cell::Code(code.tag()))
+            }
+            value => value.into(),
+        }
+    }
+}
+
 /// Rows of one table and shape that follow one another.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Shape {
@@ -194,7 +164,12 @@ struct Run {
 }
 
 /// Hands `each` every row to pack, in order: its shape, and its cells.
-fn each_row<'v>(why: Option<Reason<'v>>, rows: &'v Rows, each: &mut dyn FnMut(Shape, &mut dyn Iterator<Item = Cell<'v>>)) {
+fn each_row<'v>(
+    why: Option<Reason<'v>>,
+    rows: &'v Rows,
+    codes: &CodeColumns,
+    each: &mut dyn FnMut(Shape, &mut dyn Iterator<Item = Cell<'v>>),
+) {
     if let Some(why) = why {
         each(Shape { table: WHY, key: 0, values: 2 }, &mut [Cell::Text(why.writer), Cell::Int(why.at.micros())].into_iter());
         for item in why.items {
@@ -205,7 +180,7 @@ fn each_row<'v>(why: Option<Reason<'v>>, rows: &'v Rows, each: &mut dyn FnMut(Sh
     for (table, rows) in rows.tables.iter().enumerate() {
         for Row { key, values } in rows {
             let shape = Shape { table: OWN + table, key: key.len(), values: values.len() };
-            each(shape, &mut key.iter().chain(values).map(Cell::from));
+            each(shape, &mut key.iter().chain(values).enumerate().map(|(at, value)| codes.cell(table, at, value)));
         }
     }
 }
@@ -215,11 +190,11 @@ fn each_row<'v>(why: Option<Reason<'v>>, rows: &'v Rows, each: &mut dyn FnMut(Sh
 pub(crate) struct Flat(Box<[u8]>);
 
 impl Flat {
-    /// `rows`, whose documents are left out, and `why`.
-    pub(crate) fn pack(why: Option<Reason<'_>>, rows: &Rows) -> Flat {
+    /// `rows`, whose documents are left out and whose `codes` are its kind's, and `why`.
+    pub(crate) fn pack(why: Option<Reason<'_>>, rows: &Rows, codes: &CodeColumns) -> Flat {
         let mut runs: Vec<(Shape, usize)> = Vec::new();
         let (mut cells, mut bytes) = (0, 0);
-        each_row(why, rows, &mut |shape, row| {
+        each_row(why, rows, codes, &mut |shape, row| {
             match runs.last_mut().filter(|(last, _)| *last == shape) {
                 Some((_, rows)) => *rows += 1,
                 None => runs.push((shape, 1)),
@@ -242,12 +217,13 @@ impl Flat {
         let start = eights + cells * CELL;
         packed.resize(start, 0);
         let mut at = 0;
-        each_row(why, rows, &mut |_, row| {
+        each_row(why, rows, codes, &mut |_, row| {
             for cell in row {
                 packed[tags + at] = cell.tag();
                 let eight = match cell {
                     Cell::Null => 0,
                     Cell::Int(value) => value as u64,
+                    Cell::Code(tag) => tag,
                     _ => u64::from(size(packed.len() - start)) | u64::from(size(cell.len())) << 32,
                 };
                 packed[eights + at * CELL..][..CELL].copy_from_slice(&eight.to_le_bytes());
@@ -260,7 +236,7 @@ impl Flat {
 
     /// `why` alone.
     pub(crate) fn reason(why: Reason<'_>) -> Flat {
-        Flat::pack(Some(why), &Rows::default())
+        Flat::pack(Some(why), &Rows::default(), &CodeColumns::default())
     }
 
     fn runs(&self) -> impl Iterator<Item = Run> + '_ {
@@ -293,6 +269,7 @@ impl Flat {
                 Cell::Ref(Named { kind: kind_code(kind), name: text(name), home: text(home) })
             }
             6 => Cell::Object(Hash(bytes().try_into().expect("a hash's bytes"))),
+            7 => Cell::Code(u64::from_le_bytes(self.0[eight..eight + CELL].try_into().expect("eight bytes"))),
             tag => unreachable!("no cell is packed with tag {tag}"),
         }
     }
@@ -365,7 +342,7 @@ impl Flat {
 
     /// Why the record is as it is, without its rows.
     pub(crate) fn reason_alone(&self) -> Flat {
-        Flat::pack(self.why().as_ref().map(Reason::from), &Rows::default())
+        Flat::pack(self.why().as_ref().map(Reason::from), &Rows::default(), &CodeColumns::default())
     }
 }
 
@@ -407,5 +384,19 @@ impl<'a> FlatRow<'a> {
 
     fn open(self) -> Row {
         Row { key: self.keys().map(Value::from).collect(), values: self.values().map(Value::from).collect() }
+    }
+}
+
+impl<'a> RowCells<'a> for FlatRow<'a> {
+    fn key_len(&self) -> usize {
+        self.key
+    }
+
+    fn key(&self, at: usize) -> Option<Cell<'a>> {
+        FlatRow::key(self, at)
+    }
+
+    fn value(&self, at: usize) -> Option<Cell<'a>> {
+        FlatRow::value(self, at)
     }
 }
