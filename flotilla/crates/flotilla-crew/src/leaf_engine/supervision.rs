@@ -283,7 +283,7 @@ impl super::LeafSubscriptionTable {
         let messages = self.message_primitives();
         let project = convoy.launch.project.as_str();
         let seat = super::Party::Seat { project: project.to_owned(), convoy: convoy.name().to_owned(), role: role.to_owned() };
-        let person = super::Party::operator(&convoy.launch.admission.dispatching_principal_ref.name);
+        let person = super::Party::operator(&convoy.launch.dispatching_principal(namespace).name);
         let mut senders = BTreeSet::new();
         for party in [seat, person] {
             senders.insert(party.inbox(messages.as_ref(), namespace, project).await?);

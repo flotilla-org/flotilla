@@ -301,7 +301,11 @@ impl ConvoyRecords for EngineConvoyRecords {
                 let Ok(admission) = launch.value.admission(|bytes| AdmissionDocument::decode(launch.value.name(), bytes)) else {
                     continue;
                 };
-                if admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()) != role {
+                let holding = match &admission {
+                    Some(admission) => admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()),
+                    None => spec.role.as_deref().unwrap_or_default(),
+                };
+                if holding != role {
                     continue;
                 }
                 // Of two admitted at one instant, the later written is the newer.
@@ -637,7 +641,7 @@ pub(crate) fn relaunch_history(log: &mut dyn ResourceLog, crews: &map::Crews) ->
 fn end_of(cause: AbandonCause, reason: String) -> ConvoyEnd {
     match cause {
         AbandonCause::Failed => ConvoyEnd::Failed { reason },
-        AbandonCause::Operator => ConvoyEnd::Abandoned { reason },
+        AbandonCause::Operator | AbandonCause::NotDeclared => ConvoyEnd::Abandoned { reason },
     }
 }
 
@@ -696,7 +700,6 @@ enum Retired {
 
 /// A launch this build cannot decode, as its rows name it.
 fn undecoded(launch: &Unreadable) -> UnreadableLaunch {
-    let text = |column| launch.text::<Resource<Convoy>>(column).unwrap_or_default().to_owned();
     let (launch_of, number) = split_launch(&launch.identity.name).unwrap_or((&launch.identity.name, 0));
     UnreadableLaunch {
         name: launch.identity.name.clone(),
@@ -706,7 +709,7 @@ fn undecoded(launch: &Unreadable) -> UnreadableLaunch {
         launch: number,
         project: project_of(launch).unwrap_or_default(),
         role: role_of(launch),
-        workflow_ref: text("workflow_ref"),
+        workflow_ref: launch.text::<Resource<Convoy>>("workflow_ref").map(str::to_owned),
         created_at: launch.created_at.to_datetime(),
         retired: launch.text::<Resource<Convoy>>("state") == Some(ConvoyLabel::Retired.code().as_str()),
         reason: launch.error().to_string(),
@@ -728,9 +731,13 @@ fn may_hold(launch: &Unreadable, role: &str, project: Option<&str>) -> bool {
     role_of(launch).is_none_or(|held| held == role)
 }
 
-/// The role `launch` holds, where its admission reads.
+/// The role `launch` holds, where its admission reads; the one stored with it where its crew has
+/// not started.
 fn role_of(launch: &Unreadable) -> Option<String> {
-    let admission = AdmissionDocument::decode(&launch.identity.name, launch.frozen::<Resource<Convoy>>("admission")?).ok()?;
+    let Some(admission) = launch.frozen::<Resource<Convoy>>("admission") else {
+        return launch.text::<Resource<Convoy>>("role").map(str::to_owned);
+    };
+    let admission = AdmissionDocument::decode(&launch.identity.name, admission).ok()?;
     Some(admission.ensure_admission.map_or(admission.role, |ensure| ensure.role))
 }
 
@@ -766,7 +773,7 @@ fn entry(
         launch: spec.launch,
         project: spec.project.get(AddressKind::Project).unwrap_or_default().to_owned(),
         role: None,
-        workflow_ref: spec.workflow_ref.to_string(),
+        workflow_ref: spec.workflow_ref.as_ref().map(ToString::to_string),
         created_at: admitted_at,
         retired: is_retired,
         reason,
@@ -776,7 +783,7 @@ fn entry(
         Err(error) => return Ok(Some(Err(unreadable(format!("convoy {}'s admission: {error}", convoy.name()))))),
     };
 
-    let crews = map::Crews::admitted(&admission.workflow_snapshot);
+    let crews = admission.as_ref().map(|admission| map::Crews::admitted(&admission.workflow_snapshot)).unwrap_or_default();
     let crew_of = |seat: &flotilla_state_machines::machines::convoy::SeatName| match crews.crew(seat) {
         Some((work, role)) => (work.to_owned(), role.to_owned()),
         None => (seat.seat.to_string(), seat.role.to_string()),
@@ -864,7 +871,7 @@ fn entry(
         launch_of: spec.launch_of.to_string(),
         launch: spec.launch,
         project: project.get(AddressKind::Project).unwrap_or_default().to_owned(),
-        workflow_ref: spec.workflow_ref.to_string(),
+        workflow_ref: spec.workflow_ref.as_ref().map(ToString::to_string),
         admitted_at,
         ended,
         retired: is_retired,
@@ -880,6 +887,7 @@ fn entry(
         title: spec.title.as_ref().map(ToString::to_string),
         started_by: spec.started_by.as_ref().map(map::old_started_by),
         admission,
+        stored_role: spec.role.as_ref().map(ToString::to_string),
         name: convoy.name().to_owned(),
     })))
 }

@@ -607,7 +607,7 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
 
 /// The convoys of the `task` workflow the fleet holds.
 async fn task_convoys(fleet: &TestDaemon) -> Vec<ConvoyRead> {
-    fleet.convoys().into_iter().filter(|convoy| convoy.launch.workflow_ref == flotilla_resources::TASK_WORKFLOW).collect()
+    fleet.convoys().into_iter().filter(|convoy| convoy.launch.workflow_ref.as_deref() == Some(flotilla_resources::TASK_WORKFLOW)).collect()
 }
 
 // Behaviour (#4968): a start through `convoy.start` with only a brief (and the fleet's one harness) admits a `task` convoy, whose
@@ -882,11 +882,7 @@ async fn two_projects_governors_sharing_a_repository_are_both_admitted_and_run()
         let ensure = format!("{project}-governor");
         let governor =
             fleet.wait_convoy(&format!("{project}'s governor admitted"), |convoy: &ConvoyRead| ensured_from(convoy, &ensure)).await;
-        assert_eq!(
-            governor.launch.admission.r#ref.as_deref(),
-            Some(format!("{project}/governor").as_str()),
-            "the branch names the project"
-        );
+        assert_eq!(governor.launch.branch(), Some(format!("{project}/governor").as_str()), "the branch names the project");
         fleet.wait_convoy(&format!("{project}'s governor Active"), in_phase(&governor.launch.name, ConvoyPhase::Active)).await;
     }
     assert_eq!(fleet.counts().command_errors, 0);
@@ -2286,7 +2282,7 @@ async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_
     );
     let convoy = fleet.wait_convoy("the convoy", |convoy: &ConvoyRead| convoy.launch.project == "api").await;
     assert_eq!(
-        convoy.launch.admission.repositories.iter().map(|repository| repository.subpaths.clone()).collect::<Vec<_>>(),
+        convoy.launch.repositories().iter().map(|repository| repository.subpaths.clone()).collect::<Vec<_>>(),
         vec![vec!["services/api".to_string()]],
         "the convoy carries the subpath its brief names"
     );

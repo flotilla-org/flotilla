@@ -206,7 +206,7 @@ impl<'a> HandoffTarget<'a> {
         let repository_refs = task
             .repository_refs
             .clone()
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
         Ok(Self {
             role: &process.role,
             process,
@@ -291,7 +291,7 @@ fn handoff_crew_brief(
     let repository_refs = requirement
         .repository_refs
         .clone()
-        .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+        .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect());
     let members = members
         .iter()
         .map(|member| flotilla_agent::adapter::CrewBriefMember {
@@ -324,7 +324,7 @@ fn handoff_crew_brief(
 fn crew_brief_repo_roots(reads: &dyn LifecycleReads, convoy: &ConvoyRead, repository_refs: &[RepositoryKey]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for repository_ref in repository_refs {
-        let Some(checkout_ref) = convoy.launch.admission.adopted_checkout_refs.get(repository_ref) else {
+        let Some(checkout_ref) = convoy.launch.adopted_checkouts().get(repository_ref) else {
             continue;
         };
         let Some(path) = reads
@@ -995,7 +995,7 @@ impl CrewService {
                     forges = flotilla_store::forges_named(&*self.reads.forges, namespace, [reference.as_str(), named.as_str()])
                         .await
                         .map_err(|e| e.to_string())?;
-                    let subjects = change_request_subjects_from_claim(&reference, &convoy.launch.admission.repositories, &forges);
+                    let subjects = change_request_subjects_from_claim(&reference, convoy.launch.repositories(), &forges);
                     let [subject] = subjects.as_slice() else {
                         return Err("PR reference must name one change request in the convoy's repositories".into());
                     };

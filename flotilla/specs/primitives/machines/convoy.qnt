@@ -1,7 +1,9 @@
 // A convoy is admitted to deliver what it promises. Seats own its promises and
 // its duties; a standing convoy, one holding a convoy-lifetime duty, grows
 // seats and relaunches its crew in place (Relaunch), a roll applying its new
-// configuration's seats there. Each part of a convoy is its own variable,
+// configuration's seats there. One may be admitted before its crew is worked
+// out, with no seats, promises or duties: Start gives it both its seats and
+// the duty that holds it (#5633). Each part of a convoy is its own variable,
 // keyed by convoy, and each edge writes only the parts it changes. Each edge's
 // outcome is read from the current parts first: it is accepted, or refused
 // with a code.
@@ -43,8 +45,9 @@ module convoy {
   // One link of a subject. Unlinking marks the subject's linked row; linking
   // it again adds a row.
   type LinkRow = { subject: str, source: LinkSource, unlinked: bool }
-  // Why a convoy ended without delivery: its work failed, or an operator decided.
-  type AbandonCause = WorkFailed | OperatorDecision
+  // Why a convoy ended without delivery: its work failed, an operator decided,
+  // or its project no longer declares its standing role.
+  type AbandonCause = WorkFailed | OperatorDecision | NoLongerDeclared
   // projectKnown is admission's recorded read of the project address.
   type ConvoyRequest = { project: str, projectKnown: bool, promises: PromiseId -> AdmittedPromise,
     duties: DutyId -> Duty, seats: Seat -> SeatRequest, priority: int }
@@ -69,8 +72,13 @@ module convoy {
   // vessel replaces its current one and its Fail verdict is cleared. Its cause
   // (roll, failure or resume) and reason are records only, so not modelled.
   type RelaunchRequest = { seats: List[Seat], configuration: Reconfiguration }
-  // The caller records `authorised` from seat relations. ReplaceSeat and
-  // Relaunch are the engine's own effects, so they carry none.
+  // The crew of a convoy admitted without one: the seats its configuration
+  // brings, parents first, and its duties, one of them for its lifetime.
+  type StartRequest = { seats: List[NewSeat], duties: DutyId -> Duty }
+  // The caller records `authorised` from seat relations. ReplaceSeat, Relaunch
+  // and Start are the engine's own effects, so they carry none. What a standing
+  // role wants and how often its crew failed (Want, CountFailures) are records
+  // only, so not modelled.
   type Event = Declare({ promise: PromiseId, definition: Promise, owner: Seat })
     | Submit({ promise: PromiseId, by: Seat, reference: str, durable: bool })
     | Reject({ promise: PromiseId })
@@ -84,6 +92,7 @@ module convoy {
     | FailSeat({ seat: Seat, reason: str, authorised: bool })
     | ReplaceSeat(Seat)
     | Relaunch(RelaunchRequest)
+    | Start(StartRequest)
     | Link({ subject: str, source: LinkSource, authorised: bool })
     | Unlink({ subject: str, authorised: bool })
     | Deliver({ disposition: str }) | Abandon({ authorised: bool, cause: AbandonCause, reason: str })
@@ -92,7 +101,7 @@ module convoy {
     | PromisesOutstanding(Set[PromiseId]) | Unauthorised | PromiseExists | NotOwner | NotDurable
     | NotSubmitted | StaleEvidence | UnknownDuty | DutyHolds(Set[DutyId]) | UnknownSeat | SeatExists | SeatCycle
     | SeatRetired | SeatsFull | ReplacementsExhausted | SeatFailed | SubjectLinked | UnknownSubject
-    | NotEnded | Held(Set[str]) | HoldsUnread
+    | NotEnded | Held(Set[str]) | HoldsUnread | NotStarted | Started
   type Outcome = Accepted | Refused(Refusal)
 
   // The cap on a convoy's seats, retired ones included when AddSeat checks it;
@@ -102,8 +111,8 @@ module convoy {
   // Relaunch is bounded by the standing role instead.
   const REPLACEMENT_LIMIT: int
 
-  // Each admitted convoy's parts, keyed by convoy. Project, priority and
-  // duties are fixed at admission.
+  // Each admitted convoy's parts, keyed by convoy. Project and priority are
+  // fixed at admission, and so are duties, but for those Start brings.
   var phase: int -> Phase
   var project: int -> str
   var priority: int -> int
@@ -131,8 +140,11 @@ module convoy {
     r.promises.keys().forall(p => r.seats.keys().contains(r.promises.get(p).owner))
     and r.duties.keys().forall(d => r.seats.keys().contains(r.duties.get(d).owner))
     and r.seats.keys().forall(s => match r.seats.get(s).parent { | Root => true | Under(q) => r.seats.keys().contains(q) })
+  // A request for a convoy whose crew is not worked out yet.
+  pure def waiting(r: ConvoyRequest): bool = r.promises.keys().union(r.duties.keys()).size() == 0 and r.seats.keys().size() == 0
   pure def admission(r: ConvoyRequest): Outcome =
-    if (r.promises.keys().size() == 0 and not(r.duties.keys().exists(d => lifetime(r.duties.get(d))))) Refused(NoObligations)
+    if (waiting(r)) { if (r.projectKnown) Accepted else Refused(UnknownProject) }
+    else if (r.promises.keys().size() == 0 and not(r.duties.keys().exists(d => lifetime(r.duties.get(d))))) Refused(NoObligations)
     else if (not(r.projectKnown)) Refused(UnknownProject)
     else if (not(seatsClosed(r))) Refused(UnknownSeat)
     else if (not(acyclic(r.seats.keys().mapBy(s => r.seats.get(s).parent)))) Refused(SeatCycle)
@@ -181,6 +193,8 @@ module convoy {
   def seatPromises(id: int, seat: Seat): Set[PromiseId] = openPromises(id).filter(p => promises.get(id).get(p).owner == seat)
   def seatDuties(id: int, seat: Seat): Set[DutyId] =
     duties.get(id).keys().filter(d => duties.get(id).get(d).owner == seat and liveDuty(id, d))
+  // Every obligation has a seat for its owner, so only a convoy whose crew has not started has none.
+  def started(id: int): bool = seats.get(id).keys().size() > 0
   def known(id: int, seat: Seat): bool = seats.get(id).keys().contains(seat)
   def seatRetired(id: int, seat: Seat): bool = known(id, seat) and seats.get(id).get(seat).retired
   // The subjects linked now: those with a row not marked unlinked.
@@ -243,7 +257,7 @@ module convoy {
   pure def retiring(c: Reconfiguration): Set[Seat] = match c { | Unconfigured => Set() | Configured(cf) => members(cf.retire) }
   // Refusal order: each relaunched seat in turn is named once, known, and
   // neither retired nor retired by the configuration; then the configuration.
-  def relaunched(id: int, a: RelaunchRequest): Outcome = {
+  def relaunched(id: int, a: RelaunchRequest): Outcome = if (not(started(id))) Refused(NotStarted) else {
     val named = a.seats.foldl({ seen: Set(), outcome: Accepted }, (acc, s) =>
       if (acc.outcome != Accepted) acc
       else if (acc.seen.contains(s)) { ...acc, outcome: Refused(SeatExists) }
@@ -269,6 +283,17 @@ module convoy {
     else if (overSeatLimit(live + c.seats.length())) Refused(SeatsFull)
     else created.outcome
   }
+  // A lifetime duty holds the started convoy, and every duty's owner is one of its new seats.
+  def starting(id: int, a: StartRequest): Outcome =
+    if (started(id)) Refused(Started)
+    else if (not(a.duties.keys().exists(d => lifetime(a.duties.get(d))))) Refused(NoObligations)
+    else {
+      val seated = configured(id, { seats: a.seats, retire: [] })
+      val names = a.seats.foldl(Set(), (s, n) => s.union(Set(n.seat)))
+      if (seated != Accepted) seated
+      else if (not(a.duties.keys().forall(d => names.contains(a.duties.get(d).owner)))) Refused(UnknownSeat)
+      else Accepted
+    }
   // The seats after a relaunch: the configuration's seats retired and its new
   // ones added, then each relaunched seat replaced once more and its verdict cleared.
   pure def relaunchSeats(before: Seat -> SeatRecord, a: RelaunchRequest): Seat -> SeatRecord = {
@@ -290,7 +315,8 @@ module convoy {
   def subjectUnlinked(id: int, a: { subject: str, authorised: bool }): Outcome =
     if (not(a.authorised)) Refused(Unauthorised) else if (not(linked(id).contains(a.subject))) Refused(UnknownSubject) else Accepted
   def delivered(id: int): Outcome =
-    if (openPromises(id).size() > 0) Refused(PromisesOutstanding(openPromises(id)))
+    if (not(started(id))) Refused(NotStarted)
+    else if (openPromises(id).size() > 0) Refused(PromisesOutstanding(openPromises(id)))
     else if (holdingDuties(id).size() > 0) Refused(DutyHolds(holdingDuties(id)))
     else Accepted
   def abandoned(a: { authorised: bool, cause: AbandonCause, reason: str }): Outcome =
@@ -329,6 +355,7 @@ module convoy {
     | FailSeat(a) => seatFailed(id, a)
     | ReplaceSeat(seat) => seatReplaced(id, seat)
     | Relaunch(a) => relaunched(id, a)
+    | Start(a) => starting(id, a)
     | Link(a) => subjectLinked(id, a)
     | Unlink(a) => subjectUnlinked(id, a)
     | Deliver(_) => delivered(id)
@@ -436,6 +463,12 @@ module convoy {
     seats' = seats.setBy(id, ss => relaunchSeats(ss, a)),
     keepFixed, phase' = phase, retired' = retired, promises' = promises, subjects' = subjects,
   }
+  action start(id: int, a: StartRequest): bool = all {
+    accepts(id, Start(a)),
+    seats' = seats.setBy(id, ss => relaunchSeats(ss, { seats: [], configuration: Configured({ seats: a.seats, retire: [] }) })),
+    duties' = duties.set(id, a.duties),
+    project' = project, priority' = priority, phase' = phase, retired' = retired, promises' = promises, subjects' = subjects,
+  }
   action link(id: int, subject: str, source: LinkSource, auth: bool): bool = all {
     accepts(id, Link({ subject: subject, source: source, authorised: auth })),
     writeSubjects(id, subjects.get(id).append({ subject: subject, source: source, unlinked: false })),
@@ -478,6 +511,7 @@ module convoy {
     | FailSeat(a) => failSeat(id, a.seat, a.reason, a.authorised)
     | ReplaceSeat(s) => replaceSeat(id, s)
     | Relaunch(a) => relaunch(id, a)
+    | Start(a) => start(id, a)
     | Link(a) => link(id, a.subject, a.source, a.authorised)
     | Unlink(a) => unlink(id, a.subject, a.authorised)
     | Deliver(d) => deliver(id, d.disposition)

@@ -1,4 +1,4 @@
-use flotilla_schema::{engine::EntryLog, Code, Kind, Timestamp};
+use flotilla_schema::{engine::EntryLog, Code, Kind, KindRegistry, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame, Received, Watermark},
     Store, StoreError, StoreHandle, StoreOptions,
@@ -6,7 +6,7 @@ use flotilla_schema_sqlite::{
 use hegel::generators as gs;
 
 use crate::engine_state::{earlier, earlier_kinds, later, later_kinds};
-use crate::fixtures::{addr, message, origin, registry, Message, Resource};
+use crate::fixtures::{addr, convoy, message, origin, registry, Message, Resource};
 
 fn store(home: &str) -> Store {
     Store::in_memory(home, registry()).expect("store")
@@ -432,7 +432,7 @@ fn workload_ceiling_resource_frames() {
     let base = convoy::sample();
     let mut spec = base.spec().clone();
     // Frozen charter document dominates a convoy at the upper workload width.
-    spec.kinds = Frozen::new(PromiseKinds { kinds: [("k".repeat(100 * 1024), PromiseKind::default())].into() }).unwrap();
+    spec.kinds = Some(Frozen::new(PromiseKinds { kinds: [("k".repeat(100 * 1024), PromiseKind::default())].into() }).unwrap());
     let value = base.with_spec(spec);
     let mut write = a.write().unwrap();
     for index in 0..10_000 {
@@ -716,4 +716,109 @@ fn a_collection_leaves_what_a_waiting_full_copy_names() {
     forget();
     handle.reader().expect("reader").snapshot_now().expect("a collection");
     assert_eq!(unlinked(), 0, "what nothing names is collected");
+}
+
+/// Notes retired beside what `registry` holds.
+fn without_notes() -> KindRegistry {
+    let mut kinds = registry();
+    kinds.retire_kind(later::Note::CODE).expect("retired");
+    kinds
+}
+
+fn with_notes() -> KindRegistry {
+    let mut kinds = registry();
+    kinds.register::<later::Note>().expect("note");
+    kinds
+}
+
+fn note(store: &mut Store, name: &str) -> flotilla_schema_sqlite::Stamp {
+    let mut write = store.write().expect("write");
+    let stamp = write.insert(name, &later::Note { body: "a note".into() }, &origin()).expect("note");
+    write.commit().expect("commit");
+    stamp
+}
+
+/// The kinds `log`'s newest snapshot in `store` holds parts of.
+fn snapshot_kinds(store: &mut Store, log: &str) -> Vec<String> {
+    let read = store.log();
+    let newest = read.snapshots(log).expect("snapshots").into_iter().map(|info| info.position).max().expect("a snapshot");
+    read.load_snapshot(log, newest).expect("load").parts.into_iter().map(|part| part.kind).collect()
+}
+
+// Behaviour (#5633): a kind a build retires is gone from its store after the next snapshot, however
+// the store held it: a record or a deleted one, in the last snapshot or only in entries since. It
+// holds up neither snapshots nor the removal of documents nothing names, as a kind this build
+// merely does not know does.
+#[test]
+fn a_retired_kind_is_dropped_from_the_store() {
+    for (deleted, in_snapshot) in [(false, true), (true, true), (false, false), (true, false)] {
+        let way = format!("deleted: {deleted}, in a snapshot: {in_snapshot}");
+        let mut here = Store::in_memory("here", with_notes()).expect("store");
+        insert(&mut here, "kept");
+        let stamp = note(&mut here, "n1");
+        if deleted {
+            let mut write = here.write().expect("write");
+            write.delete::<later::Note>(stamp, &origin()).expect("delete");
+            write.commit().expect("commit");
+        }
+        if in_snapshot {
+            here.snapshot_now().expect("snapshot");
+            assert!(snapshot_kinds(&mut here, "here").contains(&later::Note::CODE.to_string()), "{way}");
+        }
+        let mut here = here.restarted("here", without_notes(), StoreOptions::default()).expect("the kind retired");
+        assert!(present(&mut here, "here", "kept"), "{way}");
+        // A forgotten home leaves documents nothing names.
+        let mut a = store("a");
+        let mut write = a.write().expect("write");
+        write.insert("a1", &convoy::sample(), &origin()).expect("a convoy");
+        write.commit().expect("commit");
+        sync(&mut a, &mut here, None, 1).expect("a full copy");
+        let mut write = here.write().expect("write");
+        write.forget("a").expect("forget");
+        write.commit().expect("commit");
+        assert!(!here.log().unlinked_documents().expect("documents").is_empty(), "{way}");
+        for n in 0..4 {
+            insert(&mut here, &format!("own-{n}"));
+            let taken: Vec<_> = here.snapshot_now().expect("snapshots").into_iter().map(|saved| saved.info.log).collect();
+            assert_eq!(taken, ["here"], "{way}");
+            assert!(!snapshot_kinds(&mut here, "here").contains(&later::Note::CODE.to_string()), "{way}");
+        }
+        assert_eq!(here.log().unlinked_documents().expect("documents"), [], "{way}");
+        assert!(here.check().expect("check").iter().all(|log| log.problems.is_empty()), "{way}");
+        assert!(here.replayed().expect("replayed").iter().all(|log| log.differ.is_empty()), "{way}");
+    }
+}
+
+// Behaviour (#5633): a host that has retired a kind follows one that has not, by a full copy and by
+// entries, holding everything but that kind; and the other follows it, losing the records of the
+// kind it had from it.
+#[test]
+fn a_host_that_retired_a_kind_and_one_that_has_not_follow_each_other() {
+    let kind = later::Note::CODE.to_string();
+    let mut a = Store::in_memory("a", with_notes()).expect("the earlier build");
+    let mut b = Store::in_memory("b", with_notes()).expect("the earlier build");
+    note(&mut b, "b-note");
+    insert(&mut b, "b1");
+    b.snapshot_now().expect("snapshot");
+    let mut b = b.restarted("b", without_notes(), StoreOptions::default()).expect("the kind retired");
+
+    note(&mut a, "a-note");
+    insert(&mut a, "a1");
+    sync(&mut a, &mut b, None, 1).expect("a full copy");
+    let through = mark(&mut b, "a").home_seq;
+    note(&mut a, "a-later-note");
+    insert(&mut a, "a2");
+    sync(&mut a, &mut b, Some(through), 2).expect("its tail");
+    assert!(present(&mut b, "a", "a1") && present(&mut b, "a", "a2"));
+    insert(&mut b, "b2");
+    b.snapshot_now().expect("snapshots");
+    for log in ["a", "b"] {
+        assert!(!snapshot_kinds(&mut b, log).contains(&kind), "{log}");
+    }
+
+    sync(&mut b, &mut a, None, 3).expect("a full copy without the kind");
+    assert!(present(&mut a, "b", "b1") && present(&mut a, "b", "b2"));
+    let mut read = a.read().expect("read");
+    let gone = read.resolve(later::Note::CODE, "b-note", "b").expect("resolve");
+    assert!(gone.is_none_or(|id| read.load_snapshot(id).expect("snapshot").is_none()), "held no longer");
 }

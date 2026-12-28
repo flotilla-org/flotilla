@@ -102,13 +102,14 @@ fn request(n: usize) -> ConvoyRequest {
         owner: seat("coder"),
     };
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: format!("c{n}"),
-        workflow_ref: "w".into(),
-        admission: Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+        workflow_ref: Some("w".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze")),
         project: project(n),
         promises: [(PromiseId(0), promise("template/pr")), (PromiseId(1), promise("l2-quint"))].into(),
         duties: [(DutyId(0), Duty { owner: seat("lead"), scope: DutyScope::Lifetime, terms: Terms::default() })].into(),
@@ -133,7 +134,7 @@ fn request(n: usize) -> ConvoyRequest {
             },
         ],
         priority: Priority(1),
-        kinds: frozen_kinds(),
+        kinds: Some(frozen_kinds()),
         features: Default::default(),
     }
 }

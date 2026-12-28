@@ -1235,7 +1235,7 @@ async fn convoy_rows_say_whose_entry_is_due_and_what_cannot_be_read() {
     let entered_by_a_tool = workflow(vec![VesselRequirement::builder().name("work".into()).crew(vec![tool, agent("coder")]).build()]);
     let tooled = admit_convoy(&daemon, convoy("tooled", spec(), entered_by_a_tool)).await;
     let mut request = convoy_map::request(&convoy("broken", spec(), single_agent("coder"))).unwrap();
-    request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).unwrap();
+    request.admission = Some(Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).unwrap());
     let (rule, now) = (Uniqueness::of(&request), Timestamp::from_datetime(&flotilla_resources::clock::now()));
     let broken = daemon.engine_convoys().reserve("broken", now).unwrap();
     daemon.engine_convoys().create_reserved(&broken, request, rule, now).unwrap();

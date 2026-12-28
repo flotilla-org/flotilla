@@ -81,8 +81,9 @@ pub trait EngineState: Send {
     /// documents stay on disk.
     fn needs_documents(&self) -> bool;
 
-    /// Whether this build knows the kind `kind` (a kind's code): an entry of a kind it does not
-    /// know moves the log's position and nothing else.
+    /// Whether this build knows the kind `kind` (a kind's code), one it has retired included: an
+    /// entry of a kind it does not know, or has retired, moves the log's position and nothing else.
+    /// What a retired kind held is dropped, where an unknown one's is kept.
     fn knows(&self, kind: &str) -> bool;
 
     /// Applies `entry`, the next of its log. An event comes with `change`, the change it belongs

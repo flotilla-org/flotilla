@@ -192,7 +192,9 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                     spec(),
                     flotilla_engine_convoys_testkit::single_agent("governor"),
                 );
-                Arc::make_mut(&mut generation.admission)
+                generation
+                    .admission_mut()
+                    .expect("started")
                     .provenance
                     .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
                 let launch = home.convoys.launch(generation).await;

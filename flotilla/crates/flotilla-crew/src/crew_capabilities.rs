@@ -139,7 +139,7 @@ async fn render_card(
         spec.role,
         convoy.launch.project
     );
-    for repository in &convoy.launch.admission.repositories {
+    for repository in convoy.launch.repositories() {
         text.push_str(&format!("- {} ({})\n", repository.url, repository.repo_ref));
     }
     let repository_scope = match work {
@@ -168,10 +168,10 @@ async fn render_card(
         None => None,
     };
     let checkouts = flotilla_agent::adapter::multi_repository_checkouts(
-        &convoy.launch.admission,
-        &repository_scope.clone().unwrap_or_else(|| {
-            convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()
-        }),
+        convoy.launch.repositories(),
+        &repository_scope
+            .clone()
+            .unwrap_or_else(|| convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()),
         spec.cwd,
     );
     if let Some(scope) = repository_scope {
@@ -187,7 +187,7 @@ async fn render_card(
     if !checkouts.is_empty() {
         text.push_str("The work directory is the common parent of one checkout per repository; it is not itself a git repository:\n");
         for (repository, path) in &checkouts {
-            let branch = convoy.launch.admission.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
+            let branch = convoy.launch.branch().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
             text.push_str(&format!("- `{path}` — {}{branch}, remote {}\n", repository.repo_ref, repository.url));
         }
     }
@@ -236,10 +236,7 @@ async fn render_card(
 /// decision chose (the vessel's pin, else the convoy's). Always a live kind, never admission's
 /// placement snapshot: a snapshot is never a candidate, so no decision names one.
 pub(crate) fn placement_kind(convoy: &ConvoyRead, work: &str) -> Option<String> {
-    vessel_placement_pin(convoy, work)
-        .map(|pin| &pin.decision)
-        .or(convoy.launch.admission.placement_decision.as_ref())
-        .map(|decision| decision.kind.clone())
+    vessel_placement_pin(convoy, work).map(|pin| &pin.decision).or(convoy.launch.placement()).map(|decision| decision.kind.clone())
 }
 
 /// The requester's open account bindings (#3907): which managed credential and account its

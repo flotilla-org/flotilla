@@ -2,14 +2,14 @@
 //! them.
 
 use flotilla_schema::{ColumnDef, ColumnType, Guard, Kind, Table, TableRole, When, RECORD_VERSION};
-use flotilla_schema_sqlite::quote_ident;
-use flotilla_schema_sqlite::Write;
+use flotilla_schema_sqlite::{quote_ident, Store, StoreError, Write};
+use flotilla_state_machines::machines::convoy::ConvoySpec;
 use hegel::TestCase;
 use rusqlite::{params_from_iter, types::Value as SqlValue, Connection, ErrorCode};
 
 use crate::fixtures::{
-    kind_tables, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource,
-    Service, TerminalSession, Ticket, Vessel,
+    convoy, kind_tables, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral,
+    Resource, Service, TerminalSession, Ticket, Vessel,
 };
 
 /// A stored value of the column's type that satisfies its own column constraint and foreign key,
@@ -166,6 +166,43 @@ fn raw_writes_breaking_a_variant_rule_are_refused_referral(tc: TestCase) {
 #[hegel::test]
 fn raw_writes_breaking_a_variant_rule_are_refused_dossier(tc: TestCase) {
     raw_writes_are_refused::<Dossier>(&tc);
+}
+
+/// A convoy [`convoy::sample`] is not: its spec changed by `edit`, so its rows may break a rule.
+fn convoy_with(edit: impl FnOnce(&mut ConvoySpec)) -> Resource<Convoy> {
+    let sample = convoy::sample();
+    let mut spec = sample.spec().clone();
+    edit(&mut spec);
+    sample.with_spec(spec)
+}
+
+// Behaviour (#5633): a rule over several of a convoy's columns is kept by the engine, which refuses
+// the record, and by its table's CHECK, which refuses the raw write: its workflow, admission and
+// kinds come together, it was admitted or wants something, and counted failures say when the last was.
+#[test]
+fn a_rule_over_several_columns_is_kept() {
+    let mut engine = Store::in_memory("here", registry()).expect("store");
+    let mut write = engine.write().expect("write");
+    let edits: [fn(&mut ConvoySpec); 3] = [
+        |spec| spec.workflow_ref = None,
+        |spec| (spec.workflow_ref, spec.admission, spec.kinds) = (None, None, None),
+        |spec| spec.failures = 1,
+    ];
+    for (at, edit) in edits.into_iter().enumerate() {
+        let refused = write.insert(&format!("c{at}"), &convoy_with(edit), &origin());
+        assert!(matches!(&refused, Err(StoreError::Row { table, .. }) if table == "convoy"), "{at}: {refused:?}");
+    }
+
+    let mut tables = store();
+    let mut write = tables.write().expect("write");
+    write.insert("c", &convoy::sample(), &origin()).expect("insert");
+    write.commit().expect("commit");
+    let conn = kind_tables(&tables);
+    for set in ["workflow_ref = NULL", "workflow_ref = NULL, admission = NULL, kinds = NULL", "failures = 1"] {
+        let refused = conn.execute(&format!("UPDATE convoy SET {set}"), []).expect_err(set).to_string();
+        assert!(refused.starts_with("CHECK constraint failed"), "{set}: {refused}");
+    }
+    conn.execute("UPDATE convoy SET failures = 1, last_failure_at = 5", []).expect("a counted failure and its time");
 }
 
 // The per-kind tests above check every registered kind, which declare guards in many tables.

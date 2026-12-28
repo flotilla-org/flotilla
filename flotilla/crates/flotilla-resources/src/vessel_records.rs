@@ -528,15 +528,14 @@ pub fn environment_vessels(
                 }
             }
         }
-        let Some(requirement) = convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == record.work())
-        else {
+        let Some(requirement) = convoy.workflow().vessels.iter().find(|requirement| requirement.name == record.work()) else {
             continue;
         };
         found.vessels.push(EnvironmentVessel {
             live: live.contains(&(record.name.clone(), environment.clone())),
             requirement: requirement.clone(),
             project: (!convoy.project.is_empty()).then(|| convoy.project.clone()),
-            issue_sources: worked_issue_sources(&convoy.admission.subjects),
+            issue_sources: worked_issue_sources(convoy.declared_subjects()),
             convoy: record.convoy.clone(),
             name: record.name,
             environment,

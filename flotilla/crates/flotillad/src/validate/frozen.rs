@@ -55,6 +55,10 @@ impl FrozenConvoy {
                 continue;
             }
             let name = text(row, "resource.name", CONVOY_TABLE)?;
+            // A standing role's convoy whose crew has not started has frozen nothing.
+            if row["admission"].is_null() {
+                continue;
+            }
             // The document is the engine's bytes, which a table row carries as base64.
             let bytes = STANDARD
                 .decode(text(row, "admission", CONVOY_TABLE)?)
@@ -728,9 +732,10 @@ mod tests {
         };
         let admission = Value::String(STANDARD.encode(convoy.admission.encode().expect("admission")));
         let unreadable = Value::String(STANDARD.encode(b"not cbor"));
-        let rows = [row("Delivered", unreadable.clone()), row("Open", admission), row("Retired", Value::Null)];
+        // The open one with no admission has started no crew, so it froze nothing (#5633).
+        let rows = [row("Delivered", unreadable.clone()), row("Open", admission), row("Retired", Value::Null), row("Open", Value::Null)];
         assert_eq!(FrozenConvoy::from_rows(&rows).expect("rows"), [convoy]);
-        for admission in [unreadable, Value::String("!".into()), Value::Null] {
+        for admission in [unreadable, Value::String("!".into())] {
             assert!(FrozenConvoy::from_rows(&[row("Open", admission)]).is_err());
         }
     }
