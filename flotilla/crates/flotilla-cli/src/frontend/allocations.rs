@@ -1,25 +1,29 @@
 //! `flotilla allocations`: what each of a running daemon's operations allocates, as
 //! `flotilla_tracing::allocations` counts it.
 
+#[cfg(unix)]
 use std::{collections::HashMap, path::Path};
 
-use color_eyre::{eyre::eyre, Result};
+#[cfg(unix)]
+use color_eyre::eyre::{eyre, WrapErr as _};
+use color_eyre::Result;
 use comfy_table::{presets::UTF8_FULL_CONDENSED, CellAlignment, Table};
 use flotilla_protocol::output::OutputFormat;
-use flotilla_tracing::{
-    allocations::{Allocated, Report},
-    pprof::Profile,
-};
+use flotilla_tracing::allocations::{Allocated, Report};
+#[cfg(unix)]
+use flotilla_tracing::pprof::Profile;
 
+#[cfg(unix)]
 use self::symbols::Symbols;
-use crate::cli::args::{AllocationsArgs, AllocationsSubCommand, Cli};
+#[cfg(unix)]
+use crate::cli::args::AllocationsSubCommand;
+use crate::cli::args::{AllocationsArgs, Cli};
 
+#[cfg(unix)]
 mod symbols;
 
 #[cfg(unix)]
 pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: OutputFormat) -> Result<()> {
-    use color_eyre::eyre::{eyre, WrapErr as _};
-
     use super::daemon_http::{request, request_json, Method};
 
     super::connection::reset_sigpipe();
@@ -59,6 +63,7 @@ pub async fn run_allocations_command(_cli: &Cli, _args: AllocationsArgs, _format
 /// Names a profile's calls from `symbols`, which must be of the daemon's own build, or else from
 /// the program it runs; calls into libraries from this machine's files, where they are the same
 /// build.
+#[cfg(unix)]
 fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
     let program = profile.mapping.first().ok_or_else(|| eyre!("the daemon could not say where its program is loaded"))?;
     let (file, build_id) = (profile.string(program.filename).to_owned(), profile.string(program.build_id).to_owned());
@@ -86,6 +91,7 @@ fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn or_unknown(build_id: &str) -> &str {
     if build_id.is_empty() {
         "unknown"
@@ -95,6 +101,7 @@ fn or_unknown(build_id: &str) -> &str {
 }
 
 /// What a recording found, and what opens it.
+#[cfg(unix)]
 fn recorded(profile: &Profile, file: &Path) -> String {
     let (allocated, held) = profile.totals();
     format!(

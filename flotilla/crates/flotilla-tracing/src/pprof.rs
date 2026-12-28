@@ -323,12 +323,17 @@ fn is_allocator(function: &str) -> bool {
 
 /// The program's code as it is loaded, first, then the libraries'.
 mod images {
-    use std::{fs::File, path::Path};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use std::fs::File;
+    #[cfg(target_os = "linux")]
+    use std::path::Path;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use object::{Object as _, ReadCache};
 
     use super::Image;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
@@ -371,6 +376,7 @@ mod images {
 
     /// The program alone: the system's libraries are in no file.
     #[cfg(target_os = "macos")]
+    #[expect(deprecated, reason = "libc's one call, not a dependency on mach2 for it")]
     pub(super) fn loaded() -> Vec<Image> {
         use object::ObjectSegment as _;
         let read = || {
