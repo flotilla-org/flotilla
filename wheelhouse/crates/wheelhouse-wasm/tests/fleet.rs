@@ -13,6 +13,7 @@ use binnacle_surface::{Call, Socket};
 use serde_json::{json, Value as Json};
 use wheelhouse_core::{stream::StreamView, Sidebar};
 use wheelhouse_tables::Subject;
+use wheelhouse_wasm::conversation::{ConversationView, Follow, Follows, Sent};
 use wheelhouse_wasm::fleet::{Fleet, Reading, Standing, NAMESPACE};
 use wheelhouse_wasm::inbox::InboxView;
 use wheelhouse_wasm::types::View;
@@ -60,6 +61,8 @@ fn wire(json: &Json) -> Wire {
 #[derive(Default)]
 struct Server {
     admits: bool,
+    /// It lists a convoy with a crew too.
+    crewed: bool,
     /// The browser signs in just as its next socket opens.
     signing_in: bool,
     sockets: Vec<u64>,
@@ -74,6 +77,16 @@ struct Page {
     server: Server,
     now: Duration,
     inbox: InboxView,
+    conversation: Option<ConversationView>,
+    follow: Option<Follow>,
+}
+
+const CONVOY: &str = "project:p/convoy:c";
+const CODER: &str = "project:p/convoy:c/role:coder";
+const SESSION: &str = "host:h/convoy:c/role:coder/session:c%231";
+
+fn session(state: &str) -> Json {
+    json!({"name": "c#1", "convoy": "Berths", "role": "coder", "state": state, "inbox": CODER, "address": SESSION})
 }
 
 fn described(table: &str) -> (Json, Vec<Json>) {
@@ -89,19 +102,66 @@ fn described(table: &str) -> (Json, Vec<Json>) {
                 {"name": "at", "type": "datetime", "roles": ["time"]}], "primaryKey": ["id"]}),
             vec![json!({"id": "m1", "subject": "Which berth?", "state": "waiting", "to": "person:me", "at": "1970-01-01T00:00:00Z"})],
         ),
+        "convoys" => (
+            json!({"fields": [field("name", &["caption"]), field("project", &[]), field("address", &[])], "primaryKey": ["name"],
+                "subject": {"kind": "convoy", "field": "address"}}),
+            vec![json!({"name": "Berths", "project": "p", "address": CONVOY})],
+        ),
+        "agent_session" => (
+            json!({"fields": [field("name", &[]), field("convoy", &[]), field("role", &["caption"]), field("state", &["state"]),
+                field("inbox", &["inbox"]), field("address", &[])], "primaryKey": ["name"],
+                "subject": {"kind": "session", "field": "address"},
+                "foreignKeys": [{"fields": ["convoy"], "reference": {"resource": "convoys", "fields": ["name"]}, "relation": "parent"}]}),
+            vec![session("Live")],
+        ),
+        "crew" => (
+            json!({"fields": [field("address", &[]), field("role", &["caption"]), field("verb", &["message"])], "primaryKey": ["address"],
+                "subject": {"kind": "role", "field": "address"}}),
+            vec![json!({"address": CODER, "role": "coder", "verb": "message.send"})],
+        ),
+        "verbs" => {
+            let flag = |name: &str| json!({"name": name, "type": "boolean"});
+            let names = |name: &str| json!({"name": name, "type": "array", "items": {"type": "string"}});
+            (
+                json!({"fields": [field("name", &[]), field("subject", &[]), field("label", &[]), flag("default"), field("effect", &[]),
+                    flag("idempotent"), field("picks", &[]), names("when"), names("reads"), field("source", &[])], "primaryKey": ["name"]}),
+                vec![
+                    json!({"name": "message.send", "subject": "role", "label": "Send", "default": true, "effect": "write", "idempotent": true,
+                    "picks": "one", "when": [], "reads": [], "source": "builtin"}),
+                ],
+            )
+        }
+        "verbs_params" => (
+            json!({"fields": [field("verb", &[]), field("name", &[]), field("label", &[]), field("type", &[]),
+                {"name": "required", "type": "boolean"}], "primaryKey": ["verb", "name"]}),
+            vec![json!({"verb": "message.send", "name": "text", "label": "Text", "type": "text", "required": true})],
+        ),
         _ => (json!({"fields": [field("name", &[])], "primaryKey": ["name"]}), vec![]),
     }
 }
 
 impl Page {
     fn open(admits: bool) -> Page {
-        let server = Server { admits, ..Server::default() };
+        Page::served(Server { admits, ..Server::default() })
+    }
+
+    /// A page that shows its convoy's conversation.
+    fn conversing() -> Page {
+        let mut page = Page::served(Server { admits: true, crewed: true, ..Server::default() });
+        page.fleet.converse(Some(CONVOY));
+        page.settle();
+        page
+    }
+
+    fn served(server: Server) -> Page {
         let mut page = Page {
             fleet: Fleet::new(0, || [7; 16], 1),
             sidebar: Sidebar::new(CONFIG).unwrap(),
             server,
             now: Duration::from_secs(1),
             inbox: InboxView::default(),
+            conversation: None,
+            follow: None,
         };
         page.settle();
         page
@@ -130,7 +190,10 @@ impl Page {
             (false, _) => (401, json!({"error": {"message": "no session"}})),
             (_, "/") => (200, json!({"person": "person:me"})),
             (_, "/tables") => {
-                (200, json!({"kinds": [{"kind": "Project", "root": "projects", "tables": ["projects"], "subjects": ["projects"]}]}))
+                let kinds = [("Project", "projects"), ("Convoy", "convoys"), ("AgentSession", "agent_session")];
+                let kinds = kinds.iter().take(if self.server.crewed { 3 } else { 1 });
+                let kinds = kinds.map(|(kind, table)| json!({"kind": kind, "root": table, "tables": [table], "subjects": [table]}));
+                (200, json!({"kinds": kinds.collect::<Vec<_>>()}))
             }
             _ => return self.server.called.push(call),
         };
@@ -143,6 +206,12 @@ impl Page {
             self.fleet.pump(&mut self.sidebar, self.now).unwrap();
             let date = Timestamp::from_unix_nanos(self.now.as_nanos() as i128);
             self.inbox = self.fleet.inbox(self.now, date).unwrap_or(std::mem::take(&mut self.inbox));
+            if let Some(view) = self.fleet.conversation(self.now) {
+                self.conversation = Some(view);
+            }
+            if let Some(follow) = self.fleet.poll_stream(self.now) {
+                self.follow = Some(follow);
+            }
             let mut asked = false;
             while let Some(socket) = self.fleet.hub.surface.poll_socket() {
                 asked = true;
@@ -339,7 +408,7 @@ fn a_run_from_the_sidebar_is_posted_with_its_subject() {
 // printed.
 #[test]
 fn a_turn_in_which_nothing_came_allocates_nothing() {
-    let mut page = Page::open(true);
+    let mut page = Page::conversing();
     page.settle();
     let turn = |page: &mut Page| {
         ALLOCATIONS.with(|n| n.set(Some(0)));
@@ -347,6 +416,7 @@ fn a_turn_in_which_nothing_came_allocates_nothing() {
         page.fleet.pump(&mut page.sidebar, page.now).unwrap();
         let date = Timestamp::from_unix_nanos(page.now.as_nanos() as i128);
         assert!(page.fleet.inbox(page.now, date).is_none(), "the inbox reads as it did");
+        assert!(page.fleet.conversation(page.now).is_none(), "the conversation reads as it did");
         page.fleet.restanding();
         page.fleet.tables();
         assert!(page.fleet.hub.surface.poll_socket().is_none() && page.fleet.hub.calls.poll_call().is_none());
@@ -360,4 +430,45 @@ fn a_turn_in_which_nothing_came_allocates_nothing() {
     );
     println!("allocations: idle {idle}, one changed project {}", turn(&mut page));
     assert_eq!(idle, 0);
+}
+
+// The convoy's conversation is its coder's. A message goes once however often
+// it is sent, counts as sent once flotillad answers, and is offered while
+// their own row takes one, whatever the conversation's stream says.
+#[test]
+fn a_convoy_opens_its_crews_conversation_and_messages_them_once() {
+    let mut page = Page::conversing();
+    let Follow { stream, session: followed } = page.follow.take().expect("it is followed");
+    assert_eq!(followed, SESSION);
+    let now = page.now;
+    page.fleet.conversation_mut().unwrap().refused(stream, 501, r#"{"error":"not served yet"}"#, now);
+    page.settle();
+    let view = page.conversation.clone().unwrap();
+    assert_eq!((view.title.as_str(), view.role.as_str(), view.follows), ("Berths", "coder", Follows::Refused));
+    let reply = view.reply.unwrap();
+    assert_eq!((reply.inbox.as_str(), reply.prompt.as_str(), reply.button.as_str(), reply.offered), (CODER, "Message coder", "Send", true));
+
+    page.fleet.reply("The north").unwrap();
+    assert!(page.fleet.reply("The north").is_err());
+    page.settle();
+    let sent = |page: &Page| page.conversation.as_ref().unwrap().reply.as_ref().unwrap().sent.clone();
+    assert_eq!(sent(&page), Sent::Pending);
+    assert_eq!(page.server.called.len(), 1);
+    let call = page.server.called.pop().unwrap();
+    let body: Json = serde_json::from_slice(call.body.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (call.path.as_str(), &body["subjects"], &body["params"]["text"]),
+        ("/verbs/message.send", &json!([CODER]), &json!("The north"))
+    );
+    let answer = json!({"invocation": body["invocation"], "outcomes": [{"subject": CODER, "status": "done"}]});
+    page.fleet.hub.calls.answered(call.number, 200, answer.to_string().into_bytes(), page.now);
+    page.settle();
+    assert_eq!(sent(&page), Sent::Idle);
+
+    // They finish: their row goes, and with it the box.
+    page.message("agent_session", json!({"type": "upsert", "sequence": 2, "key": ["c#1"], "row": session("Ended")}));
+    page.message("crew", json!({"type": "delete", "sequence": 2, "key": [CODER]}));
+    page.settle();
+    let view = page.conversation.unwrap();
+    assert!(!view.crew[0].running && view.reply.is_none(), "{view:?}");
 }

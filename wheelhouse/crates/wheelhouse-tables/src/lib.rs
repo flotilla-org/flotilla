@@ -19,6 +19,7 @@ mod opens;
 mod port;
 mod provider;
 mod readiness;
+mod replies;
 mod runs;
 mod selecting;
 mod states;
@@ -33,13 +34,14 @@ pub use menu::{Chip, MenuValue, MenuView};
 pub use port::{refusal, Ask, Came, Reads, Refused, Slot};
 pub use provider::{Provider, Standing};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
+pub use replies::{Replies, Reply, Sending};
 pub use runs::{Answer, Ticket};
 pub use selecting::Item;
 pub use states::StateRead;
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
-pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE};
+pub use subjects::{has_crew, Crew, Member, Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE};
 pub use summary::Line;
 
 use std::borrow::Cow;

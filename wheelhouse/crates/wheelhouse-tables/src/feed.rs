@@ -9,7 +9,7 @@ use crate::port::{Ask, Came, Port, Reads, Slot};
 /// The slots: the rows' watch, each verbs table's, the
 /// addressee's, then one per verb request from [`FIRST_RUN`] on.
 const ROWS: Slot = 0;
-const VERB_TABLES: [(Slot, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
+pub(crate) const VERB_TABLES: [(Slot, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
 /// The watch of whom an inbox's messages go to.
 const ADDRESSEE: Slot = 3;
 const FIRST_RUN: Slot = 16;

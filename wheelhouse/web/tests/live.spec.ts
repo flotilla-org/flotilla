@@ -1,15 +1,28 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { decode, encode, type Item } from "./cbor";
+import { conversations, recorded, said } from "./conversations";
 
 declare const Buffer: { from(bytes: number[]): any };
 
 type Row = { [field: string]: Item };
 const text = (name: string, more: Row = {}): Row => ({ name, type: "string", ...more });
 
+const CONVOY = "project:p/convoy:c";
+const session = (role: string, n: number, state: string): Row => ({
+  name: `${role}#${n}`,
+  convoy: "c",
+  role,
+  state,
+  inbox: `${CONVOY}/role:${role}`,
+  address: `host:h/convoy:c/role:${role}/session:${role}%23${n}`,
+});
+const crew = (role: string): Row => ({ address: `${CONVOY}/role:${role}`, role, takes: "message.send" });
+const [CODER, REVIEWER] = [session("coder", 1, "Live"), session("reviewer", 4, "Live")];
+
 const verb = { default: true, effect: "write", idempotent: true, picks: "one", when: [], reads: [], source: "builtin" };
 const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
   projects: {
-    schema: { fields: [text("name"), text("title", { roles: ["caption"] }), text("address")], primaryKey: ["name"], subject: { kind: "project", field: "address" } },
+    schema: { fields: [text("name", { title: "Name" }), text("title", { title: "Title", roles: ["caption"] }), text("address")], primaryKey: ["name"], subject: { kind: "project", field: "address" } },
     rows: [{ name: "p", title: "Harbour", address: "project:p" }],
   },
   convoys: {
@@ -20,6 +33,23 @@ const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
       foreignKeys: [{ fields: ["project"], reference: { resource: "projects", fields: ["name"] }, relation: "parent" }],
     },
     rows: [{ name: "c", phase: "Active", project: "p", address: "project:p/convoy:c" }],
+  },
+  agent_session: {
+    schema: {
+      fields: [text("name"), text("convoy"), text("role", { roles: ["caption"] }), text("state", { roles: ["state"] }), text("inbox", { roles: ["inbox"] }), text("address")],
+      primaryKey: ["name"],
+      subject: { kind: "session", field: "address" },
+      foreignKeys: [{ fields: ["convoy"], reference: { resource: "convoys", fields: ["name"] }, relation: "parent" }],
+    },
+    rows: [CODER, REVIEWER],
+  },
+  crew: {
+    schema: {
+      fields: [text("address"), text("role", { roles: ["caption"] }), text("takes", { roles: ["message"] })],
+      primaryKey: ["address"],
+      subject: { kind: "role", field: "address" },
+    },
+    rows: [crew("coder"), crew("reviewer")],
   },
   inbox: {
     schema: {
@@ -37,12 +67,16 @@ const TABLES: Record<string, { schema: Item; rows: Row[] }> = {
     rows: [
       { name: "convoy.launch", subject: "convoy", label: "Launch", ...verb },
       { name: "convoy.split", subject: "convoy", label: "Split", result_subject: "convoy", ...verb },
+      { name: "message.send", subject: "role", label: "Send", ...verb },
       { name: "message.reply", subject: "message", label: "Reply", ...verb },
     ],
   },
   verbs_params: {
     schema: { fields: [text("verb"), text("name"), text("label"), text("type"), { name: "required", type: "boolean" }], primaryKey: ["verb", "name"] },
-    rows: [{ verb: "message.reply", name: "words", label: "Words", type: "text", required: true }],
+    rows: [
+      { verb: "message.reply", name: "words", label: "Words", type: "text", required: true },
+      { verb: "message.send", name: "text", label: "Text", type: "text", required: true },
+    ],
   },
 };
 
@@ -59,7 +93,9 @@ async function flotillad(page: Page) {
       if (sent.type !== "subscribe") return;
       const { id, table } = sent as { id: Item; table: string };
       watches.push({ table, id, resumed: sent.cursor !== undefined, scope: sent.scope, socket });
-      const { schema, rows } = TABLES[table];
+      const { schema, rows: all } = TABLES[table];
+      const only = /^address == "(.*)"$/.exec(String((sent.scope as Item[] | undefined)?.[0]))?.[1];
+      const rows = only === undefined ? all : all.filter((row) => row.address === only);
       if (sent.cursor === undefined) {
         send(socket, { type: "table", id, schema, incarnation: "a", sequence: 1 });
         send(socket, { type: "rows", id, rows, sequence: 1 });
@@ -73,6 +109,7 @@ async function flotillad(page: Page) {
       kinds: [
         { kind: "Project", root: "projects", tables: ["projects"], subjects: ["projects"] },
         { kind: "Convoy", root: "convoys", tables: ["convoys"], subjects: ["convoys"] },
+        { kind: "AgentSession", root: "agent_session", tables: ["agent_session"], subjects: ["agent_session"] },
       ],
     },
   };
@@ -81,11 +118,12 @@ async function flotillad(page: Page) {
     (route) => (route.request().resourceType() === "fetch" ? route.fulfill({ json: reads[new URL(route.request().url()).pathname] }) : route.fallback()),
   );
   let held = Promise.resolve();
+  let refused: string | undefined;
   await page.route("**/verbs/*", async (route) => {
     const body = route.request().postDataJSON();
     runs.push({ path: new URL(route.request().url()).pathname, body });
     await held;
-    const outcomes = body.subjects.map((subject: string) => ({ subject, status: "done", result: "project:p/convoy:made" }));
+    const outcomes = body.subjects.map((subject: string) => (refused === undefined ? { subject, status: "done", result: "project:p/convoy:made" } : { subject, status: "refused", reason: refused }));
     return route.fulfill({ json: { invocation: body.invocation, outcomes } });
   });
   return {
@@ -96,14 +134,22 @@ async function flotillad(page: Page) {
       const now = watches.filter((watch) => watch.table === table && watch.socket === sockets.at(-1));
       for (const { socket, id } of now) send(socket, { type: "upsert", id, sequence, key: [key], row });
     },
+    remove(table: string, key: string, sequence: number) {
+      const { socket, id } = watches.filter((watch) => watch.table === table).at(-1)!;
+      send(socket, { type: "delete", id, sequence, key: [key] });
+    },
     /// Answers no verb until what this gives is called.
     hold() {
       let answer!: () => void;
       held = new Promise((resolve) => (answer = resolve));
       return answer;
     },
-    /// The clauses the table shown is read within.
-    shown: () => watches.filter((watch) => watch.table === "convoys").at(-1)?.scope,
+    /// Refuses every verb from here on.
+    refuse(why: string) {
+      refused = why;
+    },
+    /// The clauses `table` is read within.
+    shown: (table: string) => watches.filter((watch) => watch.table === table).at(-1)?.scope,
   };
 }
 
@@ -149,8 +195,7 @@ test("the live page follows a fleet, acts on it and outlives its connection", as
 
   await page.mouse.click(box.x + 80, box.y + 28 + 12, { button: "right" });
   await page.getByRole("menuitem", { name: "Follow Address" }).click();
-  await expect.poll(fleet.shown).toEqual(['address == "project:p/convoy:c"']);
-  await expect(grid.getByRole("gridcell", { name: "Active" })).toBeAttached();
+  await expect(page.locator(".conversation h1")).toHaveText("c");
   expect(fleet.sockets).toHaveLength(2);
   expect(errors).toEqual([]);
 });
@@ -194,23 +239,156 @@ test("a reply is kept while it is written and sent once", async ({ page }) => {
   await expect(box).toBeFocused();
 });
 
-// A subject opens as its row, from the sidebar and from a verb that made it,
-// and nothing is said to have gone wrong.
-test("a subject opens as its row", async ({ page }) => {
+// A convoy a verb made opens as its conversation, and a subject that has none
+// as its row, and nothing is said to have gone wrong.
+test("a subject opens as its conversation or its row", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const fleet = await flotillad(page);
   await page.goto("/");
-  await page.locator(".sidebar .label", { hasText: /^c$/ }).click();
-  await expect.poll(fleet.shown).toEqual(['address == "project:p/convoy:c"']);
-
   const grid = page.locator(".table .grid");
   await expect(grid.getByRole("gridcell", { name: "Active" })).toBeAttached();
   const box = (await grid.locator("canvas").first().boundingBox())!;
   await page.mouse.click(box.x + 80, box.y + 28 + 12, { button: "right" });
   await page.getByRole("menuitem", { name: "Split" }).click();
-  await expect.poll(fleet.shown).toEqual(['address == "project:p/convoy:made"']);
-  await expect(grid.getByRole("gridcell", { name: "Active" })).toBeAttached();
+  await expect(page).toHaveURL(/subject=project%3Ap%2Fconvoy%3Amade/);
+  await expect(page.locator(".conversation")).toContainText("Nothing lists project:p/convoy:made");
+
+  await page.getByLabel("Table").selectOption("projects");
+  await expect(grid.getByRole("gridcell", { name: "Harbour" })).toBeAttached();
+  await page.mouse.click(box.x + 80, box.y + 28 + 12, { button: "right" });
+  await page.getByRole("menuitem", { name: "Follow Address" }).click();
+  await expect.poll(() => fleet.shown("projects")).toEqual(['address == "project:p"']);
+  await expect(grid.getByRole("gridcell", { name: "Harbour" })).toBeAttached();
+  await expect(page.locator(".conversation")).toBeHidden();
   await expect(page.locator(".sidebar .error")).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+const [coder, reviewer] = [CODER, REVIEWER].map((session) => session.address as string);
+const HISTORY = ["parallel-tools", "edit-patch", "checklist", "split-messages", "task-notification", "mixed-record", "parallel-tools"];
+/// How the conversation stands.
+const follows = (page: Page, is: string) => expect(page.locator(".conversation")).toHaveAttribute("data-follows", is);
+
+// A convoy opens the conversation of its newest running session, with the
+// others a press away, each named by the address bar. What comes shows, and
+// what came before it is loaded page by page as the reader goes back, though
+// the server's count of it is wrong.
+test("a crew opens as its conversation, which follows and loads what came before", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await flotillad(page);
+  const talk = await conversations(page, { [coder]: said("c", "assistant", "The coder's own words.", 20), [reviewer]: recorded(HISTORY) });
+  await page.goto("/");
+  await page.locator(".sidebar .label", { hasText: /^c$/ }).click();
+  await expect(page).toHaveURL(/subject=project%3Ap%2Fconvoy%3Ac$/);
+  await expect(page.locator(".table .grid")).toBeHidden();
+  await follows(page, "live");
+  await expect(page.locator(".crew button")).toHaveText(["coder", "reviewer"]);
+  await expect(page.locator('.crew [aria-pressed="true"]')).toHaveText("reviewer");
+  expect(talk.requests[0]).toMatchObject({ session: reviewer, after: undefined, before: undefined });
+
+  const events = page.locator(".events .fn-scroller");
+  talk.say(reviewer, said("new", "assistant", "The north berth is clear.", 90_000));
+  await expect(events).toContainText("The north berth is clear.");
+
+  const pages = () => talk.requests.filter((request) => request.before !== undefined).map((request) => request.before);
+  await expect(async () => {
+    await events.press("Home");
+    // The first `seq` is not the least there could be, so an empty page is the last.
+    expect(pages().at(-1)).toBe(8);
+  }).toPass();
+  await events.press("Home");
+  await expect(events.locator(".fn-user").first()).toContainText("Find where the config is loaded and run the tests.");
+  expect(new Set(pages()).size).toBe(pages().length);
+
+  await page.getByRole("button", { name: "coder" }).click();
+  await expect(events).toContainText("The coder's own words.");
+  await expect(page).toHaveURL(/session%3Acoder%25231$/);
+  await expect.poll(() => [...talk.open].map((stream) => stream.session)).toEqual([coder]);
+  expect(errors).toEqual([]);
+});
+
+// A dropped stream leaves what was read, says so, and is taken up from the
+// last whole event, with nothing lost or said twice.
+test("a conversation outlives its connection", async ({ page }) => {
+  await flotillad(page);
+  const talk = await conversations(page, { [reviewer]: recorded(["parallel-tools"]) });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  const last = recorded(["parallel-tools"]).at(-1)!.seq;
+  talk.cut();
+  talk.refuse(503, { error: "restarting" });
+  await follows(page, "lost");
+  await expect(page.locator(".conversation .follows")).toContainText("Reconnecting: restarting");
+  const events = page.locator(".events .fn-scroller");
+  await expect(events).toContainText("Looking in three places at once.");
+  talk.say(reviewer, said("missed", "assistant", "Said while nobody listened.", last + 10));
+  talk.refuse();
+  await follows(page, "live");
+  await expect(events.getByText("Said while nobody listened.")).toHaveCount(1);
+  await expect(events.getByText("Looking in three places at once.")).toHaveCount(1);
+  expect(talk.requests.at(-1)).toMatchObject({ session: reviewer, after: last });
+});
+
+// A conversation that isn't served says why, and its crew can still be
+// written to; one that finished says so, and is not asked for again.
+test("a conversation that can't be read says why", async ({ page }) => {
+  const fleet = await flotillad(page);
+  const talk = await conversations(page, { [reviewer]: recorded(["parallel-tools"]) });
+  talk.refuse(501, { error: { code: "not_served", message: "Codex conversations are not served yet" } });
+  await page.goto(`/?subject=${encodeURIComponent(CONVOY)}`);
+  await follows(page, "refused");
+  await expect(page.locator(".conversation .follows")).toContainText("This conversation can't be read: Codex conversations are not served yet");
+  await expect(page.getByLabel("Message reviewer")).toBeEditable();
+  expect(talk.requests).toHaveLength(1);
+
+  talk.refuse();
+  await page.getByRole("button", { name: "Try again" }).click();
+  await follows(page, "live");
+
+  fleet.upsert("agent_session", "reviewer#4", session("reviewer", 4, "Ended"), 2);
+  fleet.remove("crew", `${CONVOY}/role:reviewer`, 2);
+  await follows(page, "finished");
+  await expect(page.getByLabel("Message reviewer")).toBeHidden();
+  talk.end();
+  await expect.poll(() => talk.open.size).toBe(0);
+  await expect(page.locator(".conversation .follows")).toContainText("This session has finished.");
+  expect(talk.requests.filter((request) => request.before === undefined)).toHaveLength(2);
+  // Its coder hasn't started.
+  await page.getByRole("button", { name: "coder" }).click();
+  await follows(page, "nothing-yet");
+  await expect(page.locator(".conversation .follows")).toContainText("No conversation yet: its agent has not started");
+});
+
+// What is typed stays until it is accepted, and with whom it is for; it is
+// sent once however often it is pressed.
+test("a message to a crew is sent once and kept until it is accepted", async ({ page }) => {
+  const fleet = await flotillad(page);
+  await conversations(page, { [reviewer]: recorded(["parallel-tools"]), [coder]: recorded(["edit-patch"]) });
+  await page.goto(`/?subject=${encodeURIComponent(CONVOY)}`);
+  const words = page.getByLabel("Message reviewer");
+  await words.fill("The north");
+  await page.getByRole("button", { name: "coder" }).click();
+  await expect(page.getByLabel("Message coder")).toHaveValue("");
+  await page.getByRole("button", { name: "reviewer" }).click();
+  await expect(words).toHaveValue("The north");
+
+  const answer = fleet.hold();
+  await words.press("Enter");
+  await words.press("Enter");
+  await page.locator(".reply").evaluate((form: HTMLFormElement) => form.requestSubmit());
+  await expect(page.locator(".send")).toBeDisabled();
+  await expect(words).toHaveValue("The north");
+  answer();
+  await expect(words).toHaveValue("");
+  await expect(page.locator(".note")).toHaveText("Sent");
+  expect(fleet.runs).toMatchObject([{ path: "/verbs/message.send", body: { subjects: [`${CONVOY}/role:reviewer`], params: { text: "The north" } } }]);
+
+  fleet.refuse("they are being replaced");
+  await words.fill("The south");
+  await words.press("Enter");
+  await expect(page.locator(".note")).toContainText("they are being replaced");
+  await expect(words).toHaveValue("The south");
+  await expect(words).toBeEditable();
 });

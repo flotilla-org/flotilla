@@ -24,7 +24,7 @@ use wheelhouse_core::MetadataPatch;
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
 use crate::runs::{Answer, Runs, Ticket};
 use crate::states::{StateRead, States};
-use crate::subjects::{Subject, Subjects, TableId, SOURCE};
+use crate::subjects::{Crew, Subject, Subjects, TableId, SOURCE};
 use crate::{Link, Random};
 
 /// The slot the listing is read in, the one Tender's feed is followed in,
@@ -249,6 +249,11 @@ impl Provider {
         self.listing.as_ref()
     }
 
+    /// The crew of the convoy or session at `address`, once its row has come.
+    pub fn crew(&self, address: &str) -> Option<Crew> {
+        self.subjects.crew(address)
+    }
+
     /// Takes what came since the host last looked, opens the watches the
     /// sources ask for, and returns the patches that bring the core up to
     /// date.
@@ -454,6 +459,13 @@ impl Provider {
             && self.listing.is_some()
             && self.watches.len() == self.subjects.tables().count()
             && self.watches.values().all(|w| *w == Watch::Open)
+    }
+
+    /// Every listed table's rows have come, but for those the server refused.
+    pub fn settled(&self) -> bool {
+        self.listing.is_some()
+            && self.watches.len() == self.subjects.tables().count()
+            && self.watches.values().all(|w| matches!(w, Watch::Open | Watch::Failed(_)))
     }
 
     /// Why the first event of Tender's feed that couldn't be read wasn't: it

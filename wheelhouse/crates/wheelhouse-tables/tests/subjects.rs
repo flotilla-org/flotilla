@@ -248,3 +248,33 @@ fn a_core_without_the_facts_gets_them_all_from_the_snapshot() {
     other.apply(fleet.now, PROVIDER, fleet.subjects.snapshot()).unwrap();
     assert_eq!(shown(&other), shown(&fleet.sidebar));
 }
+
+/// A convoy's crew is the current launch of each role, wherever its rows are
+/// in the sidebar, and its newest is a running one. A session names its own
+/// crew, and itself though a later launch has its place.
+#[test]
+fn a_crew_is_each_roles_current_session() {
+    let mut fleet = Fleet::new();
+    fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+    fleet.rows("convoys", vec![convoy("c1", "wheelhouse", "coder", "Active")]);
+    let convoy = "project:wheelhouse/convoy:c1";
+    let sessions = [("coder%231", "coder", "Ended"), ("coder%239", "coder", "Ended"), ("review%234", "reviewer", "Live")];
+    fleet.rows("agent_session", sessions.map(|(name, role, state)| session(name, "c1", role, state)).to_vec());
+    let address = |name: &str, role: &str| session_address(name, "c1", role);
+    let crew = fleet.subjects.crew(convoy).unwrap();
+    let addresses: Vec<&str> = crew.sessions.iter().map(|member| member.address.as_str()).collect();
+    assert_eq!(addresses, [address("coder%239", "coder"), address("review%234", "reviewer")]);
+    assert_eq!(
+        crew.sessions.iter().map(|member| (member.label.as_str(), member.running)).collect::<Vec<_>>(),
+        [("coder", false), ("reviewer", true)]
+    );
+    assert_eq!((crew.session, crew.newest.unwrap().address), (None, address("review%234", "reviewer")));
+
+    fleet.upsert("agent_session", json!(["feta", "review%234"]), session("review%234", "c1", "reviewer", "Ended"));
+    assert_eq!(fleet.subjects.crew(convoy).unwrap().newest.unwrap().address, address("coder%239", "coder"));
+
+    let old = fleet.subjects.crew(&address("coder%231", "coder")).unwrap();
+    assert_eq!((old.session.unwrap().address, old.sessions.len()), (address("coder%231", "coder"), 2));
+    assert_eq!(fleet.subjects.crew("project:wheelhouse/convoy:none"), None);
+    assert_eq!(fleet.subjects.crew("project:wheelhouse"), None);
+}

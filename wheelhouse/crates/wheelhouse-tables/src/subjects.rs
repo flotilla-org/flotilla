@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use binnacle_core::Key;
-use binnacle_described::{decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
+use binnacle_described::{address_kind, decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::presentation::{
@@ -51,6 +51,7 @@ const KEY_LABEL: &str = "display.label";
 /// lives and what names it there, which the verbs that change it need.
 const CONVOY_KIND: &str = "convoy";
 const PROJECT_KIND: &str = "project";
+const SESSION_KIND: &str = "session";
 const CONVOY_FIELDS: [(&str, &str); 4] = [
     ("resource.home", KEY_CONVOY_HOME),
     ("metadata.name", KEY_CONVOY_NAME),
@@ -541,24 +542,92 @@ impl Subjects {
     /// relaunches (flotilla#4957): its current launch, the newest that has
     /// not ended (flotilla#4962).
     fn members(&self, subject: &Subject) -> Vec<Subject> {
+        let opens = |child: &Subject| self.opens_of.get(child).is_some_and(|rows| !rows.is_empty());
+        self.seats(subject, opens).into_values().filter_map(|(_, read)| read.subject.clone()).collect()
+    }
+
+    /// The current launch in each seat among the agents `kept` of
+    /// `subject`'s children.
+    fn seats(&self, subject: &Subject, kept: impl Fn(&Subject) -> bool) -> BTreeMap<&str, (Launch<'_>, &Read)> {
         let children = (self.children_of.get(subject).into_iter().flatten()).filter_map(|row| self.read_of(*row));
-        let mut current: BTreeMap<&str, (Launch, &Subject)> = BTreeMap::new();
+        let mut current: BTreeMap<&str, (Launch, &Read)> = BTreeMap::new();
         for read in children {
             let Some(child) = &read.subject else { continue };
-            if default_primary_role(&child.kind) != Some(AGENT_ROLE) || !self.opens_of.get(child).is_some_and(|rows| !rows.is_empty()) {
+            if default_primary_role(&child.kind) != Some(AGENT_ROLE) || !kept(child) {
                 continue;
             }
             let launch = Launch::of(child, read.state.as_deref());
             let seat = seat(&child.address);
             if current.get(seat).is_none_or(|(newest, _)| launch > *newest) {
-                current.insert(seat, (launch, child));
+                current.insert(seat, (launch, read));
             }
         }
-        current.into_values().map(|(_, member)| member.clone()).collect()
+        current
+    }
+
+    /// The crew of the convoy at `address`, or of the one the session there
+    /// is in: `None` where no such row has come.
+    pub fn crew(&self, address: &str) -> Option<Crew> {
+        let subject = Subject { kind: address_kind(address)?.to_owned(), address: address.to_owned() };
+        let rows = |subject: &Subject| self.rows_of.get(subject).into_iter().flatten().filter_map(|row| self.read_of(*row));
+        let own = rows(&subject).next()?;
+        let (convoy, session) = match subject.kind.as_str() {
+            CONVOY_KIND => (Some(subject.clone()), None),
+            SESSION_KIND => (rows(&subject).find_map(|read| read.parent.clone()), Some(Member::of(own)?)),
+            _ => return None,
+        };
+        let title = convoy.as_ref().and_then(|convoy| rows(convoy).find_map(|read| read.label.clone()));
+        let seats = convoy.as_ref().map(|convoy| self.seats(convoy, |_| true)).unwrap_or_default();
+        let newest = seats.values().max_by_key(|(launch, _)| *launch).and_then(|(_, read)| Member::of(read));
+        let sessions = seats.values().filter_map(|(_, read)| Member::of(read)).collect();
+        Some(Crew { title: title.unwrap_or_default(), session, newest, sessions })
     }
 
     fn read_of(&self, (id, key): RowId) -> Option<&Read> {
         self.tables.iter().find(|t| t.id == id)?.read.get(&key)
+    }
+}
+
+/// Whether the subject at `address` has a conversation of its crew's to read.
+pub fn has_crew(address: &str) -> bool {
+    matches!(address_kind(address), Some(CONVOY_KIND | SESSION_KIND))
+}
+
+/// A convoy's agent sessions, one for each seat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Crew {
+    /// The convoy's caption, or empty.
+    pub title: String,
+    /// The session asked for, whether or not a later launch has its seat.
+    pub session: Option<Member>,
+    /// The newest running one, or the newest where none runs.
+    pub newest: Option<Member>,
+    pub sessions: Vec<Member>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Member {
+    pub address: String,
+    /// Its role, as its row is captioned.
+    pub label: String,
+    pub running: bool,
+    /// Where messages to it go, if they can.
+    pub inbox: Option<String>,
+}
+
+impl Member {
+    fn of(read: &Read) -> Option<Member> {
+        let subject = read.subject.as_ref()?;
+        Some(Member {
+            address: subject.address.clone(),
+            label: read.label.clone().unwrap_or_else(|| "agent".to_owned()),
+            running: Launch::of(subject, read.state.as_deref()).running,
+            inbox: read.inbox.clone(),
+        })
+    }
+
+    pub fn seat(&self) -> &str {
+        seat(&self.address)
     }
 }
 

@@ -13,6 +13,7 @@ use crate::{Kind, Random, Table};
 
 /// The table with a row for each agent messages can go to.
 const TABLE: &str = "crew";
+const GONE: &str = "messages can't be sent to them now";
 
 /// The one a message box is for: their row, and what it offers.
 pub(crate) struct Addressee {
@@ -74,12 +75,38 @@ impl Addressee {
 
     /// What sends them a message, read again only when their row or the
     /// catalogue changed; nothing while they take none.
-    fn read(&mut self, verbs: &Verbs, catalogue: u64) {
+    pub(crate) fn read(&mut self, verbs: &Verbs, catalogue: u64) {
         let of = self.source.row_keys().first().map(|&row| (row, self.revision, catalogue));
         if self.of != of {
             self.of = of;
             self.acts = of.and_then(|(row, ..)| self.sends(row, verbs)).unwrap_or_default();
         }
+    }
+
+    /// What sends them a message, as last read; nothing while they take none.
+    pub(crate) fn offers(&self) -> Option<&Acts> {
+        (!self.acts.buttons.is_empty()).then_some(&self.acts)
+    }
+
+    /// Runs button `button` of what it offers with `text`: refused while the
+    /// last message sent has no answer.
+    pub(crate) fn send(&mut self, button: usize, text: &str, verbs: &Verbs, catalogue: u64) -> Result<(), String> {
+        self.read(verbs, catalogue);
+        let (act, given) = self.offers().ok_or(GONE)?.pressed(button, text)?;
+        let (row, ..) = self.of.ok_or(GONE)?;
+        idle(self.sending())?;
+        let act = &self.acts.acts[act];
+        let values = act.values(&given)?;
+        if !self.source.invoke(&mut self.marks, &act.verb, &[row], &values) {
+            return Err(GONE.to_owned());
+        }
+        self.sent = Some(row);
+        Ok(())
+    }
+
+    /// How the last message sent stands.
+    pub(crate) fn sending(&mut self) -> Acting<'_> {
+        self.sent.map_or(Acting::Idle, |row| acting(&mut self.marks, row))
     }
 
     fn sends(&self, row: Key, verbs: &Verbs) -> Option<Acts> {
@@ -114,26 +141,15 @@ impl Table {
         let Kind::Described(d) = &mut self.kind else { return None };
         let addressee = d.feed.addressee.as_mut()?;
         addressee.read(&d.feed.verbs, d.feed.catalogue);
-        (!addressee.acts.buttons.is_empty()).then_some((addressee.address.as_str(), &addressee.acts))
+        Some((addressee.address.as_str(), addressee.offers()?))
     }
 
     /// Runs button `button` of [`Table::message`] with `text`: refused while
     /// the last message sent has no answer.
     pub fn send(&mut self, button: usize, text: &str) -> Result<(), String> {
-        const GONE: &str = "messages can't be sent to them now";
-        let (act, given) = self.message().ok_or(GONE)?.1.pressed(button, text)?;
         let Kind::Described(d) = &mut self.kind else { return Err(GONE.to_owned()) };
         let addressee = d.feed.addressee.as_mut().ok_or(GONE)?;
-        let (row, ..) = addressee.of.ok_or(GONE)?;
-        if let Some(sent) = addressee.sent {
-            idle(acting(&mut addressee.marks, sent))?;
-        }
-        let act = &addressee.acts.acts[act];
-        let values = act.values(&given)?;
-        if !addressee.source.invoke(&mut addressee.marks, &act.verb, &[row], &values) {
-            return Err(GONE.to_owned());
-        }
-        addressee.sent = Some(row);
+        addressee.send(button, text, &d.feed.verbs, d.feed.catalogue)?;
         d.serve();
         Ok(())
     }
@@ -141,7 +157,6 @@ impl Table {
     /// How the last message sent stands, though its box is no longer offered.
     pub fn sending(&mut self) -> Acting<'_> {
         let Kind::Described(d) = &mut self.kind else { return Acting::Idle };
-        let addressee = d.feed.addressee.as_mut().and_then(|addressee| Some((addressee.sent?, addressee)));
-        addressee.map_or(Acting::Idle, |(row, addressee)| acting(&mut addressee.marks, row))
+        d.feed.addressee.as_mut().map_or(Acting::Idle, Addressee::sending)
     }
 }
