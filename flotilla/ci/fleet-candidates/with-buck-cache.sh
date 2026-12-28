@@ -7,7 +7,8 @@
 #   with-buck-cache.sh run DIR TREE COMMAND... run COMMAND with the cache in DIR
 #
 # The salt is buck2/cache.sh's --host one (the system, compilers and libraries; on macOS Xcode and its
-# SDK) with TREE's path and toolchain pin. A worker that differs in any of them builds afresh.
+# SDK) with TREE's path and toolchain pin, and the script that pins the Linux worker's own
+# toolchains (Node). A worker that differs in any of them builds afresh.
 set -euo pipefail
 
 cache="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/buck2/cache.sh"
@@ -19,7 +20,8 @@ if [[ "$command" == run ]]; then
 fi
 tree="$(cd "$1" && pwd)"
 shift
-salted=(--host --salt "$tree" --salt-file "$tree/rust-toolchain.toml")
+salted=(--host --salt "$tree" --salt-file "$tree/rust-toolchain.toml"
+  --salt-file "$(dirname "${BASH_SOURCE[0]}")/setup-linux-toolchain.sh")
 
 case "$command" in
   salt) "$cache" salt "${salted[@]}" ;;

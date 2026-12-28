@@ -88,18 +88,26 @@ class Salt(unittest.TestCase):
             self.assertEqual(len(set(salts)), len(salts), salts)
             self.assertEqual(salt("a", "--host"), salts[3])
 
-    # A candidate's cache is kept under this salt: another checkout or pin must not find it.
-    def test_a_candidate_s_salt_names_its_tree_and_pin(self):
+    # A candidate's cache is kept under this salt: another checkout, compiler or worker toolchain
+    # must not find it.
+    def test_a_candidate_s_salt_names_its_tree_and_toolchains(self):
         with tempfile.TemporaryDirectory() as directory:
-            def salt(checkout, pin):
+            scripts = Path(directory) / "orchestration/flotilla/ci/fleet-candidates"
+            scripts.mkdir(parents=True)
+            shutil.copy(BUCK2.parent / "flotilla/ci/fleet-candidates/with-buck-cache.sh", scripts)
+            (scripts.parents[2] / "buck2").mkdir()
+            shutil.copy(BUCK2 / "cache.sh", scripts.parents[2] / "buck2")
+            (scripts.parents[2] / "rust-toolchain.toml").write_text("1.0")
+
+            def salt(checkout, pin, node):
                 tree = Path(directory) / checkout
                 tree.mkdir(exist_ok=True)
                 (tree / "rust-toolchain.toml").write_text(pin)
-                wrapper = BUCK2.parent / "flotilla/ci/fleet-candidates/with-buck-cache.sh"
-                return subprocess.run([wrapper, "salt", tree], check=True, capture_output=True, text=True).stdout
-            salts = [salt("a", "1.0"), salt("b", "1.0"), salt("a", "2.0")]
+                (scripts / "setup-linux-toolchain.sh").write_text(node)
+                return subprocess.run([scripts / "with-buck-cache.sh", "salt", tree], check=True, capture_output=True, text=True).stdout
+            salts = [salt("a", "1.0", "24"), salt("b", "1.0", "24"), salt("a", "2.0", "24"), salt("a", "1.0", "25")]
             self.assertEqual(len(set(salts)), len(salts), salts)
-            self.assertEqual(salt("a", "1.0"), salts[0])
+            self.assertEqual(salt("a", "1.0", "24"), salts[0])
 
 
 class Remote(unittest.TestCase):
