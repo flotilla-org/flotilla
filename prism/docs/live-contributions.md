@@ -181,7 +181,7 @@ sets the response curve and strength. Each host supplies the meaning and
 scope of activity. The [compiler](../crates/core/src/mapping.rs) resolves
 named inputs, units, destinations and weighted pages without a GPU. The
 [native rehearsal worker](../crates/world/src/rehearsal.rs) reads a trusted
-local file of up to 64 KiB every 250 ms. Publish by atomic rename. The host
+local file of up to 64 KiB at startup and on directory events. Enable the native `rehearsal` feature and publish by atomic rename. The host
 tries to take a complete mapping at its next evaluation. Invalid edits and
 missing files leave the last accepted one running. Publish
 `{"bindings":{}}` to withdraw the tint. An idle view can wait until its next

@@ -13,7 +13,7 @@ control-study = ["dep:prism-panels"]
 prism-panels = { optional = true, path = "../../../prism/crates/panels", features = ["study"] }
 wheelhouse-core = {path="../wheelhouse-core"}
 prism-core = {path="../../../prism/crates/core"}
-prism-world = {default-features=false, path="../../../prism/crates/world"}
+prism-world = {features=["rehearsal"], default-features=false, path="../../../prism/crates/world"}
 wgpu = {version="=31.0.1",default-features=false,features=["metal","std","wgsl"]}
 glam = "0.33"
 
