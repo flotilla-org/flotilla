@@ -34,8 +34,9 @@ pub struct Conversation {
     /// The page of older items last asked for.
     asked: Option<Asked>,
     asks: u32,
-    /// The forms answered, each with what the host was given to post, until
-    /// the stream brings the answer.
+    /// The forms answered, each with what the host was given to post. Kept
+    /// until `answerFailed`: a stream that starts over may not carry the
+    /// answer yet.
     sent: Vec<(Key, String)>,
     /// The find under way, for the View after a stream starts over.
     query: Option<(String, FindOptions)>,
@@ -107,7 +108,6 @@ impl Conversation {
                     (self.rich, self.view) = opened(RichText::watch_conversation(self.thread.as_deref()));
                     self.drawing = Drawing::default();
                     self.asked = None;
-                    self.sent.clear();
                     if let Some((query, options)) = &self.query {
                         let (_, view) = self.rich.view_mut(self.view).expect("just opened");
                         view.find(query, *options).expect("it was a query before");
@@ -245,7 +245,6 @@ impl Conversation {
         let (busy, tool) = self.rich.conversation_activity();
         let waiting = self.rich.conversation_open_interrupt().is_some();
         let rich = &self.rich;
-        self.sent.retain(|(key, _)| rich.conversation_open_surfaces().any(|open| open == *key));
         let answered = waiting && rich.conversation_open_surfaces().all(|open| self.sent.iter().any(|(key, _)| *key == open));
         let placement = Placement {
             first: self.window.entries.first().map_or(0.0, |e| e.top),
