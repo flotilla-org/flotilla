@@ -534,7 +534,6 @@ int main(void) {
         # Removal has the real producer shape: every fact of the row unset.
         convoy = next(item for item in self.facts if item['target']['value']['id'] == CONVOY)
         self.apply_fact(dict(convoy, set={}, unset=list(convoy['set'])))
-        _, nodes = self.snapshot()
         snapshot, nodes = self.snapshot()
         retained = next(n for n in nodes if n.workspace_id == 42 and n.entity_id.string() == CONVOY)
         self.assertEqual((retained.entity_kind.string(), retained.entity_id.string(), retained.state), ('convoy', CONVOY, 3))

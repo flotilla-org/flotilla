@@ -257,6 +257,13 @@ struct UIShell_CatalogCard
   WheelhouseCardInfo info;
 };
 
+typedef struct UIShell_OwnTerminal
+{
+  RD_ViewAddress view;
+  B32 runs;
+}
+UIShell_OwnTerminal;
+
 struct UIShell_SidebarState
 {
   // The window it is the sidebar of (0 for a diagnostic fixture's).
@@ -510,6 +517,11 @@ struct UIShell_SidebarState
   Arena *observed_arena;
   UIShell_WorkspaceId *observed;
   U64 observed_count;
+  // The person's own terminals, and whether each ran when the core was last
+  // told which workspaces something still runs in.
+  Arena *own_terminals_arena;
+  UIShell_OwnTerminal *own_terminals;
+  U64 own_terminal_count;
   // Workspace arrangements and Slots in the core (uishell_workspace_store.c):
   // each workspace's arrangement as last committed or followed; the config
   // gen, arrangement version, content revision and revision count last
@@ -831,6 +843,8 @@ uishell_sidebar_release(UIShell_SidebarState *state)
     if(state->row_drag_arena) { arena_release(state->row_drag_arena); state->row_drag_arena = 0; }
     if(state->reorder_arena) { arena_release(state->reorder_arena); state->reorder_arena = 0; }
     if(state->observed_arena) { arena_release(state->observed_arena); state->observed_arena = 0; }
+    if(state->own_terminals_arena) { arena_release(state->own_terminals_arena); state->own_terminals_arena = 0; }
+    state->own_terminals = 0; state->own_terminal_count = 0;
     if(state->home_arena) { arena_release(state->home_arena); state->home_arena = 0; }
     if(state->group_claim_arena) { arena_release(state->group_claim_arena); state->group_claim_arena = 0; }
     if(state->groups_claim_arena) { arena_release(state->groups_claim_arena); state->groups_claim_arena = 0; }
@@ -1231,28 +1245,43 @@ uishell_sidebar_workdirs(Arena *arena, UIShell_ControlledSplit *split)
 internal String8 uishell_store_setting(CFG_Node *node, String8 key);
 internal B32 uishell_store_user_key_valid(String8 key);
 
+// A terminal whose program isn't known to have exited counts as running.
+internal B32
+uishell_sidebar_terminal_runs(RD_ViewAddress view)
+{
+  UIShell_TerminalViewState *tv = rd_view_state_from_view__existing(view)->user_data;
+  U32 program = tv ? uishell_terminal_program_state(tv, 0) : CLEAT_PROGRAM_UNKNOWN;
+  return program != CLEAT_PROGRAM_EXITED && program != CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN;
+}
+
 // Tells the core which workspaces a terminal of the person's own (a "u:"
-// slot) still runs in. One whose program isn't known to have exited counts.
+// slot) still runs in.
 internal void
 uishell_sidebar_observe_running(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
 {
   Temp scratch = scratch_begin(0, 0);
   WheelhouseWorkspaceId *running = push_array(scratch.arena, WheelhouseWorkspaceId, split->inventory.count);
   U64 count = 0;
+  if(!state->own_terminals_arena) { state->own_terminals_arena = arena_alloc(); }
+  arena_clear(state->own_terminals_arena);
+  state->own_terminals = 0; state->own_terminal_count = 0;
   for(UIShell_MaterializedWorkspace *w = split->inventory.first; w; w = w->next)
   {
     RD_Arrangement *arrangement = rd_arrangement_live(w->mount.owner);
     B32 runs = 0;
-    for(RD_ArrangementPanel *p = arrangement->root; !runs && p != &rd_nil_arrangement_panel; p = rd_arrangement_next(arrangement->root, p))
+    for(RD_ArrangementPanel *p = arrangement->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(arrangement->root, p))
     {
-      for(RD_ArrangementTab *tab = p->first_tab; !runs && tab; tab = tab->next)
+      for(RD_ArrangementTab *tab = p->first_tab; tab; tab = tab->next)
       {
         CFG_Node *view = rd_cfg_from_view(tab->view);
         if(!str8_match(view->string, str8_lit("terminal"), 0) ||
            !uishell_store_user_key_valid(uishell_store_setting(view, str8_lit("slot")))) { continue; }
-        UIShell_TerminalViewState *tv = rd_view_state_from_view__existing(tab->view)->user_data;
-        U32 program = tv ? uishell_terminal_program_state(tv, 0) : CLEAT_PROGRAM_UNKNOWN;
-        runs = program != CLEAT_PROGRAM_EXITED && program != CLEAT_PROGRAM_EXITED_STATUS_UNKNOWN;
+        UIShell_OwnTerminal *own = push_array(state->own_terminals_arena, UIShell_OwnTerminal, 1);
+        if(!state->own_terminals) { state->own_terminals = own; }
+        state->own_terminal_count += 1;
+        own->view = tab->view;
+        own->runs = uishell_sidebar_terminal_runs(tab->view);
+        runs |= own->runs;
       }
     }
     if(runs) { running[count++] = uishell_sidebar_workspace(w->workspace_id); }
@@ -1260,6 +1289,21 @@ uishell_sidebar_observe_running(UIShell_SidebarState *state, UIShell_ControlledS
   char *error = 0;
   B32 ok = wheelhouse_observe_running(state->core, running, count, &error);
   uishell_sidebar_result(state, ok, error);
+  scratch_end(scratch);
+}
+
+// A program exits, or runs again, with nothing else changing. Cleat's wake
+// for it brings the next poll.
+internal void
+uishell_sidebar_follow_own_terminals(UIShell_SidebarState *state, RD_WindowState *ws)
+{
+  B32 changed = 0;
+  for(U64 i = 0; !changed && i < state->own_terminal_count; i++)
+  { changed = state->own_terminals[i].runs != uishell_sidebar_terminal_runs(state->own_terminals[i].view); }
+  if(!changed) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id));
+  uishell_sidebar_observe_running(state, &split);
   scratch_end(scratch);
 }
 
@@ -6818,6 +6862,7 @@ uishell_sidebar_poll_live(void)
     uishell_sidebar_sync_agent_opens_as(state);
     // Follow what changed, so the signature sees it; a window not drawn yet
     // subscribes when it is.
+    if(state->core != 0) { uishell_sidebar_follow_own_terminals(state, ws); }
     if(state->core != 0 && state->subscribed) { uishell_sidebar_follow_finished(state, ws); uishell_sidebar_refresh(state); }
     // Records whose generation moved are written once they are due.
     if(state->core != 0) { uishell_sidebar_records_save(state, now, 0); }

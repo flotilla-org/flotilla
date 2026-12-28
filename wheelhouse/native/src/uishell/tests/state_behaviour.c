@@ -4102,8 +4102,37 @@ entry_point(CmdLine *cmdline)
     state_frame(ws);
     StateCheck(state_runtimes_released == released+4 && !state_has_view_state(filtered_address));
     StateCheck(state_terminal_running(tvs[2]));
-    uishell_cmd("close_workspace", .window = window->id, .cfg = workspace->id);
+
+    // Its convoy finishes with a terminal of the person's still running:
+    // Close all leaves it open. Once that program exits, though it isn't
+    // drawn and nothing else changes, Close all closes it.
+    RD_ViewAddress attached_address = rd_view_address_from_cfg(attached);
+    uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_view(attached_address), .tab = attached_address);
+    String8 stop = push_str8f(scratch.arena, "%S/stop_terminal", dir);
+    String8 command = push_str8f(scratch.arena, "/bin/sh -c 'until [ -e \"%S\" ]; do sleep 0.05; done'", stop);
+    cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
+      .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
+    cleat_session_destroy(tvs[2]->session);
+    tvs[2]->session = cleat_session_create(tvs[2]->provider, &sd);
+    state_multi_state = "Landed";
+    state_producer(ws->sidebar);
+    uishell_cmd("select_workspace", .window = window->id, .cfg = other);
     state_frame(ws);
+    UIShell_SidebarNode group = {0};
+    for(U64 i = 0; i < uishell_sidebar_node_count(ws->sidebar); i++)
+    {
+      uishell_sidebar_node(ws->sidebar, i, &group);
+      if(str8_match(uishell_sidebar_string(group.entity.kind), str8_lit(".finished"), 0)) { break; }
+    }
+    UIShell_SidebarIntent close_all = {.some = 1, .kind = WHEELHOUSE_INTENT_CLOSE_FINISHED, .key = push_str8_copy(scratch.arena, uishell_sidebar_string(group.key))};
+    state_click(ws, close_all);
+    StateCheck(str8_match(workspace->string, str8_lit("workspace"), 0));
+    write_data_to_file_path(stop, str8_lit("stop"));
+    for(U32 wait = 0; wait < 500 && uishell_terminal_program_state(tvs[2], 0) == CLEAT_PROGRAM_RUNNING; wait++) { sleep_ms(20); }
+    StateCheck(uishell_terminal_program_state(tvs[2], 0) == CLEAT_PROGRAM_EXITED);
+    uishell_sidebar_poll_live();
+    state_click(ws, close_all);
+    StateCheck(!str8_match(workspace->string, str8_lit("workspace"), 0));
     StateCheck(state_runtimes_released == released+6);
   }
 
