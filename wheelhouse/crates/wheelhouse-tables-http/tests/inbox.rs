@@ -104,6 +104,7 @@ fn fake(rows: Vec<Row>) -> FakeTables {
         .heartbeat(Duration::from_secs(3600))
         .route("GET", "/", |_| (200, br#"{"person":"person:me"}"#.to_vec()))
         .route("POST", "/verbs/letter.reply", done)
+        .route("POST", "/verbs/letter.burn", done)
         .route("POST", "/verbs/ship.order", done)
         .route("POST", "/verbs/ship.berth", done)
 }
@@ -231,14 +232,54 @@ fn what_fits_under_a_text_box_is_a_button() {
     let acts = host.table.acts().clone();
     let verbs: Vec<_> = acts.acts.iter().map(|act| act.label.as_str()).collect();
     assert_eq!(verbs, ["Bin", "Burn", "Reply", "Berth", "Order", "Paint", "Scuttle", "Sell"], "a read has nowhere to answer");
-    let buttons: Vec<_> = acts.buttons.iter().map(|button| (button.label.as_str(), button.needs_text)).collect();
-    assert_eq!(buttons, [("Bin", false), ("Reply", true), ("Rest", false), ("Row", false)]);
+    let buttons: Vec<_> = acts.buttons.iter().map(|button| (button.label.as_str(), button.needs_text, button.asks)).collect();
+    let expected = [("Bin", false, false), ("Burn", false, true), ("Reply", true, false), ("Rest", false, false), ("Row", false, false)];
+    assert_eq!(buttons, expected, "the ship's that ask name no hand, so they are not the letter's likeliest");
     assert_eq!(acts.text.as_deref(), Some("Orders"));
 
     // What names no hand for the order can't be ordered.
     let (_fake, mut host) = selected("none");
     let labels: Vec<_> = host.table.acts().buttons.iter().map(|button| button.label.clone()).collect();
-    assert_eq!(labels, ["Bin", "Reply"]);
+    assert_eq!(labels, ["Bin", "Burn", "Reply"]);
+}
+
+// One that asks first is not run by its button: the question is put, and the
+// form that shows it runs it.
+#[test]
+fn a_button_whose_verb_asks_runs_only_from_its_form() {
+    let (fake, mut host) = selected("a");
+    let button = host.table.acts().buttons[1].clone();
+    assert!(button.asks && host.table.acts().acts[button.act].fields.is_empty());
+    assert_eq!(host.table.press(&mut host.grid, 1, "").unwrap_err(), "Burn About a, open?");
+    assert!(fake.requests().iter().all(|request| request.method != "POST"), "nothing ran");
+    host.table.run_act(&mut host.grid, button.act, &[""; 0]).unwrap();
+    assert_eq!(posted(&mut host, &fake).0, "/verbs/letter.burn");
+}
+
+// A letter nobody reads an answer to has no reply, and so no text box: only
+// its buttons.
+#[test]
+fn with_no_verb_that_takes_text_there_is_no_text_box() {
+    let mut reply = verb("letter.reply", "letter", "Reply", "write");
+    reply.insert("person_when".into(), Wire::Array(vec![text(".mine == true")]));
+    let (mut told, mut asked) = (letter("told", "open", 1), letter("asked", "open", 2));
+    told.insert("mine".into(), Wire::Bool(false));
+    asked.insert("mine".into(), Wire::Bool(true));
+    let fake = FakeTables::new()
+        .table(letters(vec![told, asked]))
+        .table(verbs().with_rows(vec![verb("letter.bin", "letter", "Bin", "write"), reply]))
+        .table(verbs_params().with_rows(vec![param("letter.reply", "words", "What to say", "text", true, None)]))
+        .start()
+        .expect("the fake starts");
+    for (id, box_asks, labels) in [("asked", Some("What to say"), vec!["Bin", "Reply"]), ("told", None, vec!["Bin"])] {
+        let mut host = open(&fake);
+        host.table.select(&format!("letter:{id}"));
+        host.until("the letter", |h| h.table.poll_selection(&mut h.grid));
+        host.until("its verbs", |h| h.table.acts().buttons.len() == labels.len());
+        let acts = host.table.acts();
+        assert_eq!(acts.text.as_deref(), box_asks, "{id}");
+        assert_eq!(acts.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), labels, "{id}");
+    }
 }
 
 // A verb names what it runs on before it does, whether that is the row or what
@@ -263,13 +304,13 @@ fn a_confirm_names_what_its_verb_runs_on() {
 #[hegel::test(test_cases = 6)]
 fn a_button_sends_the_text_and_what_the_row_gives(tc: hegel::TestCase) {
     let (fake, mut host) = selected("a");
-    let (button, words) = (tc.draw(hegel::generators::sampled_from(vec![1, 2, 3])), "Now\nplease");
-    assert!(host.table.press(&mut host.grid, 1, " ").is_err(), "a reply needs words");
+    let (button, words) = (tc.draw(hegel::generators::sampled_from(vec![2, 3, 4])), "Now\nplease");
+    assert!(host.table.press(&mut host.grid, 2, " ").is_err(), "a reply needs words");
     host.table.press(&mut host.grid, button, words).unwrap();
     assert_eq!(host.table.acting(&mut host.grid), Acting::Pending);
-    let to = if button == 2 { "rest" } else { "row" };
+    let to = if button == 3 { "rest" } else { "row" };
     let expected = match button {
-        1 => ("/verbs/letter.reply", json!(["letter:a"]), json!({"words": words})),
+        2 => ("/verbs/letter.reply", json!(["letter:a"]), json!({"words": words})),
         _ => ("/verbs/ship.order", json!(["fleet:f/ship:s"]), json!({"hand": "h", "to": to, "words": words})),
     };
     let (path, subjects, params) = posted(&mut host, &fake);

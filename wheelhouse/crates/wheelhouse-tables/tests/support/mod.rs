@@ -6,7 +6,7 @@ use binnacle_described::{Listing, Message};
 use serde_json::{json, Value as Json};
 use wheelhouse_core::presentation::PlacementNode;
 use wheelhouse_core::{EntityRef, MetadataPatch, Sidebar};
-use wheelhouse_tables::{Subjects, TableId};
+use wheelhouse_tables::{Subjects, TableId, SOURCE};
 
 pub const TEMPLATE: &str = include_str!("../../../../data/sidebar/daily-driver.kdl");
 pub const PROVIDER: &str = "fleet";
@@ -189,6 +189,13 @@ impl Fleet {
 
     pub fn upsert(&mut self, table: &str, key: Json, row: Json) -> Vec<MetadataPatch> {
         self.send(table, json!({"type": "upsert", "key": key, "row": row}))
+    }
+
+    /// Every table has been read: the core hears what they list whole, and
+    /// that the fleet is fresh.
+    pub fn read(&mut self) {
+        self.sidebar.apply(self.now, PROVIDER, [self.subjects.listed().patch(SOURCE)]).unwrap();
+        self.sidebar.set_provider_stale(PROVIDER, false);
     }
 
     pub fn tree(&self) -> Vec<(usize, String, String)> {

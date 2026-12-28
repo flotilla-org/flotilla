@@ -637,7 +637,10 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
 /// no convoy and has no address. A `message` row (#5002) is addressed by its own
 /// name, the message's address under the inbox that receives it, so the message verbs take a
 /// message as their subject.
+///
+/// The inbox lists messages too, so the message verbs are offered on its rows.
 pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
+    inbox_view::description().tables.into_iter().for_each(|table| registry.register_listing(table));
     registry.register_subject(SubjectTable {
         kind: AddressKind::Session,
         table: "agent_session",
@@ -1723,12 +1726,27 @@ impl MessagePrimitives {
         self.answer_receiver_at(namespace, message.as_str(), located).await
     }
 
+    /// The standing convoy message `message` offers to relaunch: see
+    /// [`attention::drifted_convoy`]. Refused when it is no such message.
+    pub async fn drifted_convoy(&self, namespace: &str, message: &Address) -> Result<Address, String> {
+        let inbox =
+            message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;
+        let told = self.stored_at(message.as_str(), self.locate_in(&inbox, message.name())?)?;
+        let roles = self.roles(namespace).await?;
+        let convoy = attention::drifted_convoy(&roles, told.spec());
+        convoy.cloned().ok_or_else(|| format!("message `{message}` tells of no standing role running with old settings"))
+    }
+
+    /// The message `named` at `located`, its record name and home.
+    fn stored_at(&self, named: &str, located: Option<(String, String)>) -> Result<Resource<Message>, String> {
+        let absent = || format!("message `{named}` is not in this home's replica");
+        let (id, home) = located.ok_or_else(absent)?;
+        let (_, _, stored) = self.load_at(id, home).map_err(|error| error.to_string())?.ok_or_else(absent)?;
+        Ok(stored)
+    }
+
     async fn answer_receiver_at(&self, namespace: &str, named: &str, located: Option<(String, String)>) -> Result<Address, String> {
-        let (id, home) = located.ok_or_else(|| format!("message `{named}` is not in this home's replica"))?;
-        let (_, _, original) = self
-            .load_at(id, home)
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("message `{named}` is not in this home's replica"))?;
+        let original = self.stored_at(named, located)?;
         let roles = self.roles(namespace).await?;
         attention::answer_receiver(&roles, original.spec()).map_err(|why| format!("message `{named}` cannot be answered: {why}"))
     }

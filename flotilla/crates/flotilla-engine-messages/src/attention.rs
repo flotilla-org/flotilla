@@ -7,7 +7,7 @@ use flotilla_state_machines::machines::message::{MessageBody, MessageReference, 
 
 use super::{
     admission::UNBOUND_AFTER,
-    roles::{FleetRole, FleetRoles, CAPABILITIES, STALL_JUDGE, STANDING, TEARDOWN, TURN_RULES},
+    roles::{FleetRole, FleetRoles, CAPABILITIES, STALL_JUDGE, STANDING, TEARDOWN, TURN_RULES, VESSELS},
 };
 
 /// A record an attention names, at the revision its sender read.
@@ -39,6 +39,8 @@ pub enum Cause {
     AccountLimit { role: Read },
     /// A convoy failed with its vessel.
     VesselFailed { vessel: Read },
+    /// A vessel's agent has not answered its host for a while.
+    AgentUnreachable { vessel: Read },
     /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
     /// about is where the store holds which session each was typed into.
     Unconfirmed { session: Read, messages: Vec<Read> },
@@ -53,6 +55,7 @@ impl Cause {
             Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
             Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } => TURN_RULES,
             Cause::Stalled { .. } | Cause::VesselFailed { .. } => STALL_JUDGE,
+            Cause::AgentUnreachable { .. } => VESSELS,
         }
     }
 
@@ -61,7 +64,7 @@ impl Cause {
             Cause::Hold { convoy } => convoy,
             Cause::ReclaimRefused { subject } | Cause::Stalled { subject } => subject,
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
-            Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } => vessel,
+            Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } | Cause::AgentUnreachable { vessel } => vessel,
             Cause::DeliveryHeld { role } | Cause::AccountLimit { role } => role,
             Cause::Unconfirmed { session, .. } => session,
         }
@@ -138,6 +141,19 @@ pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address
         .ok_or_else(|| "it is about no seat, so no crew hears its answer; acknowledge it instead".to_owned())
 }
 
+/// The standing convoy the message `spec` says runs with settings its role's declaration no longer
+/// gives; none when it says something else.
+pub fn drifted_convoy<'a>(roles: &FleetRoles, spec: &'a MessageSpec) -> Option<&'a Address> {
+    if roles.role_of(&spec.sender) != Some(STANDING.name) {
+        return None;
+    }
+    // A held role's message names its convoy too, as what it is about.
+    spec.references
+        .iter()
+        .find(|reference| !reference.subject && reference.address.kind() == Kind::Convoy)
+        .map(|reference| &reference.address)
+}
+
 #[cfg(test)]
 mod tests {
     use flotilla_state_machines::machines::message::Expectation;
@@ -173,6 +189,11 @@ mod tests {
                 "project:flotilla/convoy:demo/vessel:work",
             ),
             (
+                Cause::AgentUnreachable { vessel: read("project:flotilla/convoy:demo/vessel:work") },
+                "fleet:lab/role:vessels",
+                "project:flotilla/convoy:demo/vessel:work",
+            ),
+            (
                 Cause::DeliveryHeld { role: read("project:flotilla/convoy:demo/role:coder") },
                 "fleet:lab/role:turn-rules",
                 "project:flotilla/convoy:demo/role:coder",
@@ -194,6 +215,8 @@ mod tests {
             let others: Vec<_> = spec.references.iter().filter(|reference| !reference.subject).map(|r| r.address.as_str()).collect();
             let expected: &[&str] = if matches!(cause, Cause::Drift { .. }) { &["project:flotilla/convoy:standing-gui"] } else { &[] };
             assert_eq!(others, expected, "{cause:?}");
+            let drifted = matches!(cause, Cause::Drift { .. }).then_some("project:flotilla/convoy:standing-gui");
+            assert_eq!(drifted_convoy(&roles, &spec).map(|convoy| convoy.as_str()), drifted, "{cause:?}");
         }
     }
 

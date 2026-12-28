@@ -18,3 +18,12 @@
   picks: one
   person_when:
     - .to_person == true
+    - .answerable == true
+- verb: message.relaunch
+  label: Relaunch
+  help: Relaunch the standing role with its new settings
+  picks: one
+  person_when:
+    - .to_person == true
+    - .relaunches > ""
+  confirm: "Relaunch {relaunches} with the new settings? Its agent stops where it is and starts again."

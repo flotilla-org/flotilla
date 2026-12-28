@@ -573,3 +573,47 @@ void porthole_native_event_notify(void *eventPtr, uint64_t value, void *context,
     token.notify(token.context);
   }];
 }
+
+// ---- Images for a source linked into this program (jackstay_linked.h) ------
+
+void *porthole_native_object_retain(void *object) {
+  return (__bridge_retained void *)(__bridge id)object;
+}
+
+void *porthole_native_queue_device(void *queue) {
+  return (__bridge_retained void *)((__bridge id<MTLCommandQueue>)queue).device;
+}
+
+// A texture on the viewer's own device, for the GPU alone. Metal tracks its
+// hazards, so on a shared queue submission order is all a reader needs.
+char *porthole_native_linked_texture(void *devicePtr, uint32_t width, uint32_t height,
+                                     uint64_t mtlPixelFormat, void **outTexture) {
+  *outTexture = NULL;
+  id<MTLDevice> device = (__bridge id<MTLDevice>)devicePtr;
+  MTLTextureDescriptor *descriptor =
+      [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)mtlPixelFormat
+                                                         width:width
+                                                        height:height
+                                                     mipmapped:NO];
+  descriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+  descriptor.storageMode = MTLStorageModePrivate;
+  id<MTLTexture> texture = [device newTextureWithDescriptor:descriptor];
+  if (texture == nil) {
+    return porthole_native_copy_error(@"Metal texture creation failed for a linked source");
+  }
+  *outTexture = (__bridge_retained void *)texture;
+  return NULL;
+}
+
+char *porthole_native_linked_event(void *devicePtr, void **outEvent, void **outHandle) {
+  *outEvent = NULL;
+  *outHandle = NULL;
+  id<MTLSharedEvent> event = [(__bridge id<MTLDevice>)devicePtr newSharedEvent];
+  MTLSharedEventHandle *handle = [event newSharedEventHandle];
+  if (event == nil || handle == nil) {
+    return porthole_native_copy_error(@"failed to create a linked image's MTLSharedEvent");
+  }
+  *outEvent = (__bridge_retained void *)event;
+  *outHandle = (__bridge_retained void *)handle;
+  return NULL;
+}

@@ -19,6 +19,7 @@ use jackstay::{
     ffi_acquisition::{FtAcquiredFrame, FtAcquisitionReleaseTimeline},
     ffi_input::{FtInputConfig, FtInputEvent},
     ffi_local::{ft_local_connection_destroy, FtLocalConnection},
+    frame::{FrameInfo, PixelFormat},
     local::Stream,
 };
 use porthole_protocol::capture_sessions::{exchange_native_attach, NativeAttachError, WindowsNativePublication};
@@ -259,26 +260,32 @@ fn write_state(out: &mut WhJsState, state: &State) {
     out.affordance_version = state.affordance_version;
 }
 
+/// A CPU image as the session describes it, from a C loop's arguments.
+fn image(width: u32, height: u32, pixel_format: u32, source_time_ns: u64) -> FrameInfo {
+    FrameInfo { width, height, pixel_format: PixelFormat::from_u32(pixel_format), source_time_ns, ..FrameInfo::default() }
+}
+
 fn write_frame(out: &mut WhJsFrame, taken: Taken) {
     // SAFETY: an all-zero WhJsFrame is valid: null pointers and zeros.
     *out = unsafe { std::mem::zeroed() };
     match taken {
         Taken::None => {}
         Taken::Cpu(frame) => {
-            out.width = frame.width;
-            out.height = frame.height;
+            out.width = frame.info.width;
+            out.height = frame.info.height;
             out.version = frame.version;
-            out.pixel_format = frame.pixel_format;
-            out.timestamp_ns = frame.timestamp_ns;
+            out.pixel_format = frame.info.pixel_format as u32;
+            out.timestamp_ns = frame.info.source_time_ns;
             out.cursor = frame.cursor;
             out.pixels = frame.pixels.into_raw();
         }
         Taken::Native(frame) => {
-            let d = frame.descriptor;
-            out.width = d.width;
-            out.height = d.height;
+            // The slot and fence are the transport's, for the C viewer's caches.
+            let d = frame.frame.descriptor().copied().unwrap_or_default();
+            out.width = frame.info.width;
+            out.height = frame.info.height;
             out.version = frame.version;
-            out.timestamp_ns = d.timestamp_ns;
+            out.timestamp_ns = frame.info.source_time_ns;
             out.cursor = d.cursor;
             out.texture = frame.texture;
             out.readiness = frame.readiness;
@@ -287,7 +294,7 @@ fn write_frame(out: &mut WhJsFrame, taken: Taken) {
             out.slot_id = d.slot_id;
             out.fence_id = d.fence_id;
             out.fence_value = d.fence_value;
-            out.pixel_format = d.pixel_format;
+            out.pixel_format = frame.info.pixel_format as u32;
             out.native = Box::into_raw(frame.frame);
         }
     }
@@ -527,7 +534,7 @@ pub unsafe extern "C" fn wh_js_test_post(
 ) -> bool {
     // SAFETY: the caller's guarantee.
     let (session, bytes) = unsafe { (&*session, rows(bytes, width, height, stride)) };
-    session.post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
+    session.post_pixels(&image(width, height, pixel_format, timestamp_ns), bytes, stride, cursor)
 }
 
 /// Report a producer's navigation affordances.
@@ -613,7 +620,7 @@ pub unsafe extern "C" fn wh_js_run_post_pixels(
 ) -> bool {
     // SAFETY: the caller's guarantee.
     let (incarnation, bytes) = unsafe { (run(r), rows(bytes, width, height, stride)) };
-    incarnation.post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
+    incarnation.post_pixels(&image(width, height, pixel_format, timestamp_ns), bytes, stride, cursor)
 }
 
 /// Hand a held frame to the viewer; `*frame` moves and is nulled.

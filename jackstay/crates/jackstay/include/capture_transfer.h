@@ -21,7 +21,7 @@ extern "C" {
  * consumer needs the stability promise.
  */
 #define FT_ABI_VERSION_MAJOR 0
-#define FT_ABI_VERSION_MINOR 19
+#define FT_ABI_VERSION_MINOR 20
 #define FT_ABI_VERSION ((uint32_t)((FT_ABI_VERSION_MAJOR << 16) | FT_ABI_VERSION_MINOR))
 
 uint32_t ft_abi_version(void);
@@ -312,6 +312,7 @@ ft_status ft_acquisition_relinquish_configuration(ft_acquisition_consumer *);
 ft_status ft_acquisition_acquire(const ft_acquisition_consumer *, uint32_t mode,
                                 uint64_t cursor, ft_acquired_frame **out,
                                 ft_acquisition_range *range);
+/* UNSUPPORTED for a linked source's frame, which no transport carried. */
 ft_status ft_acquired_frame_describe(const ft_acquired_frame *, ft_acquired_frame_descriptor *out);
 /* Borrow bytes through release or declared deferred completion. Satisfy producer
  * readiness before reading. Native frames return NULL,0; query native resources
@@ -648,6 +649,8 @@ typedef struct ft_native_attach ft_native_attach;
 #define FT_NATIVE_HANDLE_DMABUF 2
 /* NT handle of a shared (SHARED_NTHANDLE) BGRA8 ID3D11Texture2D. */
 #define FT_NATIVE_HANDLE_D3D11_TEXTURE 3
+/* ABI 0.20: an id<MTLTexture> in one process (jackstay_linked.h). */
+#define FT_NATIVE_HANDLE_MTL_TEXTURE 4
 #define FT_NATIVE_MAX_PLANES 4
 
 #define FT_NATIVE_SYNC_NONE 0

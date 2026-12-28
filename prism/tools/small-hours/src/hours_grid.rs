@@ -1,0 +1,17 @@
+// Generated from hours_grid.json by prism/tools/grid.py.
+pub(super) const SKIN_COLS: u32 = 192;
+pub(super) const SKIN_OUTER: u32 = 64;
+pub(super) const SKIN_LIP: u32 = 12;
+pub(super) const SKIN_INNER: u32 = 64;
+pub(super) const TONGUE_COLS: u32 = 96;
+pub(super) const TONGUE_ROWS: u32 = 64;
+pub(super) const TOOTH_COLS: u32 = 36;
+pub(super) const TOOTH_ROWS: u32 = 28;
+pub(super) const TEETH: u32 = 28;
+pub(super) const BUD_COLS: u32 = 22;
+pub(super) const BUD_ROWS: u32 = 26;
+pub(super) const BUDS: u32 = 64;
+pub(super) const LIMB_COLS: u32 = 32;
+pub(super) const LIMB_ROWS: u32 = 44;
+pub(super) const LIMBS: u32 = 12;
+pub(super) const LEVELS: u32 = 5;

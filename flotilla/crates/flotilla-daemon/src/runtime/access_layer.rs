@@ -477,7 +477,7 @@ pub(super) async fn redeliver_central_logins(state: &Arc<ControllerRuntimeState>
         };
         let push = async {
             let access = match state.ssh_host.get(record.spec.place.as_str()) {
-                Some(profile) => Some(state.vessel_access(profile, &vessel.name).await?),
+                Some(profile) => Some(state.vessel_access(&profile, &vessel.name).await?),
                 None => None,
             };
             let agent = state.vessel_agent(&record.spec.place, access.as_deref()).await?;

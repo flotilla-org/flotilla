@@ -146,7 +146,7 @@ impl CleatSockets for Arc<ControllerRuntimeState> {
             return Ok(guest);
         }
         let access = match (self.ssh_host.get(&daemon.environment), &daemon.vessel) {
-            (Some(profile), Some(vessel)) => Some(self.vessel_access(profile, vessel).await?),
+            (Some(profile), Some(vessel)) => Some(self.vessel_access(&profile, vessel).await?),
             (Some(_), None) => return Err("an SSH host's sessions are reached through their vessels".to_owned()),
             (None, _) => None,
         };
