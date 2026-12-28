@@ -186,6 +186,17 @@ impl ReqwestHttpClient {
         }
     }
 
+    /// [`Self::send`], its error naming the request as reqwest's own do: an opener's may be no
+    /// more than "No such file or directory".
+    async fn send_named(&self, request: reqwest::Request) -> Result<http::Response<StreamingBody>, String> {
+        let url = request.url().clone();
+        self.send(request).await.map_err(|error| match self.client {
+            Client::Opened(_) => format!("{url}: {error}"),
+            #[cfg(feature = "tls")]
+            Client::Reqwest(_) => error.to_string(),
+        })
+    }
+
     /// Construct a client with the selected TLS provider and a 30-second timeout.
     ///
     /// # Panics
@@ -209,13 +220,13 @@ impl Default for ReqwestHttpClient {
 #[async_trait]
 impl HttpClient for ReqwestHttpClient {
     async fn execute(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
-        let (head, body) = self.send(request).await.map_err(|error| error.to_string())?.into_parts();
+        let (head, body) = self.send_named(request).await?.into_parts();
         Ok(http::Response::from_parts(head, body.whole().await?))
     }
 
     async fn execute_to_file(&self, request: reqwest::Request, _label: &ChannelLabel, path: &Path) -> Result<http::StatusCode, String> {
         use tokio::io::AsyncWriteExt;
-        let (head, mut body) = self.send(request).await.map_err(|error| error.to_string())?.into_parts();
+        let (head, mut body) = self.send_named(request).await?.into_parts();
         if head.status.is_success() {
             let mut file = tokio::fs::File::create(path).await.map_err(|error| error.to_string())?;
             while let Some(chunk) = body.chunk().await? {
@@ -227,6 +238,6 @@ impl HttpClient for ReqwestHttpClient {
     }
 
     async fn execute_streaming(&self, request: reqwest::Request, _label: &ChannelLabel) -> Result<http::Response<StreamingBody>, String> {
-        self.send(request).await.map_err(|error| error.to_string())
+        self.send_named(request).await
     }
 }

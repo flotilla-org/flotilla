@@ -100,6 +100,14 @@ async fn what_was_never_sent_is_told_from_what_was_not_answered() {
     assert!(matches!(client.send(get("/hang-up")).await, Err(SendError::NoAnswer(_))));
 }
 
+// An error that reaches a person as text says which request it was.
+#[tokio::test]
+async fn an_error_as_text_names_its_request() {
+    let client = ReqwestHttpClient::over(Arc::new(Refused));
+    let error = client.execute(get("/threads"), &http_channel_label("GET", "/threads")).await.expect_err("refused");
+    assert_eq!(error, "http://anywhere/threads: could not open a connection: not you");
+}
+
 // A request's timeout bounds the wait for an answer, and reading a body that stops coming.
 #[tokio::test(start_paused = true)]
 async fn a_requests_timeout_covers_its_body() {
