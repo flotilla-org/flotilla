@@ -105,6 +105,7 @@ lnx_wm_popup_hide(LNX_WM_Window *popup)
   {
     XUnmapWindow(lnx_wm_state->display, popup->window);
     popup->popup_mapped = 0;
+    popup->facts.shown = popup->facts.visible = 0;
   }
 }
 
@@ -247,18 +248,62 @@ lnx_wm_window_send_net_wm_state(LNX_WM_Window *w, B32 set, Atom first, Atom seco
   XFlush(lnx_wm_state->display);
 }
 
+internal void
+lnx_wm_read_window_facts(LNX_WM_Window *w, Window focused_window)
+{
+  XWindowAttributes atts = {0};
+  XGetWindowAttributes(lnx_wm_state->display, w->window, &atts);
+  WM_WindowFacts *facts = &w->facts;
+  facts->client_rect = r2f32p(0, 0, (F32)atts.width, (F32)atts.height);
+  facts->window_rect = r2f32p((F32)atts.x, (F32)atts.y, (F32)atts.x + (F32)atts.width, (F32)atts.y + (F32)atts.height);
+  facts->layout_scale = 1.f;
+  facts->backing_scale = 1.f;
+  facts->refresh_hz = lnx_wm_state->gfx_info.default_refresh_rate;
+  facts->draw_title_bar_controls = 1;
+  // A popup has its owner's keyboard focus, read first: it opened first.
+  facts->focused = w->popup_owner != 0 ? w->popup_owner->facts.focused : w->window == focused_window;
+  facts->fullscreen = w->fullscreen;
+  facts->maximized = w->maximized;
+  facts->minimized = w->minimized;
+  facts->shown = w->mapped || w->popup_mapped;
+  facts->visible = facts->shown && !facts->minimized;
+}
+
+internal Window
+lnx_wm_focused_window(void)
+{
+  Window focused_window = 0;
+  int revert_to = 0;
+  XGetInputFocus(lnx_wm_state->display, &focused_window, &revert_to);
+  return focused_window;
+}
+
+// Each window costs the server a round trip, so popups that aren't mapped
+// are left out: placing one reads it.
+internal void
+lnx_wm_read_facts(void)
+{
+  Window focused_window = lnx_wm_focused_window();
+  for(LNX_WM_Window *w = lnx_wm_state->first_window; w != 0; w = w->next)
+  {
+    if(w->popup_owner == 0 || w->popup_mapped) { lnx_wm_read_window_facts(w, focused_window); }
+  }
+}
+
 internal int
 lnx_wm_moveresize_code_from_pos(LNX_WM_Window *w, Vec2F32 pos)
 {
   if(!w->custom_border) { return -1; }
-  WM_Window handle = {(U64)w};
+  XWindowAttributes atts = {0};
+  XGetWindowAttributes(lnx_wm_state->display, w->window, &atts);
+  Rng2F32 client_rect = r2f32p(0, 0, (F32)atts.width, (F32)atts.height);
   B32 in_client_area = 0;
   for(LNX_WM_WindowClientArea *n = w->first_client_area; n != 0; n = n->next)
   {
     in_client_area |= contains_2f32(n->rect, pos);
   }
-  return lnx_wm_moveresize_code_from_border(wm_client_rect_from_window(handle), w->custom_edge_thickness, w->custom_title_bar_thickness,
-                                            wm_window_is_maximized(handle), in_client_area, pos);
+  return lnx_wm_moveresize_code_from_border(client_rect, w->custom_edge_thickness, w->custom_title_bar_thickness,
+                                            w->maximized, in_client_area, pos);
 }
 
 internal WM_Modifiers
@@ -720,6 +765,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   XSetClassHint(lnx_wm_state->display, w->window, &class_hint);
   lnx_wm_window_set_title(w, title);
   lnx_wm_window_apply_icon(w);
+  lnx_wm_read_window_facts(w, lnx_wm_focused_window());
   
   //- rjf: convert to handle & return
   WM_Window handle = {(U64)w};
@@ -740,6 +786,7 @@ wm_window_close(WM_Window handle)
   if(w->counter_xid != None) { XSyncDestroyCounter(lnx_wm_state->display, w->counter_xid); }
   XDestroyWindow(lnx_wm_state->display, w->window);
   DLLRemove(lnx_wm_state->first_window, lnx_wm_state->last_window, w);
+  w->facts = wm_window_facts_nil;
   // The WM arena retains owner records because queued events carry their
   // handles. Popup records can be reused since their events leave as owners.
   if(w->popup_owner != 0) { SLLStackPush(lnx_wm_state->free_window, w); }
@@ -753,10 +800,10 @@ wm_window_set_title(WM_Window handle, String8 title)
   lnx_wm_window_set_title(w, title);
 }
 
-internal void
+internal B32
 wm_set_application_icon(Vec2S32 dim, U8 *rgba)
 {
-  if(lnx_wm_state == 0 || dim.x <= 0 || dim.y <= 0 || rgba == 0) { return; }
+  if(lnx_wm_state == 0 || dim.x <= 0 || dim.y <= 0 || rgba == 0) { return 0; }
   // _NET_WM_ICON is width, height, then ARGB pixels, each in a long, for
   // each size. A 256 px icon overflows a core X request, which Xlib then
   // sends empty, so the image is halved to every size from 128 down to 32.
@@ -807,6 +854,7 @@ wm_set_application_icon(Vec2S32 dim, U8 *rgba)
   scratch_end(scratch);
   for(LNX_WM_Window *window = lnx_wm_state->first_window; window != 0; window = window->next) { lnx_wm_window_apply_icon(window); }
   XFlush(lnx_wm_state->display);
+  return 1;
 }
 
 internal void
@@ -817,72 +865,39 @@ wm_window_first_paint(WM_Window handle)
   if(w->popup_owner == 0) { XMapWindow(lnx_wm_state->display, w->window); }
 }
 
-internal void
+internal B32
 wm_window_focus(WM_Window handle)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return;}
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
   LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
   if(w->popup_owner != 0) { w = w->popup_owner; }
   XSetInputFocus(lnx_wm_state->display, w->window, RevertToNone, CurrentTime);
+  lnx_wm_read_facts();
+  return 1;
 }
 
 internal B32
-wm_window_is_focused(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
-  if(w->popup_owner != 0) { w = w->popup_owner; }
-  Window focused_window = 0;
-  int revert_to = 0;
-  XGetInputFocus(lnx_wm_state->display, &focused_window, &revert_to);
-  B32 result = (w->window == focused_window);
-  return result;
-}
-
-internal B32
-wm_window_is_fullscreen(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
-  return w->fullscreen;
-}
-
-internal void
 wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return;}
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
   LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
   lnx_wm_window_send_net_wm_state(w, fullscreen, lnx_wm_state->net_wm_state_fullscreen_atom, 0);
+  return 1;
 }
 
 internal B32
-wm_window_is_maximized(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
-  return w->maximized;
-}
-
-internal void
 wm_window_set_maximized(WM_Window handle, B32 maximized)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return;}
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
   LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
   lnx_wm_window_send_net_wm_state(w, maximized, lnx_wm_state->net_wm_state_maximized_horz_atom, lnx_wm_state->net_wm_state_maximized_vert_atom);
+  return 1;
 }
 
 internal B32
-wm_window_is_minimized(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return 0;}
-  LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
-  return w->minimized;
-}
-
-internal void
 wm_window_set_minimized(WM_Window handle, B32 minimized)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return;}
+  if(wm_window_match(handle, wm_window_zero())) {return 0;}
   LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
   if(minimized)
   {
@@ -891,20 +906,13 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
   }
   else { XMapWindow(lnx_wm_state->display, w->window); }
   XFlush(lnx_wm_state->display);
+  return 1;
 }
 
-internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return;}
-  // TODO(rjf)
-}
-
-internal void
+internal B32
 wm_window_set_monitor(WM_Window handle, WM_Monitor monitor)
 {
-  if(wm_window_match(handle, wm_window_zero())) {return;}
-  // TODO(rjf)
+  return 0;
 }
 
 internal void
@@ -951,58 +959,11 @@ wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect)
   SLLQueuePush(w->first_client_area, w->last_client_area, n);
 }
 
-internal B32
-wm_window_should_draw_custom_title_bar_controls(WM_Window window)
-{
-  return 1;
-}
-
-internal F32
-wm_window_native_title_bar_left_padding(WM_Window window)
-{
-  return 0;
-}
-
-internal Rng2F32
-wm_rect_from_window(WM_Window handle)
-{
-  if(wm_window_match(handle, wm_window_zero())) {return r2f32p(0, 0, 0, 0);}
-  LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
-  XWindowAttributes atts = {0};
-  Status s = XGetWindowAttributes(lnx_wm_state->display, w->window, &atts);
-  Rng2F32 result = r2f32p((F32)atts.x, (F32)atts.y, (F32)atts.x + (F32)atts.width, (F32)atts.y + (F32)atts.height);
-  return result;
-}
-
-internal Rng2F32
-wm_client_rect_from_window(WM_Window handle)
+internal WM_WindowFacts *
+wm_window_facts(WM_Window handle)
 {
   LNX_WM_Window *w = (LNX_WM_Window *)handle.u64[0];
-  XWindowAttributes atts = {0};
-  Status s = XGetWindowAttributes(lnx_wm_state->display, w->window, &atts);
-  Rng2F32 result = r2f32p(0, 0, (F32)atts.width, (F32)atts.height);
-  return result;
-}
-
-internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  // TODO(rjf)
-  return 96.f;
-}
-
-internal F32
-wm_layout_scale_from_window(WM_Window handle)
-{
-  F32 result = wm_dpi_from_window(handle)/96.f;
-  result = ClampBot(1.f/16.f, result);
-  return result;
-}
-
-internal F32
-wm_backing_scale_from_window(WM_Window handle)
-{
-  return 1.f;
+  return w != 0 ? &w->facts : &wm_window_facts_nil;
 }
 
 internal WM_NativeSurface
@@ -1077,6 +1038,7 @@ wm_window_popup_open(WM_Window owner, U32 layer)
     // A tooltip must leave the pointer on the control that triggered it.
     XShapeCombineRectangles(display, popup->window, ShapeInput, 0, 0, 0, 0, ShapeSet, Unsorted);
   }
+  lnx_wm_read_window_facts(popup, None);
   return (WM_Window){(U64)popup};
 }
 
@@ -1085,10 +1047,9 @@ lnx_wm_popup_update(LNX_WM_Window *popup)
 {
   Display *display = lnx_wm_state->display;
   LNX_WM_Window *owner = popup->popup_owner;
-  WM_Window owner_handle = {(U64)owner};
   // FocusOut hides mapped menus and tooltips. Only mapping needs a focus query.
   if(!popup->popup_shown || !owner->mapped || owner->minimized ||
-     (popup->popup_layer != WM_PopupLayer_Card && !popup->popup_mapped && !wm_window_is_focused(owner_handle)))
+     (popup->popup_layer != WM_PopupLayer_Card && !popup->popup_mapped && lnx_wm_focused_window() != owner->window))
   {
     lnx_wm_popup_hide(popup);
     return;
@@ -1130,15 +1091,17 @@ lnx_wm_popup_update(LNX_WM_Window *popup)
   }
 }
 
-internal void
+internal B32
 wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
 {
   LNX_WM_Window *popup = (LNX_WM_Window *)popup_handle.u64[0];
-  if(popup == 0 || popup->popup_owner == 0) { return; }
+  if(popup == 0 || popup->popup_owner == 0) { return 0; }
   F32 x = floor_f32(rect.x0), y = floor_f32(rect.y0);
   popup->popup_rect = r2f32p(x, y, Max(x + 1, ceil_f32(rect.x1)), Max(y + 1, ceil_f32(rect.y1)));
   popup->popup_shown = shown;
   lnx_wm_popup_update(popup);
+  if(popup->popup_mapped) { lnx_wm_read_window_facts(popup, None); }
+  return 1;
 }
 
 internal Rng2F32
@@ -1148,14 +1111,16 @@ wm_window_popup_rect(WM_Window popup_handle)
   return popup != 0 && popup->popup_owner != 0 ? popup->popup_rect : r2f32p(0, 0, 0, 0);
 }
 
-internal void
+internal B32
 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
 {
+  return 0;
 }
 
 internal B32
@@ -1235,23 +1200,6 @@ wm_window_presented(WM_Window handle)
 }
 
 ////////////////////////////////
-//~ rjf: @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  // TODO(rjf)
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
-  // TODO(rjf)
-}
-
-////////////////////////////////
 //~ rjf: @os_hooks Monitors (Implemented Per-OS)
 
 internal WM_MonitorArray
@@ -1264,14 +1212,6 @@ wm_push_monitors_array(Arena *arena)
 
 internal WM_Monitor
 wm_primary_monitor(void)
-{
-  WM_Monitor result = {0};
-  // TODO(rjf)
-  return result;
-}
-
-internal WM_Monitor
-wm_monitor_from_window(WM_Window window)
 {
   WM_Monitor result = {0};
   // TODO(rjf)
@@ -1343,6 +1283,12 @@ lnx_wm_owner_geometry_changed(LNX_WM_Window *owner)
     }
   }
   return moved_popups;
+}
+
+internal B32
+wm_send_frame_ready_event(WM_Window window)
+{
+  return 0;
 }
 
 internal WM_EventList
@@ -1592,7 +1538,7 @@ wm_get_events(Arena *arena, B32 wait)
           {
             window->last_title_bar_press_time = 0;
             WM_Window handle = {(U64)window};
-            wm_window_set_maximized(handle, !wm_window_is_maximized(handle));
+            wm_window_set_maximized(handle, !window->maximized);
             break;
           }
           if(moveresize_code >= 0)
@@ -1815,6 +1761,7 @@ wm_get_events(Arena *arena, B32 wait)
     Assert(window == 0 || window->popup_owner == 0);
   }
 #endif
+  lnx_wm_read_facts();
   return evts;
 }
 
@@ -1856,9 +1803,10 @@ wm_mouse_from_window(WM_Window handle)
 ////////////////////////////////
 //~ @os_hooks Application Menu (Implemented Per-OS)
 
-internal void
+internal B32
 wm_set_main_menu(WM_MenuArray menu_array)
 {
+  return 0;
 }
 
 internal B32
@@ -1867,14 +1815,16 @@ wm_application_menu_bar_is_native(void)
   return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_window_decorations(B32 enabled)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_native_menu_bar(B32 enabled)
 {
+  return 0;
 }
 
 ////////////////////////////////
@@ -1900,28 +1850,43 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   fprintf(stderr, "%.*s\n\n", str8_varg(message));
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+// Neither X11 nor Wayland has a dialog of its own.
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
 {
-  return str8_zero();
+  wm_graphical_message(error, title, message);
+  return 0;
+}
+
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  return 0;
 }
 
 ////////////////////////////////
 //~ rjf: @os_hooks Shell Operations
 
-internal void
+internal B32
 wm_show_in_filesystem_ui(String8 path)
 {
-  // TODO(rjf)
+  return 0;
 }
 
-internal void
+internal B32
 wm_open_in_browser(String8 url)
 {
   lnx_wm_open_in_browser(url);
+  return 1;
 }
 
 // No portable query; desktops differ.
+internal B32
+wm_quit_finished(void)
+{
+  return 0;
+}
+
 internal B32
 wm_reduce_motion(void)
 {

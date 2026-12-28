@@ -145,6 +145,7 @@ struct MAC_WM_Window
   MAC_WM_Window *prev;
   NSWindow *ns_window;
   MAC_WM_WindowDelegate *delegate;
+  WM_WindowFacts facts;
   MAC_WM_ChromeMode chrome_mode;
   B32 custom_border;
   F32 custom_border_title_thickness;
@@ -212,8 +213,12 @@ internal WM_Window mac_wm_handle_from_window(MAC_WM_Window *window);
 internal MAC_WM_Window *mac_wm_window_from_handle(WM_Window handle);
 internal MAC_WM_Window *mac_wm_window_from_ns_window(NSWindow *ns_window);
 internal B32 mac_wm_window_is_live(MAC_WM_Window *window);
-internal B32 mac_wm_window_in_live_resize(WM_Window handle);
-internal F32 mac_wm_window_corner_radius(WM_Window handle);
+internal B32 mac_wm_window_is_fullscreen(MAC_WM_Window *window);
+internal B32 mac_wm_window_in_live_resize(MAC_WM_Window *window);
+// What wm_window_facts answers with, from AppKit now: every window's and
+// popup's, or one's.
+internal void mac_wm_read_facts(void);
+internal void mac_wm_read_window_facts(MAC_WM_Window *window);
 internal void mac_wm_set_focused_window(MAC_WM_Window *window);
 internal MAC_WM_Window *mac_wm_menu_command_target_window(void);
 internal B32 mac_wm_event_type_should_activate_window(NSEventType type);
@@ -222,9 +227,6 @@ internal MAC_WM_Window *mac_wm_window_to_focus_after_close(MAC_WM_Window *window
 internal Vec2F32 mac_wm_close_menu_pos_from_window(MAC_WM_Window *window);
 internal void mac_wm_push_menu_command_for_window_at_pos(MAC_WM_Window *window, String8 command_name, Vec2F32 pos);
 internal void mac_wm_push_menu_command_for_window(MAC_WM_Window *window, String8 command_name);
-// Exit's teardown is done: agrees to a quit the system asked for (logout,
-// shutdown, Quit from the Dock), which waits for this answer.
-internal void mac_wm_quit_finished(void);
 internal B32 mac_wm_pasteboard_has_file_paths(NSPasteboard *pasteboard);
 internal void mac_wm_add_touch_recognizer(NSWindow *ns_window);
 internal void mac_wm_take_touches(Arena *arena, WM_EventList *events);
@@ -240,8 +242,6 @@ internal B32 mac_wm_window_pos_is_title_bar_client_area(MAC_WM_Window *window, V
 internal Rng2F32 mac_wm_rect_from_ns_rect(NSRect rect);
 internal Vec2F32 mac_wm_client_pos_from_ns_point(MAC_WM_Window *window, NSPoint point);
 internal Vec2F32 mac_wm_client_pos_from_event(MAC_WM_Window *window, NSEvent *event);
-internal NSView *mac_wm_render_view(MAC_WM_Window *window);
-internal void *mac_wm_content_view(WM_Window handle);
 // Whether a popup takes the pointer at a point on the screen (AppKit's
 // coordinates); where it doesn't, it ignores mouse events.
 internal B32 mac_wm_popup_takes_pointer_at(MAC_WM_Window *popup, NSPoint screen_point);

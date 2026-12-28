@@ -998,7 +998,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1040,7 +1040,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1091,7 +1091,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1143,7 +1143,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1194,7 +1194,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1239,7 +1239,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1284,7 +1284,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1445,7 +1445,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1502,7 +1502,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1567,7 +1567,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1627,7 +1627,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1687,7 +1687,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1747,7 +1747,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1807,7 +1807,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1867,7 +1867,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1927,7 +1927,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -1957,6 +1957,7 @@ rust_library(
     features = [
         "default",
         "equipment",
+        "rehearsal",
         "surface-map",
     ],
     env = {
@@ -1977,12 +1978,13 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
         "//third-party:bytemuck",
         "//third-party:glam",
+        "//third-party:notify",
         "//third-party:wgpu",
     ],
     named_deps = {},
@@ -2005,6 +2007,7 @@ rust_binary(
     features = [
         "default",
         "equipment",
+        "rehearsal",
         "surface-map",
     ],
     env = {
@@ -2025,13 +2028,14 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
+        "//third-party:notify",
         "//third-party:png",
         "//third-party:wgpu",
         ":prism-world--overview",
@@ -2056,6 +2060,7 @@ rust_binary(
     features = [
         "default",
         "equipment",
+        "rehearsal",
         "surface-map",
     ],
     env = {
@@ -2076,13 +2081,14 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
+        "//third-party:notify",
         "//third-party:png",
         "//third-party:wgpu",
         ":prism-world--overview",
@@ -2107,6 +2113,7 @@ rust_binary(
     features = [
         "default",
         "equipment",
+        "rehearsal",
         "surface-map",
     ],
     env = {
@@ -2127,13 +2134,14 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
+        "//third-party:notify",
         "//third-party:png",
         "//third-party:wgpu",
         ":prism-world--overview",
@@ -2185,7 +2193,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2237,7 +2245,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2298,7 +2306,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2359,7 +2367,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2419,7 +2427,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2473,7 +2481,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2527,7 +2535,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2581,7 +2589,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2635,7 +2643,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2689,7 +2697,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2743,7 +2751,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
     ],
     deps = [
         "//prism:prism-core",
@@ -2755,6 +2763,263 @@ rust_binary(
         ":prism-world--performance",
     ],
     named_deps = {},
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "prism-world--rehearsal",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**", "crates/world/tests/**", "crates/world/benches/**"]),
+    crate = "prism_world",
+    crate_root = "crates/world/src/lib.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "prism_world",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:notify",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    doctests = False,
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "prism-world--rehearsal-unittest",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "prism_world",
+    crate_root = "crates/world/src/lib.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "prism_world",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "prism/crates/world",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--rehearsal-example-atlas",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "atlas",
+    crate_root = "crates/world/examples/atlas/main.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "atlas",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--rehearsal",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--rehearsal-example-dxil",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "dxil",
+    crate_root = "crates/world/examples/dxil.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "dxil",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--rehearsal",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
+    incremental_enabled = incremental("prism-world"),
+    use_content_based_paths = not incremental("prism-world"),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-world--rehearsal-example-workspace",
+    srcs = glob(["crates/world/**"], exclude = ["crates/world/target/**", "crates/world/**/node_modules/**"]),
+    crate = "workspace",
+    crate_root = "crates/world/examples/workspace/main.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "rehearsal",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "workspace",
+        "CARGO_MANIFEST_DIR": "$(location :prism-world.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-world",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"bells\",\"boats\",\"clay\",\"compute-vertices\",\"coupe\",\"default\",\"equipment\",\"lakeside-shaders\",\"opaque-terrain\",\"pass-timing\",\"performance\",\"racing\",\"rehearsal\",\"single-sample\",\"soundstage\",\"surface-map\",\"water\"))",
+    ],
+    deps = [
+        "//prism:prism-core",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:log",
+        "//third-party:notify",
+        "//third-party:png",
+        "//third-party:wgpu",
+        ":prism-world--rehearsal",
+    ],
+    named_deps = {},
+    compatible_with = [
+        "prelude//os:linux",
+        "prelude//os:macos",
+    ],
     incremental_enabled = incremental("prism-world"),
     use_content_based_paths = not incremental("prism-world"),
     runtime_dependency_handling = "symlink",

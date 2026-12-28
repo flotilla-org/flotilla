@@ -101,14 +101,16 @@ VARIANTS = {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
         # The GPU tests (#[ignore]d), which //prism:dx12-gpu runs on WARP by hand (#5404).
         "gpu": {"add": ["performance", "surface-map", "lakeside-shaders"], "platforms": ["windows"], "tests": ["unittest"]},
-        # What the overview's optional parts, below, take of it. One for all of them.
-        "overview": {"add": ["surface-map", "equipment"], "platforms": ["linux", "macos"], "tests": []},
+        # What the overview takes of it in the app: with no optional part, then with any of them.
+        "rehearsal": {"add": ["rehearsal"], "platforms": ["linux", "macos"], "tests": ["unittest"]},
+        "overview": {"add": ["rehearsal", "surface-map", "equipment"], "platforms": ["linux", "macos"], "tests": []},
     },
     "prism-panels": {"study": {"add": ["study"], "platforms": ["linux", "macos"], "tests": [], "deps": {"prism-world": "overview"}}},
-    # The overview with its world pages, its control panel, or both, as
-    # `wheelhouse-ffi`'s variants take it. Only a Mac uses the pages.
-    "prism-overview": {
-        name: {"add": features, "platforms": platforms, "tests": ["unittest"],
+    # The overview as `wheelhouse-ffi`'s variants take it: alone, and with its
+    # world pages, its control panel, or both. Only a Mac uses the pages.
+    "prism-overview": {"rehearsal": {"add": ["rehearsal"], "platforms": ["linux", "macos"], "tests": ["unittest"],
+                                     "deps": {"prism-world": "rehearsal"}}} | {
+        name: {"add": ["rehearsal", *features], "platforms": platforms, "tests": ["unittest"],
                "deps": {"prism-world": "overview", "prism-panels": "study"}}
         for name, features, platforms in (
             ("pages", ["world-pages"], ["macos"]), ("controls", ["control-study"], ["linux", "macos"]),
@@ -134,7 +136,8 @@ VARIANTS = {
     }},
     # The overview's panels, which only the optional Prism client
     # (//wheelhouse:wheelhouse-prism, a Mac's) calls.
-    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux", "macos"], "tests": ["unittest", "overview_allocations"]}} | {
+    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux", "macos"], "tests": ["unittest", "overview_allocations"],
+                                 "deps": {"prism-overview": "rehearsal"}}} | {
         # native/build.sh's WHEELHOUSE_PRISM_PAGES and WHEELHOUSE_PRISM_CONTROLS.
         f"prism-{name}": {"add": features, "platforms": platforms, "tests": [], "deps": {"prism-overview": name}}
         for name, features, platforms in (

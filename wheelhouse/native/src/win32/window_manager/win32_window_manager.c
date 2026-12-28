@@ -75,10 +75,53 @@ w32_wm_popup_from_hwnd(HWND hwnd)
   return 0;
 }
 
-internal HWND
-w32_wm_hwnd_from_window(W32_WM_Window *window)
+internal Rng2F32
+w32_wm_client_rect(HWND hwnd)
 {
-  return window->hwnd;
+  RECT rect = {0};
+  GetClientRect(hwnd, &rect);
+  return w32_wm_rng2f32_from_rect(rect);
+}
+
+internal B32
+w32_wm_window_is_fullscreen(W32_WM_Window *window)
+{
+  return !(GetWindowLong(window->hwnd, GWL_STYLE) & WS_OVERLAPPEDWINDOW);
+}
+
+internal void
+w32_wm_read_window_facts(W32_WM_Window *window)
+{
+  // Creating a window sends it messages before its record has a handle.
+  if(window->hwnd == 0) { return; }
+  RECT window_rect = {0};
+  GetWindowRect(window->hwnd, &window_rect);
+  WM_WindowFacts *facts = &window->facts;
+  facts->client_rect = w32_wm_client_rect(window->hwnd);
+  facts->window_rect = w32_wm_rng2f32_from_rect(window_rect);
+  facts->layout_scale = ClampBot(1.f/16.f, window->dpi/96.f);
+  facts->backing_scale = 1.f;
+  facts->monitor.u64[0] = (U64)MonitorFromWindow(window->hwnd, MONITOR_DEFAULTTOPRIMARY);
+  facts->refresh_hz = w32_wm_state->gfx_info.default_refresh_rate;
+  facts->draw_title_bar_controls = 1;
+  facts->focused = GetActiveWindow() == window->hwnd;
+  facts->fullscreen = w32_wm_window_is_fullscreen(window);
+  facts->maximized = !!IsZoomed(window->hwnd);
+  facts->minimized = !!IsIconic(window->hwnd);
+  facts->shown = !!IsWindowVisible(window->hwnd);
+  facts->visible = facts->shown && !facts->minimized;
+  facts->live_resize = w32_wm_resizing && facts->focused;
+}
+
+internal void
+w32_wm_read_facts(void)
+{
+  if(w32_wm_state == 0) { return; }
+  for(W32_WM_Window *w = w32_wm_state->first_window; w != 0; w = w->next)
+  {
+    w32_wm_read_window_facts(w);
+    for(W32_WM_Window *popup = w->first_popup; popup != 0; popup = popup->next_popup) { w32_wm_read_window_facts(popup); }
+  }
 }
 
 internal W32_WM_Window *
@@ -113,6 +156,7 @@ w32_wm_popup_release(W32_WM_Window *popup)
   DestroyWindow(popup->hwnd);
   popup->hwnd = 0;
   popup->owner = 0;
+  popup->facts = wm_window_facts_nil;
   SLLStackPush(w32_wm_state->free_window, popup);
 }
 
@@ -127,7 +171,9 @@ w32_wm_window_release(W32_WM_Window *window)
   ReleaseDC(window->hwnd, window->hdc);
   DestroyWindow(window->hwnd);
   DLLRemove(w32_wm_state->first_window, w32_wm_state->last_window, window);
+  window->facts = wm_window_facts_nil;
   SLLStackPush(w32_wm_state->free_window, window);
+  w32_wm_read_facts();
 }
 
 // Queued mouse moves dropped since the pump last started draining.
@@ -503,7 +549,7 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       
       case WM_GETOBJECT:
       {
-        if(w32_wm_get_object_hook == 0 || !w32_wm_get_object_hook(hwnd, wParam, lParam, &result))
+        if(w32_wm_get_object == 0 || !w32_wm_get_object(hwnd, wParam, lParam, &result))
         {
           result = DefWindowProcW(hwnd, uMsg, wParam, lParam);
         }
@@ -524,7 +570,8 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       {
         PAINTSTRUCT ps = {0};
         BeginPaint(hwnd, &ps);
-        update();
+        w32_wm_read_facts();
+        update_live();
         EndPaint(hwnd, &ps);
         DwmFlush();
       }break;
@@ -705,7 +752,7 @@ w32_wm_wnd_proc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
       
       case WM_SETCURSOR:
       {
-        Rng2F32 window_rect = wm_client_rect_from_window(window_handle);
+        Rng2F32 window_rect = window != 0 ? w32_wm_client_rect(window->hwnd) : (Rng2F32){0};
         Vec2F32 mouse = wm_mouse_from_window(window_handle);
         B32 on_border = 0;
         DWORD window_style = window ? GetWindowLong(window->hwnd, GWL_STYLE) : 0;
@@ -1378,6 +1425,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   }
   
   //- rjf: convert to handle + return
+  w32_wm_read_window_facts(window);
   WM_Window result = w32_wm_handle_from_window(window);
   return result;
 }
@@ -1410,38 +1458,25 @@ wm_window_first_paint(WM_Window window_handle)
   {
     ShowWindow(window->hwnd, SW_MAXIMIZE);
   }
+  w32_wm_read_facts();
 }
 
-internal void
+internal B32
 wm_window_focus(WM_Window handle)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
   SetForegroundWindow(window->hwnd);
   SetFocus(window->hwnd);
+  w32_wm_read_facts();
+  return 1;
 }
 
 internal B32
-wm_window_is_focused(WM_Window handle)
-{
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  HWND active_hwnd = GetActiveWindow();
-  return active_hwnd == window->hwnd;
-}
-
-internal B32
-wm_window_is_fullscreen(WM_Window handle)
-{
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  DWORD window_style = GetWindowLong(window->hwnd, GWL_STYLE);
-  return !(window_style & WS_OVERLAPPEDWINDOW);
-}
-
-internal void
 wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
   DWORD window_style = GetWindowLong(window->hwnd, GWL_STYLE);
-  B32 is_fullscreen_already = wm_window_is_fullscreen(handle);
+  B32 is_fullscreen_already = w32_wm_window_is_fullscreen(window);
   if(fullscreen)
   {
     if(!is_fullscreen_already)
@@ -1468,21 +1503,11 @@ wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
                  SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
   }
+  w32_wm_read_facts();
+  return 1;
 }
 
 internal B32
-wm_window_is_maximized(WM_Window handle)
-{
-  B32 result = 0;
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window)
-  {
-    result = !!(IsZoomed(window->hwnd));
-  }
-  return result;
-}
-
-internal void
 wm_window_set_maximized(WM_Window handle, B32 maximized)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
@@ -1502,25 +1527,15 @@ wm_window_set_maximized(WM_Window handle, B32 maximized)
       window->maximized = maximized;
     }
   }
+  w32_wm_read_facts();
+  return 1;
 }
 
 internal B32
-wm_window_is_minimized(WM_Window handle)
-{
-  B32 result = 0;
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window)
-  {
-    result = !!(IsIconic(window->hwnd));
-  }
-  return result;
-}
-
-internal void
 wm_window_set_minimized(WM_Window handle, B32 minimized)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window != 0 && minimized != wm_window_is_minimized(handle))
+  if(window != 0 && minimized != (B32)!!IsIconic(window->hwnd))
   {
     switch(minimized)
     {
@@ -1529,19 +1544,11 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
       case 1:{ShowWindow(window->hwnd, SW_MINIMIZE);}break;
     }
   }
+  w32_wm_read_facts();
+  return 1;
 }
 
-internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window != 0)
-  {
-    BringWindowToTop(window->hwnd);
-  }
-}
-
-internal void
+internal B32
 wm_window_set_monitor(WM_Window window_handle, WM_Monitor monitor)
 {
   W32_WM_Window *window = w32_wm_window_from_handle(window_handle);
@@ -1551,8 +1558,9 @@ wm_window_set_monitor(WM_Window window_handle, WM_Monitor monitor)
     info.cbSize = sizeof(MONITORINFOEXW);
     if(GetMonitorInfoW(hmonitor, (MONITORINFO *)&info))
     {
-      Rng2F32 existing_rect = wm_rect_from_window(window_handle);
-      Vec2F32 window_size = dim_2f32(existing_rect);
+      RECT existing_rect = {0};
+      GetWindowRect(window->hwnd, &existing_rect);
+      Vec2F32 window_size = dim_2f32(w32_wm_rng2f32_from_rect(existing_rect));
       SetWindowPos(window->hwnd, HWND_TOP,
                    (info.rcWork.left + info.rcWork.right)/2 - window_size.x/2,
                    (info.rcWork.top + info.rcWork.bottom)/2 - window_size.y/2,
@@ -1560,6 +1568,8 @@ wm_window_set_monitor(WM_Window window_handle, WM_Monitor monitor)
                    window_size.y, 0);
     }
   }
+  w32_wm_read_facts();
+  return 1;
 }
 
 internal void
@@ -1604,70 +1614,31 @@ wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect)
   }
 }
 
-internal B32
-wm_window_should_draw_custom_title_bar_controls(WM_Window window)
+internal WM_WindowFacts *
+wm_window_facts(WM_Window handle)
 {
-  return 1;
-}
-
-internal F32
-wm_window_native_title_bar_left_padding(WM_Window window)
-{
-  return 0;
-}
-
-internal Rng2F32
-wm_rect_from_window(WM_Window handle)
-{
-  Rng2F32 r = {0};
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window)
-  {
-    RECT rect = {0};
-    GetWindowRect(w32_wm_hwnd_from_window(window), &rect);
-    r = w32_wm_rng2f32_from_rect(rect);
-  }
-  return r;
+  return window != 0 ? &window->facts : &wm_window_facts_nil;
 }
 
-internal Rng2F32
-wm_client_rect_from_window(WM_Window handle)
+internal WM_NativeSurface
+wm_native_surface(WM_Window handle)
 {
-  Rng2F32 r = {0};
-  W32_WM_Window *window = w32_wm_window_from_handle(handle);
-  if(window)
-  {
-    RECT rect = {0};
-    GetClientRect(w32_wm_hwnd_from_window(window), &rect);
-    r = w32_wm_rng2f32_from_rect(rect);
-  }
-  return r;
-}
-
-internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  F32 result = 96.f;
+  WM_NativeSurface result = {WM_NativeSurfaceKind_Win32};
   W32_WM_Window *window = w32_wm_window_from_handle(handle);
   if(window != 0)
   {
-    result = window->dpi;
+    result.win32.hwnd = window->hwnd;
+    result.win32.hdc = window->hdc;
+    result.win32.popup = window->owner != 0;
   }
   return result;
 }
 
-internal F32
-wm_layout_scale_from_window(WM_Window handle)
+internal void
+wm_win32_set_get_object(WM_Win32GetObject *answer)
 {
-  F32 result = wm_dpi_from_window(handle)/96.f;
-  result = ClampBot(1.f/16.f, result);
-  return result;
-}
-
-internal F32
-wm_backing_scale_from_window(WM_Window handle)
-{
-  return 1.f;
+  w32_wm_get_object = answer;
 }
 
 // A popup is an owned WS_POPUP window, so it stays above its owner and hides
@@ -1712,18 +1683,14 @@ wm_window_popup_open(WM_Window owner_handle, U32 layer)
   popup->popup_layer = layer;
   popup->next_popup = owner->first_popup;
   owner->first_popup = popup;
+  w32_wm_read_window_facts(popup);
   return w32_wm_handle_from_window(popup);
 #endif
 }
 
 internal void
-wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
+w32_wm_popup_place(W32_WM_Window *popup, B32 shown, Rng2F32 rect)
 {
-  // The UI fits popups inside wm_window_popup_bounds itself, so the rect is
-  // used as is; the anchor and adjustments are for window managers that
-  // place popups themselves (Wayland).
-  W32_WM_Window *popup = w32_wm_window_from_handle(popup_handle);
-  if(popup == 0 || popup->owner == 0) { return; }
   W32_WM_Window *owner = popup->owner;
   B32 floating = (popup->popup_layer != WM_PopupLayer_Card);
   if(floating && w32_wm_state->app_inactive) { shown = 0; }
@@ -1780,6 +1747,19 @@ wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 a
   popup->popup_shown = 1;
 }
 
+internal B32
+wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
+{
+  // The UI fits popups inside wm_window_popup_bounds itself, so the rect is
+  // used as is; the anchor and adjustments are for window managers that
+  // place popups themselves (Wayland).
+  W32_WM_Window *popup = w32_wm_window_from_handle(popup_handle);
+  if(popup == 0 || popup->owner == 0) { return 0; }
+  w32_wm_popup_place(popup, shown, rect);
+  w32_wm_read_window_facts(popup);
+  return 1;
+}
+
 internal Rng2F32
 wm_window_popup_rect(WM_Window popup_handle)
 {
@@ -1789,14 +1769,16 @@ wm_window_popup_rect(WM_Window popup_handle)
 
 // No blur. DWM's system backdrop covers a whole window, and a popup is larger
 // than its blurred part by the margin its shadow draws in.
-internal void
+internal B32
 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
 {
+  return 0;
 }
 
 internal Rng2F32
@@ -1807,7 +1789,7 @@ wm_window_popup_bounds(WM_Window owner_handle)
   MONITORINFO info = {sizeof(info)};
   if(!GetMonitorInfoW(MonitorFromWindow(owner->hwnd, MONITOR_DEFAULTTONEAREST), &info))
   {
-    return wm_client_rect_from_window(owner_handle);
+    return w32_wm_client_rect(owner->hwnd);
   }
   POINT corners[2] = {{info.rcWork.left, info.rcWork.top}, {info.rcWork.right, info.rcWork.bottom}};
   ScreenToClient(owner->hwnd, &corners[0]);
@@ -1819,28 +1801,6 @@ wm_window_popup_bounds(WM_Window owner_handle)
 internal void
 wm_window_presented(WM_Window handle)
 {
-}
-
-////////////////////////////////
-//~ rjf: @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  HWND hwnd = GetForegroundWindow();
-  WM_ExtWindow result = {(U64)hwnd};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
-  HWND hwnd = (HWND)handle.u64[0];
-  if(hwnd != 0)
-  {
-    SetForegroundWindow(hwnd);
-    SetFocus(hwnd);
-  }
 }
 
 ////////////////////////////////
@@ -1873,15 +1833,6 @@ wm_primary_monitor(void)
   POINT zero_pt = {0, 0};
   HMONITOR monitor = MonitorFromPoint(zero_pt, MONITOR_DEFAULTTOPRIMARY);
   WM_Monitor result = {(U64)monitor};
-  return result;
-}
-
-internal WM_Monitor
-wm_monitor_from_window(WM_Window window)
-{
-  W32_WM_Window *w = w32_wm_window_from_handle(window);
-  HMONITOR handle = MonitorFromWindow(w->hwnd, MONITOR_DEFAULTTOPRIMARY);
-  WM_Monitor result = {(U64)handle};
   return result;
 }
 
@@ -1940,11 +1891,20 @@ wm_send_wakeup_event(void)
   PostThreadMessageA(w32_wm_state->gfx_thread_tid, 0x401, 0, 0);
 }
 
+internal B32
+wm_send_frame_ready_event(WM_Window window)
+{
+  return 0;
+}
+
+internal void w32_wm_open_requests(void);
+
 internal WM_EventList
 wm_get_events(Arena *arena, B32 wait)
 {
   w32_wm_event_arena = arena;
   MemoryZeroStruct(&w32_wm_event_list);
+  w32_wm_open_requests();
   MSG msg = {0};
   U64 timeout_us = wait ? wm_take_wait_timeout_us() : 0;
   B32 bounded = wait && timeout_us != max_U64;
@@ -1984,6 +1944,7 @@ wm_get_events(Arena *arena, B32 wait)
     B32 early = bounded && dispatched == 0 && now_time_us() < wait_until_us;
     waiting = wait && (dispatched != 0 || early) && dispatched == w32_wm_still_moves && w32_wm_event_list.count == 0;
   }
+  w32_wm_read_facts();
   return w32_wm_event_list;
 }
 
@@ -2045,9 +2006,10 @@ wm_mouse_from_window(WM_Window handle)
 ////////////////////////////////
 //~ @os_hooks Application Menu (Implemented Per-OS)
 
-internal void
+internal B32
 wm_set_main_menu(WM_MenuArray menu_array)
 {
+  return 0;
 }
 
 internal B32
@@ -2056,19 +2018,22 @@ wm_application_menu_bar_is_native(void)
   return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_window_decorations(B32 enabled)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_application_icon(Vec2S32 dim, U8 *rgba)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_native_menu_bar(B32 enabled)
 {
+  return 0;
 }
 
 ////////////////////////////////
@@ -2123,36 +2088,71 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   String16 title16 = str16_from_8(scratch.arena, title);
   String16 message16 = str16_from_8(scratch.arena, message);
   MessageBoxW(0, (WCHAR *)message16.str, (WCHAR *)title16.str, MB_OK|(!!error*MB_ICONERROR));
+  w32_wm_read_facts();
   scratch_end(scratch);
 }
 
-internal String8
-wm_graphical_pick_file(Arena *arena, String8 initial_path)
+// MessageBoxW and GetOpenFileNameW run a message loop of their own until they
+// are answered. The event wait opens them, not the frame that asked: that loop
+// can ask for a frame, and none is built inside another.
+internal U64
+w32_wm_push_request(B32 file, B32 error, String8 title, String8 text)
 {
-  String8 result = {0};
+  if(w32_wm_request_arena == 0) { w32_wm_request_arena = arena_alloc(); }
+  W32_WM_Request *request = push_array(w32_wm_request_arena, W32_WM_Request, 1);
+  request->id = wm_request_begin();
+  request->file = file;
+  request->error = error;
+  request->title = str16_from_8(w32_wm_request_arena, title);
+  request->text = str16_from_8(w32_wm_request_arena, text);
+  SLLQueuePush(w32_wm_first_request, w32_wm_last_request, request);
+  wm_send_wakeup_event();
+  return request->id;
+}
+
+internal void
+w32_wm_open_requests(void)
+{
+  // One at a time: a dialog's own loop can't come here, but its frames can ask.
+  for(;w32_wm_first_request != 0;)
   {
-    Temp scratch = scratch_begin(&arena, 1);
-    U64 buffer_size = 4096;
-    U16 *buffer = push_array(scratch.arena, U16, buffer_size);
-    OPENFILENAMEW params = {sizeof(params)};
+    Temp scratch = scratch_begin(0, 0);
+    W32_WM_Request *request = w32_wm_first_request;
+    String8 path = {0};
+    if(request->file)
     {
+      U64 buffer_size = 4096;
+      U16 *buffer = push_array(scratch.arena, U16, buffer_size);
+      OPENFILENAMEW params = {sizeof(params)};
       params.lpstrFile = (WCHAR *)buffer;
       params.nMaxFile = buffer_size;
-      params.lpstrInitialDir = (WCHAR *)str16_from_8(scratch.arena, initial_path).str;
+      params.lpstrInitialDir = (WCHAR *)request->text.str;
+      if(GetOpenFileNameW(&params)) { path = str8_from_16(scratch.arena, str16_cstring((U16 *)buffer)); }
     }
-    if(GetOpenFileNameW(&params))
-    {
-      result = str8_from_16(arena, str16_cstring((U16 *)buffer));
-    }
+    else { MessageBoxW(0, (WCHAR *)request->text.str, (WCHAR *)request->title.str, MB_OK|(!!request->error*MB_ICONERROR)); }
+    wm_request_end(request->id, !request->file || path.size != 0, path);
+    SLLQueuePop(w32_wm_first_request, w32_wm_last_request);
     scratch_end(scratch);
   }
-  return result;
+  if(w32_wm_request_arena != 0) { arena_clear(w32_wm_request_arena); }
+}
+
+internal U64
+wm_request_message(WM_Window window, B32 error, String8 title, String8 message)
+{
+  return w32_wm_push_request(0, error, title, message);
+}
+
+internal U64
+wm_request_file(WM_Window window, String8 initial_path)
+{
+  return w32_wm_push_request(1, 0, str8_zero(), initial_path);
 }
 
 ////////////////////////////////
 //~ rjf: @os_hooks Shell Operations
 
-internal void
+internal B32
 wm_show_in_filesystem_ui(String8 path)
 {
   Temp scratch = scratch_begin(0, 0);
@@ -2174,15 +2174,23 @@ wm_show_in_filesystem_ui(String8 path)
     (void)hr;
   }
   scratch_end(scratch);
+  return 1;
 }
 
-internal void
+internal B32
 wm_open_in_browser(String8 url)
 {
   Temp scratch = scratch_begin(0, 0);
   String16 url16 = str16_from_8(scratch.arena, url);
   ShellExecuteW(0, L"open", (WCHAR *)url16.str, 0, 0, SW_SHOWNORMAL);
   scratch_end(scratch);
+  return 1;
+}
+
+internal B32
+wm_quit_finished(void)
+{
+  return 0;
 }
 
 internal B32

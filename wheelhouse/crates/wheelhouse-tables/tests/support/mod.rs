@@ -17,10 +17,12 @@ pub fn listing() -> Listing {
     Listing::from_json(&json!({"kinds": [
         {"kind": "Project", "root": "projects", "tables": ["projects"], "subjects": ["projects"], "facets": ["projects"]},
         {"kind": "Convoy", "root": "convoys", "tables": ["convoys", "convoy", "convoy_subjects"], "subjects": ["convoys", "convoy_subjects"], "facets": ["convoys"]},
+        {"kind": "Vessel", "tables": ["vessels"], "subjects": ["vessels"]},
         {"kind": "ChangeRequest", "tables": ["change_request"], "subjects": ["change_request"]},
         {"kind": "AgentSession", "tables": ["agent_session"], "subjects": ["agent_session"], "facets": ["agent_session"]},
         {"kind": "TerminalSession", "tables": ["terminal_session"], "facets": ["terminal_session"]},
         {"kind": "Process", "tables": ["process"], "facets": ["process"]},
+        {"kind": "SessionLog", "tables": ["session_logs"], "subjects": ["session_logs"]},
     ]}))
     .unwrap()
 }
@@ -47,6 +49,12 @@ pub fn description(table: &str) -> Json {
             "primaryKey": ["metadata.name"],
             "subject": {"kind": "convoy", "field": "address"},
             "foreignKeys": [{"fields": ["spec.project_ref"], "reference": {"resource": "projects", "fields": ["metadata.name"]}, "relation": "parent"}],
+        }),
+        "vessels" => json!({
+            "fields": [field("metadata.name", &[]), field("spec.vessel_name", &["caption"]), field("status.phase", &["state"]), field("address", &[]), field("spec.convoy_ref", &[])],
+            "primaryKey": ["metadata.name"],
+            "subject": {"kind": "vessel", "field": "address"},
+            "foreignKeys": [{"fields": ["spec.convoy_ref"], "reference": {"resource": "convoys", "fields": ["metadata.name"]}, "relation": "parent"}],
         }),
         "agent_session" => json!({
             "fields": [field("resource.home", &["key"]), field("resource.name", &["key"]), field("convoy", &[]), field("role", &["caption"]),
@@ -100,6 +108,12 @@ pub fn description(table: &str) -> Json {
                 "reference": {"resource": "agent_session", "fields": ["resource.home", "resource.name"]}, "relation": "facet-of"}],
             "facets": [{"recipe": "agent-session", "label": "Conversation", "presentation": "conversation", "endpoint": {"scope": "scope", "name": "name", "label": "label", "thread": "thread"},
                 "state": "openable", "reachable": ["Realised"], "reason": "unreachable"}],
+        }),
+        // What was saved of each session, by the session's own address.
+        "session_logs" => json!({
+            "fields": [field("address", &["key"]), field("store", &[]), json!({"name": "closed", "type": "boolean"})],
+            "primaryKey": ["address"],
+            "subject": {"kind": "session", "field": "address"},
         }),
         other => panic!("no table {other}"),
     }

@@ -15,7 +15,7 @@ uishell_presentation_wait(WM_Window window, R_Handle renderer)
   U64 end = now_time_us()+UISHELL_DISPLAY_WAIT_US;
   while(!r_window_frame_ready(window, renderer) && now_time_us() < end)
   {
-    wm_get_events(scratch.arena, 0);
+    wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
     r_window_request_frame(window, renderer, 1);
     sleep_ms(1);
   }
@@ -46,34 +46,30 @@ uishell_live_resize_diagnostics(void)
 #if OS_MAC
   RD_WindowState *ws=rd_state->first_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
-  MAC_WM_Window *window=mac_wm_window_from_handle(ws->os);
+  NSWindow *window=mac_wm_test_ns_window(ws->os);
   R_MTL_Window *renderer=r_mtl_window_from_handle(ws->r);
   if(!renderer->display_link) { return 0; }
   if(r_mtl_state->presentation_log_fd<0)
   { r_mtl_state->presentation_log_fd = open("/dev/null", O_WRONLY); }
   U64 first=r_mtl_state->presentation_log_serial;
-  U64 depth=rd_state->frame_depth;
-  // AppKit normally enters tracking from inside wm_get_events in rd_frame.
-  rd_state->frame_depth=1;
   rd_request_frame();
   ws->render_pending = 1;
-  NSSize original=window->ns_window.contentView.frame.size;
+  NSSize original=window.contentView.frame.size;
   __block U32 step=0;
   NSTimer *timer=[NSTimer timerWithTimeInterval:.001 repeats:YES block:^(NSTimer *t) {
     step++;
-    [window->ns_window setContentSize:NSMakeSize(700+step%180,500+step%100)];
+    mac_wm_test_set_content_size(ws->os,700+step%180,500+step%100);
   }];
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
-  [window->delegate windowWillStartLiveResize:0];
+  [(MAC_WM_WindowDelegate *)window.delegate windowWillStartLiveResize:0];
   // Long enough for many geometry changes, and for the display to offer frames.
   U64 begin=now_time_us();
   while(now_time_us()-begin<750000 || (r_mtl_state->presentation_log_serial-first<3 && now_time_us()-begin<UISHELL_DISPLAY_WAIT_US))
     [[NSRunLoop mainRunLoop] runMode:NSEventTrackingRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
   U64 during=r_mtl_state->presentation_log_serial-first;
   [timer invalidate];
-  [window->delegate macLiveResizeStopDisplayLink];
-  rd_state->frame_depth=depth;
-  [window->ns_window setContentSize:original];
+  [(MAC_WM_WindowDelegate *)window.delegate macLiveResizeStopDisplayLink];
+  [window setContentSize:original];
   fprintf(stderr,"live resize: %llu submissions during %u geometry changes: %s\n",during,step,during>=3?"passed":"FAILED");
   return during>=3;
 #else
@@ -114,7 +110,7 @@ uishell_skipped_frame_prepare(RD_WindowState *ws)
   // had R_MTL_DISPLAY_WAIT_LIMIT_US to offer one. The wait for the next build
   // starts as this one does, or later if this one is presented.
   U64 now = now_time_us();
-  B32 visible = !!([mac_wm_window_from_handle(ws->os)->ns_window occlusionState] & NSWindowOcclusionStateVisible);
+  B32 visible = wm_window_facts(ws->os)->visible;
   if(!ws->render_ready && visible && now-uishell_skipped_frame_wait_us < R_MTL_DISPLAY_WAIT_LIMIT_US) { uishell_skipped_frame_early += 1; }
   U64 pending_since_us = r_mtl_window_from_handle(ws->r)->pending_since_us;
   uishell_skipped_frame_wait_us = pending_since_us != 0 ? pending_since_us : now;
@@ -177,8 +173,8 @@ uishell_skipped_frame_diagnostics(void)
 
   // A covered window may get no display callbacks; its frames must not wait
   // for them, though with no drawable they come paced, as unseen frames do.
-  MAC_WM_Window *native = mac_wm_window_from_handle(ws->os);
-  NSWindow *cover = [[NSWindow alloc] initWithContentRect:[native->ns_window frame] styleMask:NSWindowStyleMaskBorderless
+  NSWindow *native = mac_wm_test_ns_window(ws->os);
+  NSWindow *cover = [[NSWindow alloc] initWithContentRect:[native frame] styleMask:NSWindowStyleMaskBorderless
                                                   backing:NSBackingStoreBuffered defer:NO];
   [cover setReleasedWhenClosed:NO];
   [cover setOpaque:YES];
@@ -186,9 +182,9 @@ uishell_skipped_frame_diagnostics(void)
   [cover setLevel:NSFloatingWindowLevel];
   [cover orderFrontRegardless];
   U64 occlusion_deadline = now_time_us()+3000000;
-  while(([native->ns_window occlusionState] & NSWindowOcclusionStateVisible) && now_time_us() < occlusion_deadline)
+  while(([native occlusionState] & NSWindowOcclusionStateVisible) && now_time_us() < occlusion_deadline)
   { [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]]; }
-  if([native->ns_window occlusionState] & NSWindowOcclusionStateVisible)
+  if([native occlusionState] & NSWindowOcclusionStateVisible)
   { fprintf(stderr, "skipped frames: occlusion not reported here; covered-window check skipped\n"); }
   else
   {
@@ -208,7 +204,7 @@ uishell_skipped_frame_diagnostics(void)
   // it only up to the limit, so they neither stall nor spin.
   R_MTL_Window *mtl_window = r_mtl_window_from_handle(ws->r);
   U64 visible_deadline = now_time_us()+3000000;
-  while(!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible) && now_time_us() < visible_deadline)
+  while(!([native occlusionState] & NSWindowOcclusionStateVisible) && now_time_us() < visible_deadline)
   { [[NSRunLoop mainRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]]; }
   // One that stays stopped past the relink interval is replaced, and its
   // window presents again once a link fires.
@@ -247,7 +243,7 @@ uishell_skipped_frame_diagnostics(void)
   {
     CAMetalDisplayLink *firing_link = mtl_window->display_link;
     U64 steps_before = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented;
-    B32 visible = !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible);
+    B32 visible = !!([native occlusionState] & NSWindowOcclusionStateVisible);
     U64 begin = now_time_us(), presented = 0, presented_us = begin, stood_in = 0;
     mtl_window->link_heard_us = begin;
     while(now_time_us()-begin < 2*R_MTL_DISPLAY_RELINK_INTERVAL_US)
@@ -265,7 +261,7 @@ uishell_skipped_frame_diagnostics(void)
     B32 kept = mtl_window->display_link == firing_link;
     U64 steps = uishell_skipped_frame_step-steps_before, unpresented = uishell_skipped_frame_unpresented-unpresented_before;
     fprintf(stderr, "skipped frames: a firing display link is kept (%llu of %llu builds unpresented, the display stood in for %llu times, visible %d then %d): %s\n",
-            unpresented, steps, stood_in, visible, !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible), kept ? "passed" : "FAILED");
+            unpresented, steps, stood_in, visible, !!([native occlusionState] & NSWindowOcclusionStateVisible), kept ? "passed" : "FAILED");
     ok = ok && kept;
   }
   rd_state->frame_replay.prepare_window = 0;
@@ -490,7 +486,7 @@ uishell_idle_frame_diagnostics(void)
   // a frame that finds it elsewhere makes the next move count.
   {
     WM_Window os = rd_state->first_window_state->os;
-    HWND hwnd = w32_wm_window_from_handle(os)->hwnd;
+    HWND hwnd = (HWND)wm_native_surface(os).win32.hwnd;
     Vec2F32 mouse = wm_mouse_from_window(os);
     LPARAM still = MAKELPARAM((S32)mouse.x, (S32)mouse.y);
     LPARAM moved = MAKELPARAM((S32)mouse.x+1, (S32)mouse.y);
@@ -559,14 +555,14 @@ uishell_presentation_diagnostics(void)
     r_window_request_frame(windows[i], renderers[i], 0);
   }
   // The same pump can return input/content wakes while no drawable is ready.
-  wm_get_events(scratch.arena, 0);
+  wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   wm_send_wakeup_event();
-  WM_EventList events = wm_get_events(scratch.arena, 1);
+  WM_EventList events = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Event});
   PresentationCheck(events.count > 0, "ordinary wake does not wait for presentation");
   PresentationCheck(!events.frame_ready, "paused links do not generate display wakes");
 
-  MAC_WM_Window *window = mac_wm_window_from_handle(windows[0]);
-  [window->ns_window setContentSize:NSMakeSize(460, 320)];
+  NSWindow *window = mac_wm_test_ns_window(windows[0]);
+  mac_wm_test_set_content_size(windows[0], 460, 320);
   r_window_request_frame(windows[0], renderers[0], 1);
   PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "resize produces a new opportunity");
   R_MTL_Window *native = r_mtl_window_from_handle(renderers[0]);
@@ -581,7 +577,7 @@ uishell_presentation_diagnostics(void)
     wm_window_set_monitor(windows[0], monitors.v[i]);
     r_window_request_frame(windows[0], renderers[0], 1);
     PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "display move resumes presentation");
-    PresentationCheck(native->display_hz == [[window->ns_window screen] maximumFramesPerSecond], "display rate follows window");
+    PresentationCheck(native->display_hz == [[window screen] maximumFramesPerSecond], "display rate follows window");
     PresentationCheck(native->ready_drawable.texture.width == (NSUInteger)native->drawable_size.x &&
                       native->ready_drawable.texture.height == (NSUInteger)native->drawable_size.y,
                       "drawable follows backing scale");
@@ -590,15 +586,44 @@ uishell_presentation_diagnostics(void)
   wm_window_set_minimized(windows[0], 1);
   // Miniaturization is an asynchronous AppKit/Dock transition.
   U64 minimize_deadline = now_time_us()+3000000;
-  while(!wm_window_is_minimized(windows[0]) && now_time_us() < minimize_deadline)
-  { wm_get_events(scratch.arena, 0); sleep_ms(1); }
-  PresentationCheck(wm_window_is_minimized(windows[0]), "native minimization completed");
+  while(!wm_window_facts(windows[0])->minimized && now_time_us() < minimize_deadline)
+  { wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now}); sleep_ms(1); }
+  PresentationCheck(wm_window_facts(windows[0])->minimized, "native minimization completed");
   r_window_request_frame(windows[0], renderers[0], 1);
   PresentationCheck(!r_window_frame_ready(windows[0], renderers[0]) && native->display_link.paused,
                     "minimized window pauses without admitting a frame");
   wm_window_set_minimized(windows[0], 0);
   r_window_request_frame(windows[0], renderers[0], 1);
   PresentationCheck(uishell_presentation_wait(windows[0], renderers[0]), "restored window becomes ready");
+
+  // A dialog of the system's takes its window's input, holds up nothing, and
+  // gives one answer.
+  for(U64 file = 0; file < 2; file += 1)
+  {
+    U64 id = file ? wm_request_file(windows[1], str8_lit("/tmp")) :
+                    wm_request_message(windows[1], 0, str8_lit("Presentation diagnostics"), str8_lit("Closes itself."));
+    WM_RequestResult answer = {0};
+    PresentationCheck(id != 0 && !wm_take_request_result(scratch.arena, &answer), "a dialog opens without an answer");
+    PresentationCheck(wm_request_message(windows[1], 0, str8_lit("Second"), str8_zero()) == 0, "a window has one dialog at a time");
+    NSWindow *parent = mac_wm_test_ns_window(windows[1]);
+    NSEvent *press = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+      timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[parent windowNumber]
+      context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
+    [NSApp postEvent:press atStart:NO];
+    WM_EventList under = wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
+    B32 pressed = 0;
+    for(WM_Event *e = under.first; e != 0; e = e->next) { pressed |= e->kind == WM_EventKind_Press; }
+    PresentationCheck(!pressed, "a window under a dialog takes no keys");
+    if([parent attachedSheet] != 0) { [parent endSheet:[parent attachedSheet] returnCode:NSModalResponseCancel]; }
+    B32 answered = 0;
+    for(U64 end = now_time_us()+3000000; !answered && now_time_us() < end;)
+    {
+      wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Time, end});
+      answered = wm_take_request_result(scratch.arena, &answer);
+    }
+    PresentationCheck(answered && answer.id == id && answer.accepted == !file && answer.path.size == 0, "a dialog's answer comes later, once");
+    PresentationCheck(!wm_take_request_result(scratch.arena, &answer), "and only once");
+  }
   for(U64 i = 0; i < 2; i += 1)
   {
     // Close with an outstanding request/drawable; callbacks must be invalidated
@@ -606,7 +631,7 @@ uishell_presentation_diagnostics(void)
     r_window_unequip(windows[i], renderers[i]);
     wm_window_close(windows[i]);
   }
-  wm_get_events(scratch.arena, 0);
+  wm_next_events(scratch.arena, (WM_Wait){WM_WaitKind_Now});
   scratch_end(scratch);
 #undef PresentationCheck
   fprintf(stderr, "presentation diagnostics %s\n", ok ? "passed" : "failed");

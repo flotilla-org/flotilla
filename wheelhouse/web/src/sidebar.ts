@@ -104,6 +104,9 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
         say(caret, node.collapsed ? "▸" : "▾");
         say(label, node.label);
         label.dataset.state = node.state.state;
+        // A reference to it elsewhere leads to this one.
+        if (node.state.state === "live" && node.state.selected && !node.reference) label.setAttribute("aria-current", "true");
+        else label.removeAttribute("aria-current");
         say(mark, says ?? "");
         menu.draw();
         place(line, [node.discloses ? caret : leaf, label, ...(says ? [mark] : []), menu.at]);
@@ -170,11 +173,16 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
     at.append(input, text);
     return { at, input, text };
   }
+  /// A display variable has a box where a section's template declares a
+  /// control for it. Any other changes what this page doesn't draw.
   function drawVariables() {
+    const declared = new Set(
+      Object.values(model.sections).flatMap(({ section }) => section.content.controls.map((control) => control.variable)),
+    );
     place(
       variables,
       model.variables
-        .filter((variable) => typeof variable.value === "boolean")
+        .filter(({ name, value }) => typeof value === "boolean" && declared.has(name))
         .map(({ name, label, value }) => {
           const made = boxes.get(name) ?? box(name);
           boxes.set(name, made);
@@ -218,14 +226,12 @@ export function createSidebar(root: HTMLElement, core: Core, carryOut: (effect: 
         case "children":
           changed(op.section, op.parent ?? "");
           break;
-        case "display-variables":
-          drawVariables();
-          break;
         case "errors":
           errors.replaceChildren(...model.errors.map((error) => element("p", "error", `${error.entity.id}: ${error.message}`)));
           break;
       }
     }
+    if (delta.ops.some(({ op }) => op === "display-variables" || op === "section" || op === "remove-section")) drawVariables();
     for (const [name, parents] of lists) {
       const section = model.sections[name];
       const view = sections.get(name);

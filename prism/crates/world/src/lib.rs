@@ -1,6 +1,8 @@
 //! Camera-independent scene extraction. Metres, +Y up, +Z down the course.
 use glam::Vec3;
 mod material;
+#[cfg(all(feature = "rehearsal", not(target_arch = "wasm32")))]
+pub mod rehearsal;
 pub use material::Material;
 #[cfg(feature = "equipment")]
 pub mod contact;

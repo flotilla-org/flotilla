@@ -1,7 +1,8 @@
 //! Native host. The rehearsal driver uses the same normalized pointer path as the window.
 use super::*;
+use crate::relationship::Relationship;
 use glam::Vec2;
-use prism_world::contact::GeometryMark;
+use prism_world::{contact::GeometryMark, rehearsal::Rehearsal};
 use std::{
     io::{self, BufRead, Write},
     sync::Arc,
@@ -16,6 +17,7 @@ use winit::{
     window::{Window, WindowId},
 };
 
+mod admission;
 mod controls;
 #[cfg(all(feature = "display", target_os = "macos"))]
 mod demand;
@@ -132,6 +134,9 @@ struct Stage {
     sea: Sea,
     base: Option<(Mount, GeometryMark)>,
     panel: Panel,
+    source: Option<Sample>,
+    relationship: Option<Relationship>,
+    binding: Option<admission::Inbox>,
     publication: Option<publication::Snapshot>,
     prepared: Option<(u64, Option<Sample>, bool)>,
     proof: Option<PathBuf>,
@@ -174,33 +179,37 @@ impl Stage {
         let (sky, film) = dawn::layers(&device);
         let depth_reader = (std::env::var("HELM_PICK_DEPTH").as_deref() == Ok("1"))
             .then(|| depth_map::Reader::new(&device));
-        (
-            Self {
-                device,
-                queue,
-                renderer,
-                sky,
-                film,
-                optics: None,
-                depth_reader,
-                cover: None,
-                bench: false,
-                sea: Sea::default(),
-                base: None,
-                panel: Panel::default(),
-                publication: publication.map(|p| p.join().unwrap()),
-                prepared: None,
-                proof,
-                batch: !rehearse
-                    && views.len() > 1
-                    && std::env::var("HELM_BATCH").as_deref() == Ok("1"),
-                reuse: views.len() > 1 || std::env::var("HELM_REUSE").as_deref() == Ok("1"),
+        let mut stage = Self {
+            device,
+            queue,
+            renderer,
+            sky,
+            film,
+            optics: None,
+            depth_reader,
+            cover: None,
+            bench: false,
+            sea: Sea::default(),
+            base: None,
+            panel: Panel::default(),
+            source: None,
+            relationship: None,
+            binding: None,
+            publication: publication.map(|p| p.join().unwrap()),
+            prepared: None,
+            proof,
+            batch: !rehearse
+                && views.len() > 1
+                && std::env::var("HELM_BATCH").as_deref() == Ok("1"),
+            reuse: views.len() > 1 || std::env::var("HELM_REUSE").as_deref() == Ok("1"),
 
-                tick: 114,
-                clock: (!rehearse).then(|| (Instant::now(), 114)),
-            },
-            views,
-        )
+            tick: 114,
+            clock: (!rehearse).then(|| (Instant::now(), 114)),
+        };
+        if std::env::args().nth(1).as_deref() != Some("--cadence") {
+            stage.binding = admission::Inbox::open(&stage, 8192);
+        }
+        (stage, views)
     }
     fn command(&mut self, v: &mut View, cmd: &str) {
         let mut args = cmd.split_whitespace();
@@ -331,10 +340,25 @@ impl Stage {
         self.base = Some((m, self.sea.world.output.mesh.geometry_mark()));
         m
     }
+    fn adopt(&mut self) {
+        let Some(offer) = self
+            .binding
+            .as_mut()
+            .and_then(|b| b.due(admission::Boundary::Draw(self.tick)))
+        else {
+            return;
+        };
+        if let Ok(candidate) = offer.change {
+            self.relationship = candidate.map(|c| c.relationship);
+            self.panel.invalidate();
+            self.prepared = None;
+        }
+    }
     fn advance(&mut self) {
         if let Some((start, tick)) = self.clock {
             self.tick = tick + (start.elapsed().as_secs_f64() * 60.) as u64;
         }
+        self.adopt();
     }
     fn draw(&mut self, v: &mut View, capture: Option<PathBuf>) -> bool {
         let size = v.window.inner_size();
@@ -356,12 +380,16 @@ impl Stage {
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return false,
             other => panic!("surface unavailable: {other:?}"),
         };
-        let sample = self.panel.observe(self.tick);
+        let observation = self.source.unwrap_or_else(|| self.panel.observe(self.tick));
+        let sample = self
+            .relationship
+            .as_mut()
+            .map_or(observation, |r| r.apply("orbiting", observation));
         // Camera movement alone only changes a lens. New geometry or a different
         // set of snapshot participants must begin a fresh preparation.
         let key = (
             self.tick,
-            self.panel.mounted.then_some(sample),
+            self.panel.mounted.then_some(observation),
             self.panel.mounted && self.optics.is_some(),
         );
         let prepare = !self.reuse || self.prepared != Some(key);
@@ -395,12 +423,21 @@ impl Stage {
             camera: mount.cameras()[v.lens],
             size: size.into(),
             sample,
+            observed_pads: observation.pads,
+            spatial: self
+                .relationship
+                .as_mut()
+                .filter(|_| self.panel.mounted)
+                .and_then(|r| r.spatial("orbiting", observation, mount)),
             depth: None,
         };
         if prepare {
             let mesh = &mut self.sea.world.output.mesh;
             if self.panel.mounted {
                 publication::attach(&mut self.publication, mount, mesh, &sample.playback());
+                if let Some(r) = &mut self.relationship {
+                    r.append("orbiting", observation, mount, mesh);
+                }
             } else {
                 publication::detach(&self.publication, mesh);
             }
@@ -411,6 +448,7 @@ impl Stage {
             reader: self.depth_reader.as_mut(),
             film: &mut self.film,
             mount,
+            spatial: pose.spatial.as_ref(),
             image: v.recycled.take(),
         };
         {
@@ -584,7 +622,7 @@ impl ApplicationHandler<String> for App {
         #[cfg(all(feature = "display", target_os = "macos"))]
         if demand::enabled() {
             assert!(paired && !stage.batch);
-            self.demand = Some(demand::Trial::default());
+            self.demand = Some(demand::Trial::new(&stage));
         }
         self.stage = Some(stage);
         self.views = views;
@@ -606,6 +644,7 @@ impl ApplicationHandler<String> for App {
             return;
         }
         let stage = self.stage.as_mut().unwrap();
+        stage.adopt();
         let (i, cmd) = cmd
             .strip_prefix("other ")
             .map_or((0, cmd.as_str()), |c| (1, c));
@@ -624,6 +663,18 @@ impl ApplicationHandler<String> for App {
                 targets.first.extent[0],
                 targets.second.map_or(0, |t| t.extent[0])
             );
+            io::stdout().flush().unwrap();
+            return;
+        }
+        if cmd == "anchor" {
+            let pose = v.poses[v.serial as usize % v.poses.len()]
+                .as_ref()
+                .and_then(|(_, pose)| pose.anchor());
+            if let Some((name, xy)) = pose {
+                println!("anchor {name} {} {}", xy.x, xy.y)
+            } else {
+                println!("none")
+            }
             io::stdout().flush().unwrap();
             return;
         }

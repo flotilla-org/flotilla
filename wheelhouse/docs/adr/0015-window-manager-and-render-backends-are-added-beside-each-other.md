@@ -141,8 +141,8 @@ a look only if its features become needed anyway.
 These are decisions for the Wayland window manager. None changes X11
 behaviour.
 
-- **No global window positions.** `wm_rect_from_window` returns the size at
-  origin (0,0). Its one caller (`shell_core.c`, "commit position") saves the
+- **No global window positions.** A window's `window_rect` (`wm_window_facts`) is
+  its size at origin (0,0). Its one reader (`shell_core.c`, "commit position") saves the
   position to the window's config, so on Wayland the shell skips saving and
   restoring positions; sizes and maximized and fullscreen state still
   round-trip. `wm_window_set_monitor` becomes
@@ -162,7 +162,7 @@ behaviour.
   The app already draws its own title bar, so a custom-border window asks
   `xdg-decoration` for `client_side`. Without `xdg-decoration` (GNOME) the
   app is client-decorated anyway. If the compositor insists on `server_side`,
-  `wm_window_should_draw_custom_title_bar_controls` returns 0 and the shell
+  its `draw_title_bar_controls` fact is 0 and the shell
   draws no second title bar, just as #608 removed the doubled one on X11.
   Maximized, fullscreen, activated and tiled come from the `xdg_toplevel`
   configure states, not from properties.
@@ -170,8 +170,8 @@ behaviour.
   surface coordinates are logical, like macOS points, and its preferred
   buffer scale plays the part of `backingScaleFactor`. So the window is laid
   out in points: the client rect, the pointer and the custom border are in
-  surface coordinates, `wm_layout_scale_from_window` is 1, and
-  `wm_backing_scale_from_window` is the buffer scale. The scale comes from
+  surface coordinates, its `layout_scale` is 1, and
+  its `backing_scale` is the buffer scale. The scale comes from
   `wl_surface.preferred_buffer_scale` (wl_compositor v6), or else from the
   output's `wl_output.scale`, and is set with `wl_surface.set_buffer_scale`.
   The render backend draws `points × backing scale` pixels, as Metal does.
@@ -364,7 +364,7 @@ for both GLX and EGL. Each check was repeated with llvmpipe
   `wl_egl_window`, from its own `dlopen` of libwayland-egl.
 - **Scale**, as section 3 decided: points at a whole-number backing scale.
   The GL backend now sizes a window's targets, viewport, scissors and blur
-  in pixels (`points × wm_backing_scale_from_window`). That scale is 1 on
+  in pixels (`points × backing_scale`). That scale is 1 on
   X11 and Windows, so nothing changes there.
 - **Not built yet** (the rest of section 3): the clipboard and primary
   selection shared with other clients

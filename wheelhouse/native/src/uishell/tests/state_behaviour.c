@@ -246,7 +246,7 @@ state_producer(UIShell_SidebarState *state)
 }
 
 // Runs queued commands, and those they queue, through the registered command
-// packs as rd_frame's top-level command loop does, then repairs layouts as it
+// packs as rd_frame_build's top-level command loop does, then repairs layouts as it
 // does after the loop.
 internal void
 state_pump(void)
@@ -279,7 +279,7 @@ state_frame(RD_WindowState *ws)
   scratch_end(scratch);
   rd_dock_restore_layouts();
   rd_view_states_release_unowned();
-  // As rd_frame does once it has submitted.
+  // As rd_frame_build does once it has submitted.
   rd_view_states_free_released();
 }
 
@@ -306,7 +306,7 @@ state_sidebar_draw(RD_WindowState *ws)
   scratch_end(scratch);
 }
 
-// A whole window frame, as rd_frame runs one. The theme it makes lives in
+// A whole window frame, as rd_frame_build runs one. The theme it makes lives in
 // its scratch; the harness's own builds keep theirs.
 internal void
 state_window_frame(RD_WindowState *ws)
@@ -3483,11 +3483,11 @@ entry_point(CmdLine *cmdline)
     U64 frames = rd_state->num_frames_requested, poll_due_us = rd_state->idle_poll_due_us;
     rd_state->num_frames_requested = rd_state->idle_poll_due_us = rd_state->autosave_due_us = 0;
     U64 saved_gen = rd_state->autosave_change_gen;
-    rd_autosave_when_due(1);
+    rd_autosave_when_due(1, now_time_us());
     StateCheck(rd_state->autosave_due_us != 0 && rd_state->idle_poll_due_us == rd_state->autosave_due_us);
     rd_state->autosave_due_us = 1;
     rd_state->idle_poll_due_us = 0;
-    rd_autosave_when_due(0);
+    rd_autosave_when_due(0, now_time_us());
     StateCheck(rd_state->autosave_change_gen != saved_gen && !rd_autosave());
     StateCheck(rd_state->autosave_due_us == 0 && rd_state->idle_poll_due_us == 0 && rd_state->num_frames_requested == 0);
     rd_state->num_frames_requested = frames;

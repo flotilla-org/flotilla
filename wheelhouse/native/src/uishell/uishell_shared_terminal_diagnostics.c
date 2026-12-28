@@ -78,7 +78,7 @@ uishell_shared_diag_build(UIShell_SharedDiag *d, CFG_Node *view, Vec2F32 size)
   uishell_shared_diag_build_focus(d, view, size, 0);
 }
 
-// The end of a frame, as uishell's: rd_frame frees the View States
+// The end of a frame, as uishell's: rd_frame_build frees the View States
 // released in it (their attachments with them), then attachments no View
 // holds close.
 internal void

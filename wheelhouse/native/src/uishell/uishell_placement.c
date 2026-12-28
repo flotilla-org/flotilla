@@ -75,17 +75,17 @@ uishell_placement_annotate_window(UI_Box *box, RD_WindowState *ws)
   WheelhouseIngressPlacementNode *node = uishell_placement_node(WHEELHOUSE_PLACEMENT_WINDOW, 0, uishell_placement_window_id(ws));
   WheelhouseIngressPlacementProps *props = uishell_placement_props(node, 1);
   // The UI lays out in points times the layout scale; the tree is in points.
-  F32 layout = wm_layout_scale_from_window(ws->os);
+  F32 layout = wm_window_facts(ws->os)->layout_scale;
   layout = layout > 0 ? layout : 1.f;
-  Rng2F32 screen = wm_rect_from_window(ws->os);
+  Rng2F32 screen = wm_window_facts(ws->os)->window_rect;
   props->has_screen = 1;
   props->screen_x = screen.x0/layout;
   props->screen_y = screen.y0/layout;
-  props->scale = layout*wm_backing_scale_from_window(ws->os);
+  props->scale = layout*wm_window_facts(ws->os)->backing_scale;
   // Made afresh, not rd_state->last_window_title: that is on a frame arena
   // a nested frame (Windows paints inside its message pump) may have cleared.
   node->name = uishell_placement_text(rd_push_window_title(ui_build_arena()));
-  uishell_placement_annotate(box, node, wm_window_is_focused(ws->os) ? UI_AnnotationFlag_Active : 0);
+  uishell_placement_annotate(box, node, wm_window_facts(ws->os)->focused ? UI_AnnotationFlag_Active : 0);
 }
 
 // A workspace; with UI_AnnotationFlag_Hidden, one built only for its
@@ -370,7 +370,7 @@ uishell_placement_walk(RD_WindowState *ws, U64 *count)
   UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ws->ui));
   UIShell_PlacementWalk *w = push_array(arena, UIShell_PlacementWalk, 1);
   w->ws = ws;
-  w->nodes = uishell_placement_records(arena, walked, wm_layout_scale_from_window(ws->os));
+  w->nodes = uishell_placement_records(arena, walked, wm_window_facts(ws->os)->layout_scale);
   w->count = walked.count;
   SLLStackPush(uishell_placement_walks, w);
   *count = w->count;

@@ -37,18 +37,75 @@ pub enum Fed {
     Ended,
 }
 
-pub struct Feed {
-    /// Its server's verbs, built once from the `verbs` and `verbs_params`
-    /// tables and shared with the source, whose row menus offer them.
+/// A server's verbs, and the port that what uses them asks through.
+pub(crate) struct VerbPort {
+    /// Built once from the `verbs` and `verbs_params` tables, and shared with
+    /// the sources whose rows offer them.
     pub(crate) verbs: Verbs,
     /// Counts what came for `verbs`.
     pub(crate) catalogue: u64,
-    learned: bool,
+    /// The next slot nothing has asked in.
+    next: Slot,
+    pub(crate) port: Port,
+}
+
+impl VerbPort {
+    pub(crate) fn new(verbs: Verbs) -> VerbPort {
+        VerbPort { verbs, catalogue: 0, next: FIRST_RUN, port: Port::default() }
+    }
+
+    /// A slot of its own.
+    pub(crate) fn slot(&mut self) -> Slot {
+        self.next += 1;
+        self.next - 1
+    }
+
+    /// Asks for `request`: a watch in slot `watch`, a run in one of its own.
+    pub(crate) fn ask(&mut self, watch: Slot, request: HostRequest) {
+        match request {
+            HostRequest::OpenWatch(_) => self.port.watch(watch, request),
+            _ => {
+                let slot = self.slot();
+                self.port.invoke(slot, request);
+            }
+        }
+    }
+
+    /// The next event but the verbs' own, which it takes in.
+    pub(crate) fn take(&mut self) -> Option<(Slot, Event)> {
+        while let Some((slot, came)) = self.port.take() {
+            let Came::Event(event) = came else { continue };
+            let Some(&(_, table)) = VERB_TABLES.iter().find(|(s, _)| *s == slot) else { return Some((slot, event)) };
+            match event {
+                Event::Message(message) => {
+                    self.verbs.receive(table, message);
+                    self.catalogue += 1;
+                }
+                Event::Ended => self.verbs.ended(table),
+                // A server without verbs: its rows' menus offer none.
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Asks for what the verbs ask.
+    pub(crate) fn serve(&mut self) {
+        while let Some(request) = self.verbs.poll_request() {
+            let HostRequest::OpenWatch(watch) = &request else { continue };
+            if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
+                self.port.watch(slot, request);
+            }
+        }
+    }
+}
+
+pub struct Feed {
+    pub(crate) served: VerbPort,
+    /// The `catalogue` last said to have been learned.
+    learned: u64,
     /// Whom the messages in it go to, where it is another's inbox.
     pub(crate) addressee: Option<Addressee>,
-    /// The slot the next verb request is sent in.
-    next_run: Slot,
-    port: Port,
     connection: Connection,
     /// Why a message of the rows couldn't be read, until they come afresh.
     unread: Option<String>,
@@ -56,16 +113,7 @@ pub struct Feed {
 
 impl Feed {
     pub(crate) fn new(verbs: Verbs, addressee: Option<Addressee>) -> Feed {
-        Feed {
-            verbs,
-            catalogue: 0,
-            learned: false,
-            addressee,
-            next_run: FIRST_RUN,
-            port: Port::default(),
-            connection: Connection::Open,
-            unread: None,
-        }
+        Feed { served: VerbPort::new(verbs), learned: 0, addressee, connection: Connection::Open, unread: None }
     }
 
     /// Feeds `source`, giving it the verbs in `namespace`.
@@ -78,20 +126,7 @@ impl Feed {
     /// The next thing that came for the rows, once what came before it for
     /// the verbs and their runs is taken in.
     pub fn next(&mut self, source: &mut DescribedSource, grid: &mut Grid) -> Option<Fed> {
-        while let Some((slot, came)) = self.port.take() {
-            let Came::Event(event) = came else { continue };
-            if let Some(&(_, table)) = VERB_TABLES.iter().find(|(s, _)| *s == slot) {
-                match event {
-                    Event::Message(message) => {
-                        self.verbs.receive(table, message);
-                        self.learned = true;
-                    }
-                    Event::Ended => self.verbs.ended(table),
-                    // A server without verbs: its rows' menus offer none.
-                    _ => {}
-                }
-                continue;
-            }
+        while let Some((slot, event)) = self.served.take() {
             if slot == ADDRESSEE {
                 if let Some(addressee) = &mut self.addressee {
                     addressee.receive(event);
@@ -140,42 +175,23 @@ impl Feed {
 
     /// Whether anything came for the verbs since this was last asked.
     pub fn learned(&mut self) -> bool {
-        let learned = std::mem::take(&mut self.learned);
-        self.catalogue += u64::from(learned);
-        learned
+        std::mem::replace(&mut self.learned, self.served.catalogue) != self.served.catalogue
     }
 
     /// Asks for what `source`, the addressee and the verbs ask.
     pub fn serve(&mut self, source: &mut DescribedSource) {
         while let Some(request) = source.poll_request() {
-            match request {
-                HostRequest::OpenWatch(_) => self.port.watch(ROWS, request),
-                _ => {
-                    self.port.invoke(self.next_run, request);
-                    self.next_run += 1;
-                }
-            }
+            self.served.ask(ROWS, request);
         }
         while let Some(request) = self.addressee.as_mut().and_then(Addressee::poll_request) {
-            match request {
-                HostRequest::OpenWatch(_) => self.port.watch(ADDRESSEE, request),
-                _ => {
-                    self.port.invoke(self.next_run, request);
-                    self.next_run += 1;
-                }
-            }
+            self.served.ask(ADDRESSEE, request);
         }
-        while let Some(request) = self.verbs.poll_request() {
-            let HostRequest::OpenWatch(watch) = &request else { continue };
-            if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
-                self.port.watch(slot, request);
-            }
-        }
+        self.served.serve();
     }
 
     /// Every slot it has asked in.
     pub fn slots(&self) -> impl Iterator<Item = Slot> {
-        (ROWS..=ADDRESSEE).chain(FIRST_RUN..self.next_run)
+        (ROWS..=ADDRESSEE).chain(FIRST_RUN..self.served.next)
     }
 
     /// What to say about the table above it, if anything: connecting,
@@ -199,11 +215,11 @@ impl Feed {
 
 impl Reads for Feed {
     fn poll_ask(&mut self) -> Option<(Slot, Ask)> {
-        self.port.poll_ask()
+        self.served.port.poll_ask()
     }
 
     fn receive(&mut self, slot: Slot, came: Came) {
-        self.port.receive(slot, came);
+        self.served.port.receive(slot, came);
     }
 }
 

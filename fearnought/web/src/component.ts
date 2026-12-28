@@ -179,6 +179,15 @@ export class ConversationWidget {
   }
 
   /**
+   * The watched stream ended or was lost. Gives the `seq` to ask for the
+   * events `after`, or nothing to start it afresh; `append` then takes the
+   * next stream's.
+   */
+  dropped(): number | undefined {
+    return this.destroyed ? undefined : this.conversation.dropped();
+  }
+
+  /**
    * The page `onLoadEarlier` asked for as `request`: `{"events", "earlierItems", "oldestSeq"}`, as JSON.
    * One asked for before the stream started over is dropped.
    */

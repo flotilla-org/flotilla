@@ -79,7 +79,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
   for(U32 phase = 0; phase < 9; phase++)
   {
     Temp scratch = scratch_begin(&saved.arena, 1);
-    Rng2F32 client = wm_client_rect_from_window(ws->os);
+    Rng2F32 client = wm_window_facts(ws->os)->client_rect;
     F32 available = dim_2f32(client).x - 2.f*rd_window_edge_inset_px(ws);
     F32 width = floor_f32(available*0.2f) + phase/8.f;
     cfg_node_new_replacef(rd_state->cfg, pct, "%.9f", width/available);
@@ -213,7 +213,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
     for(U32 probe = 0; probe < 4; probe++)
     {
       Temp scratch = scratch_begin(&saved.arena, 1);
-      Rng2F32 client = wm_client_rect_from_window(ws->os);
+      Rng2F32 client = wm_window_facts(ws->os)->client_rect;
       F32 available = dim_2f32(client).x - 2.f*rd_window_edge_inset_px(ws);
       cfg_node_new_replacef(rd_state->cfg, pct, "%.9f", floor_f32(available*0.2f)/available);
       rd_state->frame_replay.events = (UI_EventList){0};

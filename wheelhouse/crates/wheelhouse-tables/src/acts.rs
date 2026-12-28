@@ -91,7 +91,7 @@ impl Table {
     /// catalogue changed.
     pub fn acts(&mut self) -> &Acts {
         let of = self.selected_row().map(|row| {
-            let catalogue = if let Kind::Described(d) = &self.kind { d.feed.catalogue } else { 0 };
+            let catalogue = if let Kind::Described(d) = &self.kind { d.feed.served.catalogue } else { 0 };
             (row, self.revision, catalogue)
         });
         if self.acts.of != of {
@@ -207,6 +207,7 @@ impl Described {
         let source = &self.source;
         let fields = source.row_fields(row).unwrap_or_default();
         self.feed
+            .served
             .verbs
             .catalogue(|catalogue| {
                 let mut acts = Acts::default();

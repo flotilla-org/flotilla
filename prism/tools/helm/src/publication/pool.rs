@@ -1,5 +1,6 @@
 //! Two occurrences of one publication over the Studio Pool terrace.
 use super::*;
+mod rehearsal;
 use feed::Source;
 use prism_world::{Recipe, STUDIO_POOL, TOUCH};
 
@@ -39,6 +40,9 @@ pub(crate) fn verify(
     film: dawn::Film,
     render: &mut impl FnMut(&str, Scene, &[Camera], &mut [&mut dyn Layer]) -> Vec<Vec<u8>>,
 ) {
+    if std::env::var_os("HELM_RELATIONSHIPS").is_some() {
+        return rehearsal::run(take, sky, film, render);
+    }
     feed::run(take, |feed| replay(feed, device, sky, film, render));
     println!("Pool replay, source switches, delayed picks, cancellation, observer return and worker shutdown passed.");
 }

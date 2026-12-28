@@ -1,5 +1,6 @@
 //! Opt-in display receipts for the Swell demand replay. See demand.md.
 use super::*;
+mod performance;
 use std::time::Duration;
 use winit::event_loop::ControlFlow;
 
@@ -33,6 +34,11 @@ struct Draw {
 
 #[derive(Default)]
 pub(super) struct Trial {
+    performance: Option<performance::Performance>,
+    movie: bool,
+    retired: Option<display::Receipts>,
+    close_ns: [u64; 2],
+    close_parts_ns: [u64; 4],
     epoch: Option<(Instant, u64)>,
     frame: usize,
     input: display::InputTrial,
@@ -41,7 +47,27 @@ pub(super) struct Trial {
 }
 
 impl Trial {
-    pub(super) fn step(&mut self, el: &ActiveEventLoop, stage: &mut Stage, views: &mut [View]) {
+    pub(super) fn new(stage: &Stage) -> Self {
+        Self {
+            performance: performance::Performance::open(stage),
+            movie: std::env::var_os("HELM_MOVIE").is_some(),
+            draws: Vec::with_capacity(440),
+            spans: Vec::with_capacity(440),
+            ..Self::default()
+        }
+    }
+    fn scheduled(&self, frame: usize) -> [bool; 2] {
+        if self.performance.is_some() {
+            [
+                true,
+                frame < 320 && frame.is_multiple_of(6) && !(150..240).contains(&frame),
+            ]
+        } else {
+            due(frame)
+        }
+    }
+
+    pub(super) fn step(&mut self, el: &ActiveEventLoop, stage: &mut Stage, views: &mut Vec<View>) {
         if el.exiting() {
             return;
         }
@@ -81,8 +107,12 @@ impl Trial {
                     pick,
                     value,
                 } = d;
-                let display = &views[*view].display;
-                display.trace(*frame, *view, *serial);
+                let stamp = if let Some(v) = views.get(*view) {
+                    v.display.trace(*frame, *view, *serial);
+                    v.display.stamp(*serial)
+                } else {
+                    self.retired.as_ref().unwrap().stamp(*serial)
+                };
                 if let Some((copied, held, scratch)) = pick {
                     println!("pick,{frame},{view},{serial},{copied},{held},{scratch}");
                 }
@@ -93,7 +123,7 @@ impl Trial {
                     "draw,{frame},{view},{serial},{prepare},{bytes},{},{},{value},{}",
                     sim.as_nanos(),
                     submit.as_nanos(),
-                    display.stamp(*serial)
+                    stamp
                 );
             }
             for (origin, ms, age) in &self.spans {
@@ -104,6 +134,12 @@ impl Trial {
                 }
             }
             self.input.report();
+            if let Some(show) = &self.performance {
+                show.finish();
+                println!("close,{},{}", self.close_ns[0], self.close_ns[1]);
+                let [window, surface, poses, layer] = self.close_parts_ns;
+                println!("release,{window},{surface},{poses},{layer}");
+            }
             el.exit();
             return;
         }
@@ -111,11 +147,14 @@ impl Trial {
             std::thread::sleep(Duration::from_millis(16));
         }
         stage.tick = 114 + frame as u64;
-        if frame < 120 {
+        if let Some(show) = &mut self.performance {
+            show.inject(stage, &views[0], &mut self.input, frame);
+            show.advance(stage, views, frame);
+        } else if frame < 120 {
             self.input.inject(stage, views, frame);
         }
         for (view, v) in views.iter_mut().enumerate() {
-            if !due(frame)[view] {
+            if !self.scheduled(frame)[view] {
                 continue;
             }
             let expected = [SIZE, [320, 180]][view];
@@ -134,7 +173,12 @@ impl Trial {
             let proof = stage
                 .proof
                 .as_ref()
-                .filter(|_| matches!(frame, 54 | 90 | 114 | 174 | 300 | 354))
+                .filter(|_| {
+                    (self.movie && view == 0)
+                        || matches!(frame, 54 | 90 | 114 | 174 | 300 | 354)
+                        || (self.performance.is_some()
+                            && matches!(frame, 132 | 180 | 210 | 252 | 270 | 282 | 294 | 318))
+                })
                 .map(|dir| dir.join(format!("{frame}-{view}.rgba")));
             let start = Instant::now();
             assert!(stage.draw(v, proof));
@@ -186,14 +230,43 @@ impl Trial {
                 prepare: renderer.prepare_count() - preps,
                 bytes: renderer.dynamic_mesh_bytes() - writes,
                 pick,
-                value: stage.panel.observe(stage.tick).faders[1],
+                value: v.poses[v.serial as usize % v.poses.len()]
+                    .as_ref()
+                    .unwrap()
+                    .1
+                    .sample
+                    .faders[1],
             });
             if stage.proof.is_some() {
                 stage.read(v)
             }
         }
+        if self.performance.is_some() && frame == 319 {
+            let start = display::now_ns();
+            let peer = views.pop().unwrap();
+            self.retired = Some(peer.display.receipts());
+            stage.panel.release(peer.window.id());
+            stage.renderer.retain_observer(SIZE);
+            let releasing = display::now_ns();
+            // Preserve View field order and measure the original last-owner drops.
+            drop(peer.window);
+            let window = display::now_ns();
+            drop(peer.surface);
+            let surface = display::now_ns();
+            drop((peer.config, peer.poses, peer.recycled));
+            let poses = display::now_ns();
+            drop((peer.display, peer.readback, peer.pending));
+            let end = display::now_ns();
+            self.close_ns = [releasing - start, end - releasing];
+            self.close_parts_ns = [
+                window - releasing,
+                surface - window,
+                poses - surface,
+                end - poses,
+            ];
+        }
         self.frame += 1;
-        while !due(self.frame).contains(&true) {
+        while !self.scheduled(self.frame).contains(&true) {
             self.frame += 1;
         }
         el.set_control_flow(ControlFlow::WaitUntil(deadline(self.frame)));
