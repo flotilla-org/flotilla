@@ -29,29 +29,59 @@ impl Image {
         self.pixels.size()
     }
 
-    pub(super) fn exposed(&self, point: Vec2, pose: &Pose, ray: Vec3, hit: &CapHit<u64>) -> bool {
+    fn pixel(&self, point: Vec2) -> Option<(UVec2, f32)> {
         if !point.is_finite() || point.min_element() < 0. || point.max_element() >= 1. {
-            return false;
+            return None;
         }
         let pixel = (point * self.extent.as_vec2()).as_uvec2();
         if !self.mapped.load(Ordering::Acquire)
             || pixel.cmplt(self.origin).any()
             || pixel.cmpge(self.origin + self.size).any()
         {
-            return false;
+            return None;
         }
         let local = pixel - self.origin;
         let index = (local.x * 2 + local.y * self.size.x.div_ceil(2) * 4) as usize;
         let Ok(map) = self.pixels.slice(..).get_mapped_range() else {
-            return false;
+            return None;
         };
         let inverse = half::f16::from_le_bytes(map[index..index + 2].try_into().unwrap()).to_f32();
-        let corners = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|offset| {
+        Some((pixel, inverse))
+    }
+    fn corners(&self, pixel: UVec2, eye: Vec3) -> [Vec3; 4] {
+        [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|offset| {
             let uv = (pixel.as_vec2() + offset) / self.extent.as_vec2();
             self.inverse
                 .project_point3(vec3(uv.x * 2. - 1., 1. - uv.y * 2., 0.5))
-                - pose.camera.eye
-        });
+                - eye
+        })
+    }
+
+    pub(super) fn visible(&self, point: Vec2, pose: &Pose, hit: Vec3) -> bool {
+        let Some((pixel, inverse)) = self.pixel(point) else {
+            return false;
+        };
+        let eye = pose.camera.eye;
+        let forward = (pose.camera.target - eye).normalize();
+        let distance = (hit - eye).dot(forward);
+        // The nearest opaque MSAA sample may lie closer on a sloped face
+        // than the centre ray. Test the authored surface across this pixel.
+        let Some(shape) = &pose.spatial else {
+            return false;
+        };
+        let nearest = self
+            .corners(pixel, eye)
+            .into_iter()
+            .filter_map(|dir| shape.pick(eye, dir))
+            .map(|p| (p - eye).dot(forward))
+            .fold(distance, f32::min);
+        inverse > 0. && nearest > 0. && inverse * nearest <= 1. + 1. / 1024.
+    }
+    pub(super) fn exposed(&self, point: Vec2, pose: &Pose, ray: Vec3, hit: &CapHit<u64>) -> bool {
+        let Some((pixel, inverse)) = self.pixel(point) else {
+            return false;
+        };
+        let corners = self.corners(pixel, pose.camera.eye);
         depth::exposed(inverse, pose.camera, pose.mount, ray, corners, hit)
     }
 }
@@ -109,11 +139,12 @@ impl Reader {
         lens: &Lens<'_>,
         e: &mut LayerEncoder<'_>,
         mount: Mount,
+        spatial: Option<&relationship::SpatialPose>,
         previous: Option<Image>,
     ) -> Option<Image> {
         let d = lens.device;
         let extent = UVec2::from(lens.size);
-        let (origin, size) = bounds(lens.view_projection, extent, mount)?;
+        let (origin, size) = bounds(lens.view_projection, extent, mount, spatial)?;
         // The source is RG16Float. Keep the nearest sample in its original precision.
         let bytes = packed_bytes(size);
         if bytes.next_power_of_two() > d.limits().max_storage_buffer_binding_size {
@@ -182,19 +213,33 @@ impl Reader {
 }
 
 // Bound the 360 × 216 mm study plate and tallest part in its own frame.
-fn bounds(matrix: Mat4, extent: UVec2, mount: Mount) -> Option<(UVec2, UVec2)> {
+fn bounds(
+    matrix: Mat4,
+    extent: UVec2,
+    mount: Mount,
+    spatial: Option<&relationship::SpatialPose>,
+) -> Option<(UVec2, UVec2)> {
     let mut low = extent.as_vec2();
     let mut high = Vec2::ZERO;
+    let mut include = |point: Vec3| {
+        let p = matrix * point.extend(1.);
+        if p.w <= 0. {
+            return None;
+        }
+        let pixel = (Vec2::new(p.x, -p.y) / p.w + Vec2::ONE) * 0.5 * extent.as_vec2();
+        low = low.min(pixel);
+        high = high.max(pixel);
+        Some(())
+    };
+    if let Some(shape) = spatial {
+        for point in shape.points() {
+            include(point)?;
+        }
+    }
     for x in [-180., 180.] {
         for z in [-108., 108.] {
             for y in [0., 25.] {
-                let p = matrix * mount.point([x, y, z]).extend(1.);
-                if p.w <= 0. {
-                    return None;
-                }
-                let pixel = (Vec2::new(p.x, -p.y) / p.w + Vec2::ONE) * 0.5 * extent.as_vec2();
-                low = low.min(pixel);
-                high = high.max(pixel);
+                include(mount.point([x, y, z]))?;
             }
         }
     }
@@ -207,6 +252,7 @@ pub(super) struct Film<'a> {
     pub reader: Option<&'a mut Reader>,
     pub film: &'a mut dawn::Film,
     pub mount: Mount,
+    pub spatial: Option<&'a relationship::SpatialPose>,
     pub image: Option<Image>,
 }
 
@@ -230,7 +276,7 @@ impl Layer for Film<'_> {
         self.image = self
             .reader
             .as_mut()
-            .and_then(|r| r.capture(lens, e, self.mount, self.image.take()));
+            .and_then(|r| r.capture(lens, e, self.mount, self.spatial, self.image.take()));
         self.film.resolve(lens, e, source, target);
     }
 }
@@ -255,7 +301,7 @@ mod tests {
                     for [w, h] in [SIZE, [321, 181], [640, 1024]] {
                         let extent = UVec2::new(w, h);
                         let matrix = camera.matrix(w as f32 / h as f32);
-                        let (origin, size) = bounds(matrix, extent, mount).unwrap();
+                        let (origin, size) = bounds(matrix, extent, mount, None).unwrap();
                         assert!((origin + size).cmple(extent).all());
                         for id in frame.layout().ids() {
                             let cap = frame.anchor(id).unwrap().cap_mm(&frame).unwrap();

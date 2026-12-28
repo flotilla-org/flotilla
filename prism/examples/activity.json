@@ -1,0 +1,17 @@
+{
+  "nodes": {
+    "quiet": { "constant": 0 },
+    "strong": { "constant": 0.92 },
+    "cool": { "constant": 1 }
+  },
+  "bindings": {
+    "print.dye": { "source": "quiet" },
+    "palette.cool": { "source": "cool" }
+  },
+  "pages": [
+    {
+      "weight": { "source": "activity", "range": [0.25, 1], "curve": "smooth" },
+      "bindings": { "print.dye": { "source": "strong" } }
+    }
+  ]
+}

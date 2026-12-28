@@ -1,0 +1,25 @@
+{
+  "occurrences": ["orbiting", "published"],
+  "sources_and_caps": [
+    "strip-1", "strip-2", "strip-3", "strip-4", "strip-5", "strip-6",
+    "key-1", "key-2", "key-3", "key-4", "key-5",
+    "key-6", "key-7", "key-8", "key-9", "key-10",
+    "key-11", "key-12", "key-13", "key-14", "key-15"
+  ],
+  "spatial_destinations": ["shape.lift", "shape.turn", "shape.tilt", "shape.glow"],
+  "limits": {
+    "document_bytes": 65536,
+    "points_mm": [3, 48],
+    "radius_mm": 80,
+    "faces": [1, 26],
+    "materials": [1, 8],
+    "lift_mm": [0, 100],
+    "turn_deg": [-360, 360],
+    "tilt_deg": [-360, 360],
+    "material_channels": [0, 1]
+  },
+  "recipes": [
+    {"file":"a.json", "anchor":"ember", "toggle":"key-2", "faces":24, "geometry_bytes":7488},
+    {"file":"b.json", "anchor":"tide", "toggle":"key-2", "faces":20, "geometry_bytes":6240}
+  ]
+}

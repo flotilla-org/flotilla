@@ -42,6 +42,7 @@ Give the element a height: the conversation scrolls inside it. For a finished lo
 | `onOpen(target, event)` | the user followed a link. The browser opens a URL unless you call `event.preventDefault()`. Files and threads are links only when this is given |
 | `onLoadEarlier(request)` | the user nears the start of what is loaded: get the page before the `seq` `request.before` |
 | `append(events)` | more of the log or the stream |
+| `dropped()` | the stream ended or was lost: gives the `seq` to resume `after`, or nothing to start afresh. Then `append` takes the next stream |
 | `loadedEarlier(request, page)`, `loadEarlierFailed(request)` | what came of `onLoadEarlier`, with the request it gave. A page asked for before the stream started over is ignored; one that failed is asked for again when the user next scrolls |
 | `answerFailed(input)` | the `input` that `onAnswer` gave couldn't be posted: the user can answer again |
 | `update(callbacks)` | replaces the callbacks given |

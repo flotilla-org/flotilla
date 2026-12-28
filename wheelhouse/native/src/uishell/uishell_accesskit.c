@@ -190,14 +190,13 @@ uishell_accesskit_route(void *unused, const WheelhouseAccessKitAction *a)
 internal void *
 uishell_accesskit_handle(RD_WindowState *ws)
 {
-#if OS_MAC && !WM_STUB
-  return mac_wm_content_view(ws->os);
-#elif OS_WINDOWS && !WM_STUB
-  W32_WM_Window *window = w32_wm_window_from_handle(ws->os);
-  return window != 0 ? (void *)w32_wm_hwnd_from_window(window) : 0;
-#else
-  return 0;
-#endif
+  WM_NativeSurface native = wm_native_surface(ws->os);
+  switch(native.kind)
+  {
+    default:{return 0;}
+    case WM_NativeSurfaceKind_Cocoa:{return native.cocoa.view;}
+    case WM_NativeSurfaceKind_Win32:{return native.win32.hwnd;}
+  }
 }
 
 #if OS_WINDOWS && !WM_STUB
@@ -235,7 +234,7 @@ uishell_accesskit_frame_begin(void)
   {
     uishell_accesskit = wheelhouse_accesskit_new(uishell_accesskit_wake);
 #if OS_WINDOWS && !WM_STUB
-    w32_wm_get_object_hook = uishell_accesskit_get_object;
+    wm_win32_set_get_object(uishell_accesskit_get_object);
 #endif
   }
   for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
@@ -267,8 +266,9 @@ uishell_accesskit_frame_end(B32 annotated)
     // is; only a change reaches the adapter. A window made this frame has
     // none until the next begins, so this does nothing for it.
     // Under Wayland the rect is at the origin: no window knows its place.
-    Rng2F32 rect = wm_rect_from_window(ws->os);
-    WheelhouseAccessKitPlace place = {{rect.x0, rect.y0, rect.x1, rect.y1}, {rect.x0, rect.y0, rect.x1, rect.y1}, wm_window_is_focused(ws->os)};
+    WM_WindowFacts *facts = wm_window_facts(ws->os);
+    Rng2F32 rect = facts->window_rect;
+    WheelhouseAccessKitPlace place = {{rect.x0, rect.y0, rect.x1, rect.y1}, {rect.x0, rect.y0, rect.x1, rect.y1}, facts->focused};
     wheelhouse_accesskit_place(uishell_accesskit, ws->cfg_id, &place);
     if(!active || !annotated) { continue; }
     U64 walked = 0;

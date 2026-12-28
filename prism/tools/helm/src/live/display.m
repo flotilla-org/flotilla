@@ -52,6 +52,7 @@ uint64_t helm_now(void);
 
 void *helm_layer(void *raw) {
     NSView *view = (__bridge NSView *)raw;
+    if (getenv("HELM_DIRECT_CLOSE")) view.window.animationBehavior = NSWindowAnimationBehaviorNone;
     HelmLayer *layer = [HelmLayer layer];
     layer->timeline = [HelmTimeline new];
     layer->timeline->trace = getenv("HELM_TRACE") != NULL;
@@ -84,4 +85,23 @@ void helm_acquisition(void *raw, uint64_t n, uint64_t out[5]) {
 
 uint64_t helm_completed(void *raw) {
     return atomic_load(&((__bridge HelmLayer *)raw)->timeline->completed);
+}
+
+#import <mach/mach.h>
+
+void helm_residency(void *raw, uint64_t *out) {
+    task_vm_info_data_t info;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+        out[0] = info.phys_footprint;
+    }
+    out[1] = ((__bridge HelmLayer *)raw).device.currentAllocatedSize;
+}
+
+// Keep only the completion log when a viewer closes with a drawable in flight.
+void *helm_receipts(void *raw) {
+    return (__bridge_retained void *)((__bridge HelmLayer *)raw)->timeline;
+}
+uint64_t helm_retired_stamp(void *raw, uint64_t n) {
+    return n < 512 ? atomic_load(&((__bridge HelmTimeline *)raw)->nanoseconds[n]) : 0;
 }

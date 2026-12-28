@@ -31,6 +31,31 @@ wm_monitor_match(WM_Monitor a, WM_Monitor b)
   return result;
 }
 
+read_only global WM_WindowFacts wm_window_facts_nil =
+{
+  .layout_scale = 1.f,
+  .backing_scale = 1.f,
+  .draw_title_bar_controls = 1,
+};
+
+internal B32
+wm_window_is_focused(WM_Window window)
+{
+  return wm_window_facts(window)->focused;
+}
+
+internal Rng2F32
+wm_client_rect_from_window(WM_Window window)
+{
+  return wm_window_facts(window)->client_rect;
+}
+
+internal F32
+wm_layout_scale_from_window(WM_Window window)
+{
+  return wm_window_facts(window)->layout_scale;
+}
+
 ////////////////////////////////
 //~ rjf: Event Functions (Helpers, Implemented Once)
 
@@ -44,6 +69,47 @@ internal void
 wm_set_wait_deadline(U64 until_us)
 {
   wm_wait_deadline_us = until_us;
+}
+
+global struct { Arena *arena; U64 last_id; WM_RequestResult *first; WM_RequestResult *last; } wm_requests;
+
+internal U64
+wm_request_begin(void)
+{
+  wm_requests.last_id += 1;
+  return wm_requests.last_id;
+}
+
+internal void
+wm_request_end(U64 id, B32 accepted, String8 path)
+{
+  if(wm_requests.arena == 0) { wm_requests.arena = arena_alloc(); }
+  WM_RequestResult *result = push_array(wm_requests.arena, WM_RequestResult, 1);
+  result->id = id;
+  result->accepted = accepted;
+  result->path = push_str8_copy(wm_requests.arena, path);
+  SLLQueuePush(wm_requests.first, wm_requests.last, result);
+  wm_send_wakeup_event();
+}
+
+internal B32
+wm_take_request_result(Arena *arena, WM_RequestResult *out)
+{
+  WM_RequestResult *result = wm_requests.first;
+  if(result == 0) { return 0; }
+  *out = *result;
+  out->next = 0;
+  out->path = push_str8_copy(arena, result->path);
+  SLLQueuePop(wm_requests.first, wm_requests.last);
+  if(wm_requests.first == 0) { arena_clear(wm_requests.arena); }
+  return 1;
+}
+
+internal WM_EventList
+wm_next_events(Arena *arena, WM_Wait wait)
+{
+  if(wait.kind == WM_WaitKind_Time) { wm_set_wait_deadline(wait.until_us); }
+  return wm_get_events(arena, wait.kind != WM_WaitKind_Now);
 }
 
 // For a platform's blocking wait: the microseconds it may wait, or max_U64

@@ -2,10 +2,12 @@
 // wasm asks for next.
 import { Page, type Core, type Effect } from "./core/wheelhouse_wasm";
 import { createCarrier } from "./carrier";
+import { createConversation } from "./conversation";
 import { element, say } from "./dom";
 import { createInbox } from "./inbox";
 import { createRows } from "./rows";
 import { createSidebar } from "./sidebar";
+import { flotillad } from "./streams";
 
 const FIRST_TABLE = "convoys";
 /// How often the page is drawn again though nothing comes, for its ages.
@@ -13,12 +15,21 @@ const MOMENT = 1000;
 
 export function live(core: Core, root: HTMLElement) {
   const page = new Page(-60 * new Date().getTimezoneOffset());
-  const [side, main, aside] = [element("div", "sidebar"), element("div", "table"), element("aside", "inbox")];
-  const [bar, standing, note, frame] = [element("header"), element("output", "standing"), element("output", "says"), element("div", "grid")];
+  const [side, main, aside] = [element("div", "side"), element("div", "table"), element("aside", "inbox")];
+  const [tree, foot] = [element("div", "sidebar"), element("footer")];
+  const [bar, titled, standing, note] = [element("header"), element("h1"), element("output", "standing"), element("output", "says")];
+  const frame = element("div", "grid");
+  const talk = element("section", "conversation");
   const picker = element("select");
   picker.setAttribute("aria-label", "Table");
-  bar.append(picker, standing, note);
-  main.append(bar, frame);
+  // Shown while no table is, and not among those to choose.
+  const none = new Option("Tables", "");
+  none.hidden = true;
+  picker.add(none);
+  foot.append(picker);
+  side.append(tree, foot);
+  bar.append(titled, standing, note);
+  main.append(bar, frame, talk);
   document.body.classList.add("live");
   root.replaceChildren(side, main, aside);
 
@@ -30,8 +41,13 @@ export function live(core: Core, root: HTMLElement) {
   /// Everything that has come by the time the page is next idle is drawn at once.
   const soon = () => wake(0);
 
-  /// Shows the subject's row: why not, where no table has one.
+  /// Shows a crew's conversation, or another subject's row: why not, where no
+  /// table has one.
   const openSubject = (address: string): string | undefined => {
+    if (page.converses(address)) {
+      converse(address);
+      return;
+    }
     const table = page.tableOf(address);
     if (table === undefined) {
       say(note, `No table lists ${address}`);
@@ -69,27 +85,47 @@ export function live(core: Core, root: HTMLElement) {
         break;
     }
   };
-  const sidebar = createSidebar(side, core, carryOut);
+  const sidebar = createSidebar(tree, core, carryOut);
   const drawInbox = createInbox(aside, page, openSubject, soon);
   const rows = createRows(frame, page, { openSubject: openNext, say: (text) => say(note, text) }, soon);
+  const conversation = createConversation(talk, page, flotillad, openSubject, soon);
   const carry = createCarrier(page, soon);
 
+  /// The address bar names what is shown.
+  function name(table: string | undefined, subject: string | undefined) {
+    const url = new URL(location.href);
+    for (const [key, value] of Object.entries({ table, subject })) {
+      if (value === undefined) url.searchParams.delete(key);
+      else url.searchParams.set(key, value);
+    }
+    history.replaceState(null, "", url);
+    page.show(subject);
+    say(titled, table ?? "");
+    [frame.hidden, talk.hidden] = [table === undefined, table !== undefined];
+  }
   /// Shows `table`, or only the row of the subject at `address`.
   function show(table: string, address?: string) {
-    const url = new URL(location.href);
-    url.searchParams.set("table", table);
-    if (address === undefined) url.searchParams.delete("subject");
-    else url.searchParams.set("subject", address);
-    history.replaceState(null, "", url);
+    name(table, address);
+    page.converse(undefined);
+    conversation.close();
     say(note, address ?? "");
     choose(table);
     void rows.open(table, address);
+  }
+  /// Shows the conversation of the convoy or session at `address`.
+  function converse(address: string) {
+    name(undefined, address);
+    rows.leave();
+    say(note, "");
+    choose("");
+    page.converse(address);
+    soon();
   }
   function choose(table: string) {
     if (![...picker.options].some((option) => option.value === table)) picker.add(new Option(table, table));
     picker.value = table;
   }
-  picker.addEventListener("change", () => show(picker.value));
+  picker.addEventListener("change", () => picker.value && show(picker.value));
 
   function pump() {
     const now = performance.now();
@@ -108,9 +144,13 @@ export function live(core: Core, root: HTMLElement) {
     const tables = page.tables();
     if (tables) {
       const table = picker.value;
-      picker.replaceChildren(...tables.map((name) => new Option(name, name)));
+      picker.replaceChildren(none, ...tables.map((name) => new Option(name, name)));
       choose(table);
     }
+    const conversed = page.conversation(now);
+    if (conversed) conversation.draw(conversed);
+    const next = page.follow(now);
+    if (next) conversation.follow(next);
     if (opening !== undefined) {
       const address = opening;
       opening = undefined;
@@ -121,6 +161,8 @@ export function live(core: Core, root: HTMLElement) {
   }
 
   const { searchParams } = new URL(location.href);
-  show(searchParams.get("table") ?? FIRST_TABLE, searchParams.get("subject") ?? undefined);
+  const [table, subject] = [searchParams.get("table") ?? undefined, searchParams.get("subject") ?? undefined];
+  if (table === undefined && subject !== undefined && page.converses(subject)) converse(subject);
+  else show(table ?? FIRST_TABLE, subject);
   pump();
 }

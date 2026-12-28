@@ -1496,6 +1496,11 @@ impl ControllerState {
         expired
     }
 
+    /// Whether a fact lapses as the time comes to `now_ms`.
+    pub(crate) fn lapses_by(&self, now_ms: u64) -> bool {
+        self.metadata.expires_between(self.now(), now_ms)
+    }
+
     pub(crate) fn metadata_store(&self) -> &MetadataStore {
         &self.metadata
     }

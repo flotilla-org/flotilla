@@ -1,10 +1,41 @@
 """Run visible Prism windows and verify their drawables against the original Helm study."""
 import argparse
+import json
 import os
 from pathlib import Path
 import select
 import subprocess
 import time
+import tempfile
+
+
+def binding(step, path):
+    def swap(text):
+        temp = path.with_suffix('.new')
+        temp.write_text(text)
+        temp.replace(path)
+        time.sleep(.55)
+
+    recipes = Path(__file__).parent / 'recipes'
+    start, original = step('show')
+    _, far = step('other show')
+    swap((recipes/'a.json').read_text())
+    stale, copper = step('down ' + ' '.join(start[7:9]))
+    assert stale[4] == 'false' and stale[2] != start[2] and copper != original
+    assert step('other show')[1] != far
+    fresh, _ = step('down ' + ' '.join(stale[7:9]))
+    assert fresh[4] == 'true'
+    _, dragged = step('drag 0.5 0.8')
+    assert dragged != copper
+    swap('{}')
+    held, unchanged = step('show')
+    assert held[2] == fresh[2] and held[4] == 'true' and unchanged == dragged
+    swap((recipes/'b.json').read_text())
+    new, blue = step('show')
+    assert new[2] != held[2] and new[4] == 'false' and blue != dragged
+    swap('null')
+    assert step('reset')[1] == original
+    assert step('other show')[1] == far
 
 
 def paired(step, stats):
@@ -123,7 +154,52 @@ def run(binary, reference, output):
                 print(path.name, command, row[1:7], match or "", flush=True)
                 return row, image
 
-            if retire:
+            if os.getenv("HELM_TEST_SPATIAL"):
+                path = Path(os.environ["HELM_BINDING"])
+                def swap(text):
+                    tmp = path.with_suffix(".new")
+                    tmp.write_text(text)
+                    tmp.replace(path)
+                    time.sleep(.75)
+                def anchor(prefix):
+                    print(prefix+"anchor",file=child.stdin,flush=True)
+                    return receive().split()
+                step("show")
+                for key, name in [('a','ember'),('b','tide')]:
+                    swap((Path(__file__).parent/'recipes/independent'/f'{key}.json').read_text())
+                    step('show')
+                    for prefix in ('','other '):
+                        _,before = step(prefix+"show")
+                        hit=anchor(prefix)
+                        assert hit[:2]==["anchor",name],hit
+                        _,after=step(prefix+'down '+' '.join(hit[2:]))
+                        assert after!=before,(key,prefix,'no response')
+                        lifted=anchor(prefix)
+                        assert lifted[:2]==hit[:2] and lifted[2:]!=hit[2:],(key,prefix,'anchor never moved')
+                        _,restored=step(prefix+'down '+' '.join(lifted[2:]))
+                        assert restored!=after,(key,prefix,'second tap ignored')
+                        # A released source pad reads 0.04. A manual off writes zero.
+                        _,again=step(prefix+'down '+' '.join(anchor(prefix)[2:]))
+                        assert again==after,(key,prefix,'third tap did not restore on')
+                        assert step(prefix+'reset')[1]==before
+                covered=json.loads((Path(__file__).parent/'recipes/independent/a.json').read_text())
+                covered['follow']='strip-2'
+                covered['spatial']['lift_mm']=[12,20]
+                swap(json.dumps(covered))
+                _,clear=step("show")
+                _,blocked=step("cover")
+                assert blocked!=clear
+                _,ignored=step('down '+' '.join(anchor('')[2:]))
+                assert ignored==blocked, 'picked an occluded shape'
+                assert step('cover')[1]==clear
+                assert step('down '+' '.join(anchor('')[2:]))[1]!=clear
+                step('reset')
+                swap("null")
+                step("show")
+                assert anchor("")==["none"]
+            elif os.getenv('HELM_TEST_BINDING'):
+                binding(step, Path(os.environ['HELM_BINDING']))
+            elif retire:
                 assert retire in ("primary", "observer") and os.getenv("HELM_PAIR") == "1"
                 _, primary = step("optics")
                 _, observer = step("other show")
@@ -215,4 +291,13 @@ if __name__ == "__main__":
     parser.add_argument("reference", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    run(args.binary.resolve(), args.reference, args.output)
+    if os.getenv('HELM_TEST_SPATIAL'):
+        os.environ['HELM_PICK_DEPTH']='1'
+    if os.getenv('HELM_TEST_BINDING') or os.getenv('HELM_TEST_SPATIAL'):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'binding.json'
+            path.write_text('null')
+            os.environ.update(HELM_BINDING=str(path), HELM_PAIR='1')
+            run(args.binary.resolve(), args.reference, args.output)
+    else:
+        run(args.binary.resolve(), args.reference, args.output)

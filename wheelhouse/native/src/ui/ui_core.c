@@ -1000,8 +1000,8 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
     ui_state->theme = theme;
     ui_state->events = events;
     ui_state->window = window;
-    ui_state->mouse = (wm_window_is_focused(window) || ui_state->last_time_mousemoved_us+500000 >= now_time_us()) ? wm_mouse_from_window(window) : v2f32(-100, -100);
-    dr_set_raster_scale(wm_backing_scale_from_window(window));
+    ui_state->mouse = (wm_window_facts(window)->focused || ui_state->last_time_mousemoved_us+500000 >= now_time_us()) ? wm_mouse_from_window(window) : v2f32(-100, -100);
+    dr_set_raster_scale(wm_window_facts(window)->backing_scale);
     ui_state->animation_dt = animation_dt;
     MemoryZeroStruct(&ui_state->icon_info);
     ui_state->icon_info.icon_font = icon_info->icon_font;
@@ -1253,7 +1253,7 @@ ui_begin_build(WM_Window window, UI_EventList *events, UI_IconInfo *icon_info, U
   
   //- rjf: build top-level root
   {
-    Rng2F32 window_rect = wm_client_rect_from_window(window);
+    Rng2F32 window_rect = wm_window_facts(window)->client_rect;
     Vec2F32 window_rect_size = dim_2f32(window_rect);
     ui_set_next_fixed_width(window_rect_size.x);
     ui_set_next_fixed_height(window_rect_size.y);
@@ -1438,7 +1438,7 @@ ui_end_build(void)
     UI_Box *root = floating_roots[idx];
     if(!ui_box_is_nil(root))
     {
-      Rng2F32 window_rect = wm_client_rect_from_window(ui_window());
+      Rng2F32 window_rect = wm_window_facts(ui_window())->client_rect;
       // A menu in a popup window may reach past the window, to the screen's edges.
       if(root == ui_state->ctx_menu_root && ui_state->ctx_menu_bounds.x1 > ui_state->ctx_menu_bounds.x0)
       {
@@ -1737,7 +1737,7 @@ ui_end_build(void)
     {
       cursor = WM_Cursor_Disabled;
     }
-    if(wm_window_is_focused(ui_state->window) || !ui_box_is_nil(active))
+    if(wm_window_facts(ui_state->window)->focused || !ui_box_is_nil(active))
     {
       wm_set_cursor(cursor);
     }

@@ -256,7 +256,7 @@ uishell_terminal_clipboard_context(void *user, UIShell_TerminalViewState *tv)
 {
   (void)user;
   RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(tv->clipboard_window_id));
-  return uishell_terminal_clipboard_host_context(tv, ws != &rd_nil_window_state && wm_window_is_focused(ws->os),
+  return uishell_terminal_clipboard_host_context(tv, ws != &rd_nil_window_state && wm_window_facts(ws->os)->focused,
     uishell_terminal_role(tv) == CLEAT_ROLE_CONTROLLER, cleat_session_clipboard_supported(uishell_terminal_session(tv)));
 }
 

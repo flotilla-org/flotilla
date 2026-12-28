@@ -828,10 +828,10 @@ uishell_terminal_retire_gestures(B32 after_frame)
   for(UIShell_TerminalViewState *tv = uishell_terminal_gestures, *next; tv; tv = next)
   {
     next = tv->gesture_next;
-    // rd_frame increments frame_index after building all Views; input_frame
+    // rd_frame_build increments frame_index after building all Views; input_frame
     // records its value inside the build, so a live visit is exactly one behind.
     RD_WindowState *ws = rd_window_state_from_os_handle(tv->input_window);
-    if(ws == &rd_nil_window_state || !wm_window_is_focused(tv->input_window) ||
+    if(ws == &rd_nil_window_state || !wm_window_facts(tv->input_window)->focused ||
        (after_frame && tv->input_frame + 1 != rd_state->frame_index))
     { uishell_terminal_cancel_buttons(tv); }
   }

@@ -4,6 +4,11 @@ import facts from "../../data/sidebar/fixture.jsonl?raw";
 
 const PROVIDER = "fixture";
 
+/// The daily driver declares no control, so its projects' heading gets one here.
+export const withControl = (config: string) =>
+  `${config.replace('value="Projects"', '$&\n  control "display-variable" variable="fixture"')}
+display-variable "fixture" type="bool" default=false label="Fixture" icon="F" persist=false\n`;
+
 /// The sidebar over the recorded fleet, applied at time 0 and never ticked.
 export async function fixture(core: Core, root: HTMLElement) {
   const carryOut = (effect: Effect) => {

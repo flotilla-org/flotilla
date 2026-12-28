@@ -1,0 +1,16 @@
+{
+  "occurrence": "orbiting",
+  "follow": "strip-3",
+  "signals": {
+    "nodes": {
+      "spread": {"map":{"source":"strip-6","range":[0.82,0.18],"curve":"smooth"}}
+    },
+    "bindings": {
+      "strip-3": {"source":"strip-1"},
+      "wing.lift": {"source":"key-1"},
+      "wing.fold": {"source":"spread"},
+      "wing.turn": {"source":"strip-1"},
+      "wing.ink": {"source":"strip-2"}
+    }
+  }
+}

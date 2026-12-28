@@ -8,8 +8,9 @@ use binnacle_wasm::{WebDescribed, WebGrid};
 use serde::Serialize;
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
-use wheelhouse_tables::Subject;
+use wheelhouse_tables::{has_crew, Subject};
 
+use crate::conversation::{ConversationView, Follow};
 use crate::fleet::{Fleet, Leads, Standing, NAMESPACE};
 use crate::inbox::InboxView;
 use crate::{error, Core};
@@ -135,7 +136,7 @@ impl Page {
 
     /// When to pump again if nothing comes, or `undefined`.
     pub fn due(&self) -> Option<f64> {
-        self.fleet.hub.due().map(|due| due.as_secs_f64() * 1000.0)
+        self.fleet.due().map(|due| due.as_secs_f64() * 1000.0)
     }
 
     /// How the reading stands, where that is not as last given.
@@ -169,6 +170,80 @@ impl Page {
     #[wasm_bindgen(js_name = inboxRun)]
     pub fn inbox_run(&mut self, act: usize, given: Vec<String>) -> Option<String> {
         self.fleet.inbox_mut()?.run(act, &given).err()
+    }
+
+    /// The page shows the subject at `address`, or none: the sidebar has it as
+    /// open from the next `pump`.
+    pub fn show(&mut self, address: Option<String>) {
+        self.fleet.show(address.as_deref());
+    }
+
+    /// Whether the subject at `address` opens as its crew's conversation.
+    pub fn converses(&self, address: &str) -> bool {
+        has_crew(address)
+    }
+
+    /// The page shows the conversation of the convoy or session at `address`,
+    /// or none.
+    pub fn converse(&mut self, address: Option<String>) {
+        self.fleet.converse(address.as_deref());
+    }
+
+    /// The conversation shown, where it reads otherwise than it did.
+    pub fn conversation(&mut self, now: f64) -> Result<Option<Ts<ConversationView>>, JsError> {
+        Ok(self.fleet.conversation(at(now)).map(|view| view.into_ts()).transpose()?)
+    }
+
+    /// The conversation stream to ask for now, after `conversation`.
+    pub fn follow(&mut self, now: f64) -> Result<Option<Ts<Follow>>, JsError> {
+        Ok(self.fleet.poll_stream(at(now)).map(|follow| follow.into_ts()).transpose()?)
+    }
+
+    /// Conversation stream `stream` is served from here on.
+    #[wasm_bindgen(js_name = streamOpened)]
+    pub fn stream_opened(&mut self, stream: f64, now: f64) {
+        if let Some(conversation) = self.fleet.conversation_mut() {
+            conversation.opened(stream as u64, at(now));
+        }
+    }
+
+    /// The server refused it, with `status` and `body`.
+    #[wasm_bindgen(js_name = streamRefused)]
+    pub fn stream_refused(&mut self, stream: f64, status: u16, body: &str, now: f64) {
+        if let Some(conversation) = self.fleet.conversation_mut() {
+            conversation.refused(stream as u64, status, body, at(now));
+        }
+    }
+
+    /// It ended after the line `last`, or was lost for the reason `why`.
+    #[wasm_bindgen(js_name = streamEnded)]
+    pub fn stream_ended(&mut self, stream: f64, why: Option<String>, last: &str, now: f64) {
+        if let Some(conversation) = self.fleet.conversation_mut() {
+            conversation.ended(stream as u64, why.as_deref(), last, at(now));
+        }
+    }
+
+    /// Asks again for a conversation that couldn't be read.
+    #[wasm_bindgen(js_name = streamRetry)]
+    pub fn stream_retry(&mut self, now: f64) {
+        if let Some(conversation) = self.fleet.conversation_mut() {
+            conversation.retry(at(now));
+        }
+    }
+
+    /// Asks for the conversation shown from its newest part, as the page has
+    /// dropped what it had of it.
+    #[wasm_bindgen(js_name = streamReopen)]
+    pub fn stream_reopen(&mut self, now: f64) {
+        if let Some(conversation) = self.fleet.conversation_mut() {
+            conversation.reopen(at(now));
+        }
+    }
+
+    /// Sends the one whose conversation is shown `text`: why it can't be
+    /// sent, or `undefined` once it is on its way.
+    pub fn reply(&mut self, text: &str) -> Option<String> {
+        self.fleet.reply(text).err()
     }
 
     /// The page shows another table, or only its row of the subject at

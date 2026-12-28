@@ -30,7 +30,10 @@ impl Default for Panel {
 
 impl Panel {
     pub(super) fn observe(&self, tick: u64) -> Sample {
-        let mut s = signal(tick);
+        self.with_input(signal(tick))
+    }
+
+    pub(super) fn with_input(&self, mut s: Sample) -> Sample {
         for (v, value) in s.faders.iter_mut().zip(self.overrides) {
             *v = value.unwrap_or(*v);
         }
@@ -61,7 +64,27 @@ impl Panel {
                 .project_point3(vec3(2. * point.x - 1., 1. - 2. * point.y, 0.5));
         let eye = pose.camera.eye;
         let frame = pose.sample.playback();
-        let Some(hit) = pose.mount.pick(&frame, self.key, eye, p - eye) else {
+        let ray = p - eye;
+        let cap = pose.mount.pick(&frame, self.key, eye, ray);
+        if let Some(shape) = &pose.spatial {
+            if let Some(q) = shape.pick(eye, ray) {
+                if cap
+                    .as_ref()
+                    .is_none_or(|c| q.distance_squared(eye) < (ray * c.t()).length_squared())
+                {
+                    if pose
+                        .depth
+                        .as_ref()
+                        .is_none_or(|d| d.visible(point, pose, q))
+                    {
+                        let i = shape.pad();
+                        self.pads[i] = Some(if pose.observed_pads[i] > 0.5 { 0. } else { 1. });
+                    }
+                    return;
+                }
+            }
+        }
+        let Some(hit) = cap else {
             return;
         };
         if let Some(depth) = &pose.depth {
@@ -103,12 +126,19 @@ pub(super) struct Pose {
     pub(super) camera: Camera,
     pub(super) size: [u32; 2],
     pub(super) sample: Sample,
+    pub(super) spatial: Option<relationship::SpatialPose>,
+    pub(super) observed_pads: [f32; 15],
     pub(super) depth: Option<depth_map::Image>,
 }
 impl Pose {
     fn matrix(&self) -> glam::Mat4 {
         self.camera
             .matrix(self.size[0] as f32 / self.size[1] as f32)
+    }
+    pub(super) fn anchor(&self) -> Option<(&str, Vec2)> {
+        let (name, p) = self.spatial.as_ref()?.anchor();
+        let q = self.matrix().project_point3(p);
+        Some((name, Vec2::new(q.x + 1., 1. - q.y) * 0.5))
     }
     pub(super) fn project(&self, id: &str) -> Vec2 {
         let f = self.sample.playback();
@@ -136,6 +166,8 @@ mod tests {
                     key: 1,
                     size: SIZE,
                     depth: None,
+                    spatial: None,
+                    observed_pads: sample.pads,
                 };
                 let xy = pose.project("strip-2");
                 // The cap itself intersects the ray in both lenses.

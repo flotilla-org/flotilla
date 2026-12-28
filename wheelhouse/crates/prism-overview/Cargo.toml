@@ -6,6 +6,7 @@ version = "0.1.0"
 publish = false
 
 [features]
+rehearsal = ["prism-world/rehearsal"]
 world-pages = ["prism-world/surface-map"]
 control-study = ["dep:prism-panels"]
 

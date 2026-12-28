@@ -1,6 +1,6 @@
 //! Everything a Wheelhouse page runs in wasm, as one module: the sidebar core
 //! (docs/design/change-stream.md), a fleet's tables on one connection
-//! ([`Page`]) and binnacle's grid. The TypeScript types are generated from
+//! ([`Page`]), binnacle's grid and a crew's conversation. The TypeScript types are generated from
 //! `types` and the views' own.
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
@@ -10,8 +10,11 @@ use wheelhouse_core::{
 
 /// binnacle's own exports, which binnacle/web finds in this module.
 pub use binnacle_wasm;
+/// Fearnought's, which fearnought/web's component is given.
+pub use fearnought_wasm::Conversation;
 
 pub mod arrangement;
+pub mod conversation;
 pub mod fleet;
 pub mod hub;
 pub mod inbox;
