@@ -7,8 +7,6 @@
 // Tests use the real panel UI, live arrangements, commands, checker and
 // settings. OS window sizing is the fault boundary; arrangements,
 // command dispatch and validity checking are real.
-global Rng2F32 integration_rect;
-internal Rng2F32 integration_client_rect(WM_Window window) { return integration_rect; }
 
 //- Fixtures: a host's own panels (a window's, or a workspace's), edited
 // through its live arrangement as commands edit it.
@@ -97,7 +95,7 @@ integration_width(RD_PanelAddress destination, Dir2 dir)
 internal Rng2F32
 integration_area(RD_WindowState *ws, F32 font_size)
 {
-  Rng2F32 area = pad_2f32(integration_rect, -rd_window_edge_inset_px(ws));
+  Rng2F32 area = pad_2f32(r2f32(v2f32(0, 0), wm_stub_size), -rd_window_edge_inset_px(ws));
   area.x0 = Min(area.x1, area.x0 + uishell_tool_strip_width_px(ws, font_size));
   return area;
 }
@@ -138,7 +136,7 @@ integration_drag_site(RD_WindowState *ws, CFG_Node *source, RD_PanelAddress dest
     {
       Rng2F32 area = integration_area(ws, layout_font_size);
       ui_state->mouse = center_2f32(rd_target_rect_from_panel_node(area, mount.panel_tree.root, target));
-      rd_panel_area_ui(scratch, area, integration_rect, ws, &mount, 1, 0, 0, 0, 0);
+      rd_panel_area_ui(scratch, area, r2f32(v2f32(0, 0), wm_stub_size), ws, &mount, 1, 0, 0, 0, 0);
     }
     ui_end_build();
     rd_drag_kill();
@@ -181,7 +179,7 @@ integration_panel_frame(RD_WindowState *ws, CFG_Node *window, RD_PanelAddress le
   ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
   ui_state->mouse = mouse;
   UI_FontSize(layout_font_size) UI_Font(rd_font_from_slot(RD_FontSlot_Main))
-  { rd_panel_area_ui(scratch, integration_area(ws, layout_font_size), integration_rect, ws, &mount, 1, 0, 0, 0, 0); }
+  { rd_panel_area_ui(scratch, integration_area(ws, layout_font_size), r2f32(v2f32(0, 0), wm_stub_size), ws, &mount, 1, 0, 0, 0, 0); }
   ui_end_build();
   UI_Box *body = ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(leaf), "panel_box"));
   scratch_end(scratch);
@@ -238,7 +236,7 @@ entry_point(CmdLine *cmdline)
   CFG_Node *source = integration_view(panels, "scroll_region_fixture");
   // Keep a second tab so moving the fixture cannot close the source panel.
   integration_view(panels, "terminal");
-  integration_rect = r2f32p(0, 0, 640, 480);
+  wm_stub_size = v2f32(640, 480);
   RD_WindowState *ws = rd_window_state_from_cfg(window);
   UI_Theme theme = {0}; ws->theme = &theme;
   UIShell_RegsScope(.window = window->id)
@@ -247,7 +245,7 @@ entry_point(CmdLine *cmdline)
   UI_IconInfo init_icons = {0}; UI_AnimationInfo init_animation = {0}; UI_EventList init_events = {0};
   ui_begin_build(ws->os, &init_events, &init_icons, ws->theme, &init_animation, 1.f/60, 1.f/60);
   ui_end_build();
-  integration_rect = r2f32p(0, 0, 640, 480);
+  wm_stub_size = v2f32(640, 480);
   // Generate move and all split directions, both parent axes, and widths
   // immediately below/equal/above the fixture's declared 128px minimum.
   Dir2 directions[] = {Dir2_Invalid, Dir2_Left, Dir2_Right, Dir2_Up, Dir2_Down};
@@ -268,20 +266,20 @@ entry_point(CmdLine *cmdline)
     B32 measured = 0;
     for(U32 pixels = 100; pixels < 1600; pixels++)
     {
-      integration_rect.x1 = pixels;
+      wm_stub_size.x = pixels;
       if(integration_width(destination, dir) == boundary) { measured = 1; break; }
     }
     IntegrationCheck(measured);
     if(!measured) { fprintf(stderr, "axis %u dir %u boundary %u width %g\n", axis, direction, boundary, integration_width(destination, dir)); continue; }
     B32 site = integration_drag_site(ws, source, destination, dir, 0);
     IntegrationCheck(site == (boundary >= 128));
-    if(site != (boundary >= 128)) { fprintf(stderr, "site axis=%u dir=%u width=%u pixels=%g exists=%u\n", axis, direction, boundary, integration_rect.x1, site); }
+    if(site != (boundary >= 128)) { fprintf(stderr, "site axis=%u dir=%u width=%u pixels=%g exists=%u\n", axis, direction, boundary, wm_stub_size.x, site); }
     if(boundary == 128)
     {
       // A target shown during a drag must be refused after a smaller resize,
       // for moves, bisection and sibling insertion in every direction.
-      F32 shown_width = integration_rect.x1;
-      integration_rect.x1 *= 0.5f;
+      F32 shown_width = wm_stub_size.x;
+      wm_stub_size.x *= 0.5f;
       U64 resized_gen = integration_gen();
       UIShell_RegsScope(.window = window->id, .panel = origin, .view = rd_view_address_from_cfg(source),
                        .dst_panel = destination, .dir2 = dir)
@@ -292,7 +290,7 @@ entry_point(CmdLine *cmdline)
         rd_drag_kill();
       }
       IntegrationCheck(integration_in(source, origin) && integration_gen() == resized_gen);
-      integration_rect.x1 = shown_width;
+      wm_stub_size.x = shown_width;
     }
     if(shape && axis == Axis2_X && boundary == 128)
     {
@@ -341,7 +339,7 @@ entry_point(CmdLine *cmdline)
   RD_PanelAddress drag_origins[] = {integration_panel(panels, 0.2f), integration_panel(panels, 0.3f)};
   RD_PanelAddress drag_destination = integration_panel(panels, 0.5f);
   integration_view(drag_destination, "terminal");
-  integration_rect.x1 = 1200;
+  wm_stub_size.x = 1200;
   CFG_Node *drag_views[] = {integration_view(drag_origins[0], "scroll_region_fixture"), integration_view(drag_origins[1], "scroll_region_fixture")};
   UIShell_WorkspaceMount drag_mount = uishell_workspace_mount_from_panel_owner(scratch.arena, drag_destination.owner);
   RD_DockGeometry drag_geometry = rd_dock_geometry_from_mount(&drag_mount);
@@ -368,7 +366,7 @@ entry_point(CmdLine *cmdline)
     RD_PanelAddress origin = integration_panel(panels, 0.5f);
     integration_view(integration_panel(panels, 0.5f), "terminal");
     source = integration_view(origin, "scroll_region_fixture");
-    integration_rect.x1 = 1200;
+    wm_stub_size.x = 1200;
     Dir2 dir = directions[direction];
     U64 before_gen = integration_gen();
     F32 predicted = rd_dock_target_width(scratch.arena, origin, dir, rd_view_address_from_cfg(source), 0);
@@ -404,7 +402,7 @@ entry_point(CmdLine *cmdline)
     { inset = rd_panel_area_inset_px(panels.owner, dir == Dir2_Invalid, rd_font_size()); strip = uishell_tool_strip_width_px(ws, rd_font_size()); }
     for(U32 pixels = 100; pixels < 1600; pixels++)
     {
-      integration_rect.x1 = pixels;
+      wm_stub_size.x = pixels;
       F32 edge = rd_window_edge_inset_px(ws);
       F32 start = edge+strip, span = pixels-2*edge-strip;
       if(dir == Dir2_Right) { start += span*(1-fraction); }
@@ -484,7 +482,7 @@ entry_point(CmdLine *cmdline)
       integration_set_weight(destination, 0);
       integration_set_weight(extra, 0);
     }
-    integration_rect = r2f32p(0, 0, 2400, 1600);
+    wm_stub_size = v2f32(2400, 1600);
     Dir2 dir = directions[direction];
     U64 before_gen = integration_gen();
     F32 predicted = rd_dock_target_width(scratch.arena, destination, dir, rd_view_address_from_cfg(source), 0);
@@ -512,7 +510,7 @@ entry_point(CmdLine *cmdline)
     source = integration_view(origin, "scroll_region_fixture");
     integration_view(destination, "terminal");
     rd_panel_focus_mark(origin);
-    integration_rect = r2f32p(0, 0, 2400, 1600);
+    wm_stub_size = v2f32(2400, 1600);
     UIShell_CmdNode *before_cmd = integration_move(window, source, destination, Dir2_Right);
     IntegrationCheck(!rd_panel_exists(origin) && !integration_close_queued(before_cmd));
     RD_PanelAddress last_focus = rd_nil_panel_address;
@@ -577,7 +575,7 @@ entry_point(CmdLine *cmdline)
     IntegrationCheck(records == 1);
     cfg_node_release(rd_state->cfg, root);
   }
-  integration_rect.y1 = 480;
+  wm_stub_size.y = 480;
   // A shown target is remeasured when the drop is committed after a resize.
   panels = integration_reset_panels(window, Axis2_Y);
   RD_PanelAddress origin = integration_panel(panels, 0.5f);
@@ -585,9 +583,9 @@ entry_point(CmdLine *cmdline)
   source = integration_view(origin, "scroll_region_fixture");
   CFG_Node *ordinary = integration_view(origin, "terminal");
   integration_view(destination, "terminal");
-  integration_rect.x1 = 640;
+  wm_stub_size.x = 640;
   IntegrationCheck(integration_drag_site(ws, source, destination, Dir2_Invalid, 0));
-  integration_rect.x1 = 100;
+  wm_stub_size.x = 100;
   U64 before_resize = integration_gen();
   log_scope_begin();
   UIShell_RegsScope(.window = window->id, .panel = origin, .view = rd_view_address_from_cfg(source), .dst_panel = destination)
@@ -635,7 +633,7 @@ entry_point(CmdLine *cmdline)
   // and leaves the arrangement alone until the mouse is released, then sets
   // it once. A drag that ends without a release sets nothing.
   {
-    integration_rect = r2f32p(0, 0, 640, 480);
+    wm_stub_size = v2f32(640, 480);
     panels = integration_reset_panels(window, Axis2_X);
     RD_PanelAddress left = integration_panel(panels, 0.3f);
     RD_PanelAddress right = integration_panel(panels, 0.7f);

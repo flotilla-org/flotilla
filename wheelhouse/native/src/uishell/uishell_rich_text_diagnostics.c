@@ -1110,7 +1110,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       Temp read = scratch_begin(&arena, 1);
       // Wayland's PRIMARY stays in the process until the data-device protocols are in.
       B32 x11 = wm_native_surface(wm_window_zero()).kind == WM_NativeSurfaceKind_X11;
-      RichCheck(str8_match(wm_get_selection_text(read.arena), plain, 0) && (!x11 || lnx_wm_state->selection_owned), "the selection also went to PRIMARY");
+      RichCheck(str8_match(wm_get_selection_text(read.arena), plain, 0) && (!x11 || lnx_wm_test_selection_owned()), "the selection also went to PRIMARY");
       scratch_end(read);
 #endif
       s = uishell_rt_diag_cmd(d, str8_lit("copy_markdown"), str8_zero());
@@ -2595,7 +2595,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     // Inside the window: the layout squeezes a View larger than it, and the
     // bar at the View's edge would be clipped off (CI's windows are 820 by
     // 615 on macOS, 803 by 574 on Windows).
-    Vec2F32 window = dim_2f32(wm_client_rect_from_window(d->ws->os));
+    Vec2F32 window = dim_2f32(wm_window_facts(d->ws->os)->client_rect);
     d->rect = r2f32p(0, 0, Min(900, window.x), Min(600, window.y));
     UI_ScrollBarStyle saved_style = ui_active_scroll_bar_style();
     // At a rate of 1, an overlay bar fades in within a frame.

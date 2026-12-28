@@ -702,7 +702,7 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
   B32 focused=v->content_focus && (clicked ||
     (panel_active && !ui_text_field_focus() && ui_is_key_auto_focus_active(canvas_key)));
   RD_WindowState *window=rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
-  focused=focused && wm_window_is_focused(window->os);
+  focused=focused && wm_window_facts(window->os)->focused;
   if(focused){v->focus_requested=1;v->focused=1;wh_js_focus(v->media.session,true);}
   if(clicked && !state.control && !state.connecting)wh_js_connect(v->media.session,true);
   if(v->epoch!=state.input_epoch){MemoryZeroArray(v->keys);v->buttons=0;v->epoch=state.input_epoch;}
@@ -719,7 +719,7 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
   // display's scale. Unchanged values are not sent again.
   {
     UIShell_JackstayViewport viewport=uishell_jackstay_viewport(dim,
-      wm_layout_scale_from_window(window->os),wm_backing_scale_from_window(window->os));
+      wm_window_facts(window->os)->layout_scale,wm_window_facts(window->os)->backing_scale);
     F32 display=viewport.scale;
     U32 width=viewport.width,height=viewport.height;
     if(!v->presented || width!=v->present_width || height!=v->present_height || display!=v->present_scale || focused!=v->present_focused)
@@ -869,7 +869,7 @@ WH_VIEW_UI_FUNCTION_DEF(web)
     RD_WindowState *window=rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
     Vec2F32 dim=dim_2f32(rect);
     UIShell_JackstayViewport viewport=uishell_jackstay_viewport(dim,
-      wm_layout_scale_from_window(window->os),wm_backing_scale_from_window(window->os));
+      wm_window_facts(window->os)->layout_scale,wm_window_facts(window->os)->backing_scale);
     uishell_web_launch(v,url,viewport.width,viewport.height);
   }
   uishell_web_poll(v);

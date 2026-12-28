@@ -153,7 +153,7 @@ tool to act.
   (`add_focus_forwarder_to_window_class`) isn't used, because it answers
   nothing in that case. NSWindow itself is left alone.
 - **Windows:** AccessKit's adapter, answering `WM_GETOBJECT` in the window
-  procedure through the window manager's `w32_wm_get_object_hook`. UI
+  procedure through the window manager's `wm_win32_set_get_object`. UI
   Automation asks for a tree inside that message and won't wait for a
   frame, so a window with no walk yet answers with the window alone, and a
   frame is asked for. UI Automation never says a tool has left: a window

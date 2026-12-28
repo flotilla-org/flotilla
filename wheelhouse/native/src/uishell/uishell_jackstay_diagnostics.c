@@ -464,7 +464,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     canvas=ui_box_from_key(canvas_key);
     JSInputCheck((canvas->flags & UI_BoxFlag_FocusActive) && !(canvas->flags & UI_BoxFlag_FocusActiveDisabled));
     uishell_jackstay_input_test_frame(ws,&v,(UI_Event){0});
-    JSInputCheck(v.focused==wm_window_is_focused(ws->os));
+    JSInputCheck(v.focused==wm_window_facts(ws->os)->focused);
     // A click and typing can arrive together, before a field has a build in
     // which it is already active. That first character must not disappear.
     uishell_jackstay_input_test_events(ws,&v,

@@ -775,7 +775,7 @@ uishell_terminal_override_appkit_diagnostics(void)
     CGEventRef cg = CGEventCreateScrollWheelEvent(0, precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 2, horizontal ? 0 : sign*5, horizontal ? sign*5 : 0);
     CGEventSetFlags(cg, shift ? kCGEventFlagMaskShift : 0);
     NSEvent *event = [NSEvent eventWithCGEvent:cg];
-    WM_Event wm = {.kind = WM_EventKind_Scroll}; mac_wm_scroll_fields(&wm, event);
+    WM_Event wm = {.kind = WM_EventKind_Scroll}; mac_wm_test_scroll_fields(&wm, event);
     // Assert the actual AppKit event's units and signed axis, rather than
     // assuming CGEvent's requested ticks equal AppKit's scrollingDelta pixels.
     F32 native_delta = wm.delta.y != 0 ? wm.delta.y : wm.delta.x;

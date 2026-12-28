@@ -729,9 +729,9 @@ r_window_equip(WM_Window handle)
     HWND hwnd = {0};
     B32 popup = 0;
     {
-      W32_WM_Window *w32_layer_window = w32_wm_window_from_handle(handle);
-      hwnd = w32_wm_hwnd_from_window(w32_layer_window);
-      popup = (w32_layer_window->owner != 0);
+      WM_NativeSurface native = wm_native_surface(handle);
+      hwnd = (HWND)native.win32.hwnd;
+      popup = native.win32.popup;
     }
 
     if(popup && r_d3d11_state->pshads[R_D3D11_PShadKind_FinalizeAlpha] != 0)
@@ -1235,7 +1235,7 @@ r_window_begin_frame(WM_Window window, R_Handle window_equip)
     ID3D11DeviceContext1 *d_ctx = r_d3d11_state->device_ctx;
     
     //- rjf: get resolution
-    Rng2F32 client_rect = wm_client_rect_from_window(window);
+    Rng2F32 client_rect = wm_window_facts(window)->client_rect;
     Vec2S32 resolution = {(S32)(client_rect.x1 - client_rect.x0), (S32)(client_rect.y1 - client_rect.y0)};
     
     //- rjf: resolution change

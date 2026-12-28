@@ -2,8 +2,7 @@
 """Compile real shell command/drag/restore code with an OS fault boundary.
 
 Pass the built the core and Cleat library directories; no display is required.
-The interception boundary is the WM client rectangle. Review new production
-call sites at it; parser, settings, mounts, renderer, commands and checker
+The fault boundary is the stub window manager's window size; parser, settings, mounts, renderer, commands and checker
 remain real linked collaborators.
 Debug assertions stay enabled. Only the debug arena inspection table is
 excluded: its 256 GiB virtual reservation exceeds the native 8 GiB cap.

@@ -1055,8 +1055,8 @@ r_end_frame(void)
 internal Vec2S32
 r_ogl_pixel_size_from_window(WM_Window os)
 {
-  Vec2F32 dim = dim_2f32(wm_client_rect_from_window(os));
-  F32 scale = wm_backing_scale_from_window(os);
+  Vec2F32 dim = dim_2f32(wm_window_facts(os)->client_rect);
+  F32 scale = wm_window_facts(os)->backing_scale;
   return v2s32(Max((S32)round_f32(dim.x*scale), 1), Max((S32)round_f32(dim.y*scale), 1));
 }
 
@@ -1067,11 +1067,11 @@ r_window_begin_frame(WM_Window os, R_Handle r)
   r_ogl_os_select_window(os, window->os);
   
   //- rjf: unpack window viewport info
-  Rng2F32 client_rect = wm_client_rect_from_window(os);
+  Rng2F32 client_rect = wm_window_facts(os)->client_rect;
   Vec2F32 client_rect_dim = dim_2f32(client_rect);
   Vec2S32 pixel_dim = r_ogl_pixel_size_from_window(os);
   window->last_client_rect_dim = client_rect_dim;
-  window->last_backing_scale = wm_backing_scale_from_window(os);
+  window->last_backing_scale = wm_window_facts(os)->backing_scale;
   
   //- rjf: set up targets if needed
   if(pixel_dim.x != window->last_pixel_dim.x || pixel_dim.y != window->last_pixel_dim.y)

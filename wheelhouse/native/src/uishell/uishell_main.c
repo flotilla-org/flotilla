@@ -594,10 +594,8 @@ entry_point(CmdLine *cmd_line)
       uishell_ingress = 0;
       // The address is good only while Wheelhouse runs.
       if(endpoint_file.size != 0) { remove((char *)endpoint_file.str); }
-#if OS_MAC
       // A logout or shutdown that asked Wheelhouse to quit waits for this.
-      mac_wm_quit_finished();
-#endif
+      wm_quit_finished();
     }break;
 
     case ExecMode_Help:

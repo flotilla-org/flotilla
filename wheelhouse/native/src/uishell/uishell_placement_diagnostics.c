@@ -232,7 +232,7 @@ uishell_placement_overview_diagnostics(RD_WindowState *ws, Arena *arena)
   uishell_sidebar_observe(state, &split);
   uishell_sidebar_refresh(state);
   CFG_Node *current = split.inventory.first ? cfg_node_from_id(split.inventory.first->id) : &cfg_nil_node;
-  F32 scale = wm_layout_scale_from_window(ws->os);
+  F32 scale = wm_window_facts(ws->os)->layout_scale;
   if(!(scale > 0)) { scale = 1.f; }
   Rng2F32 region = r2f32p(320*scale, 0, 1600*scale, 800*scale);
   B32 saved_toggle = ws->workspace_zoom_open;
