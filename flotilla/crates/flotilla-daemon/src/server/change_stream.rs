@@ -85,7 +85,7 @@ async fn get(door: &Path, target: &str, fleet: Option<&str>) -> Result<hyper::Re
         let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| format!("its front door: {error}"))?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-        tokio::spawn(connection);
+        tokio::spawn(connection.instrument(operation("front door call")));
         let mut request = hyper::Request::get(target)
             .header(hyper::header::HOST, "flotilla.local")
             .header(flotilla_protocol::versions::HEADER, Interface::Hosts.range().to_string());

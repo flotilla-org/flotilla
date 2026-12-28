@@ -608,6 +608,37 @@ mod tests {
         }
     }
 
+    // Behaviour: the lines of flotilla_allocated_bytes_total, one of them for what no operation
+    // did, and flotilla_allocating_now_bytes add up to flotilla_process_allocated_bytes_total.
+    #[test]
+    fn allocation_lines_add_up_to_the_process_total() {
+        use flotilla_tracing::allocations::{Allocated, OperationCost, Report};
+        let of = |bytes| Allocated { bytes, allocations: bytes / 10, freed_bytes: bytes / 2, frees: 1 };
+        let line = |operation: &str, bytes| OperationCost { operation: operation.into(), runs: 3, allocated: of(bytes) };
+        let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
+        out.allocations(&Report {
+            operations: vec![line("views.load", 700), line("GET /tables/{table}/rows", 200)],
+            outside: of(60),
+            running: of(40),
+            total: of(1_000),
+        });
+        let text = out.finish();
+        let scrape = prometheus_parse::Scrape::parse(text.lines().map(|line| Ok(line.to_owned()))).unwrap();
+        let sum = |name: &str| -> f64 {
+            let samples = scrape.samples.iter().filter(|sample| sample.metric == name);
+            samples
+                .map(|sample| match sample.value {
+                    prometheus_parse::Value::Counter(value) | prometheus_parse::Value::Gauge(value) => value,
+                    _ => panic!("{name} is a counter or a gauge"),
+                })
+                .sum()
+        };
+        assert_eq!(sum("flotilla_process_allocated_bytes_total"), 1_000.0);
+        assert_eq!(sum("flotilla_allocated_bytes_total") + sum("flotilla_allocating_now_bytes"), 1_000.0);
+        assert!(text.contains("flotilla_allocated_bytes_total{host=\"here\",operation=\"outside any span\"} 60"), "{text}");
+        assert!(text.contains("flotilla_operation_runs_total{host=\"here\",operation=\"views.load\"} 3"), "{text}");
+    }
+
     /// A fleet tier that refuses every request.
     struct UnreachableFleet;
 

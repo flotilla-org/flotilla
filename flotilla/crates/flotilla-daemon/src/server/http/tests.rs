@@ -154,6 +154,29 @@ async fn hello_reports_build_identity_and_version_ranges() {
     assert_eq!(reply.headers[header::WWW_AUTHENTICATE], "Bearer");
 }
 
+// Each request is an operation named by its method and route, the paths under one route together,
+// and every authenticated caller can read what the operations allocated.
+#[tokio::test]
+async fn requests_are_operations_in_the_allocation_report() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(flotilla_tracing::allocations::layer()));
+    let daemon = Incarnation::new();
+    for table in ["one", "two"] {
+        daemon.call(CallerAuth::Bearer, get(&format!("/tables/{table}/rows"))).await;
+    }
+    for caller in [CallerAuth::Socket(None), environment(), CallerAuth::Bearer] {
+        let reply = daemon.call(caller, get("/v1/allocations")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let report: flotilla_tracing::allocations::Report = serde_json::from_slice(&reply.body).expect("report");
+        let runs = |name: &str| report.operations.iter().find(|line| line.operation == name).map_or(0, |line| line.runs);
+        // Other tests of this process may ask too.
+        assert!(runs("GET /tables/{table}/rows") >= 2, "{:?}", report.operations);
+        assert!(runs("GET /v1/allocations") >= 1);
+        assert!(!report.operations.iter().any(|line| line.operation.contains("/one/")));
+    }
+    assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/allocations")).await.status, StatusCode::UNAUTHORIZED);
+}
+
 // The resource API keeps its paths, statuses and JSON error bodies on the router, and acts
 // only for callers that are the user: an environment socket gains no store access.
 #[tokio::test]

@@ -35,7 +35,11 @@ mod verb_api;
 #[cfg(test)]
 mod verb_tests;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context, Poll},
+};
 
 use axum::{
     body::Body,
@@ -318,11 +322,37 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-/// Answers each request as an operation named by its method and route.
+/// Answers each request as an operation named by its method and route, its body included: the
+/// connection asks for that after the response is returned.
 async fn as_operation(request: Request, next: Next) -> Response {
     let route = request.extensions().get::<MatchedPath>().map_or("/apis", MatchedPath::as_str);
     let operation = flotilla_schema::reads::operation(&format!("{} {route}", request.method()));
-    next.run(request).instrument(operation).await
+    let response = next.run(request).instrument(operation.clone()).await;
+    response.map(|body| Body::new(OperationBody { operation, body }))
+}
+
+/// A response's body, made within its request's operation.
+struct OperationBody {
+    operation: tracing::Span,
+    body: Body,
+}
+
+impl hyper::body::Body for OperationBody {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let Self { operation, body } = &mut *self;
+        operation.in_scope(|| Pin::new(body).poll_frame(cx))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
 }
 
 /// What each of the daemon's operations has allocated.
