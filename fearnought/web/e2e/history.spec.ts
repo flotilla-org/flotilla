@@ -88,6 +88,17 @@ test("a page from before a restart isn't taken for the same one of another serve
   expect(await all(page)).toEqual(numbers(50));
 });
 
+test("a stream cut in the middle of a line resumes after the newest event it gave", async ({ page }) => {
+  await watch(page);
+  const dropped = () => page.evaluate(() => window.demo.widget()!.dropped());
+  expect(await dropped()).toBeUndefined();
+  await append(page, snapshot(1, 3));
+  await page.evaluate(() => window.demo.widget()!.append('{"type":"TextMessageStart","threadId":"t","se'));
+  expect(await dropped()).toBe(seq(4) - 1);
+  await append(page, [HELLO, ...messages(4, 5)]);
+  expect(await all(page)).toEqual(numbers(5));
+});
+
 test("a page that failed is asked for again only when the reader goes back for it", async ({ page }) => {
   await watch(page);
   await append(page, snapshot(21, 50));

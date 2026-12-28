@@ -801,6 +801,9 @@ pub(crate) struct Conversation {
     /// `seq` loaded: older pages are asked for before it.
     earlier: u64,
     oldest_seq: u64,
+    /// There may be older items than those loaded. `earlier` may only be a
+    /// guess, so where the pages stop says so.
+    more: bool,
     /// The threads' state documents ("" for AG-UI's single one).
     documents: Documents,
     /// The thread a watch stream's hello names.
@@ -883,6 +886,10 @@ impl Conversation {
         (self.earlier, self.oldest_seq)
     }
 
+    pub fn more(&self) -> bool {
+        self.more
+    }
+
     /// The `status` document: `idle`, `running` or `requires_action`.
     pub fn status(&self) -> Option<&str> {
         self.documents.get(STATUS, |thread| self.shown(thread)).and_then(|d| d.value.as_str())
@@ -915,8 +922,17 @@ impl Conversation {
 
     /// An older page from a watch stream, inserted at the front.
     pub fn receive_page(&mut self, page: Page, sink: &mut Sink) {
+        let more = !page.events.is_empty() && page.oldest_seq < self.oldest_seq;
         self.receive(page.events, sink);
-        (self.earlier, self.oldest_seq) = (page.earlier_items, page.oldest_seq);
+        self.loaded_from(page.earlier_items, page.oldest_seq);
+        self.more &= more;
+        self.complete();
+    }
+
+    /// The oldest `seq` loaded is `oldest_seq`: a `seq` is 1 at least, so
+    /// nothing is before that.
+    fn loaded_from(&mut self, earlier: u64, oldest_seq: u64) {
+        (self.earlier, self.oldest_seq, self.more) = (earlier, oldest_seq, oldest_seq > 1);
     }
 
     /// Whether the thread is busy, and its running tool's title: its
@@ -1076,7 +1092,7 @@ impl Conversation {
 
     /// Whether earlier events may still arrive, for items seen so far.
     fn pending(&self) -> bool {
-        self.cut > 0 || self.earlier > 0
+        self.cut > 0 || self.more
     }
 
     fn ingest(&mut self, events: Vec<(u64, Event)>, sink: &mut Sink) {
@@ -1092,11 +1108,16 @@ impl Conversation {
                 }
             }
         }
+        self.complete();
+        self.settle(sink);
+    }
+
+    /// Once nothing older can come, what waited for it never gets it.
+    fn complete(&mut self) {
         if !self.pending() {
             self.orphans.clear();
             self.documents.settle();
         }
-        self.settle(sink);
     }
 
     fn touch(&mut self, key: Key) {
@@ -1164,7 +1185,7 @@ impl Conversation {
                 self.capabilities = hello.capabilities;
                 self.thread = hello.thread_id;
                 if let Some(snapshot) = hello.snapshot {
-                    (self.earlier, self.oldest_seq) = (snapshot.earlier_items, snapshot.oldest_seq);
+                    self.loaded_from(snapshot.earlier_items, snapshot.oldest_seq);
                 }
                 if hello.contract != CONTRACT {
                     self.unsupported = true;
