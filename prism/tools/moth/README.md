@@ -185,3 +185,24 @@ forward and 23,199 reversed. The submerged case changed 27,378 and
 51 RGB channels, maximum 66. Do not claim exact parity. The Orbit study
 has a much lower sun. No visible cast shadow was measured in its first
 two dry road lenses. A generic receiver test alone cannot certify it.
+
+### Linear output and warm rail reentry
+
+Orbit is a separate consumer. Its Stage warms Wake banks before activation
+(orbit/tools/prism/stage/src/lib.rs) and supplies the resolved primary to
+the passage compositor (stage/study/passage.rs). Its score/motion.sh
+requests the rail trace. The receiver example exercises these APIs without
+Orbit. It blits linear colour into a diagnostic target, so linear.png clips
+highlights. It compares cold, prebuilt and reattached banks in that same
+space and requires the picture to change while both banks are absent.
+
+On macOS, use a fresh absolute trace path. Each row records action, bank,
+course and two host-clock times in seconds. Check that each bank adopted
+twice after a single warmup. These are CPU intervals, not GPU timings.
+
+```sh
+out=$(mktemp -d)
+PRISM_RAIL_TRACE="$out/rails.csv" cargo run --release --locked --no-default-features --example receiver -- "$out"
+awk -F, '$1=="warm"{w++} $1=="cold"{c++} $1=="adopt"{a[$2]++}
+  END{exit !(c==4 && w==1 && a[0]==2 && a[1]==2)}' "$out/rails.csv"
+```

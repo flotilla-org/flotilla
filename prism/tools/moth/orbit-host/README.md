@@ -11,11 +11,10 @@ A completed recording will stay idle in follow mode.
 
 ```sh
 orbit-host/run.sh "$TAKE" a
-orbit-host/run.sh "$TAKE" b probe
 orbit-host/run.sh "$TAKE" a film "$PWD/../../../target/orbit-live-a.mp4"
 ```
 
-Probe samples five seconds and prints peaks. Film samples the next eight
+Film samples the next eight
 seconds into memory at 60 Hz and renders 240 silent frames at 960 × 600
 with FFmpeg. For an earlier interval use `replay BYTE_OFFSET OUTPUT.mp4`
 instead of `film OUTPUT.mp4`, starting on a complete row boundary. The

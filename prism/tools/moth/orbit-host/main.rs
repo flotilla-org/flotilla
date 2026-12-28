@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [path, deck, options @ ..] = args.as_slice() else {
-        return Err("JOURNAL a|b [probe|smoke|film OUTPUT|replay OFFSET OUTPUT]".into());
+        return Err("JOURNAL a|b [smoke|film OUTPUT|replay OFFSET OUTPUT]".into());
     };
     let lane = match deck.as_str() {
         "a" => 0,
@@ -28,25 +28,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return film(&feed, output);
         }
     }
-    if options == ["probe"] {
-        let start = Instant::now();
-        let mut valid = 0;
-        let mut max = [0f32; 4];
-        while start.elapsed() < Duration::from_secs(5) {
-            let m = feed.read();
-            valid += usize::from(m.rate > 0.);
-            for (peak, value) in max.iter_mut().zip([m.rate, m.pulse, m.phrase, m.entry]) {
-                *peak = peak.max(value);
-            }
-            std::thread::sleep(Duration::from_millis(16));
-        }
-        eprintln!(
-            "deck {deck}: {valid} samples with grid · peak rate, pulse, phrase, entry {max:?}"
-        );
-        return Ok(());
-    }
     if !options.is_empty() && options != ["smoke"] {
-        return Err("expected probe, smoke, film OUTPUT or replay OFFSET OUTPUT".into());
+        return Err("expected smoke, film OUTPUT or replay OFFSET OUTPUT".into());
     }
     moth::follow(lane, options == ["smoke"], move || observation(&feed))
 }

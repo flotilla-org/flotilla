@@ -68,6 +68,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             baseline = pixels;
         }
     }
+    // A host can develop the resolved linear scene itself. Compare a cold
+    // mount with both first adoption and reentry after losing the signal.
+    let blit = wgpu::util::TextureBlitter::new(&d, FORMAT);
+    let matter = prism_world::Matter {
+        bins: vec![128; prism_world::TILE_BYTES].into(),
+        start: 0.,
+        controls: [0., 0., 1., 0., 0.],
+    };
+    let mut guest = moth::Mounted::new(&d);
+    assert!(guest.update(&q, 0., Default::default(), at, Quat::IDENTITY, 0.4));
+    let mut reference = vec![];
+    for warm in [false, true] {
+        let mut host = Renderer::new(&d, FORMAT);
+        let course = prism_world::Course::Wake;
+        if warm {
+            host.warm_rails(&d, course);
+        }
+        for mounted in [true, false, true] {
+            let mut encoder = d.create_command_encoder(&Default::default());
+            let banks = [mounted.then_some((&matter, 1., 0.8)); 2];
+            assert_eq!(
+                host.matter(&d, &q, &mut encoder, course, 3., banks),
+                mounted
+            );
+            host.defer_develop(&d);
+            assert!(host.compose_layered(
+                &d,
+                &q,
+                &mut encoder,
+                &view,
+                size,
+                Some((&mesh, sun)),
+                Composition::Single {
+                    camera,
+                    original: false
+                },
+                ViewRole::Primary,
+                &mut [guest.layer()],
+            ));
+            let hdr = host.take_deferred_hdr().expect("resolved primary");
+            assert!(host.take_develop().is_none());
+            blit.copy(&d, &mut encoder, &hdr, &view);
+            let mut pixels = vec![];
+            capture.write(&d, &q, encoder, &mut pixels)?;
+            if reference.is_empty() {
+                capture.still(&format!("{out}/linear.png"), &pixels)?;
+                reference = pixels;
+            } else {
+                assert!(
+                    (reference == pixels) == mounted,
+                    "warm={warm} mounted={mounted}"
+                );
+            }
+        }
+    }
     let camera = Camera {
         eye: vec3(0., 2.8, 1.),
         target: vec3(0., 0.5, 13.),
