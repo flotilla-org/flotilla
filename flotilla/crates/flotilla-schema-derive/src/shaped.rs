@@ -39,7 +39,14 @@ struct Attrs {
     serde: bool,
 }
 
+const ENUM_ALONE: &str = "`rename_all`, `tag` and `content` are read on an enum alone";
+
 impl Attrs {
+    /// The value of an attribute that only an enum's own attributes may carry.
+    fn of_an_enum(&self) -> Option<&LitStr> {
+        self.rename_all.as_ref().or(self.tag.as_ref()).or(self.content.as_ref())
+    }
+
     fn parse(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut parsed = Self::default();
         for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde") || attr.path().is_ident("shape")) {
@@ -184,6 +191,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             meaning: ::flotilla_schema::shape::Meaning::#meaning,
         };)
     };
+    if let (Data::Struct(_), Some(value)) = (&input.data, attrs.of_an_enum()) {
+        return Err(refuse(value, ENUM_ALONE));
+    }
     let (shaped, field) = match &input.data {
         Data::Struct(data) => match &data.fields {
             Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
@@ -231,6 +241,9 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
             let (mut table, mut views, mut fields, mut builds, mut seen) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for (position, variant) in data.variants.iter().enumerate() {
                 let given = Attrs::parse(&variant.attrs)?;
+                if let Some(value) = given.of_an_enum() {
+                    return Err(refuse(value, ENUM_ALONE));
+                }
                 let label = &variant.ident;
                 let name = given.rename.as_ref().map_or_else(|| rule.apply(&label.unraw().to_string()), LitStr::value);
                 views.push(quote!(Self::#label { .. } => #position));
