@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "moth-orbit"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[features]
+default = ["journal"]
+journal = []
+standalone = []
+
+[dependencies]
+orbit-events = { path = "orbit/tools/events" }
+moth = { path = "../../prism/tools/moth" }
+glam = "0.33"
+serde_json = "1"
+pollster = "0.4"
+prism-capture = { path = "../../prism/crates/capture" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }

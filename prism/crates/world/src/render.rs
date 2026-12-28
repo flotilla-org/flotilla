@@ -916,6 +916,11 @@ impl Renderer {
         self.resolved_reuses
     }
 
+    /// Prepare independent waveform banks while the scene is still offscreen.
+    pub fn warm_rails(&mut self, d: &Device, course: crate::Course) {
+        self.builtins.rails.warm(d, course);
+    }
+
     pub fn matter(
         &mut self,
         d: &Device,
@@ -2475,7 +2480,7 @@ impl Renderer {
                 && self
                     .composite
                     .as_mut()
-                    .is_some_and(|c| c.capture(e, &self.frame, &developed.develop))
+                    .is_some_and(|c| c.capture(e, &self.frame, developed))
             {
                 continue;
             }
