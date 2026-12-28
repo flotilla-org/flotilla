@@ -51,7 +51,7 @@ const _: () = assert!(
 
 /// Safe to use from several threads at once.
 pub struct WhText {
-    ctx: TextContext,
+    pub(crate) ctx: TextContext,
 }
 
 /// alloc returns size bytes aligned to align, or NULL. The library never

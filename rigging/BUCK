@@ -5129,7 +5129,8 @@ rust_library(
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
     visibility = ["PUBLIC"],
 )
 
@@ -5167,7 +5168,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text-field",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5214,7 +5216,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text-field",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -5261,7 +5264,8 @@ rust_test(
     ],
     named_deps = {},
     clippy_configuration = ":clippy-toml",
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("rigging-text-field"),
+    use_content_based_paths = not incremental("rigging-text-field"),
     run_env = {
         "CARGO_MANIFEST_DIR": "rigging/crates/rigging-text-field",
         "INSTA_WORKSPACE_ROOT": ".",

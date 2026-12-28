@@ -61,6 +61,7 @@ pub mod suite;
 pub mod tables;
 pub mod tables_provider;
 pub mod text;
+pub mod text_field;
 pub mod touch;
 pub use acts::*;
 pub use agent_documents::*;
@@ -85,6 +86,7 @@ pub use source::*;
 pub use stream::*;
 pub use strip::*;
 pub use text::*;
+pub use text_field::*;
 pub use touch::*;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);

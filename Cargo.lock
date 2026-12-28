@@ -12213,6 +12213,7 @@ dependencies = [
  "rich-text",
  "rigging-alloc",
  "rigging-text",
+ "rigging-text-field",
  "serde_json",
  "tempfile",
  "tender-types",
