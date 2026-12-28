@@ -546,8 +546,12 @@ impl Steps for Feed {
                         Change::Rescan(home) => home == self.fed.home,
                     });
                     if changed && self.ended().await? {
-                        if self.events.is_none() {
-                            return Ok((Vec::new(), false));
+                        match self.closed.take() {
+                            // A server closes a stream it has sent all of; one that broke off has more, in
+                            // what the crew's harness kept.
+                            Some((_, Some(why))) => return Err(why),
+                            Some((_, None)) => return Ok((Vec::new(), false)),
+                            None => {}
                         }
                         // What its server has still to say, if that is there: it says no more once closed.
                         self.last = Some(passed_on::newest(&self.socket, &self.fed.thread).await.unwrap_or(u64::MAX));
@@ -560,7 +564,13 @@ impl Steps for Feed {
                             return Ok((events, true));
                         }
                     }
-                    _ if self.last.is_some() => return Ok((Vec::new(), false)),
+                    ended if self.last.is_some() => {
+                        ended.transpose()?;
+                        return match self.last {
+                            Some(last) if last != u64::MAX => Err("its server closed the stream before its end".into()),
+                            _ => Ok((Vec::new(), false)),
+                        };
+                    }
                     None if self.closed.is_some() => {
                         let why = self.closed.take().and_then(|(_, why)| why);
                         return Err(why.unwrap_or_else(|| "its server closed the stream".into()));
