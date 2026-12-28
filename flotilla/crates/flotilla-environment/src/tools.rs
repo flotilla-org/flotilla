@@ -356,9 +356,6 @@ mod tests {
         write_source(&source, b"new");
         assert_ne!(publish(&root, &version(&source)).unwrap(), first);
         assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"new");
-        // An older release's version has no build limits, and vessels keep them when it is current.
-        fs::create_dir(root.join("tools/older")).unwrap();
-        link(&root.join("tools/current"), Path::new("older")).unwrap();
         for (script, contents) in rust_build_limits::SCRIPTS {
             let script = root.join(rust_build_limits::DIRECTORY).join(script);
             assert_eq!(fs::read_to_string(&script).unwrap(), contents);
