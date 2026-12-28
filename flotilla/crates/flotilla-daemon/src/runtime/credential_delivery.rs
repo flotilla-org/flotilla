@@ -103,6 +103,11 @@ pub(super) struct CredentialEvents {
     /// The deliveries of the controller built over this state; none before it is built or after
     /// it is dropped.
     deliveries: StdMutex<Weak<Deliveries>>,
+    /// Whether a controller over this state has made its start pass: from then it holds the grants.
+    started: tokio::sync::watch::Sender<bool>,
+    /// The environments a request was answered for before this daemon had taken them up again
+    /// (#5559). What the request went on to send waits for that delivery.
+    owed: StdMutex<BTreeSet<String>>,
 }
 
 impl CredentialEvents {
@@ -131,13 +136,38 @@ impl CredentialEvents {
     /// in the caller's task, waiting only for an earlier delivery to the same environment. Fails
     /// when no controller is built to deliver.
     pub(super) async fn deliver(&self, environment: &str) -> Result<(), String> {
-        let deliveries = self
-            .deliveries
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .upgrade()
-            .ok_or_else(|| "the credential delivery controller is not running".to_string())?;
+        let deliveries = self.deliveries().ok_or_else(|| "the credential delivery controller is not running".to_string())?;
         deliveries.request(environment).instrument(info_span!("credential_delivery.request_wait", environment)).await
+    }
+
+    /// [`Self::deliver`], on a host with a credential store: a request that comes after a restart
+    /// before the controller has made its start pass waits for it (#5559).
+    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<(), String> {
+        // The sender is held here, so the wait ends only once one has started.
+        let _ = self.started.subscribe().wait_for(|started| *started).await;
+        self.deliver(environment).await
+    }
+
+    fn deliveries(&self) -> Option<Arc<Deliveries>> {
+        self.deliveries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).upgrade()
+    }
+
+    /// Delivers `environment` what a request answered before it was taken up again left owed
+    /// (#5559), before a turn is given there: nothing where none is owed. Fails while it is still
+    /// to be taken up, and once where its delivery fails.
+    pub(super) async fn deliver_owed(&self, environment: &str) -> Result<(), String> {
+        let Some(deliveries) = self.deliveries() else { return Ok(()) };
+        // Owed until it is tried: one that fails is the controller's to retry, and holds no turn back for it.
+        if !locked(&self.owed).remove(environment) {
+            return Ok(());
+        }
+        deliveries.request(environment).instrument(info_span!("credential_delivery.owed", environment)).await?;
+        match locked(&self.owed).contains(environment) {
+            true => {
+                Err(format!("environment {environment} is not taken up on this host yet; its credentials are delivered before its turn"))
+            }
+            false => Ok(()),
+        }
     }
 }
 
@@ -270,6 +300,7 @@ impl CredentialDelivery {
         }
         let result = self.deliveries.deliver_every(Occasion::TakenUp).instrument(info_span!("credential_delivery.start")).await;
         self.tell_refresh_failures().await;
+        self.events.started.send_replace(true);
         result
     }
 
@@ -583,19 +614,41 @@ impl Deliveries {
         let Wanted { granted, running, scopes, live_scopes, permissions, .. } = wanted;
         let permissions = permissions.into_iter().filter_map(|(name, value)| value.map(|value| (name, value))).collect();
         if granted.is_empty() {
+            locked(&self.events.owed).remove(environment);
             return Ok(());
         }
         let runner = match self.state.daemon.command_runner_for_environment_ref(environment) {
             Some(runner) => runner,
-            None if occasion != Occasion::Request && self.stands(environment).await.map_err(|error| (error, true))? => {
-                debug!(%environment, "an environment not registered here yet has its credentials delivered once it is");
-                return Ok(());
+            None => {
+                let found = self.state.environment(environment).await;
+                let found = found.map_err(|error| (format!("read environment {environment}: {error}"), true))?;
+                // A live record not registered here has yet to be made or taken up, which names it again.
+                let live = found.filter(|found| !found.reading.ended());
+                return match live {
+                    Some(_) if occasion != Occasion::Request => {
+                        debug!(%environment, "an environment not registered here yet has its credentials delivered once it is");
+                        Ok(())
+                    }
+                    // After a restart a request can come before the vessel a provider made is taken up
+                    // again (#5559): it is answered, and what it sends waits for the delivery
+                    // ([`CredentialEvents::deliver_owed`]).
+                    Some(found) if found.spec.docker.is_some() || found.spec.cloud_sandbox.is_some() => {
+                        info!(%environment, "a request's credentials are delivered once its environment is taken up again");
+                        locked(&self.events.owed).insert(environment.to_owned());
+                        Ok(())
+                    }
+                    // The environment and its filesystem are gone: forget its registrations and material.
+                    // Nothing is left to deliver there, so nothing is owed.
+                    _ if running.is_empty() => {
+                        locked(&self.events.owed).remove(environment);
+                        self.store.forget_environment(environment).await.map_err(|error| (error, true))
+                    }
+                    _ => {
+                        locked(&self.events.owed).remove(environment);
+                        Err((format!("command runner unavailable for credential delivery to environment {environment}"), true))
+                    }
+                };
             }
-            None if running.is_empty() => {
-                // The environment and its filesystem are gone: forget its registrations and material.
-                return self.store.forget_environment(environment).await.map_err(|error| (error, true));
-            }
-            None => return Err((format!("command runner unavailable for credential delivery to environment {environment}"), true)),
         };
         if !running.is_empty() {
             if occasion == Occasion::TakenUp {
@@ -614,14 +667,9 @@ impl Deliveries {
         self.store
             .set_github_app_issue_trackers(environment, &live_scopes)
             .await
-            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), true))
-    }
-
-    /// Whether `environment`'s record is live: one not registered here has yet to be made or taken
-    /// up, which names it again.
-    async fn stands(&self, environment: &str) -> Result<bool, String> {
-        let found = self.state.environment(environment).await.map_err(|error| format!("read environment {environment}: {error}"))?;
-        Ok(found.is_some_and(|environment| !environment.reading.ended()))
+            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), true))?;
+        locked(&self.events.owed).remove(environment);
+        Ok(())
     }
 
     /// What each environment in `environments` (or every one) wants: the grants of the vessels on

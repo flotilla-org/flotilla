@@ -410,7 +410,7 @@ pub(in crate::runtime) const REQUESTER_ORPHAN_SWEEP_INTERVAL: Duration = Duratio
 /// live access delivery of that host serves: what a release could not remove. A host whose state
 /// cannot be listed is left for the next pass. The failures, as errors.
 pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntimeState) -> Vec<String> {
-    if state.ssh_host.is_empty() {
+    if state.ssh_host.every().is_empty() {
         return Vec::new();
     }
     let reads = state.daemon.lifecycle_reads();
@@ -427,7 +427,8 @@ pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntim
         Err(error) => return vec![format!("read access deliveries: {error}")],
     };
     let mut errors = Vec::new();
-    for (place, profile) in &state.ssh_host {
+    for profile in state.ssh_host.every() {
+        let place = profile.environment_id.as_str();
         let runner = profile.runner.as_ref();
         let present = match requester_convoy_dirs(runner).await {
             Ok(present) => present,
@@ -436,7 +437,7 @@ pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntim
                 continue;
             }
         };
-        for convoy in ended.iter().filter(|convoy| !served.contains(&(place.as_str().into(), (*convoy).clone()))) {
+        for convoy in ended.iter().filter(|convoy| !served.contains(&(place.into(), (*convoy).clone()))) {
             let name = requester_convoy_dir(Path::new("/"), REQUESTER_HOME_DIR, convoy);
             if !name.file_name().is_some_and(|name| present.contains(&name.to_string_lossy().into_owned())) {
                 continue;

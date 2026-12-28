@@ -896,7 +896,9 @@ Cleat attach is an ordinary inward forward to a Unix socket.
   aliases. Host TCP endpoints require dedicated loopback ports; claims reserve
   the port across loopback addresses, preventing wildcard-listener aliasing.
   Claims are shared across clients in one controller process and retained by
-  active streams. Different controller processes must allocate separate host
+  active streams. A controller that replaces a client calls `Client::retire` on
+  the old one: its claims are released at once, whatever calls or streams still
+  hold it, and it registers no more endpoints. Dropping a client does the same. Different controller processes must allocate separate host
   endpoints. Shared endpoints and direct multi-controller connections are not
   part of the current contract: every client following `/events` with a
   forward ID registered may claim its connections.

@@ -395,6 +395,50 @@ async fn isolation_and_endpoint_ownership() {
     assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists, "{error}");
 }
 
+// A client is replaced while a call on it is still running and one of its
+// streams is still open. Retiring it frees its endpoint for the client that
+// replaces it, that client alone serves the vessel's next connections, and the
+// old one's end releases nothing of the new one's.
+#[tokio::test]
+async fn a_retired_client_gives_its_endpoint_to_the_one_replacing_it() {
+    for unix in [false, true] {
+        let a = harness(unix, "test-build").await;
+        let b = harness(unix, "test-build").await;
+        let endpoint = a.dir.path().join("private-api");
+        let listener = UnixListener::bind(&endpoint).unwrap();
+        let guest = forward(&a, "private");
+        a.client.put_outward_forward(guest.clone(), Endpoint::Unix(endpoint.clone())).await.unwrap();
+        let mut old = UnixStream::connect(&guest.unix).await.unwrap();
+        old.write_all(b"old").await.unwrap();
+        let (mut served, _) = listener.accept().await.unwrap();
+        served.read_exact(&mut [0; 3]).await.unwrap();
+        let gate = a.vessel().join("gate");
+        let running = a.client.spawn(shell(&format!("until test -e {}; do sleep 0.01; done; printf done", gate.display()))).await.unwrap();
+        let second = Client::connect(a.dial.connect().await.unwrap(), "test-build").await.unwrap();
+        assert_refused(second.put_outward_forward(guest.clone(), Endpoint::Unix(endpoint.clone())).await);
+
+        a.client.retire();
+        second.put_outward_forward(guest.clone(), Endpoint::Unix(endpoint.clone())).await.unwrap();
+        // The retired client's stream has ended, and it takes no endpoint back.
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), served.read(&mut [0; 1])).await.unwrap().unwrap(), 0);
+        let refused = a.client.put_outward_forward(guest.clone(), Endpoint::Unix(endpoint.clone())).await.unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotConnected, "{refused}");
+        for _ in 0..8 {
+            let mut crew = UnixStream::connect(&guest.unix).await.unwrap();
+            crew.write_all(b"new").await.unwrap();
+            let (mut served, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+            served.read_exact(&mut [0; 3]).await.unwrap();
+        }
+        // Its calls in flight go on.
+        std::fs::write(&gate, b"").unwrap();
+        assert_eq!(output(running.output().await.unwrap()).await.0, b"done");
+        a.client.retire();
+        assert_refused(b.client.put_outward_forward(forward(&b, "private"), Endpoint::Unix(endpoint.clone())).await);
+        drop(second);
+        b.client.put_outward_forward(forward(&b, "private"), Endpoint::Unix(endpoint)).await.unwrap();
+    }
+}
+
 // Generated operation sequences over two forward IDs: valid upserts, removals,
 // and refused upserts (empty, oversized and control-character IDs, a body ID
 // that differs from the route, wildcard TCP). After every step the agent's

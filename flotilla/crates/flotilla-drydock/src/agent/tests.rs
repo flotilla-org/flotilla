@@ -8,7 +8,7 @@ use drydock_protocol::Platform;
 use drydock_transport::{ByteStream, MemoryDialer};
 use flotilla_environment::environment::{
     agent::{
-        client::{AgentClient, Configuration},
+        client::{AgentClient, Configuration, Endpoint, OutwardForward},
         AgentConnector, AgentRunner, UnixAgentConnector,
     },
     runner::CONTAINED_WRITABLE_CONFIG_BASE,
@@ -958,6 +958,119 @@ async fn outward_forward_reaches_host_endpoint_across_reconnects(agent: Arc<dyn 
     assert!(runner.is_closed());
     assert!(VesselAgent::ready(&runner).await.unwrap_err().contains("closed"));
     assert!(runner.run("true", &[], Path::new("/"), &ChannelLabel::Default).await.is_err());
+}
+
+/// A stream whose bytes stop arriving while it is held, and the connection stays open.
+struct HeldStream {
+    inner: ByteStream,
+    held: Arc<std::sync::Mutex<Held>>,
+}
+#[derive(Default)]
+struct Held {
+    held: bool,
+    waiting: Option<std::task::Waker>,
+}
+impl tokio::io::AsyncRead for HeldStream {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        {
+            let mut held = self.held.lock().unwrap();
+            if held.held {
+                held.waiting = Some(cx.waker().clone());
+                return std::task::Poll::Pending;
+            }
+        }
+        std::pin::Pin::new(&mut self.inner).poll_read(cx, buffer)
+    }
+}
+impl tokio::io::AsyncWrite for HeldStream {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, bytes: &[u8]) -> std::task::Poll<io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+/// Connects to its agent over streams a test can hold.
+struct HoldingConnector {
+    agent: Arc<MemoryAgent>,
+    streams: std::sync::Mutex<Vec<Arc<std::sync::Mutex<Held>>>>,
+}
+impl HoldingConnector {
+    /// Holds every stream opened so far, or lets it go on.
+    fn hold(&self, hold: bool) {
+        for stream in self.streams.lock().unwrap().iter() {
+            let mut stream = stream.lock().unwrap();
+            stream.held = hold;
+            stream.waiting.take().into_iter().for_each(std::task::Waker::wake);
+        }
+    }
+}
+#[async_trait]
+impl AgentConnector for HoldingConnector {
+    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
+        let open = || async {
+            let held = Arc::new(std::sync::Mutex::new(Held::default()));
+            self.streams.lock().unwrap().push(held.clone());
+            Ok(Box::new(HeldStream { inner: self.agent.open().await?, held }) as ByteStream)
+        };
+        client(connect_current(open, &Platform::current(), &self.agent.current, Duration::from_secs(5)).await)
+    }
+}
+
+// flotilla-org/flotilla#5522: a health read fails while a command is still running, and its link
+// stays open. The handle that connects again takes its own endpoint back at once, and the end of
+// the connection it replaced, however late, leaves the endpoint claimed.
+#[tokio::test(start_paused = true)]
+async fn a_reconnect_takes_back_its_endpoint_from_a_link_still_in_use() {
+    let agent = MemoryAgent::new(false);
+    let connector = Arc::new(HoldingConnector { agent: agent.clone(), streams: Default::default() });
+    let directory = tempfile::Builder::new().prefix("frc-").tempdir_in("/tmp").unwrap();
+    let runner = Arc::new(AgentRunner::new(connector.clone(), directory.path().into()));
+    let endpoint = directory.path().join("daemon.sock");
+    let listener = UnixListener::bind(&endpoint).unwrap();
+    let guest = directory.path().join("flotilla.sock");
+    runner.add_outward_forward("flotilla-daemon", &guest, &endpoint).await.unwrap();
+    // A crew's connection and a command are both under way on the first link.
+    let mut before = UnixStream::connect(&guest).await.unwrap();
+    before.write_all(b"one").await.unwrap();
+    let (mut daemon, _) = listener.accept().await.unwrap();
+    daemon.read_exact(&mut [0; 3]).await.unwrap();
+    let (started, go) = (directory.path().join("started"), directory.path().join("go"));
+    assert!(std::process::Command::new("mkfifo").args([&started, &go]).status().unwrap().success());
+    let running = tokio::spawn({
+        let (runner, script) = (runner.clone(), format!("echo > {}; read x < {}; echo done", started.display(), go.display()));
+        async move { runner.run("sh", &["-c", &script], Path::new("/"), &ChannelLabel::Default).await }
+    });
+    tokio::fs::read(&started).await.unwrap();
+
+    connector.hold(true);
+    VesselAgent::ready(&runner).await.expect("the reconnect takes its endpoint back");
+    let mut crew = UnixStream::connect(&guest).await.unwrap();
+    crew.write_all(b"two").await.unwrap();
+    let (mut daemon, _) = listener.accept().await.unwrap();
+    let mut request = [0; 3];
+    daemon.read_exact(&mut request).await.unwrap();
+    assert_eq!(&request, b"two");
+
+    // The replaced link comes back and its command ends: the endpoint is still this vessel's.
+    connector.hold(false);
+    tokio::fs::write(&go, b"\n").await.unwrap();
+    assert_eq!(running.await.unwrap().unwrap().trim(), "done");
+    let other = MemoryAgent::new(false);
+    let refused = client(other.drydock().await).unwrap();
+    let forward = OutwardForward { id: "flotilla-daemon".into(), unix: directory.path().join("other.sock"), tcp: None, user: None };
+    let error = refused.put_outward_forward(forward, Endpoint::Unix(endpoint.clone())).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AddrInUse, "{error}");
+    crew.write_all(b"six").await.unwrap();
+    daemon.read_exact(&mut request).await.unwrap();
+    assert_eq!(&request, b"six");
 }
 
 over_each_transport!(controller_forward_carries_guest_tcp_bytes_unchanged);

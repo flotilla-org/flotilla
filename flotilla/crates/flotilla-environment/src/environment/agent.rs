@@ -86,6 +86,14 @@ struct Connection {
     outward_forwards: BTreeMap<String, (OutwardForward, Endpoint)>,
 }
 impl Connection {
+    /// Let the client go, and the host endpoints it claimed with it: the next client registers
+    /// them whether or not a call on this one ever ends.
+    fn abandon(&mut self) {
+        if let Some(client) = self.client.take() {
+            client.retire();
+        }
+    }
+
     async fn configure(&mut self, client: &dyn AgentClient, configuration: Configuration) -> Result<(), String> {
         self.etag = Some(client.configure(configuration.clone()).await.map_err(|e| e.to_string())?);
         self.configuration = Some(configuration);
@@ -386,7 +394,7 @@ impl AgentRunner {
         };
         let mut state = self.state.lock().await;
         if state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) {
-            state.client = None;
+            state.abandon();
         }
         Err(reason)
     }
@@ -477,7 +485,7 @@ impl AgentRunner {
     /// Drop this handle's connection. The next use connects again and pushes
     /// the configuration and forwards to the new client.
     pub async fn disconnect(&self) {
-        self.state.lock().await.client = None;
+        self.state.lock().await.abandon();
     }
 
     /// Drop this handle's connection and its attach listeners for good.
@@ -487,7 +495,7 @@ impl AgentRunner {
     pub async fn close(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
         self.forwards.lock().await.clear();
-        self.state.lock().await.client = None;
+        self.state.lock().await.abandon();
     }
 
     pub fn is_closed(&self) -> bool {

@@ -8,6 +8,7 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::CredentialStore;
 use flotilla_discovery::{registry::ProviderRegistry, status::provider_statuses_from_registries};
+use flotilla_environment::environment::{docker_image::HostImages, OwnedBuilderSettings};
 use flotilla_resources::FulfilmentKind;
 use flotilla_schema::reads::{attributed, caller};
 use tokio::{sync::watch, task::JoinHandle};
@@ -24,6 +25,8 @@ use super::{
 pub(super) struct LocalHost {
     pub(super) registry: Arc<ProviderRegistry>,
     pub(super) profile: LocalProvisioningProfile,
+    /// Its image store and builder; none while it has no Docker CLI.
+    pub(super) images: Option<HostImages>,
 }
 
 /// The current [`LocalHost`], read by each pass that needs it.
@@ -31,14 +34,18 @@ pub(super) type LocalHostReads = watch::Receiver<Arc<LocalHost>>;
 
 impl LocalHost {
     /// The host as startup found it, with the end its follower publishes changes through.
-    pub(super) fn published(registry: Arc<ProviderRegistry>, profile: LocalProvisioningProfile) -> watch::Sender<Arc<LocalHost>> {
-        watch::Sender::new(Arc::new(Self { registry, profile }))
+    pub(super) fn published(
+        registry: Arc<ProviderRegistry>,
+        profile: LocalProvisioningProfile,
+        images: Option<HostImages>,
+    ) -> watch::Sender<Arc<LocalHost>> {
+        watch::Sender::new(Arc::new(Self { registry, profile, images }))
     }
 
     /// A host that does not change.
     #[cfg(test)]
     pub(super) fn fixed(registry: Arc<ProviderRegistry>, profile: LocalProvisioningProfile) -> LocalHostReads {
-        Self::published(registry, profile).subscribe()
+        Self::published(registry, profile, None).subscribe()
     }
 }
 
@@ -51,6 +58,8 @@ pub(super) struct LocalHostFollower {
     credential_store: Arc<CredentialStore>,
     runtime_health: RuntimeHealth,
     host: watch::Sender<Arc<LocalHost>>,
+    /// What the host's own image builder is set up with; none where its images are a stand-in's.
+    builder: Option<OwnedBuilderSettings>,
     /// The local environment's facts, followed since before the startup providers were built from
     /// them, so no change between the two is lost.
     facts: watch::Receiver<()>,
@@ -89,6 +98,12 @@ impl LocalHostFollower {
         profile.limits = before.profile.limits.clone();
         profile.takes_crews = before.profile.takes_crews;
 
+        // The image store and builder already in use stay in use.
+        let found = self.builder.clone().and_then(|settings| HostImages::of(&bag, Arc::clone(&runner), settings));
+        let images = match (before.images.clone(), found) {
+            (Some(held), Some(found)) => Some(HostImages { builder: held.builder.clone().or(found.builder), ..held }),
+            (held, found) => held.or(found),
+        };
         self.credential_store.set_host_bag(bag);
         daemon.set_local_placement_capabilities(&profile.available_agent_adapters, &profile.available_pools).await;
         // The host-scoped providers that are no placement capability; what else it holds, startup
@@ -102,7 +117,7 @@ impl LocalHostFollower {
         let seeded = ensure_default_kinds(&*kinds, &self.namespace, &profile, std::env::consts::OS).await;
         past_unreadable(lifecycles.as_ref(), &own_kinds(lifecycles.as_ref()), "ensure_default_kinds", seeded)?;
         info!(pools = ?profile.available_pools, adapters = ?profile.available_agent_adapters, "this host's detected tools changed");
-        self.host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile }));
+        self.host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile, images }));
         self.runtime_health.heartbeat_now.notify_one();
         Ok(())
     }

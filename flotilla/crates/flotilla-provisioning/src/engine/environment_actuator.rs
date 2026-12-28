@@ -12,6 +12,8 @@
 //!   checkout's teardown runs commands there. Each checkout's commit looks again. A vessel's
 //!   environment whose launch failed is not given up but kept for its release, which destroys any
 //!   backing the failed launch left.
+//! - **The host's own environment** stands whatever its failures: its cause is kept, and each pass of
+//!   the host's environment probe tries it again.
 //! - **Loss** is pushed by the host's environment probe as a [`super::controller::BackingEvent`];
 //!   at start a realised environment is taken as present, and the probe reports it if not.
 //!
@@ -301,6 +303,12 @@ where
     /// name alone once the vessel ends.
     fn kept_for_release(&self, request: &EnvironmentRequest) -> bool {
         vessel_of(&request.holder).is_some()
+    }
+
+    /// The host's own environment is requested once, as its daemon starts, and lasts as long as the
+    /// host: the host's environment probe tries a failed one again (#3606).
+    fn stands(&self, request: &EnvironmentRequest) -> bool {
+        request.holder.is_none() && spec_of(request).is_ok_and(|spec| spec.host_direct.is_some())
     }
 
     fn followed(&self) -> Vec<KindCode> {

@@ -118,18 +118,6 @@ fn runs_feeders(bag: &EnvironmentBag) -> bool {
     FEARNOUGHT_GRANTED_BY.iter().all(|program| bag.find_binary(program).is_some())
 }
 
-pub(super) async fn discover_ssh_host_profiles(daemon: &Arc<InProcessDaemon>, config: &ConfigStore) -> Vec<SshHostProfile> {
-    let mut profiles = Vec::new();
-    for (environment_id, direct) in daemon.ssh_host_environments() {
-        let profile = discover_ssh_host_profile(daemon, config, environment_id, direct).await;
-        match profile {
-            Ok(profile) => profiles.push(profile),
-            Err(error) => warn!(%error, "failed to discover SSH host; continuing startup"),
-        }
-    }
-    profiles
-}
-
 pub(super) async fn discover_ssh_host_profile(
     daemon: &Arc<InProcessDaemon>,
     config: &ConfigStore,
@@ -142,9 +130,11 @@ pub(super) async fn discover_ssh_host_profile(
     let remote_state_root =
         direct.env_bag.find_env_var("XDG_STATE_HOME").map(str::to_string).unwrap_or_else(|| format!("{home}/.local/state"));
     let remote_config = ConfigStore::new(config.base_path().clone(), DaemonHostPath::new(format!("{remote_state_root}/flotilla")));
-    let registry = Arc::new(
-        daemon.discovery_runtime().factories.probe_all(&direct.env_bag, &remote_config, &probe_root, Arc::clone(&direct.runner)).await,
-    );
+    // A provider already active stays, as on the daemon's own host.
+    let mut registry = direct.registry.as_deref().cloned().unwrap_or_default();
+    let factories = &daemon.discovery_runtime().factories;
+    factories.activate(&mut registry, &direct.env_bag, &remote_config, &probe_root, &direct.runner).await;
+    let registry = Arc::new(registry);
     let pool = ["cleat"]
         .into_iter()
         .find(|name| registry.terminal_pools.contains_key(name))

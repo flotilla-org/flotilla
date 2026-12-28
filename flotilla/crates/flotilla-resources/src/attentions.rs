@@ -22,10 +22,12 @@ pub enum Sender {
     Capabilities,
     TurnRules,
     StallJudge,
+    Vessels,
 }
 
 impl Sender {
-    pub const ALL: [Sender; 5] = [Sender::Standing, Sender::Teardown, Sender::Capabilities, Sender::TurnRules, Sender::StallJudge];
+    pub const ALL: [Sender; 6] =
+        [Sender::Standing, Sender::Teardown, Sender::Capabilities, Sender::TurnRules, Sender::StallJudge, Sender::Vessels];
 
     /// The fleet role's name.
     pub fn role(self) -> &'static str {
@@ -35,6 +37,7 @@ impl Sender {
             Sender::Capabilities => "capabilities",
             Sender::TurnRules => "turn-rules",
             Sender::StallJudge => "stall-judge",
+            Sender::Vessels => "vessels",
         }
     }
 
@@ -109,6 +112,9 @@ pub enum Fact {
     /// A convoy failed because its vessel could not be made ready, or failed. It is told of a
     /// convoy that ended, so the end does not withdraw it.
     VesselFailed { convoy: String, vessel: String },
+    /// A vessel's agent has not answered its host for a while: its crew runs on, but nothing
+    /// keeps its credentials or its checks up.
+    AgentUnreachable { convoy: String, vessel: String },
 }
 
 impl Fact {
@@ -119,6 +125,7 @@ impl Fact {
             Fact::CredentialRefresh { .. } | Fact::AccountLimit { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
             Fact::Stalled { .. } | Fact::VesselFailed { .. } => Sender::StallJudge,
+            Fact::AgentUnreachable { .. } => Sender::Vessels,
         }
     }
 
@@ -133,9 +140,9 @@ impl Fact {
             Fact::Drift { project, role, .. } | Fact::Refused { project, role, .. } => {
                 Subject::StandingRole { project: project.clone(), role: role.clone() }
             }
-            Fact::CredentialRefresh { convoy, vessel, .. } | Fact::VesselFailed { convoy, vessel } => {
-                Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() }
-            }
+            Fact::CredentialRefresh { convoy, vessel, .. }
+            | Fact::VesselFailed { convoy, vessel }
+            | Fact::AgentUnreachable { convoy, vessel } => Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() },
             Fact::Stalled { convoy, role: None, .. } => Subject::convoy(convoy.clone()),
             Fact::DeliveryHeld { convoy, role, .. }
             | Fact::Stalled { convoy, role: Some(role), .. }
@@ -154,7 +161,8 @@ impl Fact {
             | Fact::DeliveryHeld { convoy, .. }
             | Fact::Stalled { convoy, .. }
             | Fact::AccountLimit { convoy, .. }
-            | Fact::VesselFailed { convoy, .. } => Some(convoy),
+            | Fact::VesselFailed { convoy, .. }
+            | Fact::AgentUnreachable { convoy, .. } => Some(convoy),
             Fact::Refused { .. } => None,
         }
     }
