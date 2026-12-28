@@ -80,8 +80,7 @@ struct FleetHostKey {
 /// The Project scope owned by a curated query family. Repository membership
 /// expansion is an Aggregator implementation detail and never crosses the
 /// client protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, flotilla_schema::Describe, flotilla_schema::Shaped)]
-#[shape(serde)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, flotilla_schema::Describe)]
 pub struct QueryScope {
     pub namespace: String,
     pub name: String,
