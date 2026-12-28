@@ -1,5 +1,6 @@
 use std::{
     io::IsTerminal,
+    mem::ManuallyDrop,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -90,7 +91,9 @@ pub async fn run(
     timeout_secs: u64,
     http_listen: Option<&str>,
 ) -> Result<(), String> {
-    let lifecycle = DaemonLifecycle::begin(state_dir)?;
+    // Held until the process ends: what is still running on a thread when this returns may yet
+    // write to the store, and the next daemon must not have opened it by then.
+    let lifecycle = ManuallyDrop::new(DaemonLifecycle::begin(state_dir)?);
     let config = Arc::new(ConfigStore::new(DaemonHostPath::new(config_dir), DaemonHostPath::new(state_dir)));
     let Settings { daemon_config, http_listen, filter, trace_provider } = Settings::read(&config, http_listen).await?;
     let log_dir = state_dir.join(DAEMON_LOG_DIRECTORY);

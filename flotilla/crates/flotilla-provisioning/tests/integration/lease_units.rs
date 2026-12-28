@@ -18,8 +18,9 @@ use flotilla_resources::{
     vessel_records::{VesselLaunchRequest, VesselRecords, VesselStep},
     HostSpec,
 };
-use flotilla_schema::{Kind, NewChange, Timestamp};
+use flotilla_schema::{engine::EntryLog as _, Kind, NewChange, Timestamp};
 use flotilla_schema_sqlite::Store;
+use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
 use flotilla_state_machines::Home;
 use hegel::generators as gs;
 
@@ -153,14 +154,19 @@ fn an_unreadable_lease_holds_every_unit() {
     let runtime = runtime();
     let _entered = runtime.enter();
     let directory = tempfile::tempdir().expect("directory");
-    let path = directory.path().join("decided.sqlite");
-    let connection = rusqlite::Connection::open(&path).expect("open");
-    let store = Store::open(connection, HOME, decided_registry().expect("registry")).expect("store");
-    let leases = Leases::over(Arc::new(StoreHandle::new(store)));
+    let path = directory.path().join("engine.sqlite");
+    let registry = || decided_registry().expect("registry");
+    let open = || Leases::over(Arc::new(StoreHandle::new(Store::open(&path, HOME, registry()).expect("store"))));
+    let leases = open();
     leases.host(&BTreeMap::from([(UNITS[0].to_owned(), 9)]));
     leases.request("later", &BTreeMap::new()).expect("placed");
-    let store = rusqlite::Connection::open(&path).expect("store");
-    assert_eq!(store.execute("UPDATE vessel SET priority = -1", []).expect("rewrite"), 1);
+    leases.store.lock().expect("store").log().close().expect("the store closes");
+    drop(leases);
+    let mut later = LaterBuild::over(&path, registry());
+    let [lease] = &later.records("vessel")[..] else { panic!("one lease") };
+    later.write("vessel", lease, &[("priority", Cell::Int(-1))]);
+    drop(later);
+    let leases = open();
 
     assert_eq!(leases.request("needs", &BTreeMap::from([(UNITS[0].to_owned(), 1)])), None);
     assert!(leases.request("plain", &BTreeMap::new()).is_some());

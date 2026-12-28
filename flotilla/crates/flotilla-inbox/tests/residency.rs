@@ -14,7 +14,6 @@ use flotilla_state_machines::{
 };
 use futures::{StreamExt, TryStreamExt};
 use hegel::{generators as gs, TestCase};
-use rusqlite::Connection;
 
 fn database() -> Arc<StoreHandle> {
     Arc::new(StoreHandle::new(Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store")))
@@ -235,8 +234,8 @@ async fn watch_replays_historical_states_after_eviction() {
     );
 }
 
-// Behaviour: expunging any resource at the home creates a sequence gap;
-// older cursors expire even for unrelated inboxes. No backend trimming occurs.
+// Behaviour: an expunged resource's entries go once the store's snapshots are past it, which leaves a
+// sequence gap: older cursors expire even for unrelated inboxes. No backend trimming occurs.
 #[tokio::test]
 async fn watch_reports_expired_when_source_history_was_expunged() {
     use flotilla_schema::{Kind, NewChange, Timestamp};
@@ -253,6 +252,7 @@ async fn watch_reports_expired_when_source_history_was_expunged() {
         write.delete::<Resource<Message>>(current.stamp(), &origin).expect("delete");
         write.expunge::<Resource<Message>>(id, &origin).expect("expunge");
         write.commit().expect("commit");
+        store.snapshot_now().expect("a snapshot");
     }
     let mut watch = backend.watch(&inbox(), Some(Cursor(0))).await.unwrap();
     assert!(matches!(watch.next().await, Some(Err(Error::CursorExpired))));
@@ -470,10 +470,12 @@ async fn pending_excludes_other_homes_before_value_reads() {
         snapshots.push(donor.read().unwrap().load_snapshot(stamp.id).unwrap().unwrap());
     }
     let store = database();
-    for snapshot in snapshots {
+    {
         let mut locked = store.lock().unwrap();
         let mut write = locked.write().unwrap();
-        write.restore(&snapshot).unwrap();
+        write.reset_replica("other").unwrap();
+        snapshots.iter().for_each(|snapshot| write.restore(snapshot).unwrap());
+        write.finish_snapshot("other", snapshots.iter().map(|snapshot| snapshot.version).max().unwrap()).unwrap();
         write.commit().unwrap();
     }
     let log = CountingLog::new(store);
@@ -685,17 +687,14 @@ async fn watch_lag_crosses_pages_and_restart() {
     }
 }
 
-// Behaviour: lag survives closing the actual SQLite connection, including
+// Behaviour: lag survives closing the store, including
 // unconsumed buffered entries, and resumes through multiple source pages.
 #[tokio::test]
 async fn watch_lag_survives_sqlite_connection_restart() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("inbox-watch.sqlite");
-    let open = || {
-        CountingLog::new(Arc::new(StoreHandle::new(
-            Store::open(Connection::open(&file).unwrap(), "test", flotilla_state_machines::kinds().unwrap()).unwrap(),
-        )))
-    };
+    let open =
+        || CountingLog::new(Arc::new(StoreHandle::new(Store::open(&file, "test", flotilla_state_machines::kinds().unwrap()).unwrap())));
     let evidence = Arc::new(Evidence::default());
     let log = open();
     let backend = EngineInbox::open("test", log.clone(), evidence.clone(), Arc::new(Supervisors)).unwrap();

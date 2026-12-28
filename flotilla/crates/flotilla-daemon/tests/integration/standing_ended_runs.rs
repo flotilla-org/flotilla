@@ -20,7 +20,7 @@ use flotilla_state_machines::{
     Ref,
 };
 
-use crate::{dummy_fleet::apply_annotated, unreadable_records::decided};
+use crate::{dummy_fleet::apply_annotated, later_build::store_file};
 
 const ENSURE: &str = "standing-governor";
 const WORKFLOW: &str = "governor-workflow";
@@ -99,7 +99,7 @@ async fn failed_while_stopped(daemon: TestDaemon, name: &str) -> TestDaemon {
     let (dir, home) = (daemon.config_dir(), daemon.home());
     let stopped = daemon.stop().await;
     let kinds = flotilla_provisioning::stored::decided_registry().expect("kinds");
-    let store = decided(&dir).expect("the decided store");
+    let store = store_file(&dir).expect("the engine's store");
     let service = std::sync::Arc::new(Service::open(&store, &home, kinds).expect("open the store"));
     let ended = Convoys::open(&home, &service).expect("the home's convoys").edit(
         name,
