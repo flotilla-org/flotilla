@@ -33,7 +33,7 @@ async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Com
 }
 
 /// What a probe of the host's PATH answers, first `answer`.
-fn probe(answer: ProbeAnswer) -> (watch::Sender<ProbeAnswer>, watch::Receiver<ProbeAnswer>) {
+pub(crate) fn probe(answer: ProbeAnswer) -> (watch::Sender<ProbeAnswer>, watch::Receiver<ProbeAnswer>) {
     watch::channel(answer)
 }
 
@@ -856,7 +856,7 @@ impl Fed {
         Self::start_as(daemon, name, kind, "coding=dummy:feeder").await
     }
 
-    async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
+    pub(crate) async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
         Self::started(daemon, name, start(daemon, name, kind, choice).await).await
     }
 

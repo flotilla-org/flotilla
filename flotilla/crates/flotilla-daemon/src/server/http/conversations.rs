@@ -10,7 +10,11 @@ use axum::{
 };
 use conversation_events::Event;
 use flotilla_address::Address;
-use flotilla_core::{conversations::Unserved, in_process::InProcessDaemon, owner_calls::NoAnswer};
+use flotilla_core::{
+    conversations::{Unserved, UNKNOWN_SESSION},
+    in_process::InProcessDaemon,
+    owner_calls::NoAnswer,
+};
 use flotilla_protocol::versions::{Interface, HEADER};
 use futures::{stream, StreamExt};
 use rigging_http_wire::{self as wire, Encoding};
@@ -54,7 +58,7 @@ pub(super) async fn events(
         Err(error) => {
             return refuse(StatusCode::NOT_FOUND, "unknown_session", {
                 info!(%session, %error, "a conversation was asked for by no address");
-                "There is no such crew here."
+                UNKNOWN_SESSION
             })
         }
     };

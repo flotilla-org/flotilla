@@ -4743,6 +4743,14 @@ impl InProcessDaemon {
         self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(table);
     }
 
+    /// Launch `convoy` as its card names it, where it is known here.
+    pub fn convoy_caption(&self, convoy: &str) -> Result<Option<String>, String> {
+        let address = flotilla_address::Address::convoy(convoy).map_err(|error| error.to_string())?;
+        let mut tables = self.memory_tables().into_iter();
+        let table = tables.find(|table| table.description().tables[0].name == flotilla_store::CONVOYS);
+        table.map_or(Ok(None), |table| memory_tables::caption(table.as_ref(), &address))
+    }
+
     /// The tables this host serves from its memory.
     pub fn memory_tables(&self) -> Vec<Arc<dyn memory_tables::MemoryTable>> {
         self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()

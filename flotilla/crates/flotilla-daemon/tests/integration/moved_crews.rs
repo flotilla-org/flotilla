@@ -353,7 +353,7 @@ pub(crate) async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str
 }
 
 /// The command that sends the crew of `convoy` message `name`.
-fn message_to(convoy: &str, name: &str, body: &str) -> CommandAction {
+pub(crate) fn message_to(convoy: &str, name: &str, body: &str) -> CommandAction {
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");
     let inbox = flotilla_resources::convoy::engine::seat_address(&project, convoy, "coder").expect("the coder's seat");
     let mut document = operator_message(name, &inbox.to_string());

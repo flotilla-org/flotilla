@@ -3,9 +3,20 @@
 
 use flotilla_address::Address;
 use flotilla_protocol::table::Row;
-use flotilla_schema::{ColumnType, Layout, TableSet};
+use flotilla_schema::{ColumnType, Described, Layout, TableSet};
 use serde_json::json;
 use tokio::sync::watch;
+
+/// What a card calls the subject of `table` at `address`: the first of its caption columns with a value.
+pub fn caption(table: &dyn MemoryTable, address: &Address) -> Result<Option<String>, String> {
+    let Some(row) = table.subject(address)? else { return Ok(None) };
+    let described = table.description().tables.swap_remove(0).described;
+    let mut captions = described.iter().filter_map(|described| match described {
+        Described::Role { column, role: "caption" } => row.get(*column).and_then(serde_json::Value::as_str),
+        _ => None,
+    });
+    Ok(captions.find(|caption| !caption.trim().is_empty()).map(str::to_owned))
+}
 
 /// One table read from this host's memory.
 pub trait MemoryTable: Send + Sync {

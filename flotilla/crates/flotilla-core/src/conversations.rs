@@ -24,6 +24,9 @@ pub struct Watched {
     pub events: BoxStream<'static, Result<Event, String>>,
 }
 
+/// What is said of a session nothing here knows.
+pub const UNKNOWN_SESSION: &str = "There is no such crew here. One that ended over a week ago is no longer listed.";
+
 /// Why a conversation is not served, said for the person reading it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unserved {
