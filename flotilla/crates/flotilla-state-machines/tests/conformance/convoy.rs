@@ -234,7 +234,8 @@ fn parts(spec: &ConvoySpec, state: &ConvoyState) -> Value {
         "duties": map_of(duties),
         "retired": set_of(state.retired().iter().map(|d| int(d.0.into()))),
         "promises": map_of(promises),
-        "seats": Value::Object(seats),
+        // A map with no entry has no text key either, so it reads as any empty map does.
+        "seats": if seats.is_empty() { map_of([]) } else { Value::Object(seats) },
         "subjects": subjects,
     })
 }
