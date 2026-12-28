@@ -27,6 +27,10 @@ struct MAC_FP_Font
   MAC_FP_Font *next;
   CGDataProviderRef provider;
   CGFontRef cg_font;
+  // Borrowed by the UI font cache. Bounded even during continuous zoom.
+  CTFontRef coverage_font;
+  CTFontRef raster_font;
+  F32 raster_size;
   B32 has_color_tables;
   // The colour tables, borrowed in place, read on first use.
   B32 color_tables_read;
