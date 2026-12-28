@@ -9,13 +9,12 @@ use crate::{
     follow::Followed,
     views::{Subscription, ViewWake, Views},
 };
-use flotilla_schema::{reads::operation, Identity, KindCode, Tokens};
+use flotilla_schema::{Identity, KindCode, Tokens};
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed, HeardListener, Service},
     StoreError,
 };
 use tokio::sync::Notify;
-use tracing::Instrument;
 
 /// The wake as a pass finds it: a rescan of each home reloaded, then each resource written, in
 /// each home's order.
@@ -126,7 +125,7 @@ impl SharedChanges {
                 // Started before it is shared: a commit from here on wakes its first pass.
                 let watch = EngineWatch::start(Arc::clone(&self.service), self.kinds.iter().copied())?;
                 let (sender, receiver) = tokio::sync::watch::channel(0u64);
-                tokio::spawn(follow(watch, sender.clone(), Arc::clone(&self.running)).instrument(operation("engine watch")));
+                tokio::spawn(follow(watch, sender.clone(), Arc::clone(&self.running)));
                 *running = Some(sender);
                 receiver
             }

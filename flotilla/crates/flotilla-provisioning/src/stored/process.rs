@@ -73,8 +73,8 @@ impl LifecycleKind for ProcessKind {
 }
 
 impl super::Launches for ProcessKind {
-    fn by_launch(of: &str) -> IndexQuery<ProcessRequest> {
-        ProcessRequest::by_launch(&Text::from(of))
+    fn by_launch(of: &str) -> IndexQuery<'_, ProcessRequest> {
+        ProcessRequest::by_launch(of)
     }
 }
 

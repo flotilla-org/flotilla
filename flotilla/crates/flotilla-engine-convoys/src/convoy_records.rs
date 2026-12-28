@@ -32,8 +32,8 @@ use flotilla_resources::{
         engine::{seat_address, split_launch, CrewRelaunch, RelaunchCause as OldCause},
     },
     convoy_records::{
-        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, SeatRecord,
-        UnreadableLaunch,
+        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, ListedConvoy, Over,
+        SeatRecord, UnreadableLaunch,
     },
     lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince},
@@ -41,7 +41,7 @@ use flotilla_resources::{
     relaunches::launch_name,
     DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
-use flotilla_schema::{reads::operation, Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
+use flotilla_schema::{read::EngineRead, Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, ReadError, Timestamp};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
@@ -53,9 +53,13 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::{convoy_map as map, convoys::newest_launch, holds::holds};
+use super::{
+    convoy_map as map,
+    convoys::newest_launch,
+    holds::{holds, HoldsError},
+    reads::{self, in_place},
+};
 use flotilla_engine_messages::awaiting::{OpenAwaiting, STALL};
-use tracing::Instrument;
 
 /// How many changes a slow follower may fall behind by; one that lags rereads everything.
 const CHANGES: usize = 256;
@@ -113,7 +117,7 @@ impl EngineConvoyRecords {
     pub fn follow(&self) -> Result<tokio::task::JoinHandle<()>, String> {
         let mut watch = EngineWatch::start(Arc::clone(&self.service), followed_kinds()).map_err(|error| error.to_string())?;
         let (views, changes) = (self.views.clone(), self.changes.clone());
-        let following = async move {
+        Ok(tokio::spawn(async move {
             loop {
                 watch.woken().await;
                 let followed = watch.take();
@@ -123,8 +127,7 @@ impl EngineConvoyRecords {
                     Err(error) => tracing::warn!(%error, "the convoys' changes could not be read; a reader rereads at its next pass"),
                 }
             }
-        };
-        Ok(tokio::spawn(following.instrument(operation("convoy changes"))))
+        }))
     }
 
     /// [`entry`] over this port's views and what it holds of them.
@@ -221,7 +224,7 @@ impl ConvoyRecords for EngineConvoyRecords {
     fn newest(&self, of: &str, project: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
         let home = home.unwrap_or(&self.home);
         let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        let query = ConvoySpec::by_launch(&project, &of.into());
+        let query = ConvoySpec::by_launch(&project, of);
         let newest = self.read()?.select_at(&query, home).and_then(newest_launch);
         let newest = newest.map_err(|error| format!("engine convoys newest launch of {of} at {home}: {error}"))?;
         newest.map_or(Ok(None), |launch| self.record(launch))
@@ -243,7 +246,7 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.listing_of(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, &of.into()))?)
+        self.listing_of(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, of))?)
     }
 
     fn open_of_role(&self, project: &str, role: &str) -> Result<ConvoyListing, String> {
@@ -251,7 +254,7 @@ impl ConvoyRecords for EngineConvoyRecords {
         let read = self.read()?;
         let what = format!("open {role} launches in {project}");
         let mut listing = self.listing_of(
-            read.select(&ConvoySpec::open_by_role(&address, &role.into())).map_err(|error| format!("engine convoys {what}: {error}"))?,
+            read.select(&ConvoySpec::open_by_role(&address, role)).map_err(|error| format!("engine convoys {what}: {error}"))?,
         )?;
         // Shim `convoy-unstored-role`: a launch admitted before its role was stored has none in the index.
         // While the views held one at the first ask, the project's open launches without one
@@ -272,15 +275,31 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn holds(&self, name: &str, home: Option<&str>) -> Result<Option<LaunchHolds>, String> {
         let home = home.unwrap_or(&self.home);
-        let read = self.read()?;
-        let launch = read.get::<Resource<Convoy>>(name, home).map_err(|error| format!("engine convoys: {error}"))?;
-        let Some(launch) = launch else { return Ok(None) };
-        let label = launch.label();
-        if label == ConvoyLabel::Retired {
-            return Ok(Some(LaunchHolds::Retired));
-        }
-        let held = holds(&read, &launch, home).map_err(|error| format!("engine convoys {name}'s holds at {home}: {error}"))?;
-        Ok(Some(if label == ConvoyLabel::Open { LaunchHolds::Open(held) } else { LaunchHolds::Ended(held) }))
+        let held = in_place(&self.service, |read| {
+            let Some(launch) = read.get::<ConvoySpec>(name, home)? else { return Ok(None) };
+            Ok(Some(match launch.get(ConvoySpec::STATE)? {
+                ConvoyLabel::Open => LaunchHolds::Open(holds(read, &launch)?),
+                ConvoyLabel::Delivered | ConvoyLabel::Abandoned => LaunchHolds::Ended(holds(read, &launch)?),
+                ConvoyLabel::Retired => LaunchHolds::Retired,
+            }))
+        })?;
+        held.map_err(|error: HoldsError| format!("engine convoys {name}'s holds at {home}: {error}"))
+    }
+
+    fn over(&self, name: &str) -> Result<Option<(String, Over)>, String> {
+        in_place(&self.service, |read| reads::over_named(read, name, &self.home))?
+            .map_err(|error| format!("engine convoys {name}: {error}"))
+    }
+
+    fn holds_vessel(&self, works_over: &dyn Fn(&str, &str) -> Result<bool, String>) -> Result<bool, String> {
+        in_place(&self.service, |read| {
+            reads::holds_vessel(read, &self.home, |name, home| works_over(name, home).map_err(ReadError::Storage))
+        })?
+        .map_err(|error| format!("engine vessels: {error}"))
+    }
+
+    fn unretired(&self) -> Result<Vec<ListedConvoy>, String> {
+        in_place(&self.service, |read| reads::unretired(read))?.map_err(|error| format!("engine convoys: {error}"))
     }
 
     fn newest_holding(&self, role: &str, project: Option<&str>) -> Result<Option<ConvoyRecord>, String> {

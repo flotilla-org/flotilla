@@ -28,9 +28,7 @@ use flotilla_schema::{
         replay_logs, save_snapshot, snapshot_documents, start_logs, EngineState, EntryLog, LogWrite, PageLimit, Saved, ScratchState,
         SnapshotPart, Started,
     },
-    reads,
-    reads::operation,
-    Hash, KindCode, KindRegistry, Timestamp,
+    reads, Hash, KindCode, KindRegistry, Timestamp,
 };
 
 use crate::{
@@ -395,7 +393,7 @@ impl Core {
             let core = Arc::clone(&self.inner);
             let taken = std::thread::Builder::new().name("engine-snapshot".into()).spawn(move || {
                 let every = core.options.snapshot_every;
-                if let Err(error) = operation("engine snapshot").in_scope(|| core.snapshot(|bytes| bytes >= every)) {
+                if let Err(error) = core.snapshot(|bytes| bytes >= every) {
                     tracing::error!(%error, "an engine snapshot was not kept: the last one stays");
                 }
                 core.snapshots.running.store(false, Ordering::SeqCst);

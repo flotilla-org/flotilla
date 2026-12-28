@@ -34,8 +34,8 @@ impl LifecycleKind for CloneKind {
 }
 
 impl super::Launches for CloneKind {
-    fn by_launch(of: &str) -> IndexQuery<CloneRequest> {
-        CloneRequest::by_launch(&Text::from(of))
+    fn by_launch(of: &str) -> IndexQuery<'_, CloneRequest> {
+        CloneRequest::by_launch(of)
     }
 }
 

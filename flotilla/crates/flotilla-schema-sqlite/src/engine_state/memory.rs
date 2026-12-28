@@ -17,14 +17,15 @@ use std::{
 
 use flotilla_schema::{
     engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
-    Cause, ChangeHeader, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, Value,
+    Cause, Cell, ChangeHeader, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, RecordName as Named, Value,
 };
 use imbl::{OrdMap, OrdSet};
 
 use super::{
     codec::{Codec, Held, RecordExtras},
-    flat::{Cell, Flat, Named, Reason},
+    flat::{CodeColumns, Flat, Reason},
     names::Names,
+    seek::first_from,
 };
 use crate::{
     checks::check_rows,
@@ -48,8 +49,11 @@ impl Schema {
     /// `held` as the state keeps it, not yet given its id.
     fn pack(&self, held: Held) -> Placed {
         let Held { record, marked, extras } = held;
-        let flat = Flat::pack(record.why.as_ref().map(Reason::from), &record.rows);
+        let none = CodeColumns::default();
+        let codes = self.plans.code_columns(record.kind).unwrap_or(&none);
+        let flat = Flat::pack(record.why.as_ref().map(Reason::from), &record.rows, codes);
         Placed {
+            undeclared: self.plans.undeclared(record.kind, &flat),
             keys: self.plans.packed(record.kind, &flat),
             flat,
             extras: (!extras.is_empty()).then(|| Box::new(extras)),
@@ -74,6 +78,8 @@ pub struct MemoryState {
     next_id: i64,
     /// Each kind's index rows: which index, its key, and the record.
     indexes: OrdMap<KindCode, OrdSet<IndexRow>>,
+    /// Each kind's held records whose state is a code this build does not declare.
+    undeclared: OrdMap<KindCode, OrdSet<i64>>,
     /// How many held records' rows name each record.
     references: Names<usize>,
     /// The newest change of this host's own log naming each record.
@@ -132,6 +138,8 @@ pub(crate) struct Placed {
     pub change: OnceLock<u64>,
     /// Whether an entry or the snapshot read marked it unread.
     marked: bool,
+    /// Whether its state is a code this build does not declare.
+    undeclared: bool,
 }
 
 impl Placed {
@@ -203,6 +211,7 @@ impl MemoryState {
             ids: OrdMap::new(),
             next_id: 1,
             indexes: OrdMap::new(),
+            undeclared: OrdMap::new(),
             references: Names::default(),
             naming: Names::default(),
         }
@@ -271,6 +280,10 @@ impl MemoryState {
         self.kind(home, kind)?.deleted.get(name).map(|gone| gone.position)
     }
 
+    pub(crate) fn holds_any(&self, home: &str, kind: KindCode) -> bool {
+        self.kind(home, kind).is_some_and(|kind| !kind.records.is_empty())
+    }
+
     /// Every record `home` holds, deleted ones included.
     pub(crate) fn names<'a>(&'a self, home: &str) -> impl Iterator<Item = (KindCode, String)> + 'a {
         let kinds = self.logs.get(home).into_iter().flat_map(|log| &log.kinds);
@@ -288,18 +301,32 @@ impl MemoryState {
         ids.map(Iterator::collect).unwrap_or_default()
     }
 
+    /// `kind`'s index rows.
+    pub(crate) fn index(&self, kind: KindCode) -> Option<&OrdSet<IndexRow>> {
+        self.indexes.get(&kind)
+    }
+
+    /// The ids of `kind`'s held records whose state is a code this build does not declare.
+    pub(crate) fn undeclared(&self, kind: KindCode) -> Option<&OrdSet<i64>> {
+        self.undeclared.get(&kind)
+    }
+
+    /// The log held after `last`, by name; the first when that is none.
+    pub(crate) fn next_log(&self, last: Option<&str>) -> Option<&str> {
+        first_from(&self.logs, |log| last.is_some_and(|last| **log <= *last)).map(|(log, _)| &**log)
+    }
+
     /// The rows of `kind`'s index `at` whose key begins with `eq`, after `after`, in key order.
     pub(crate) fn index_rows<'a>(
         &'a self,
         kind: KindCode,
         at: usize,
-        eq: &[Value],
+        eq: &[Cell<'_>],
         after: Option<(Vec<Value>, i64)>,
     ) -> impl Iterator<Item = &'a IndexRow> + 'a {
-        let key = |values: &[Value]| IndexKey::of(at, values.iter().map(Cell::from));
-        let eq = key(eq);
+        let eq = IndexKey::of(at, eq.iter().copied());
         let from = match after {
-            Some((after, id)) => Bound::Excluded((key(&after), id)),
+            Some((after, id)) => Bound::Excluded((IndexKey::of(at, after.iter().map(Cell::from)), id)),
             None => Bound::Included((eq.clone(), i64::MIN)),
         };
         let rows = self.indexes.get(&kind).map(|rows| rows.range((from, Bound::Unbounded)));
@@ -423,6 +450,16 @@ impl MemoryState {
     /// Moves what else names a record of `kind` from `before` to `after`: its index rows, and the
     /// counts of the records its rows name.
     fn move_named(&mut self, kind: KindCode, before: Option<&Placed>, after: Option<&Placed>) {
+        let undeclared = |placed: Option<&Placed>| placed.filter(|placed| placed.undeclared).map(|placed| placed.id);
+        if undeclared(before) != undeclared(after) {
+            let ids = self.undeclared.entry(kind).or_default();
+            if let Some(id) = undeclared(before) {
+                ids.remove(&id);
+            }
+            if let Some(id) = undeclared(after) {
+                ids.insert(id);
+            }
+        }
         let keys = |placed: Option<&Placed>| placed.map_or(0, |placed| placed.keys.len());
         if keys(before) + keys(after) > 0 {
             let without = |key: &IndexKey, other: Option<&Placed>| other.is_none_or(|other| !other.keys.contains(key));
@@ -574,7 +611,7 @@ impl MemoryState {
             }
         }
         order.sort();
-        (self.ids, self.next_id, self.indexes) = (OrdMap::new(), 1, OrdMap::new());
+        (self.ids, self.next_id, self.indexes, self.undeclared) = (OrdMap::new(), 1, OrdMap::new(), OrdMap::new());
         for (home, kind) in order.iter().map(|(_, _, home, kind, _)| (home, *kind)).collect::<BTreeSet<_>>() {
             self.kind_mut(home, kind).ids = OrdSet::new();
         }
@@ -596,6 +633,9 @@ impl MemoryState {
             let placed = Arc::clone(slot);
             if !placed.keys.is_empty() {
                 self.indexes.entry(kind).or_default().extend(placed.keys.iter().map(|key| (key.clone(), id)));
+            }
+            if placed.undeclared {
+                self.undeclared.entry(kind).or_default().insert(id);
             }
             if own && placed.flat.items().next().is_some() {
                 let seq = placed.change.get().copied().unwrap_or(placed.position);

@@ -100,8 +100,6 @@ pub enum SubCommand {
     Wait(WaitArgs),
     /// Read structured daemon logs from this host or another
     Logs(LogsArgs),
-    /// Rank a running daemon's operations by what they have allocated since it started
-    Allocations(AllocationsArgs),
     /// Show fleet-wide host health without collapsing independent observations
     Fleet {
         #[command(subcommand)]
@@ -243,13 +241,6 @@ pub struct LogsArgs {
     /// Exact tracing module target and its children
     #[arg(long)]
     pub target: Option<String>,
-}
-
-#[derive(clap::Args)]
-pub struct AllocationsArgs {
-    /// Show this many operations, and the rest summed in one row
-    #[arg(long, default_value_t = 40)]
-    pub top: usize,
 }
 
 #[derive(clap::Args)]

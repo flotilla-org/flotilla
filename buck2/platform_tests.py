@@ -83,8 +83,6 @@ PLATFORMS = {
             # Reading another process's identity, which the daemon's caller rules
             # use; Linux tests the rules (flotilla-daemon's server::caller).
             ("//rigging:rigging-process-test-running", []),
-            # What becomes of an ending thread's counters.
-            "rigging-alloc",
             # Connecting to this host's daemon, whose service on macOS is launchd's.
             ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
         ],
@@ -109,7 +107,7 @@ PLATFORMS = {
             ("//drydock:drydock-host-test-transport", []),
             # Tender's Local Endpoints on named pipes, and pairing over the sshd
             # rigging/ci/tender/windows.ps1 provisions (TENDER_TEST_SSH).
-            "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types", "rigging-alloc",
+            "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types",
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),

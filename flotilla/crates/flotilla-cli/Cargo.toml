@@ -16,7 +16,6 @@ humantime = {workspace = true}
 bon = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 flotilla-client = {workspace = true}
-flotilla-tracing = {workspace = true}
 # `frontend::attach`: facets read from the daemon's described tables, reached through Tender.
 binnacle-core = {workspace = true}
 binnacle-described = {workspace = true}

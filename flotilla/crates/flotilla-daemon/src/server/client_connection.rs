@@ -10,10 +10,9 @@ use flotilla_agent::SharedAgentStateStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{CommandCaller, DaemonEvent, Message, QueryId, SurfaceDeclaration};
-use flotilla_schema::reads::operation;
 use flotilla_transport::message::MessageSession;
 use tokio::sync::{watch, Notify};
-use tracing::{error, info, warn, Instrument};
+use tracing::{error, info, warn};
 
 use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
@@ -88,7 +87,7 @@ impl ClientConnection {
         let mut event_rx = self.daemon.subscribe();
         let subscriptions = QuerySubscriptions::default();
         let event_subscriptions = Arc::clone(&subscriptions);
-        let events = async move {
+        let event_task = tokio::spawn(async move {
             loop {
                 match event_rx.recv().await {
                     Ok(event) => {
@@ -106,8 +105,7 @@ impl ClientConnection {
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-        };
-        let event_task = tokio::spawn(events.instrument(operation("client events")));
+        });
 
         let request_dispatcher = RequestDispatcher::new_with_caller(
             &self.daemon,

@@ -5,8 +5,6 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
-flotilla-schema = {workspace = true}
-rigging-alloc = {workspace = true}
 opentelemetry = {workspace = true, features = ["trace", "metrics"]}
 opentelemetry_sdk = {workspace = true, features = ["trace", "metrics"]}
 tracing-opentelemetry = {workspace = true}

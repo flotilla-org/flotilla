@@ -18,7 +18,6 @@ use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
     net::UnixStream,
 };
-use tracing::Instrument;
 
 use super::CallerAuth;
 use crate::server::caller::PeerCredential;
@@ -38,8 +37,7 @@ pub(in crate::server) async fn serve_sniffed(
     shutdown: impl Future<Output = ()> + Send,
 ) -> io::Result<()> {
     let policy = UnixConnectionPolicy::new(&stream, |peer| Caller::Custom(caller(PeerCredential::from_kernel(peer.uid, peer.pid))))?;
-    let serving = policy.serve_connection(Sniffed { first: Some(first_byte), stream: Tracked::new(stream) }, router, shutdown);
-    serving.instrument(flotilla_schema::reads::operation("HTTP connection")).await
+    policy.serve_connection(Sniffed { first: Some(first_byte), stream: Tracked::new(stream) }, router, shutdown).await
 }
 
 /// Replays the sniffed byte before the rest of the stream.

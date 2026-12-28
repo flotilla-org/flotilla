@@ -106,16 +106,6 @@ impl Exposition {
             "flotilla_account_limit_resets_at_seconds" => {
                 "When an account at a usage limit its harness reported resets, in Unix seconds; the account is named by its credential."
             }
-            "flotilla_allocated_bytes_total" => {
-                "Bytes each operation has allocated, those of the operations inside it not counted. With \
-                 flotilla_allocating_now_bytes, they add up to flotilla_process_allocated_bytes_total."
-            }
-            "flotilla_allocations_total" => "Allocations each operation has made; see flotilla_allocated_bytes_total.",
-            "flotilla_operation_freed_bytes_total" => "Bytes each operation has freed, whichever operation allocated them.",
-            "flotilla_operation_runs_total" => "Times each operation has started.",
-            "flotilla_process_allocated_bytes_total" => "Bytes this daemon has allocated.",
-            "flotilla_process_allocations_total" => "Allocations this daemon has made.",
-            "flotilla_allocating_now_bytes" => "Bytes allocated in operations running now that no operation is given yet.",
             _ => "Daemon load instrumentation; counters are cumulative and peaks are high-water marks since startup.",
         };
         self.families.entry(self.current.clone()).or_insert_with(|| format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
@@ -138,22 +128,6 @@ impl Exposition {
         self.sample(&format!("{name}_sum"), labels, histogram.sum_micros() as f64 / 1_000_000.0);
         self.sample(&format!("{name}_count"), labels, histogram.exported_count());
         self.number(&format!("{name}_max"), "gauge", labels, histogram.summary().max_micros as f64 / 1_000_000.0);
-    }
-    /// Operations are span names, some with a field of a fixed set of values.
-    fn allocations(&mut self, report: &flotilla_tracing::allocations::Report) {
-        let operations = report.operations.iter().map(|line| (line.operation.as_str(), line.allocated));
-        for (operation, allocated) in operations.chain([("outside any span", report.outside)]) {
-            let labels = format!(",operation=\"{}\"", escaped(operation));
-            self.number("flotilla_allocated_bytes_total", "counter", &labels, allocated.bytes);
-            self.number("flotilla_allocations_total", "counter", &labels, allocated.allocations);
-            self.number("flotilla_operation_freed_bytes_total", "counter", &labels, allocated.freed_bytes);
-        }
-        for line in &report.operations {
-            self.number("flotilla_operation_runs_total", "counter", &format!(",operation=\"{}\"", escaped(&line.operation)), line.runs);
-        }
-        self.number("flotilla_allocating_now_bytes", "gauge", "", report.running.bytes);
-        self.number("flotilla_process_allocated_bytes_total", "counter", "", report.total.bytes);
-        self.number("flotilla_process_allocations_total", "counter", "", report.total.allocations);
     }
     /// One caller's engine reads, by kind: callers are controller kinds and fixed task names.
     fn reads(&mut self, caller: &str, reads: &ReadCounts) {
@@ -204,7 +178,6 @@ fn render(
             out.number(name, "gauge", "", bytes);
         }
     }
-    out.allocations(&flotilla_tracing::allocations::report());
     if let Some(sync) = &local.blob_sync {
         out.number("flotilla_blob_sync_pending", "gauge", "", sync.pending_count);
         out.number("flotilla_blob_sync_failing", "gauge", "", u8::from(sync.last_error.is_some()));
@@ -606,32 +579,6 @@ mod tests {
             task.abort();
             let _ = task.await;
         }
-    }
-
-    // Behaviour: the lines of flotilla_allocated_bytes_total, one of them for what no operation
-    // did, and flotilla_allocating_now_bytes add up to flotilla_process_allocated_bytes_total.
-    #[test]
-    fn allocation_lines_add_up_to_the_process_total() {
-        use flotilla_tracing::allocations::{Allocated, OperationCost, Report};
-        let of = |bytes| Allocated { bytes, allocations: bytes / 10, freed_bytes: bytes / 2, frees: 1 };
-        let line = |operation: &str, bytes| OperationCost { operation: operation.into(), runs: 3, allocated: of(bytes) };
-        let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
-        out.allocations(&Report {
-            operations: vec![line("views.load", 700), line("GET /tables/{table}/rows", 200)],
-            outside: of(60),
-            running: of(40),
-            total: of(1_000),
-        });
-        let text = out.finish();
-        // Each line of the family `name`, its value after the last space.
-        let sum = |name: &str| -> u64 {
-            let lines = text.lines().filter(|line| line.starts_with(&format!("{name}{{")));
-            lines.map(|line| line.rsplit_once(' ').expect("a value").1.parse::<u64>().expect("a number")).sum()
-        };
-        assert_eq!(sum("flotilla_process_allocated_bytes_total"), 1_000);
-        assert_eq!(sum("flotilla_allocated_bytes_total") + sum("flotilla_allocating_now_bytes"), 1_000);
-        assert!(text.contains("flotilla_allocated_bytes_total{host=\"here\",operation=\"outside any span\"} 60"), "{text}");
-        assert!(text.contains("flotilla_operation_runs_total{host=\"here\",operation=\"views.load\"} 3"), "{text}");
     }
 
     /// A fleet tier that refuses every request.

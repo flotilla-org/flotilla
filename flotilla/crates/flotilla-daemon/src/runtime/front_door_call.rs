@@ -18,14 +18,13 @@ use flotilla_protocol::{
     result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
-use flotilla_schema::{reads::operation, Token};
+use flotilla_schema::Token;
 use futures::StreamExt;
 use http_body_util::BodyExt;
 use hyper::{body::Incoming, http::request::Builder, Response};
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
 use tokio_util::task::AbortOnDropHandle;
-use tracing::Instrument;
 
 use super::tender_link::TenderControl;
 
@@ -100,7 +99,7 @@ async fn send(
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-    let connection = AbortOnDropHandle::new(tokio::spawn(connection.instrument(operation("front door call"))));
+    let connection = AbortOnDropHandle::new(tokio::spawn(connection));
     // The caller's trace continues at the home.
     for (name, value) in flotilla_tracing::inject() {
         request = request.header(name, value);

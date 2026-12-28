@@ -84,6 +84,7 @@ impl<K> Hash for Ref<K> {
 // without a cycle through its own constants.
 impl<K: Kind> Columns for Ref<K> {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, required: bool) {
         layout.column(name, ColumnType::Ref, required);
@@ -125,6 +126,7 @@ impl<K: Kind> KeyColumn for Ref<K> {}
 
 impl<K: Kind> Element for Ref<K> {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout_row(layout: &mut Layout) {
         <Self as Columns>::layout(layout, "", true);

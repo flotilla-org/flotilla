@@ -7,8 +7,7 @@ use std::sync::Arc;
 use flotilla_engine_store::follow::Followed;
 use flotilla_engine_store::stream::Service;
 use flotilla_resources::lifecycle_reads::{ChangeCursor, RecordChange};
-use flotilla_schema::{reads::operation, KindCode};
-use tracing::Instrument;
+use flotilla_schema::KindCode;
 
 use super::{kind_cursor::KindCursor, reads::StoreReads, watch::EngineWatch};
 
@@ -57,14 +56,13 @@ impl RecordFeed {
     pub fn follow(&self, service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
         let mut watch = EngineWatch::start(service, self.codes.iter().copied()).map_err(|error| error.to_string())?;
         let (change, changes) = (self.change, self.changes.clone());
-        let following = async move {
+        Ok(tokio::spawn(async move {
             loop {
                 watch.woken().await;
                 // No follower is no reason to stop: one may subscribe later.
                 watch.take().into_iter().map(change).for_each(|change| drop(changes.send(change)));
             }
-        };
-        Ok(tokio::spawn(following.instrument(operation("record feed"))))
+        }))
     }
 
     /// A cursor over the kinds' changes from where `reads`' views stand now; none where the log

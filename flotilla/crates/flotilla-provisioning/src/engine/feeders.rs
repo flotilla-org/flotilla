@@ -195,7 +195,8 @@ impl FeederRecords for EngineFeeders {
 
     fn of_environment(&self, environment: &str) -> Result<Vec<FeederRecord>, String> {
         // One environment's feeders may be of many convoys: one that does not read costs itself.
-        let query = ProcessRequest::by_environment(&Ref::new(environment.to_owned(), self.home()));
+        let environment_ref = Ref::new(environment.to_owned(), self.home());
+        let query = ProcessRequest::by_environment(&environment_ref);
         self.reads
             .read(|read| {
                 let held = read.views().select::<_, Resource<Process>>(&query)?;

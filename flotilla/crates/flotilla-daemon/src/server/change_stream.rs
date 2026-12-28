@@ -17,15 +17,12 @@ use flotilla_engine_store::{
     stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
 };
 use flotilla_protocol::{versions::Interface, NodeId};
-use flotilla_schema::{
-    reads::{carry, operation},
-    Code, KindCode, Timestamp,
-};
+use flotilla_schema::{Code, KindCode, Timestamp};
 use flotilla_store::load_metrics::ReplicationLoadMetrics;
 use http_body_util::BodyExt;
 use tokio::io::AsyncWriteExt;
 use tokio_util::task::AbortOnDropHandle;
-use tracing::{debug, info, warn, Instrument};
+use tracing::{debug, info, warn};
 
 /// The wait before asking a door again after its first failed round in a row; each further one
 /// doubles it, up to [`MAX_BACKOFF`].
@@ -85,7 +82,7 @@ async fn get(door: &Path, target: &str, fleet: Option<&str>) -> Result<hyper::Re
         let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| format!("its front door: {error}"))?;
         let (mut sender, connection) =
             hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.map_err(|error| error.to_string())?;
-        tokio::spawn(connection.instrument(operation("front door call")));
+        tokio::spawn(connection);
         let mut request = hyper::Request::get(target)
             .header(hyper::header::HOST, "flotilla.local")
             .header(flotilla_protocol::versions::HEADER, Interface::Hosts.range().to_string());
@@ -275,8 +272,13 @@ impl Replication {
                 return;
             }
             info!(%home, door = %door.display(), "following a home through its front door");
-            let following = follow(Arc::clone(&self.daemon), home.to_owned(), door.clone(), self.holds.clone(), Arc::clone(&self.metrics));
-            let task = tokio::spawn(following.instrument(operation("replication follower")));
+            let task = tokio::spawn(follow(
+                Arc::clone(&self.daemon),
+                home.to_owned(),
+                door.clone(),
+                self.holds.clone(),
+                Arc::clone(&self.metrics),
+            ));
             followed.insert(home.to_owned(), Following { door, _task: AbortOnDropHandle::new(task) });
         }
         self.daemon.set_home_linked(&NodeId::new(home), true).await;
@@ -487,7 +489,7 @@ async fn install_spool(service: Arc<Service>, home: &str, mut spool: std::fs::Fi
         return Ok(Round::default());
     }
     let home = home.to_owned();
-    tokio::task::spawn_blocking(carry(move || {
+    tokio::task::spawn_blocking(move || {
         use std::io::{Read, Seek};
         spool.rewind().map_err(transport)?;
         let received = flotilla_schema::reads::within(&flotilla_schema::reads::caller("replication follower"), || {
@@ -510,7 +512,7 @@ async fn install_spool(service: Arc<Service>, home: &str, mut spool: std::fs::Fi
         // Replication writes the home's view: a reader after the round reads what it brought.
         flotilla_engine_store::views::Views::of(&service.store())?.bring_up(&home)?;
         Ok::<_, StoreError>(Round { received })
-    }))
+    })
     .await
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
