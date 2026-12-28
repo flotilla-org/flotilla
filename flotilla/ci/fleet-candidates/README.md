@@ -671,12 +671,34 @@ for the runner's configuration, Docker requirements and retained failure logs.
 The canary replaces the operator's manual fresh-crew post-roll launch check;
 real-host acceptance is performed after merge.
 
-### Linux build cache
+### Build cache
 
-The Linux job keeps the tree's tools (`.tools`), its `buck-out` and `.fleet-cache` under a
-`fleet-linux-v5-` key: a digest of the tree's `Cargo.lock` and `rust-toolchain.toml`. A run with
-a new key starts from the newest `v5` cache, builds, has Buck2 remove the outputs it did not use
-(`buck2 clean --stale=1d`), and saves once. Only a successful run saves. Darwin has no cache.
+Both jobs take what earlier candidates built from a shared Buck2 action cache
+(`buck2/cache.sh remote`, "The shared cache" in `buck2/README.md`), and store what they build. Two
+settings of the Forgejo repository turn it on:
+
+- the variable `FLEET_ACTION_CACHE`: the server's address, `grpcs://HOST:PORT`;
+- the secret `FLEET_ACTION_CACHE_AUTHORIZATION`: the authorization header's whole value, `Basic ` and
+  the base64 of `USER:PASSWORD`. Only the candidate jobs' build steps have it. Without it a job only reads.
+
+With no address, or no answer from the server, the build runs without the cache and its log says so.
+`buck2/cache_guard.py` runs it again without the cache when the server fails partway. The end of the
+build prints, for each Buck2 command, its actions, how many came from the cache and its time.
+
+An action's key holds a salt: the system and its compiler and library packages (on macOS the system's
+and Xcode's versions and Homebrew's packages), the toolchain pin and the checkout's path. A worker that
+differs in any of them starts afresh. The macOS runner gives each job another workspace folder, so
+that job builds in `/Users/Shared/fleet-candidate`.
+
+The server is bazel-remote 2.6.4, the version `buck2/cache.sh` pins:
+
+```sh
+bazel-remote --dir DIR --max_size GIB --grpc_address 0.0.0.0:9092 --http_address 127.0.0.1:9093 \
+  --tls_cert_file CERT --tls_key_file KEY --htpasswd_file FILE --allow_unauthenticated_reads
+```
+
+Its certificate must be one the workers trust. The password's hash must be a cheap one
+(`htpasswd -nB -C 5 writer`): `buck2/README.md` says why.
 
 Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
 (`cleat/ghostty/BUCK`).

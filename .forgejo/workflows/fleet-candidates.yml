@@ -49,31 +49,13 @@ jobs:
           test "$(git -C orchestration rev-parse FETCH_HEAD)" = "$FLEET_ORCHESTRATION_SHA"
           git -C orchestration checkout --detach FETCH_HEAD
 
-      - name: Fetch the commit and name its caches
-        id: dependency-inputs
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$FLEET_SCRIPTS/build-candidate.sh"
-          fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/tree"
-          digest="$(cat sources/tree/Cargo.lock sources/tree/rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)"
-          echo "key=fleet-linux-v5-$digest" >>"$GITHUB_OUTPUT"
-
-      - name: Restore dependency and compiler caches
-        id: dependency-cache
-        uses: https://code.forgejo.org/actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c
-        with:
-          path: |
-            .fleet-cache
-            sources/tree/.tools
-            sources/tree/buck-out
-          key: ${{ steps.dependency-inputs.outputs.key }}
-          restore-keys: fleet-linux-v5-
-
       - name: Build and verify the coordinated candidate
         env:
           # Read-only access to private pinned skill sources; no project write scope.
           GH_TOKEN: ${{ secrets.SKILL_SOURCES_READ_TOKEN }}
+          # The shared Buck2 action cache (flotilla/ci/fleet-candidates/README.md, "Build cache").
+          FLEET_ACTION_CACHE: ${{ vars.FLEET_ACTION_CACHE }}
+          FLEET_ACTION_CACHE_AUTHORIZATION: ${{ secrets.FLEET_ACTION_CACHE_AUTHORIZATION }}
         shell: bash
         run: |
           set -euo pipefail
@@ -122,36 +104,22 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # A cache restored from an older lock would otherwise carry its outputs on.
-      - name: Remove the outputs this build did not use
-        if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          source "$FLEET_SCRIPTS/setup-linux-toolchain.sh"
-          cd sources/tree
-          .tools/bin/buck2 clean --stale=1d
-          .tools/bin/buck2 kill
-
-      - name: Save dependency and compiler caches
-        if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
-        uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c
-        with:
-          path: |
-            .fleet-cache
-            sources/tree/.tools
-            sources/tree/buck-out
-          key: ${{ steps.dependency-inputs.outputs.key }}
-
   darwin:
     name: Darwin arm64 candidate
     runs-on: darwin-aarch64
     timeout-minutes: 120
+    env:
+      # The runner gives each job another workspace folder, and Buck2's outputs and the cache's salt
+      # name the checkout's path, so every job builds in this one.
+      FLEET_BUILD_ROOT: /Users/Shared/fleet-candidate
     steps:
       - name: Check out the orchestration scripts
         shell: /bin/bash -e {0}
         run: |
           set -euo pipefail
+          rm -rf "$FLEET_BUILD_ROOT"
+          mkdir "$FLEET_BUILD_ROOT"
+          cd "$FLEET_BUILD_ROOT"
           git init orchestration
           git -C orchestration remote add origin https://github.com/flotilla-org/flotilla.git
           git -C orchestration fetch --depth=1 origin "$FLEET_ORCHESTRATION_SHA"
@@ -172,15 +140,19 @@ jobs:
         env:
           # Read-only access to private pinned skill sources; no project write scope.
           GH_TOKEN: ${{ secrets.SKILL_SOURCES_READ_TOKEN }}
+          # The shared Buck2 action cache (flotilla/ci/fleet-candidates/README.md, "Build cache").
+          FLEET_ACTION_CACHE: ${{ vars.FLEET_ACTION_CACHE }}
+          FLEET_ACTION_CACHE_AUTHORIZATION: ${{ secrets.FLEET_ACTION_CACHE_AUTHORIZATION }}
         shell: /bin/bash -e {0}
         run: |
           set -euo pipefail
+          cd "$FLEET_BUILD_ROOT"
           "$FLEET_SCRIPTS/build-candidate.sh"
 
       - name: Upload seven-day Darwin candidate
         uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32
         with:
           name: fleet-candidate-darwin-aarch64
-          path: dist/
+          path: /Users/Shared/fleet-candidate/dist/
           retention-days: 7
           if-no-files-found: error
