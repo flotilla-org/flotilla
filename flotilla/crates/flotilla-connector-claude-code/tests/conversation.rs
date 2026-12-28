@@ -31,7 +31,8 @@ fn cases() -> Vec<Case> {
         .into_iter()
         .filter(|path| path.is_dir())
         .map(|directory| {
-            let transcript = files(&directory).into_iter().find(|path| path.extension().is_some_and(|e| e == "jsonl")).expect("a transcript");
+            let transcript =
+                files(&directory).into_iter().find(|path| path.extension().is_some_and(|e| e == "jsonl")).expect("a transcript");
             let events = fs::read(directory.with_extension("events.jsonl")).expect("the case's expected events");
             Case {
                 name: directory.file_name().expect("a name").to_string_lossy().into_owned(),
@@ -180,9 +181,7 @@ fn a_turns_start_and_end_are_said() {
             .collect()
     };
     let user = |text: &str| serde_json::json!({"type": "user", "uuid": text, "message": {"content": text}});
-    let agent = |stop: &str, block: serde_json::Value| {
-        serde_json::json!({"type": "assistant", "message": {"id": "m", "stop_reason": stop, "content": [block]}})
-    };
+    let agent = |stop: &str, block: serde_json::Value| serde_json::json!({"type": "assistant", "message": {"id": "m", "stop_reason": stop, "content": [block]}});
     let call = serde_json::json!({"type": "tool_use", "id": "c", "name": "Bash", "input": {}});
     let text = serde_json::json!({"type": "text", "text": "Done."});
     assert_eq!(said(&[user("Build."), agent("tool_use", call), agent("end_turn", text)]), ["running", "idle"]);

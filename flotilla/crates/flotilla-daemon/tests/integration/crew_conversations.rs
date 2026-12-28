@@ -68,12 +68,14 @@ fn address(home: &str, convoy: &str, role: &str, session: &str) -> Address {
 
 /// A turn as Claude Code writes it: a prompt, a call and its result, and an answer.
 fn turn(n: usize) -> Vec<Value> {
-    let agent = |id: String, stop: &str, block: Value| {
-        json!({"type": "assistant", "uuid": format!("u-{id}"), "message": {"id": id, "role": "assistant", "stop_reason": stop, "content": [block]}})
-    };
+    let agent = |id: String, stop: &str, block: Value| json!({"type": "assistant", "uuid": format!("u-{id}"), "message": {"id": id, "role": "assistant", "stop_reason": stop, "content": [block]}});
     vec![
         json!({"type": "user", "uuid": format!("prompt-{n}"), "message": {"role": "user", "content": format!("Prompt {n}.")}}),
-        agent(format!("call-{n}"), "tool_use", json!({"type": "tool_use", "id": format!("toolu-{n}"), "name": "Bash", "input": {"command": "ls"}})),
+        agent(
+            format!("call-{n}"),
+            "tool_use",
+            json!({"type": "tool_use", "id": format!("toolu-{n}"), "name": "Bash", "input": {"command": "ls"}}),
+        ),
         json!({"type": "user", "uuid": format!("result-{n}"), "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("toolu-{n}"), "content": "a file"}]}}),
         agent(format!("answer-{n}"), "end_turn", json!({"type": "text", "text": format!("Answer {n}.")})),
     ]
@@ -192,7 +194,9 @@ impl Viewer {
 /// The items of `events` that the test wrote, each by its seq and what it says.
 fn items(events: &[Event]) -> Vec<(u64, String)> {
     let item = |event: &Event| match event {
-        Event::TextMessageContent(text) if text.delta.starts_with("Prompt ") || text.delta.starts_with("Answer ") => Some(text.delta.clone()),
+        Event::TextMessageContent(text) if text.delta.starts_with("Prompt ") || text.delta.starts_with("Answer ") => {
+            Some(text.delta.clone())
+        }
         Event::ToolCallStart(call) => Some(call.tool_call_id.clone()),
         Event::ToolCallResult(result) => Some(format!("{}: {}", result.tool_call_id, result.content)),
         _ => None,
@@ -273,7 +277,11 @@ async fn a_crews_conversation_is_followed_resumed_paged_and_read_once_it_has_fin
     assert!(daemon.end_crew(&convoy, "coder"));
     let (ended, broke) = viewer.rest().await;
     assert_eq!(broke, None, "the stream closes with the session");
-    assert!(matches!(ended.last(), Some(Event::StateSnapshot(state)) if state.snapshot == "idle") || ended.iter().any(|e| matches!(e, Event::RunFinished(_))), "{ended:?}");
+    assert!(
+        matches!(ended.last(), Some(Event::StateSnapshot(state)) if state.snapshot == "idle")
+            || ended.iter().any(|e| matches!(e, Event::RunFinished(_))),
+        "{ended:?}"
+    );
     crew.ended(&daemon).await;
 
     let mut finished = Viewer::open(&door, &crew, "").await;
@@ -299,7 +307,12 @@ async fn a_crew_on_another_host_is_followed_through_that_host() {
     let crew = Crew::of(&hosts.here, &hosts.there.home(), &convoy).await;
     let (here, there) = (Door::of(&hosts.here), Door { relays: true, ..Door::of(&hosts.there) });
     crew.writes(&hosts.here, &(0..20).flat_map(turn).collect::<Vec<_>>());
-    hosts.there.wait_row("the session known there", "agent_session", "", |row| text(row, "resource.name") == crew.session && !text(row, "thread_id").is_empty()).await;
+    hosts
+        .there
+        .wait_row("the session known there", "agent_session", "", |row| {
+            text(row, "resource.name") == crew.session && !text(row, "thread_id").is_empty()
+        })
+        .await;
 
     let mut viewer = Viewer::open(&there, &crew, "").await;
     let read = whole(&there, &crew, &mut viewer, "answer-19", 7).await;
@@ -334,7 +347,11 @@ async fn a_conversation_that_cannot_be_shown_says_why() {
     assert_eq!((status, why.contains("no_conversation")), (StatusCode::NOT_FOUND, true), "{why}");
     let (status, why) = refusals(session.to_string(), "?before=9").await;
     assert_eq!((status, why.contains("no_conversation")), (StatusCode::NOT_FOUND, true), "{why}");
-    for unknown in [address(&daemon.home(), &convoy, role, "nobody#1").to_string(), address("elsewhere", &convoy, role, name).to_string(), "nothing".to_owned()] {
+    for unknown in [
+        address(&daemon.home(), &convoy, role, "nobody#1").to_string(),
+        address("elsewhere", &convoy, role, name).to_string(),
+        "nothing".to_owned(),
+    ] {
         let (status, why) = refusals(unknown, "").await;
         assert_eq!((status, why.contains("unknown_session")), (StatusCode::NOT_FOUND, true), "{why}");
     }
@@ -374,7 +391,9 @@ async fn a_cleared_session_is_read_from_its_new_thread() {
     let terminal = crate::crew_terminal(&daemon, &convoy, "coder").await;
     let payload = json!({ "session_id": cleared, "source": "clear" }).to_string();
     let terminal = AgentHookTerminalRef { namespace: "flotilla".into(), session_name: text(&terminal, "launch_of").to_owned() };
-    daemon.agent_hook(flotilla_agent::hook_event("claude-code", "session-start", payload.as_bytes(), Some(terminal), None).expect("a hook")).await;
+    daemon
+        .agent_hook(flotilla_agent::hook_event("claude-code", "session-start", payload.as_bytes(), Some(terminal), None).expect("a hook"))
+        .await;
     assert!(viewer.rest().await.1.is_some(), "it breaks off");
     let mut back = Viewer::open(&door, &crew, &format!("?after={last}")).await;
     assert_eq!(back.snapshot, Some(Snapshot { earlier_items: 0, oldest_seq: 1 }));

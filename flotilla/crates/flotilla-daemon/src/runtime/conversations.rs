@@ -522,8 +522,7 @@ fn translated(conversation: &dyn Conversation, thread: &ThreadId, bytes: &[u8], 
     }
     let read_from = |start: u64| {
         let mut reading = conversation.translate(thread);
-        let mut events: Vec<Event> =
-            lines.iter().filter(|(at, _)| *at >= start).flat_map(|(at, line)| reading.line(*at, line)).collect();
+        let mut events: Vec<Event> = lines.iter().filter(|(at, _)| *at >= start).flat_map(|(at, line)| reading.line(*at, line)).collect();
         if ended {
             events.extend(reading.end(end));
         }

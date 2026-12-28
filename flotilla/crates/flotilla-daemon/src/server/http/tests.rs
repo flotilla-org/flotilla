@@ -1051,6 +1051,24 @@ async fn root_document_links_only_what_is_served() {
     assert_eq!(daemon.call(CallerAuth::Anonymous, get("/")).await.status, StatusCode::UNAUTHORIZED);
 }
 
+// A conversation is read by whoever reads the tables, and refused to the rest as those are.
+#[tokio::test]
+async fn a_conversation_is_refused_to_whom_the_tables_are() {
+    let daemon = Incarnation::new();
+    let session = "/v1/conversations/host%3Ah%2Fconvoy%3Ac%2Frole%3Ar%2Fsession%3As%25231/events";
+    for caller in [CallerAuth::Anonymous, environment(), CallerAuth::Socket(None), CallerAuth::Bearer] {
+        let tables = daemon.call(caller.clone(), get("/tables")).await;
+        for target in [session.to_owned(), format!("{session}?before=9")] {
+            let read = daemon.call(caller.clone(), get_accepting(&target, "application/json, application/jsonl")).await;
+            match tables.status {
+                // These routes read no conversations, which only one let in is told.
+                StatusCode::OK => assert_eq!(read.status, StatusCode::SERVICE_UNAVAILABLE),
+                refused => assert_eq!((read.status, read.json()), (refused, tables.json())),
+            }
+        }
+    }
+}
+
 // A browser is sent to the fleet's link prefix; with no fleet named and no prefix, it gets JSON.
 #[tokio::test]
 async fn root_document_redirects_browsers_through_the_link_prefix() {

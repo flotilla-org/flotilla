@@ -85,7 +85,9 @@ pub(super) async fn events(
         }
         Unserved::At(home) => {
             let target = uri.path_and_query().map_or(uri.path(), |target| target.as_str());
-            relayed(daemon, &home, target, &headers).await.unwrap_or_else(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why))
+            relayed(daemon, &home, target, &headers)
+                .await
+                .unwrap_or_else(|why| refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why))
         }
     }
 }

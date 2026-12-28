@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use conversation_events::{
     Custom, Event, Origin, ReasoningMessageContent, ReasoningMessageEnd, ReasoningMessageStart, Role, RunFinished, RunStarted,
-    StateSnapshot, TextMessageContent, TextMessageEnd, TextMessageStart, ToolCallArgs, ToolCallEnd, ToolCallResult, ToolCallStart, ToolKind,
-    ToolStatus, Truncated, ANSI, COMPACTION, DIFF, PLAIN, STATUS, STATUS_IDLE, STATUS_RUNNING,
+    StateSnapshot, TextMessageContent, TextMessageEnd, TextMessageStart, ToolCallArgs, ToolCallEnd, ToolCallResult, ToolCallStart,
+    ToolKind, ToolStatus, Truncated, ANSI, COMPACTION, DIFF, PLAIN, STATUS, STATUS_IDLE, STATUS_RUNNING,
 };
 use flotilla_agent_connector::{Conversation, Start, ThreadId, Translate};
 use serde::{
@@ -227,9 +227,7 @@ impl Thread {
 
     fn message(&mut self, role: Role, message_id: &str, text: &str, origin: Option<Origin>) {
         let id = || message_id.to_owned();
-        self.push(ITEM, |thread_id, seq| {
-            Event::TextMessageStart(TextMessageStart { thread_id, seq, message_id: id(), role, origin })
-        });
+        self.push(ITEM, |thread_id, seq| Event::TextMessageStart(TextMessageStart { thread_id, seq, message_id: id(), role, origin }));
         self.push(ITEM + 1, |thread_id, seq| {
             Event::TextMessageContent(TextMessageContent { thread_id, seq, message_id: id(), delta: text.to_owned() })
         });
@@ -302,7 +300,8 @@ impl Thread {
                     self.cancelled |= interrupt;
                 }
                 Class::Command => {
-                    let name = tag_value(text, "command-name").filter(|name| !name.is_empty()).or_else(|| tag_value(text, "command-message"));
+                    let name =
+                        tag_value(text, "command-name").filter(|name| !name.is_empty()).or_else(|| tag_value(text, "command-message"));
                     let name = name.unwrap_or_default().trim_start_matches('/');
                     self.custom(COMMAND, json!({"name": name, "args": tag_value(text, "command-args"), "body": text}));
                 }
@@ -535,9 +534,8 @@ impl<'a> UserContent<'a> {
 
 /// Whether a line starts a turn: something for the agent to answer came on its own.
 fn opens_turn(record: &Value, content: &UserContent) -> bool {
-    let opener = |class: Class| {
-        matches!(class, Class::Prompt | Class::Sdk | Class::Notification | Class::Peer | Class::Command | Class::Image)
-    };
+    let opener =
+        |class: Class| matches!(class, Class::Prompt | Class::Sdk | Class::Notification | Class::Peer | Class::Command | Class::Image);
     content.results.is_empty() && record["isMeta"] != true && content.blocks.iter().any(|(class, _)| opener(*class))
 }
 
