@@ -110,6 +110,7 @@ impl Stage {
     pub fn reset(&mut self) {
         self.mode = 0;
     }
+    #[cfg(test)]
     pub fn draw(&mut self, mesh: &mut Mesh, s: &Scene) -> (Snapshot, bool) {
         let frame = self.advance(mesh, s);
         let p = s.pose;
@@ -288,13 +289,11 @@ struct PosedFrame {
     changed: bool,
 }
 
-#[cfg(test)]
 #[derive(Default)]
 pub(super) struct SharedPose {
     last: Option<PosedFrame>,
-    advances: u64,
+    pub(super) advances: u64,
 }
-#[cfg(test)]
 impl SharedPose {
     pub(super) fn draw(&mut self, stage: &mut Stage, mesh: &mut Mesh, s: &Scene) -> (Snapshot, bool) {
         let p = s.pose;
