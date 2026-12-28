@@ -14,7 +14,7 @@ build() {
 build ocean raise refractFront focusFront evening skyScreen openSky sea meniscus
 build mips halve
 build shoal clearCells spawn deposit advance choose offsets scatterFish fishView fishShadow silver
-build medium cover gather settle immerse
+build medium cover gather gatherPaired settle immerse
 build medium_samples cover immerse
 build medium_alpha cover immerse
 build living cover carry snow mote bubble pearl bell veil strand filament stem zooid clone lure star

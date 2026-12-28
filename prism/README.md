@@ -43,6 +43,8 @@ input and presentation targets.
 
 See [Adding to a running world](docs/live-contributions.md) for the proposed
 composition roadmap, from a local rehearsal to audience contributions.
+The next [scene handover trial](docs/scene-handover.md) follows one moving
+object between worlds while another observer stays behind.
 
 ## Verify from the repository root
 

@@ -19,3 +19,15 @@ World nor Core depends on this crate. The viewers supply the lockfiles.
 
 Run [Small Hours](../small-hours/README.md) to exercise the window on
 Metal. Linux builds enable Vulkan with X11 and Wayland.
+
+### Optional display receipts on macOS
+
+The display feature exposes the Metal layer and receipt handles used by
+Helm. A standalone WindowSurface uses the instrumented layer only when
+built with that feature and launched with PRISM_PRESENT_TRACE set. The
+ordinary path still asks wgpu to create the window surface. This is an
+opt-in probe that replaces the layer, so repeat important timings without
+instrumentation too. The layer is attached on the AppKit event thread.
+Only the receipt ledger survives outstanding callbacks. It owns neither a
+window nor a drawable. The first 2047 acquired drawables can be queried.
+Serial zero is reserved. No per-frame terminal output is required.

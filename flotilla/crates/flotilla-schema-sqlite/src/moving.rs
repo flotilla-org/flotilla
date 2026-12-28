@@ -481,7 +481,7 @@ fn write_log(
         for (kind, (mut records, deleted)) in kinds {
             records.sort_by(|left, right| left.record.name.cmp(&right.record.name));
             let deleted = deleted.iter().map(|(name, position)| (name.as_str(), *position));
-            parts.push(codec.write(kind, &records, deleted).map_err(StoreError::from)?);
+            parts.push(codec.write(kind, records, deleted).map_err(StoreError::from)?);
         }
         parts.sort_by(|left, right| left.kind.cmp(&right.kind));
         write(vec![LogStep::Replace(FullCopy { log: home.to_owned(), position, saved_at: now(), parts, documents, carried: Vec::new() })])?;
@@ -543,7 +543,7 @@ fn compare_log(
                     None => Some("the record is missing"),
                     Some(new) if new.record.rows != held.record.rows => Some("the record's rows"),
                     Some(new) if new.record != held.record => Some("the record's position, creation or cause"),
-                    Some(new) if *new != *held => Some("whether the record is unread, or what of it this build does not know"),
+                    Some(new) if new != *held => Some("whether the record is unread, or what of it this build does not know"),
                     Some(_) => None,
                 };
                 if let Some(what) = what {

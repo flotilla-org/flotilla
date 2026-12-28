@@ -1,0 +1,26 @@
+# Keep windowing and input independent of the engine workspace.
+[workspace]
+
+[package]
+name = "moth"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["live"]
+live = ["dep:prism-native-surface", "dep:winit"]
+
+[dependencies]
+prism-outlines = { path = "outlines" }
+pollster = "0.4"
+prism-world = { path = "../../crates/world" }
+prism-capture = { path = "../../crates/capture" }
+prism-native-surface = { path = "../native-surface", optional = true }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"], optional = true }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+glam = "0.33"
+bytemuck = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }

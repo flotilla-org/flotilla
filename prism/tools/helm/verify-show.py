@@ -100,6 +100,10 @@ def run(root, binary, name, mode, proof=False, record=None, movie=False):
                HELM_RECORD=str(record or root / (name+'.json')))
     if os.environ.get('HELM_SHARE') == '1':
         env['HELM_SHARE'] = '1'
+    if os.environ.get("HELM_FLOAT_PEER") == "1":
+        env["HELM_FLOAT_PEER"] = "1"
+    if os.environ.get("HELM_PASSIVE_PEER") == "1":
+        env["HELM_PASSIVE_PEER"] = "1"
     if os.environ.get('HELM_DIRECT_CLOSE') == '1':
         env['HELM_DIRECT_CLOSE'] = '1'
     if mode == 'denied':
