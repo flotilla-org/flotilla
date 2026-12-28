@@ -776,7 +776,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
     async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
         // The convoy's environments are those held for its works' launches; an ended one's backing was
         // torn down or observed gone.
-        let vessels = &convoy.admission.workflow_snapshot.vessels;
+        let vessels = &convoy.workflow().vessels;
         let works = vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
         let convoy_name = convoy.name.clone();
         let reads = self.daemon.lifecycle_reads();
@@ -799,7 +799,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
                 return Ok(());
             }
             let local_host_id = CanonicalHostId::resolved(&self.local_host_ref);
-            let home = convoy.admission.placement_decision.as_ref().map(|decision| &decision.target_host.reference);
+            let home = convoy.placement().map(|decision| &decision.target_host.reference);
             if home != Some(&local_host_id) || !*self.local_backing_observed.borrow() {
                 return Err("no backing environment evidence is available".to_string());
             }
@@ -889,5 +889,5 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
 /// Whether `vessel`'s work is known to have no repository.
 fn without_repositories(vessel: &vessel_reads::VesselRead) -> bool {
     let scope = vessel.requirement().and_then(|requirement| requirement.repository_refs.as_ref());
-    vessel.convoy.as_ref().is_some_and(|convoy| scope.map_or(convoy.admission.repositories.is_empty(), |scope| scope.is_empty()))
+    vessel.convoy.as_ref().is_some_and(|convoy| scope.map_or(convoy.repositories().is_empty(), |scope| scope.is_empty()))
 }

@@ -26,6 +26,7 @@ use crate::{
     effect::Op,
     error::{Malformed, StoreError},
     query::page_limit,
+    quote_ident,
     record::{Applied, CarriedEntry, ResourceId, Snapshot, Stamp},
     shared::{
         check_kind_columns, dictionary_predates_domains, log_predates_changes, schema_ddl, sync_views, view_as_declared, CHANGE_APPEND,
@@ -993,7 +994,8 @@ impl Ctx<'_> {
     /// by a version update when the ops name only child rows. Returns `false` when the root row
     /// is not at `expected`, so the caller can tell a conflict from a missing resource. A `Set` of
     /// a child row that does not exist is `NoRecord`. A label-plus-data state's fields are set by
-    /// one statement, so its per-label CHECK holds after it.
+    /// one statement, so its per-label CHECK holds after it; so are the root's plain fields, for a
+    /// rule between them.
     fn execute(
         &mut self,
         code: KindCode,
@@ -1010,8 +1012,40 @@ impl Ctx<'_> {
             }
         }
         let moved = Some(sequence);
+        let sets: Vec<(usize, &Vec<Value>)> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Set { table: 0, field, values, .. } => Some((*field, values)),
+                _ => None,
+            })
+            .collect();
+        if sets.len() > 1 {
+            let Some(at) = expected else { return Ok(false) };
+            let mut params = vec![SqlValue::Integer(sequence)];
+            let mut columns = Vec::new();
+            for (field, values) in &sets {
+                let target = &self.sql(code)?.tables[0];
+                let span = target.fields[*field].columns.clone();
+                let start = target.key_len + span.start;
+                columns.extend(target.columns[start..target.key_len + span.end].iter().map(|column| quote_ident(&column.name)));
+                params.extend(self.params(code, 0, start, values)?);
+            }
+            let assigned: Vec<String> = columns.iter().enumerate().map(|(n, column)| format!("{column} = ?{}", n + 2)).collect();
+            let (table, next) = (quote_ident(&self.sql(code)?.tables[0].name), columns.len() + 2);
+            let sql = format!(
+                "UPDATE {table} SET \"version\" = ?1, {} WHERE \"id\" = ?{next} AND \"version\" = ?{}",
+                assigned.join(", "),
+                next + 1
+            );
+            params.extend([SqlValue::Integer(id.0), SqlValue::Integer(at)]);
+            if !self.row_written(code, &sql, params, 0, &[])? {
+                return Ok(false);
+            }
+            expected = moved;
+        }
         for op in ops {
             match op {
+                Op::Set { table: 0, .. } if sets.len() > 1 => {}
                 Op::Root { values } => {
                     let mut params = vec![SqlValue::Integer(id.0), SqlValue::Integer(sequence)];
                     params.extend(self.params(code, 0, 0, values)?);

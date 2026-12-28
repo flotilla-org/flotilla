@@ -139,7 +139,7 @@ impl EngineState for SqliteState {
     }
 
     fn knows(&self, kind: &str) -> bool {
-        self.codec.knows(kind).is_some()
+        self.codec.knows(kind).is_some() || self.codec.retired(kind)
     }
 
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {
@@ -222,7 +222,7 @@ impl EngineState for SqliteState {
         // Every part is read before anything is written: one that cannot be read leaves the state.
         let mut extras = Extras::default();
         let mut kinds = BTreeMap::new();
-        for part in parts {
+        for part in parts.iter().filter(|part| !self.codec.retired(&part.kind)) {
             let duplicate =
                 || StateError::Snapshot { log: log.to_owned(), kind: part.kind.clone(), reason: "a second part of the kind".into() };
             match self.codec.knows(&part.kind) {

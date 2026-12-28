@@ -105,8 +105,7 @@ pub enum UnmetSettlementExpectation {
 pub fn target_mismatches(convoy: &ConvoyRead, checkouts: &BTreeMap<String, CheckoutRecord>) -> Vec<super::TargetMismatch> {
     convoy
         .launch
-        .admission
-        .repositories
+        .repositories()
         .iter()
         .filter_map(|repository| {
             let evidence = checkouts
@@ -419,13 +418,8 @@ fn evaluate_exit_with_disposition(
     for name in expected {
         match checkouts.get(&name) {
             None => {
-                let adopted = convoy
-                    .launch
-                    .admission
-                    .adopted_checkout_refs
-                    .iter()
-                    .find(|(_, adopted)| **adopted == name)
-                    .map(|(repository, _)| repository);
+                let adopted =
+                    convoy.launch.adopted_checkouts().iter().find(|(_, adopted)| **adopted == name).map(|(repository, _)| repository);
                 unread(UnmetSettlementExpectation::MissingCheckout { checkout: name }, adopted)
             }
             Some(checkout) if !checkout.reading.is_ready() && !checkout.reading.ended() => {
@@ -475,10 +469,10 @@ fn unheld_declared_repositories(convoy: &ConvoyRead, held: &BTreeMap<String, Che
     for vessel in &convoy.workflow().vessels {
         match &vessel.repository_refs {
             Some(scope) => declared.extend(scope.iter().cloned()),
-            None => declared.extend(convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone())),
+            None => declared.extend(convoy.launch.repositories().iter().map(|repository| repository.repo_ref.clone())),
         }
     }
-    for repository in convoy.launch.admission.adopted_checkout_refs.keys() {
+    for repository in convoy.launch.adopted_checkouts().keys() {
         declared.remove(repository);
     }
     for checkout in held.values() {
@@ -501,7 +495,7 @@ fn ended_readers(convoy: &ConvoyRead, vessels: &[VesselRecord], repository: &Rep
         .iter()
         .filter(|vessel| match &vessel.repository_refs {
             Some(scope) => scope.contains(repository),
-            None => convoy.launch.admission.repositories.iter().any(|declared| &declared.repo_ref == repository),
+            None => convoy.launch.repositories().iter().any(|declared| &declared.repo_ref == repository),
         })
         .map(|vessel| vessel.name.as_str())
         .collect::<Vec<_>>();

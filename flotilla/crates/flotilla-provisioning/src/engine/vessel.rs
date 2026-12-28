@@ -332,7 +332,7 @@ impl VesselRecords for EngineVessels {
                         .admission(|bytes| AdmissionDocument::decode(convoy, bytes))
                         .map_err(|error| ReadError::new(format!("convoy {convoy}'s admission: {error}")))?;
                     let id = ConvoyId::new(convoy, &*found.home);
-                    for work in &admission.workflow_snapshot.vessels {
+                    for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
                         let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
                         for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, &launch_of.into()))? {
                             launches.push(record(view));

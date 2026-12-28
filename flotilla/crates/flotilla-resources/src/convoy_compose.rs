@@ -43,8 +43,7 @@ pub(crate) fn joined(
     let vessels = reads.vessels()?;
     // Each work's newest launch at each home, read by key in one read: only the newest is joined.
     let homes: BTreeSet<&str> = records.iter().map(|record| record.home.as_str()).collect();
-    let works: BTreeSet<&str> =
-        records.iter().flat_map(|record| record.admission.workflow_snapshot.vessels.iter().map(|work| work.name.as_str())).collect();
+    let works: BTreeSet<&str> = records.iter().flat_map(|record| record.workflow().vessels.iter().map(|work| work.name.as_str())).collect();
     let wanted: Vec<(String, String)> = homes
         .iter()
         .flat_map(|home| works.iter().map(|work| (home.to_string(), crate::vessel_resource_name(crate::convoy::launch_of(name), work))))
@@ -55,7 +54,7 @@ pub(crate) fn joined(
     let every = if records.iter().any(|record| record.standing()) { vessels.of_convoy(name)? } else { Vec::new() };
     let mut joined_vessels = BTreeSet::new();
     for record in records {
-        for work in &record.admission.workflow_snapshot.vessels {
+        for work in &record.workflow().vessels {
             let newest = launches
                 .iter()
                 .filter(|vessel| vessel.convoy_home == record.home && vessel.work() == work.name)
@@ -106,7 +105,7 @@ fn join(
     sessions_of: impl Fn(&str) -> Vec<CrewLaunch>,
 ) -> Joined {
     let mut joined = Joined::default();
-    for requirement in &record.admission.workflow_snapshot.vessels {
+    for requirement in &record.workflow().vessels {
         if record.standing() {
             let own: Vec<VesselRecord> = every.iter().filter(|vessel| vessel.convoy_home == record.home).cloned().collect();
             let work = WorkLaunches::of(&requirement.name, &own, record.relaunches(&requirement.name));

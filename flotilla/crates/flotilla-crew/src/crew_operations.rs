@@ -46,7 +46,7 @@ impl ConvoySubjects {
         let repositories = self.repositories.listed(namespace).await.map_err(|error| error.to_string())?;
         let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
         Ok(flotilla_resources::convoy_reference_context(
-            &convoy.launch.admission.repositories,
+            convoy.launch.repositories(),
             Some(&convoy.launch.project),
             project.as_ref().map(|project| &project.spec),
             &forges,
@@ -77,7 +77,7 @@ impl ConvoySubjects {
     pub async fn unlink(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
         let convoy = convoy_reads::held(self.reads.as_ref(), convoy_name)?;
         let subject = self.reference_context(namespace, &convoy).await?.parse(reference)?;
-        if convoy.launch.admission.subjects.iter().any(|entry| entry.subject == subject) {
+        if convoy.launch.declared_subjects().iter().any(|entry| entry.subject == subject) {
             return Err("declared convoy subjects cannot be unlinked; change the convoy spec".to_string());
         }
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)

@@ -140,13 +140,14 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
     let ledger = (PromiseId(0), promise("template/coder/decision-ledger".into(), "decision-ledger"));
     let prs = PRS.map(|id| (PromiseId(id), promise(format!("pr-{id}"), "pr")));
     ConvoyRequest {
+        wanted: None,
         started_by: None,
         title: None,
         branches: Vec::new(),
         role: String::new(),
         launch_of: "fix-it".into(),
-        workflow_ref: "single".into(),
-        admission: Frozen::new(AdmissionBytes::new(document.encode().expect("encode"))).expect("freeze"),
+        workflow_ref: Some("single".into()),
+        admission: Some(Frozen::new(AdmissionBytes::new(document.encode().expect("encode"))).expect("freeze")),
         project: project(),
         promises: [ledger].into_iter().chain(prs).collect(),
         duties: Default::default(),
@@ -160,7 +161,7 @@ fn request(document: AdmissionDocument) -> ConvoyRequest {
             supervised_by: operator(),
         }],
         priority: Priority(1),
-        kinds: Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger", "pr"]).expect("freeze"),
+        kinds: Some(Catalog::resolve(&stock(), &[]).expect("stock").freeze(["decision-ledger", "pr"]).expect("freeze")),
         features: Default::default(),
     }
 }

@@ -107,7 +107,13 @@ fn standing_subject(ensure: &ResourceObject<ConvoyEnsure>) -> Subject {
 /// The configuration that admitted standing convoy `convoy`, or a roll applied to it last, by its
 /// hash; empty when its admission recorded none.
 fn admitted_config(convoy: &ConvoyRecord) -> Result<String, String> {
-    Ok(convoy.admission.ensure_admission.as_ref().map(ensure_config_hash).transpose()?.unwrap_or_default())
+    Ok(convoy
+        .admission
+        .as_ref()
+        .and_then(|admission| admission.ensure_admission.as_ref())
+        .map(ensure_config_hash)
+        .transpose()?
+        .unwrap_or_default())
 }
 
 /// Whether a work of open standing convoy `convoy` failed: its current crew
@@ -1127,7 +1133,8 @@ impl EnsurePass<'_> {
         convoy: &ConvoyRecord,
         mut changes: Vec<String>,
     ) -> Vec<String> {
-        let admitted = convoy.admission.ensure_admission.iter().flat_map(|admitted| &admitted.repositories);
+        let admitted =
+            convoy.admission.iter().filter_map(|admission| admission.ensure_admission.as_ref()).flat_map(|admitted| &admitted.repositories);
         let keys: BTreeSet<String> = ensure.spec.repositories.iter().chain(admitted).map(ToString::to_string).collect();
         for key in keys.iter().filter(|key| !key.is_empty()) {
             if !changes.iter().any(|change| change.contains(key)) {
@@ -1501,8 +1508,8 @@ mod tests {
             // Named as admission names a standing role's launches.
             let standing = standing_name(&ensure.spec.project_ref, &ensure.spec.role).expect("standing name");
             let mut convoy = flotilla_engine_convoys_testkit::convoy(&standing, spec, workflow);
-            Arc::make_mut(&mut convoy.admission).ensure_admission = Some(ensure.spec.clone());
-            Arc::make_mut(&mut convoy.admission).provenance = annotations;
+            convoy.admission_mut().expect("started").ensure_admission = Some(ensure.spec.clone());
+            convoy.admission_mut().expect("started").provenance = annotations;
             let launch = self.home().convoys.launch(convoy).await;
             self.launches.lock().expect("launches").push(launch.clone());
             if self.fails_after_create.load(Ordering::SeqCst) {
@@ -1615,7 +1622,7 @@ mod tests {
                     ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).role(role).build(),
                     flotilla_engine_convoys_testkit::single_agent(ensure),
                 );
-                Arc::make_mut(&mut convoy.admission).provenance = BTreeMap::from([(ENSURED_FROM_ANNOTATION.into(), ensure.into())]);
+                convoy.admission_mut().expect("started").provenance = BTreeMap::from([(ENSURED_FROM_ANNOTATION.into(), ensure.into())]);
                 let launch = home.convoys.launch(convoy).await;
                 if index < 300 || index == 310 {
                     home.convoys.path().fail(&home.convoy(&launch).launch, "operator", "failed").await.expect("end the generation");

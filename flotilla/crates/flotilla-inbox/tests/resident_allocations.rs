@@ -169,13 +169,14 @@ fn calibrate() {
                 use flotilla_state_machines::machines::convoy::*;
                 let owner = SeatName::new("coder", "");
                 flotilla_schema::Frozen::new(MessageBody::Request(RequestBody::Convoy(Box::new(ConvoyRequest {
+                    wanted: None,
                     started_by: None,
                     title: None,
                     branches: Vec::new(),
                     role: String::new(),
                     launch_of: "c".into(),
-                    workflow_ref: "w".into(),
-                    admission: flotilla_schema::Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze"),
+                    workflow_ref: Some("w".into()),
+                    admission: Some(flotilla_schema::Frozen::new(AdmissionBytes::new(Vec::new())).expect("freeze")),
                     project: address("project:test"),
                     promises: [(
                         PromiseId(0),
@@ -199,7 +200,7 @@ fn calibrate() {
                         supervised_by: inbox(),
                     }],
                     priority: Priority(1),
-                    kinds: flotilla_schema::Frozen::new(PromiseKinds::default()).unwrap(),
+                    kinds: Some(flotilla_schema::Frozen::new(PromiseKinds::default()).unwrap()),
                     features: Default::default(),
                 }))))
                 .unwrap()

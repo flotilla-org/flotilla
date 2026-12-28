@@ -89,7 +89,7 @@ impl VesselRead {
     /// The checkouts its convoy adopted of its repositories.
     pub fn adopted_checkouts(&self) -> impl Iterator<Item = (&RepositoryKey, &String)> {
         let scope = self.requirement().map(|requirement| requirement.repository_refs.as_ref());
-        let adopted = self.convoy.iter().flat_map(|convoy| &convoy.admission.adopted_checkout_refs);
+        let adopted = self.convoy.iter().flat_map(|convoy| convoy.adopted_checkouts());
         adopted.filter(move |(repository, _)| scope.is_some_and(|scope| scope.is_none_or(|scope| scope.contains(repository))))
     }
 
@@ -100,7 +100,7 @@ impl VesselRead {
 }
 
 fn requirement_of<'a>(convoy: &'a ConvoyRecord, work: &str) -> Option<&'a VesselRequirement> {
-    convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == work)
+    convoy.workflow().vessels.iter().find(|requirement| requirement.name == work)
 }
 
 /// Launch `name` at this home, else at whichever home holds it, ended or not.
@@ -282,7 +282,7 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
     let made = requirement.map(|(convoy, _, requirement)| {
         let repositories: BTreeSet<RepositoryKey> = match &requirement.repository_refs {
             Some(repositories) => repositories.iter().cloned().collect(),
-            None => convoy.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect(),
+            None => convoy.repositories().iter().map(|repository| repository.repo_ref.clone()).collect(),
         };
         // A convoy's checkouts are held for its own launch.
         let holder = CheckoutHolder::Convoy(convoy.name.clone());

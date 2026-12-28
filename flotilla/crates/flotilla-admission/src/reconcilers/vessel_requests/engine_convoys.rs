@@ -113,7 +113,7 @@ fn placed_host(convoy: &ConvoyRead, work: &str) -> Option<(Option<CanonicalHostI
         return Some((Some(pin.decision.target_host.reference.clone()), pin.kind_ref.clone()));
     }
     let kind = flotilla_resources::pinned_placement_ref(convoy)?.to_owned();
-    let host = convoy.launch.admission.placement_decision.as_ref().map(|decision| decision.target_host.reference.clone());
+    let host = convoy.launch.placement().map(|decision| decision.target_host.reference.clone());
     Some((host, kind))
 }
 

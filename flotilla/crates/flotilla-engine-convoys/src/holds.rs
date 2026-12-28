@@ -104,7 +104,7 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     let admission = convoy.admission(|bytes| AdmissionDocument::decode(name, bytes)).map_err(|error| unaddressable(error.to_string()))?;
     let id = ConvoyId::new(name, home);
     let mut vessels = Vec::new();
-    for work in &admission.workflow_snapshot.vessels {
+    for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(name), &work.name);
         for vessel in read.query::<_, Resource<Vessel>>(&VesselSpec::by_launch(&id, &launch_of.into()))? {
             if vessel.value.state().live() {
@@ -124,7 +124,10 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
         first::<_, AccessDeliverySpec>(read, &AccessDeliverySpec::by_access(&access.into()), &mut holds, "access-delivery")?;
     }
 
-    if let (Some(admitted), Some(ensure)) = (&admission.ensure_admission, admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
+    let standing = admission
+        .as_ref()
+        .and_then(|admission| Some((admission.ensure_admission.as_ref()?, admission.provenance.get(ENSURED_FROM_ANNOTATION)?)));
+    if let Some((admitted, ensure)) = standing {
         if convoy.label() == ConvoyLabel::Open
             || (declared(read, ensure, &admitted.project_ref, &admitted.role) && !replaced(read, convoy, home, &admitted.role)?)
         {
@@ -173,7 +176,8 @@ fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) 
     let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
     Ok(open.found.iter().any(|run| {
         let admission = run.value.admission(|bytes| AdmissionDocument::decode(&run.name, bytes));
-        admission.is_ok_and(|admission| admission.provenance.contains_key(ENSURED_FROM_ANNOTATION))
+        // One whose crew has not started is a standing role's: no other opens without one.
+        admission.is_ok_and(|admission| admission.is_none_or(|admission| admission.provenance.contains_key(ENSURED_FROM_ANNOTATION)))
     }))
 }
 
@@ -211,9 +215,8 @@ pub fn crew_accesses(convoy: &Resource<Convoy>) -> Result<Vec<String>, StoreErro
         .admission(|bytes| AdmissionDocument::decode(name, bytes))
         .map_err(|error| StoreError::Stream(format!("convoy {name}'s crew accesses: {error}")))?;
     Ok(admission
-        .workflow_snapshot
-        .vessels
         .iter()
+        .flat_map(|admission| &admission.workflow_snapshot.vessels)
         .flat_map(|work| work.crew.iter().map(|crew| access_key(project, name, &work.name, &crew.role)))
         .collect())
 }

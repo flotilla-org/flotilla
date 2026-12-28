@@ -16,7 +16,7 @@ use std::{
     marker::PhantomData,
 };
 
-use flotilla_schema::{Code, CodeEnum, Described, RecordsFull};
+use flotilla_schema::{Code, CodeEnum, Described, RecordsFull, Rule};
 
 use crate::{code::changed, Admission, Coded, Edge, EdgeArg, Handle, StateValue};
 
@@ -28,6 +28,8 @@ pub trait Machine: Sized + 'static {
     /// ADR 0047 additive integer/bool columns absent from the previous generation.
     /// (table field, column, default); an empty table field names the root.
     const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[];
+    /// Rules between the root table's columns that no one field's shape gives.
+    const ROW_RULES: &'static [Rule] = &[];
     /// What the root table's columns mean to a surface (#4438).
     const DESCRIBED: &'static [Described] = &[];
     /// What a child table's columns mean to a surface, by the child's table field.
