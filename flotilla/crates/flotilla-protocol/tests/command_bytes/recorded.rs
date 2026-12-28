@@ -41,6 +41,8 @@ fn record_as<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(root
     Recorded { root: root.into(), json, cbor: hex::encode(Sha256::digest(cbor)), damaged: hex::encode(Sha256::digest(damaged)) }
 }
 
+type Edit<'a> = &'a dyn Fn(&mut serde_json::Map<String, Value>);
+
 /// Every key of every object in `input`, in turn, left out, null, of another type, and beside a key
 /// nothing knows: what is written back of each, or that it is refused.
 pub fn damage<T: Serialize + DeserializeOwned>(input: &Value) -> Vec<String> {
@@ -48,7 +50,7 @@ pub fn damage<T: Serialize + DeserializeOwned>(input: &Value) -> Vec<String> {
     for path in keys(input, "") {
         let (parent, key) = path.rsplit_once('/').expect("a path has a key");
         let key = key.replace("~1", "/").replace("~0", "~");
-        let edits: [(&str, &dyn Fn(&mut serde_json::Map<String, Value>)); 4] = [
+        let edits: [(&str, Edit<'_>); 4] = [
             ("without", &|map| drop(map.remove(&key))),
             ("null", &|map| drop(map.insert(key.clone(), Value::Null))),
             ("mistyped", &|map| drop(map.insert(key.clone(), Value::Bool(true)))),
