@@ -1,4 +1,5 @@
 //! An independently drawn opaque cover is invisible to the host's cap and rail test.
+mod pearl;
 use super::*;
 use prism_world::{gpu, Layer, LayerEncoder, Lens, Solid};
 
@@ -269,6 +270,30 @@ pub(super) fn verify(
     let near = capture("plate", &sea, &cameras, &mut [sky, &mut plate, &mut probe]);
     let start = probe.readings[1].pixel;
     assert_ne!(&clear[1][start..start + 4], &near[1][start..start + 4]);
+    if std::env::var_os("HELM_PEARL").is_some() {
+        let mut object = pearl::Pearl::new(d, depth, point.lerp(cameras[1].eye, 0.3));
+        let images = capture("pearl", &sea, &cameras, &mut [sky, &mut object, &mut probe]);
+        for (i, (baseline, image)) in clear.iter().zip(&images).enumerate() {
+            let pixel = probe.readings[i].pixel;
+            assert_eq!(
+                baseline[pixel..pixel + 4] == image[pixel..pixel + 4],
+                i == 0
+            );
+            assert_eq!(baseline[..4], image[..4]);
+        }
+        let behind = point + (point - cameras[1].eye).normalize() * 0.06;
+        let mut hidden = pearl::Pearl::new(d, depth, behind);
+        let under = capture("under", &sea, &cameras, &mut [sky, &mut hidden, &mut probe]);
+        let pixel = probe.readings[1].pixel;
+        assert_eq!(&under[1][pixel..pixel + 4], &clear[1][pixel..pixel + 4]);
+        let extra: Vec<_> = probe
+            .readings
+            .drain(10..)
+            .map(|r| visible(d, r, mount, &frame))
+            .collect();
+        assert_eq!(extra, [true, false, true, true]);
+        println!("Analytic depth accepted three exposed contacts and rejected the occluded one.");
+    }
     for pair in probe.readings.as_chunks::<2>().0 {
         assert_eq!(pair[0].reversed, depth.reversed(ViewRole::Primary));
         assert_eq!(pair[1].reversed, depth.reversed(ViewRole::Observer));

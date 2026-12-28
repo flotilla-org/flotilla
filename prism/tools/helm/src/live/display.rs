@@ -11,6 +11,9 @@ unsafe extern "C" {
     fn helm_drop(layer: *mut c_void);
     fn helm_serial(layer: *mut c_void) -> u64;
     fn helm_latest(layer: *mut c_void) -> u64;
+    fn helm_residency(layer: *mut c_void, out: *mut u64);
+    fn helm_receipts(layer: *mut c_void) -> *mut c_void;
+    fn helm_retired_stamp(log: *mut c_void, n: u64) -> u64;
     fn helm_stamp(layer: *mut c_void, n: u64) -> u64;
 }
 
@@ -20,7 +23,23 @@ pub(super) fn now_ns() -> u64 {
 
 pub(super) struct Display(*mut c_void);
 
+pub(super) struct Receipts(*mut c_void);
+impl Receipts {
+    pub(super) fn stamp(&self, n: u64) -> u64 {
+        unsafe { helm_retired_stamp(self.0, n) }
+    }
+}
+impl Drop for Receipts {
+    fn drop(&mut self) {
+        unsafe {
+            helm_drop(self.0);
+        }
+    }
+}
 impl Display {
+    pub(super) fn receipts(&self) -> Receipts {
+        Receipts(unsafe { helm_receipts(self.0) })
+    }
     pub(super) fn open(instance: &Instance, window: &Window) -> (Self, Surface<'static>) {
         let RawWindowHandle::AppKit(view) = window.window_handle().unwrap().as_raw() else {
             unreachable!()
@@ -45,6 +64,13 @@ impl Display {
                 "acquire,{index},{view},{n},{requested},{acquired},{callback},{width},{height}"
             );
         }
+    }
+    pub(super) fn residency(&self) -> [u64; 2] {
+        let mut out = [0; 2];
+        unsafe {
+            helm_residency(self.0, out.as_mut_ptr());
+        }
+        out
     }
     pub(super) fn issued(&self) -> u64 {
         unsafe { helm_serial(self.0) }
@@ -80,20 +106,45 @@ impl InputTrial {
         if phase >= 2 || !(8..=100).contains(&step) {
             return;
         }
-        let view = &views[phase];
+        self.drag(stage, &views[phase], frame, phase, step);
+    }
+
+    pub(super) fn take(&mut self, stage: &mut Stage, view: &View, frame: usize) {
+        let step = match frame {
+            8..=100 => frame,
+            116..=148 => frame - 108,
+            254..=274 => frame - 246,
+            101 | 149 | 275 => {
+                stage.panel.release(view.window.id());
+                stage.panel.overrides[1] = None;
+                self.grip = None;
+                return;
+            }
+            _ => return,
+        };
+        self.drag(stage, view, frame, 0, step);
+    }
+
+    fn drag(&mut self, stage: &mut Stage, view: &View, frame: usize, phase: usize, step: usize) {
         if self.grip.is_none() {
             let serial = view.display.latest();
-            let (_, pose) = view.poses[serial as usize % view.poses.len()]
+            let Some((_, pose)) = view.poses[serial as usize % view.poses.len()]
                 .as_ref()
                 .filter(|(n, _)| *n == serial)
-                .expect("missing displayed pose");
+            else {
+                assert!(
+                    step < 24,
+                    "no current display receipt before drag at frame {frame}"
+                );
+                return;
+            };
             let start = pose.project("strip-2");
             stage.pointer(view, true, start);
             if stage.panel.grip.is_none() {
                 assert!(step < 24, "rail still blocks the fader at frame {frame}");
                 return;
             }
-            self.grip = Some((start, pose.sample.faders[1]));
+            self.grip = Some((start, stage.panel.overrides[1].unwrap()));
         }
         if step < 24 || !step.is_multiple_of(4) {
             return;
