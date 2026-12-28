@@ -53,7 +53,7 @@ use crate::runtime::BootClock;
 use crate::runtime::ProcessClock;
 use crate::{
     Availability, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId, PublishRequest, Scope,
-    Session, Tender,
+    Session, Tender, Unnamed,
     api::{
         BindingEntry, Caller, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, SetAudience,
         TrustedInstance, TrustedMember,
@@ -138,6 +138,27 @@ fn private_directory(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)
 }
 
+/// What a runtime directory of this length has no room for among the names
+/// this instance makes in it, for a person to act on.
+fn no_room(runtime: &Path) -> Vec<String> {
+    let mut lacking = Vec::new();
+    let mut check = |longest: PathBuf, what: &str| {
+        let over = longest.as_os_str().len().saturating_sub(paths::MAX_ENDPOINT);
+        if over > 0 {
+            lacking.push(format!("{what}. Shorten it by {over} bytes with TENDER_ROOT or XDG_RUNTIME_DIR"));
+        }
+    };
+    #[cfg(unix)]
+    check(
+        paths::callers_dir(runtime).join("0".repeat(16)),
+        "no caller can be named, so services that need their callers named are refused",
+    );
+    // The name every Binding too long to be readable has.
+    let hashed = PublicationId::new("vessel/x", "x".repeat(paths::MAX_ENDPOINT));
+    check(paths::binding_path(runtime, &hashed), "Bindings with long names cannot be placed");
+    lacking
+}
+
 pub struct Daemon {
     inner: Arc<Inner>,
     /// Dropped as the daemon stops, which ends every event feed.
@@ -209,6 +230,10 @@ impl Daemon {
         let control = UnixServer::bind(paths.control_socket(), 0o600).await?;
         #[cfg(windows)]
         let control = PipeServer::bind(paths.control_socket())?;
+        // Said at the start, not at the first connection that needs the room.
+        for lacking in no_room(&paths.runtime) {
+            tracing::warn!(runtime = %paths.runtime.display(), "the path of the runtime directory is too long: {lacking}");
+        }
         let state = State { trusted: trusted.instances, grants: config.grants, local: BTreeMap::new() };
         apply_trust(&server.policy, &fingerprint, &state).map_err(io::Error::other)?;
         let endpoints = Endpoints::default();
@@ -397,12 +422,14 @@ impl Inner {
             display: configured.display,
             endpoint: configured.endpoint,
             audience: configured.audience,
+            needs_caller: false,
         }
     }
 
     /// The endpoint is probed first, outside the state lock, so a slow
     /// endpoint never holds up other control requests. One that does not
-    /// answer is reserved, unavailable, until maintenance sees it answer.
+    /// answer is reserved, unavailable, until maintenance sees it answer. So
+    /// is one that needs its callers named while they can't be, saying why.
     pub(crate) async fn publish(&self, request: PublishEndpoint) -> Result<Publication, Error> {
         let live = reachable(&request.endpoint).await;
         let id = request.id.clone();
@@ -417,13 +444,19 @@ impl Inner {
             display: request.display.clone(),
             audience: request.audience.clone(),
         };
-        let (lease, pump) = if live {
+        let unnamed = if live { self.unnamed(&request) } else { None };
+        if let Some(cause) = unnamed {
+            tracing::warn!(id = %request.id, "refusing every connection to a service that needs its callers named: {cause}");
+        }
+        let open = live && unnamed.is_none();
+        let (lease, pump) = if open {
             let published = self.policy().publish(&self.session, claim).await?;
             let lease = published.lease;
             let endpoint = request.endpoint.clone();
             let carrier = Carrier {
                 endpoint,
                 callers: self.callers.clone(),
+                needs_caller: request.needs_caller,
                 policy: self.policy().clone(),
                 session: self.session.clone(),
                 lease: lease.clone(),
@@ -432,7 +465,7 @@ impl Inner {
             let pump = pump(published.incoming, carrier);
             (lease, Some(spawn(pump)))
         } else {
-            (self.policy().reserve(&self.session, claim)?, None)
+            (self.policy().reserve(&self.session, claim, unnamed)?, None)
         };
         // Only an accepted publication's socket reaches the Binder, so a
         // refused one never redirects the incumbent's Binding.
@@ -441,10 +474,15 @@ impl Inner {
         // Replacing an earlier Local drops it, which stops its pump; its
         // streams already open keep running on their own tasks.
         state.local.insert(request.id.clone(), Local { lease: lease.clone(), request, pump });
-        if !live {
+        if !open {
             self.reserved.send_replace(());
         }
         Ok(lease)
+    }
+
+    /// Why the callers of a service that needs them named can't be.
+    fn unnamed(&self, request: &PublishEndpoint) -> Option<Unnamed> {
+        request.needs_caller.then(|| self.callers.check().err()).flatten()
     }
 
     /// At start: the publications this instance made earlier and no longer
@@ -515,6 +553,7 @@ impl Inner {
                 PublicationEntry {
                     endpoint: local.map(|local| local.request.endpoint.clone()),
                     requested_audience: local.and_then(|local| local.request.audience.clone()),
+                    needs_caller: local.is_some_and(|local| local.request.needs_caller),
                     publication,
                 }
             })
@@ -583,7 +622,9 @@ impl Inner {
     /// forget one that another publisher has taken over or that has gone.
     /// The authority is read under the state lock, so a publish cannot land
     /// between the two; endpoints are probed outside it. True while an own
-    /// publication is still waiting for its endpoint.
+    /// publication is still waiting for its endpoint, or for a client socket
+    /// that failed. One refused for good, for the runtime directory or the
+    /// platform, waits for nothing.
     async fn maintain(&self) -> bool {
         let mut waiting = false;
         let mut recovering = Vec::new();
@@ -600,7 +641,10 @@ impl Inner {
                 if let Some(record) = ours
                     && record.availability == Availability::Unavailable
                 {
-                    recovering.push((local.lease.clone(), local.request.endpoint.clone()));
+                    match record.unnamed {
+                        Some(cause) if self.unnamed(&local.request) == Some(cause) => waiting |= cause == Unnamed::Failed,
+                        _ => recovering.push((local.lease.clone(), local.request.endpoint.clone())),
+                    }
                 }
                 ours.is_some()
             });
@@ -668,6 +712,7 @@ async fn reachable(endpoint: &Path) -> bool {
 struct Carrier {
     endpoint: PathBuf,
     callers: Callers,
+    needs_caller: bool,
     policy: MemoryTender,
     session: Session,
     lease: Lease,
@@ -692,12 +737,13 @@ async fn pump(mut incoming: mpsc::UnboundedReceiver<Incoming>, carrier: Carrier)
 
 impl Carrier {
     /// From a client socket that names its caller for as long as it is open.
-    /// A failed open marks the publication unavailable; maintenance publishes
-    /// it again once it answers.
+    /// A failed open, or a client socket that can't be made for a service that
+    /// needs its callers named, marks the publication unavailable; maintenance
+    /// publishes it again once it answers, or says why it is refused.
     async fn carry(self, Incoming { caller, via, carried, mut stream }: Incoming) {
         let protection = Some(Protection::arriving(&self.policy.host(), &caller, via.as_ref(), carried));
         let caller = Caller { instance: caller, via, publication: self.lease.id.clone(), protection };
-        match open(&self.callers, &self.endpoint, caller).await {
+        match open(&self.callers, &self.endpoint, caller, self.needs_caller).await {
             Some((mut service, entry)) => {
                 let _ = copy_bidirectional(&mut stream, &mut service).await;
                 // Forgotten before the daemon closes its end of the connection.
@@ -710,12 +756,12 @@ impl Carrier {
     }
 }
 
-async fn open(callers: &Callers, endpoint: &Path, caller: Caller) -> Option<(ByteStream, Option<Entry>)> {
+async fn open(callers: &Callers, endpoint: &Path, caller: Caller, needs_caller: bool) -> Option<(ByteStream, Option<Entry>)> {
     for attempt in 0..OPEN_ATTEMPTS {
         if attempt > 0 {
             sleep(OPEN_RETRY * attempt).await;
         }
-        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, callers.connect(endpoint, caller.clone())).await {
+        if let Ok(Ok(service)) = timeout(ENDPOINT_TIMEOUT, callers.connect(endpoint, caller.clone(), needs_caller)).await {
             return Some(service);
         }
     }
@@ -790,7 +836,14 @@ mod tests {
         let daemon = Daemon::start(paths).await.expect("start");
         let _listener = LocalListener::bind(&endpoint).expect("service");
         let id = PublicationId::new("vessel/scope", "service");
-        let request = PublishEndpoint { id: id.clone(), label: Label("echo".into()), display: String::new(), endpoint, audience: None };
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: Label("echo".into()),
+            display: String::new(),
+            endpoint,
+            audience: None,
+            needs_caller: false,
+        };
         let inner = daemon.inner.clone();
         let mut state = inner.state.lock().await;
         let maintaining = spawn({
@@ -821,6 +874,7 @@ mod tests {
             display: String::new(),
             endpoint: endpoint.clone(),
             audience: None,
+            needs_caller: false,
         };
         let reserved = daemon.inner.publish(request).await.expect("reserve");
         assert_eq!(reserved.availability, Availability::Unavailable);
@@ -837,6 +891,54 @@ mod tests {
             .await
             .expect("published again once the endpoint answers");
         assert!(answered.elapsed() <= RECOVERY_LONGEST, "probed within the longest backoff, after {:?}", answered.elapsed());
+        daemon.shutdown().await;
+    }
+
+    // Each name the daemon makes is checked for at the longest runtime
+    // directory that holds it, and one byte past that.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_says_what_the_runtime_directory_has_no_room_for() {
+        let lacking = |length: usize| {
+            let said = no_room(Path::new(&format!("/{}", "r".repeat(length - 1))));
+            (said.iter().any(|said| said.contains("no caller can be named")), said.iter().any(|said| said.contains("Bindings")))
+        };
+        assert_eq!([67, 68, 84, 85].map(lacking), [(false, false), (false, true), (false, true), (true, true)]);
+    }
+
+    // A client socket that can't be made any more refuses the service that
+    // needs it, saying why, and opens it again once it can, with nothing else
+    // happening.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lost_client_socket_directory_refuses_until_it_returns() {
+        let (_root, paths) = root();
+        let (endpoint, callers) = (endpoint(&paths), paths::callers_dir(&paths.runtime));
+        let daemon = Daemon::start(paths).await.expect("start");
+        let _listener = LocalListener::bind(&endpoint).expect("service");
+        let id = PublicationId::new("vessel/scope", "service");
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: Label("echo".into()),
+            display: String::new(),
+            endpoint,
+            audience: None,
+            needs_caller: true,
+        };
+        let inner = &daemon.inner;
+        assert_eq!(inner.publish(request).await.expect("publish").availability, Availability::Available);
+        let mut watch = inner.policy().watch(&inner.session).await.expect("watch");
+        fs::remove_dir(&callers).expect("no client socket is open");
+        let _stream = inner.policy().connect(&inner.session, &id).await.expect("opens before its caller is recorded");
+        let mut stands = async |availability, unnamed| {
+            let stands = |publication: &Publication| (publication.availability, publication.unnamed) == (availability, unnamed);
+            timeout(RECOVERY_LONGEST * 2, async { while !watch.recv().await.expect("watch open").iter().any(stands) {} })
+                .await
+                .expect("it stands so")
+        };
+        stands(Availability::Unavailable, Some(Unnamed::Failed)).await;
+        fs::create_dir(&callers).expect("restored");
+        stands(Availability::Available, None).await;
         daemon.shutdown().await;
     }
 }

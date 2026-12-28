@@ -86,6 +86,12 @@ impl TenderLink {
         Ok(publication)
     }
 
+    /// Whether this link published `id` in Tender's run `epoch`: a Tender that does not list what a
+    /// publication needs was asked for all it needs, if so.
+    pub(super) fn made(&self, epoch: &str, id: &PublicationId) -> bool {
+        self.published.lock().expect("published lock poisoned").get(id).is_some_and(|published| published.epoch == epoch)
+    }
+
     /// Has `entry`, a live publication of this instance's own, reach `audience` alone. Only the
     /// streams of callers no longer admitted close. A Tender too old for that publishes it again,
     /// which closes them all; there, one this link did not publish itself, such as an earlier run
@@ -98,7 +104,7 @@ impl TenderLink {
         audience: &BTreeSet<Fingerprint>,
     ) -> Result<(), ControlError> {
         // One with no endpoint here is another publisher's, whose audience is its own to change.
-        let PublicationEntry { publication, endpoint: Some(endpoint), requested_audience } = entry else { return Ok(()) };
+        let PublicationEntry { publication, endpoint: Some(endpoint), requested_audience, needs_caller } = entry else { return Ok(()) };
         let id = &publication.id;
         let current = requested_audience.as_ref() == Some(audience)
             || self.published.lock().expect("published lock poisoned").get(id).is_some_and(|published| {
@@ -121,6 +127,7 @@ impl TenderLink {
             display: publication.display.clone(),
             endpoint: endpoint.clone(),
             audience: Some(audience.clone()),
+            needs_caller: *needs_caller,
         };
         self.publish(control, epoch, request).await?;
         info!(publication = %id, "published again to the fleet's members as they now are: this Tender cannot change an audience in place");

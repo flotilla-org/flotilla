@@ -8,7 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Fingerprint, PublicationId, UnavailableReason};
+use crate::{Fingerprint, PublicationId, UnavailableReason, Unnamed};
 
 /// Why no connection to a publication was opened: nothing was sent to it.
 /// Its text says what to do about it.
@@ -59,6 +59,11 @@ pub enum Reason {
     },
     Refused {
         by: Refusal,
+    },
+    /// It takes only callers its publisher's Tender can name, and that Tender
+    /// can name none.
+    Unnamed {
+        cause: Unnamed,
     },
     /// It is reached, and is not being served.
     Unavailable {
@@ -138,6 +143,12 @@ impl Display for CannotOpen {
                 instance.as_ref().map_or(Ok(()), |own| write!(f, ", whose fingerprint is {}", own.0))
             }
             Reason::Refused { by: Refusal::Audience } => write!(f, "refused: {publication} no longer admits this machine"),
+            Reason::Unnamed { cause } => {
+                write!(
+                    f,
+                    "refused: {publication} needs its callers named, and the Tender that publishes it, {publisher}, can't name them: {cause}"
+                )
+            }
             Reason::Unavailable { cause: UnavailableReason::Withdrawn } => write!(f, "{publication} is withdrawn"),
             Reason::Unavailable { .. } => write!(f, "{publication} is reached, but what it publishes is not running"),
             Reason::TryAgain { cause: Passing::Connecting } => {

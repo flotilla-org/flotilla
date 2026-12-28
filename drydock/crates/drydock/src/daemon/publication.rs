@@ -84,8 +84,13 @@ impl Publisher {
             display: "drydock provider API".into(),
             endpoint: self.socket.clone(),
             audience: Some(self.publication.audience.clone()),
+            // A connection with no caller is taken for this machine's own.
+            needs_caller: true,
         };
         let publication = control.publish(&request).await.map_err(said)?;
+        if let Some(cause) = publication.unnamed {
+            return Err(format!("Tender refuses every connection to it, as it can't name their callers: {cause}"));
+        }
         tracing::info!(publication = %publication.id, audience = self.publication.audience.len(), "published the drydock API");
         Ok(())
     }

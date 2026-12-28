@@ -170,12 +170,32 @@ the caller sent.
 - A local client of this instance's own publication reaches the socket
   through its Binding's link, without the daemon, so there is no caller to
   ask about.
+- **A service that needs its callers named** says so as it is published, with
+  `needs_caller` in `PublishEndpoint`; flotillad and drydockd do. Tender then
+  refuses each connection it can't name the caller of, rather than carry it
+  with no record. The publication is unavailable, and its `unnamed` says why:
+  `no_room` (the runtime directory's path is too long for a client socket),
+  `platform` (Windows) or `failed` (a client socket could not be made, which
+  Tender keeps trying). Every `BindingEntry` of it carries the same, and
+  `tender-client` gives it as `Reason::Unnamed`, whose words say what to do.
+  A service that doesn't say so is connected to all the same, with no caller
+  recorded. `tender publish` and `config.toml` don't say so.
+- Tender checks the length of its runtime directory as it starts, and logs a
+  warning when its client sockets or the longest Bindings don't fit: a client
+  socket needs a runtime directory of at most 84 bytes.
+- **Versions mix.** Both fields are optional, and older builds pass over them.
+  A service older than `needs_caller` is carried as before. A Tender older than
+  it still connects without a record where it can't name a caller, whatever
+  the service asks. A client, or a client's Tender, older than `unnamed` is
+  refused too, and reads only that the publication is unavailable.
 - The caller is the calling instance. Tender knows nothing of a person or
   crew acting through it.
 - Windows: Unix only for now. A named pipe's server learns only its client's
   process (`GetNamedPipeClientProcessId`), and that is the daemon for every
   connection; a pipe client has no name of its own to look up. The route is
-  there and answers 404.
+  there and answers 404, and a service that needs its callers named is refused
+  to everyone, this instance's own Binding of it included, which Tender carries
+  there.
 
 ### How a connection is protected
 

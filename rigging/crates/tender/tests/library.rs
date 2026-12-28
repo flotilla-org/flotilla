@@ -23,7 +23,11 @@ use node::{Node, eventually};
 use reqwest::{Method, Request};
 use rigging_http_client::{ReqwestHttpClient, SendError};
 use rigging_stream::{ByteStream, local::LocalListener};
-use tender::{Fingerprint, PublicationId, UnavailableReason};
+use tender::{
+    Fingerprint, Label, Publication, PublicationId, UnavailableReason, Unnamed,
+    api::{PUBLISH, PublishEndpoint},
+    paths,
+};
 use tender_client::{Opener, Protection, Published, Reason, Tender, Unanswered, Watch, cannot_open};
 use tender_types::{
     protection::{Carried, Carrier, HostKey, Link, LinkProtection, Source},
@@ -181,6 +185,42 @@ async fn a_direct_publication_opens_or_says_why_not() {
     a.start_again().await;
     for told in waiting {
         told.await.expect("watched").expect("told again").expect("A runs");
+    }
+}
+
+// A service that needs its callers named opens where the platform can name
+// them. On one that names none, nobody Tender carries gets in, from another
+// instance or, on Windows, from the publisher's own, and each is told why.
+#[tokio::test]
+async fn a_service_that_needs_its_callers_named_opens_or_says_why_not() {
+    let (a, b) = (Node::start("").await, Node::start("").await);
+    a.trust(&b).await;
+    b.trust(&a).await;
+    let endpoint = b.endpoint("named.sock");
+    let _echo = local::echo(&endpoint);
+    let id = PublicationId::new("vessel/8", "named");
+    let request = PublishEndpoint {
+        id: id.clone(),
+        label: Label("raw".into()),
+        display: String::new(),
+        endpoint,
+        audience: None,
+        needs_caller: true,
+    };
+    let published: Publication = b.control.post(PUBLISH, &request).await.expect("published");
+    let unnamed = cfg!(windows).then_some(Unnamed::Platform);
+    assert_eq!(published.unnamed, unnamed);
+    for node in [&a, &b] {
+        let opener = library(node).publication(id.clone());
+        match unnamed {
+            None => eventually("it opens", || async { opener.connect().await.is_ok() }).await,
+            Some(cause) => {
+                fails("no caller is named", &opener, |reason| *reason == Reason::Unnamed { cause }).await;
+                let said = opener.connect().await.err().expect("refused").to_string();
+                assert!(said.contains("Tender names no callers on its platform"), "{said}");
+                assert!(local::refused_promptly(&paths::binding_path(&node.runtime(), &id)).await);
+            }
+        }
     }
 }
 

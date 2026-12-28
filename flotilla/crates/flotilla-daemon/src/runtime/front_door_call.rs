@@ -228,9 +228,12 @@ impl FrontDoors for TenderDoors {
             .into_iter()
             .filter(|binding: &BindingEntry| front_door_home(&self.fleet, &binding.publication.name) == Some(home))
             .min_by_key(|binding| !matches!(binding.state, BindingState::Available { .. }));
-        match binding.map(|binding| (binding.state, binding.local_endpoint)) {
-            Some((BindingState::Available { .. }, endpoint)) => Ok(endpoint),
-            Some((BindingState::Unavailable { reason, .. }, _)) => Err(format!(
+        match binding.map(|binding| (binding.state, binding.local_endpoint, binding.unnamed)) {
+            Some((BindingState::Available { .. }, endpoint, _)) => Ok(endpoint),
+            Some((BindingState::Unavailable { .. }, _, Some(cause))) => {
+                Err(format!("{door}: its Tender refuses every connection, as it can't name their callers: {cause}"))
+            }
+            Some((BindingState::Unavailable { reason, .. }, _, None)) => Err(format!(
                 "{door}: {}",
                 match reason {
                     UnavailableReason::PublisherUnavailable => "its publisher is unavailable",
@@ -238,7 +241,7 @@ impl FrontDoors for TenderDoors {
                     UnavailableReason::Withdrawn => "it is withdrawn",
                 }
             )),
-            Some((BindingState::Revoked, _)) => Err(format!("{door}: its audience no longer admits this machine")),
+            Some((BindingState::Revoked, ..)) => Err(format!("{door}: its audience no longer admits this machine")),
             None => Err(format!("{door}: this host holds no Binding of it")),
         }
     }

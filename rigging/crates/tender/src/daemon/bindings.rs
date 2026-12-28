@@ -460,8 +460,8 @@ impl Binder {
         let path = paths::binding_path(&self.runtime, id);
         let current = self.bound.get(id).and_then(|bound| bound.carrier.clone());
         let chosen = choose(current.as_ref(), &candidates).map(|index| &candidates[index]);
-        let (state, target, link, carrier) = match chosen {
-            None => (BindingState::Revoked, Target::Refuse, None, None),
+        let (state, target, link, carrier, unnamed) = match chosen {
+            None => (BindingState::Revoked, Target::Refuse, None, None, None),
             Some(candidate) => {
                 let route = match &candidate.carrier {
                     Carrier::Local => Route { instance: self.own.clone(), via: None },
@@ -471,9 +471,23 @@ impl Binder {
                     },
                 };
                 let session = Session { caller: self.own.clone(), pinned_host: route.instance.clone(), via: route.via.clone() };
+                let own = candidate.carrier == Carrier::Local
+                    && candidate.publication.publisher == self.own
+                    && candidate.publication.availability != Availability::Withdrawn;
+                let generation = candidate.publication.generation;
+                let endpoints = self.endpoints.lock().expect("endpoints lock");
+                let link = endpoints.get(id).filter(|(published, _)| own && *published == generation).map(|(_, path)| path.clone());
+                // A link on Unix leads straight to the service: Tender carries
+                // nothing, so refuses nothing. On Windows it carries this too.
+                let direct = cfg!(unix) && link.is_some();
+                let unnamed = candidate.publication.unnamed.filter(|_| candidate.reachable && !direct);
+                let link = link.filter(|_| unnamed.is_none());
                 let state = match (candidate.reachable, candidate.publication.availability) {
                     (false, _) => BindingState::Unavailable { reason: UnavailableReason::RouteUnavailable, route: Some(route) },
                     (true, Availability::Available) => BindingState::Available { route },
+                    (true, Availability::Unavailable) if direct && candidate.publication.unnamed.is_some() => {
+                        BindingState::Available { route }
+                    }
                     (true, Availability::Unavailable) => {
                         BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable, route: Some(route) }
                     }
@@ -489,13 +503,7 @@ impl Binder {
                         None => Target::Refuse,
                     },
                 };
-                let own = candidate.carrier == Carrier::Local
-                    && candidate.publication.publisher == self.own
-                    && candidate.publication.availability != Availability::Withdrawn;
-                let generation = candidate.publication.generation;
-                let endpoints = self.endpoints.lock().expect("endpoints lock");
-                let link = endpoints.get(id).filter(|(published, _)| own && *published == generation).map(|(_, path)| path.clone());
-                (state, target, link, Some(candidate.carrier.clone()))
+                (state, target, link, Some(candidate.carrier.clone()), unnamed)
             }
         };
         let protection = match &state {
@@ -520,6 +528,7 @@ impl Binder {
                 display: display.clone(),
                 local_endpoint: path.clone(),
                 state: state.clone(),
+                unnamed: None,
                 protection: None,
             },
             endpoint: None,
@@ -528,6 +537,7 @@ impl Binder {
         bound.entry.label = label;
         bound.entry.display = display;
         bound.entry.state = state;
+        bound.entry.unnamed = unnamed;
         bound.entry.protection = protection;
         if let Err(error) = place(bound, id, link, target) {
             tracing::warn!(%id, path = %bound.path.display(), %error, "cannot place Binding");
@@ -746,6 +756,7 @@ mod tests {
             audience: BTreeSet::new(),
             generation: 1,
             availability,
+            unnamed: None,
         }
     }
 

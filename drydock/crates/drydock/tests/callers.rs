@@ -261,6 +261,7 @@ async fn drydockd_publishes_itself_to_its_configured_audience() {
     one.client(&home).await;
     let entry = home.published().await.unwrap();
     assert_eq!(entry.endpoint.as_deref(), Some(drydock.socket.as_path()));
+    assert!(entry.needs_caller);
     let audience: Vec<String> = entry.publication.audience.iter().map(|f| f.0.clone()).collect();
     assert_eq!(audience, [one.fingerprint()]);
 
@@ -303,6 +304,14 @@ async fn hello_says_how_the_publication_stands() {
     assert_eq!(stands(&own, published).await.scope, Some(format!("tender/{}", home.fingerprint())));
     let unpublished = Drydock::start("", Some(&home)).await;
     assert_eq!(unpublished.local().hello().await.unwrap().publication, None);
+
+    // A Tender that can name no caller lets nobody in, and hello says why.
+    let deep = Tender::start_too_deep().await;
+    let unnamed = Drydock::start(&publication(""), Some(&deep)).await;
+    let refused = stands(&unnamed, |state| matches!(state, PublicationState::Failed { .. })).await;
+    let PublicationState::Failed { reason } = refused.state else { unreachable!() };
+    assert!(reason.contains("runtime directory is too long"), "{reason}");
+    assert!(deep.published().await.is_none());
 }
 
 #[derive(Clone)]

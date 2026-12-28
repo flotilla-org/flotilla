@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use binnacle_described::{Event, Listing, Message};
 use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
-use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason};
+use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason, Unnamed};
 use wheelhouse_core::listed::Listed;
 use wheelhouse_core::MetadataPatch;
 
@@ -82,6 +82,8 @@ struct Following {
     current: bool,
     /// The Binding, while this machine has one.
     state: Option<BindingState>,
+    /// Why its host's Tender refuses every connection to it, while it does.
+    unnamed: Option<Unnamed>,
     /// The instance whose own scope the publication is in, if it is in one,
     /// and how it stands as a member of this machine's Trusted Group.
     publisher: Option<Fingerprint>,
@@ -91,7 +93,7 @@ struct Following {
 impl Following {
     fn new(publication: PublicationId) -> Following {
         let publisher = publication.scope.owner();
-        Following { publication, lost: None, current: false, state: None, publisher, peer: None }
+        Following { publication, lost: None, current: false, state: None, unnamed: None, publisher, peer: None }
     }
 
     fn following(&self) -> bool {
@@ -110,6 +112,9 @@ impl Following {
             None => return Some(self.unbound()),
             Some(BindingState::Unavailable { reason: UnavailableReason::RouteUnavailable, .. }) => return Some(self.unrouted()),
             Some(BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable, .. }) => {
+                if let Some(cause) = self.unnamed {
+                    return Some((Standing::Waiting, format!("failed: its host's Tender can't name its callers: {cause}")));
+                }
                 (Standing::Waiting, "waiting: its flotillad isn't answering Tender")
             }
             Some(BindingState::Unavailable { reason: UnavailableReason::Withdrawn, .. }) => {
@@ -161,7 +166,10 @@ impl Following {
                 if matches!(self.peer, Some(PeerState::Unreachable { .. })) => {}
             TenderEvent::Peer { peer } if Some(&peer.fingerprint) == self.publisher.as_ref() => self.peer = Some(peer.state),
             TenderEvent::PeerRemoved { fingerprint } if Some(&fingerprint) == self.publisher.as_ref() => self.peer = None,
-            TenderEvent::Binding { binding } if binding.publication == self.publication => self.state = Some(binding.state),
+            TenderEvent::Binding { binding } if binding.publication == self.publication => {
+                self.state = Some(binding.state);
+                self.unnamed = binding.unnamed;
+            }
             TenderEvent::BindingRemoved { publication } if publication == self.publication => self.state = None,
             TenderEvent::Current => self.current = true,
             _ => {}
@@ -538,6 +546,7 @@ mod tests {
             display: String::new(),
             local_endpoint: PathBuf::new(),
             protection: None,
+            unnamed: None,
             state,
         };
         let mut binding = following(None);
@@ -554,6 +563,14 @@ mod tests {
         assert!(binding.following() && binding.status().is_none());
         binding.heard(TenderEvent::BindingRemoved { publication: PublicationId::new("tender/ab12", "flotilla/http") });
         assert!(!binding.following());
+        let unavailable = BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable, route: None };
+        let refused = api::BindingEntry { unnamed: Some(Unnamed::NoRoom), ..entry("tender/ab12", unavailable) };
+        binding.heard(TenderEvent::Binding { binding: refused });
+        let said = binding.status().map(says).expect("not following");
+        assert!(
+            said.starts_with("failed: its host's Tender can't name its callers: the path of its runtime directory is too long"),
+            "{said}"
+        );
         binding.heard(TenderEvent::Epoch { epoch: "2".into() });
         assert!(!binding.current && binding.state.is_none());
     }

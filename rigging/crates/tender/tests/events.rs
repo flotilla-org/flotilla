@@ -82,7 +82,14 @@ impl Node {
     async fn publish(&self, id: &PublicationId) -> JoinHandle<()> {
         let endpoint = local::endpoint(self.root.path(), &id.name);
         let echo = local::echo(&endpoint);
-        let request = PublishEndpoint { id: id.clone(), label: Label("echo".into()), display: String::new(), endpoint, audience: None };
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: Label("echo".into()),
+            display: String::new(),
+            endpoint,
+            audience: None,
+            needs_caller: false,
+        };
         self.control.post::<_, serde_json::Value>(api::PUBLISH, &request).await.expect("publish");
         echo
     }
@@ -222,7 +229,8 @@ async fn the_feed_gives_the_current_state_then_each_change() {
     let instance = a.daemon().instance();
     let client = SshTender::new(instance.peer_socket.clone(), instance.fingerprint.clone(), vec![helper.clone()]).expect("helper");
     let session = Session { caller: helper.fingerprint(), pinned_host: instance.fingerprint.clone(), via: None };
-    let request = PublishRequest { id: own.clone(), label: Label("echo".into()), display: "taken over".into(), audience: None };
+    let request =
+        PublishRequest { id: own.clone(), label: Label("echo".into()), display: "taken over".into(), audience: None };
     let _published = client.publish(&session, request).await.expect("takeover");
     feed.until("the takeover", |event| {
         matches!(event, Event::Publication { entry: taken } if taken.publication.id == own
