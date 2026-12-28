@@ -392,18 +392,10 @@ impl Stage {
         let drawable = match acquire(&v.surface) {
             CurrentSurfaceTexture::Success(t) | CurrentSurfaceTexture::Suboptimal(t) => t,
             CurrentSurfaceTexture::Outdated => {
-                if std::env::var_os("HELM_TRACE").is_some() {
-                    eprintln!("acquire failed tick={} size={size:?} outdated", self.tick);
-                }
                 v.surface.configure(&self.device, &v.config);
                 return false;
             }
-            reason @ (CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded) => {
-                if std::env::var_os("HELM_TRACE").is_some() {
-                    eprintln!("acquire failed tick={} size={size:?} {reason:?}", self.tick);
-                }
-                return false;
-            }
+            CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => return false,
             other => panic!("surface unavailable: {other:?}"),
         };
         let observation = self.source.unwrap_or_else(|| self.panel.observe(self.tick));

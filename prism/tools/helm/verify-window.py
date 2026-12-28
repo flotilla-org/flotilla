@@ -161,9 +161,17 @@ def run(binary, reference, output, exercise=None, diagnostics=None):
             if exercise:
                 exercise(step, anchor)
             elif os.getenv("HELM_TEST_SPATIAL"):
-                def swap(text):
+                def swap(key=None, *, covered=False):
                     if os.getenv("HELM_EDIT_REPLAY"):
                         return
+                    text = "null"
+                    if key:
+                        text = (Path(__file__).parent/'recipes/independent'/f'{key}.json').read_text()
+                        if covered:
+                            recipe = json.loads(text)
+                            recipe['follow'] = 'strip-2'
+                            recipe['spatial']['lift_mm'] = [12, 20]
+                            text = json.dumps(recipe)
                     path = Path(os.environ["HELM_BINDING"])
                     tmp = path.with_suffix(".new")
                     tmp.write_text(text)
@@ -171,8 +179,7 @@ def run(binary, reference, output, exercise=None, diagnostics=None):
                     time.sleep(.75)
                 step("show")
                 for key, name in [('a','ember'),('b','tide')]:
-                    if not os.getenv("HELM_EDIT_REPLAY"):
-                        swap((Path(__file__).parent/'recipes/independent'/f'{key}.json').read_text())
+                    swap(key)
                     step('show')
                     for prefix in ('','other '):
                         _,before = step(prefix+"show")
@@ -188,11 +195,7 @@ def run(binary, reference, output, exercise=None, diagnostics=None):
                         _,again=step(prefix+'down '+' '.join(anchor(prefix)[2:]))
                         assert again==after,(key,prefix,'third tap did not restore on')
                         assert step(prefix+'reset')[1]==before
-                if not os.getenv("HELM_EDIT_REPLAY"):
-                    covered=json.loads((Path(__file__).parent/'recipes/independent/a.json').read_text())
-                    covered['follow']='strip-2'
-                    covered['spatial']['lift_mm']=[12,20]
-                    swap(json.dumps(covered))
+                swap("a", covered=True)
                 _,clear=step("show")
                 _,blocked=step("cover")
                 assert blocked!=clear
@@ -201,7 +204,7 @@ def run(binary, reference, output, exercise=None, diagnostics=None):
                 assert step('cover')[1]==clear
                 assert step('down '+' '.join(anchor('')[2:]))[1]!=clear
                 step('reset')
-                swap("null")
+                swap()
                 step("show")
                 assert anchor("")==["none"]
             elif os.getenv('HELM_TEST_BINDING'):
