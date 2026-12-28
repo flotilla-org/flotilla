@@ -114,7 +114,8 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::QueryDecisionDocument { .. }
         | CommandAction::ResourceApply { .. }
         | CommandAction::ResourceManifestResolve { .. }
-        | CommandAction::ConvoyEnsureRoll { .. }
+        | CommandAction::ConvoyRoll { .. }
+        | CommandAction::StandingRolesDeclare { .. }
         | CommandAction::ResourceReconcileNow { .. }
         | CommandAction::PersonInbox { .. }
         | CommandAction::PersonAcknowledge { .. }

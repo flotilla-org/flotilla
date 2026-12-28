@@ -97,6 +97,7 @@ impl InProcessDaemon {
             | A::ConvoyRename { .. }
             | A::ConvoyAbandon { .. }
             | A::ConvoyEnd { .. }
+            | A::ConvoyRoll { .. }
             | A::ConvoyRebind { .. }
             | A::ConvoyResume { .. }
             | A::ConvoyWithdrawPendingBrief { .. }
@@ -110,7 +111,7 @@ impl InProcessDaemon {
             | A::CrewSupervise { .. }
             | A::ResourceApply { .. }
             | A::ResourceManifestResolve { .. }
-            | A::ConvoyEnsureRoll { .. }
+            | A::StandingRolesDeclare { .. }
             | A::ResourceReconcileNow { .. }
             | A::PersonAcknowledge { .. }
             | A::PersonAnswer { .. }

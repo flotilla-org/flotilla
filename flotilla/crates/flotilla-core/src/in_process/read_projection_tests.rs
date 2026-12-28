@@ -1371,7 +1371,7 @@ mod tests {
             }
             .expect("end the launch");
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-            let retired = fixture.home.convoys.convoys().retire(&newest, now).expect("retire");
+            let retired = fixture.home.convoys.convoys().retire(&newest, now, false).expect("retire");
             assert_eq!(retired, flotilla_engine_convoys::convoys::Retirement::Retired);
         }
 
@@ -1434,7 +1434,8 @@ mod tests {
         flotilla_engine_convoys_testkit::land(&fixture.convoy_engine, &fixture.home.convoy(&launch).launch).await;
         assert_eq!(held_by().await, Some(ExplainedHolds::Ended { holds: Vec::new() }), "nothing holds it");
 
-        let retired = fixture.home.convoys.convoys().retire(&launch, flotilla_schema::Timestamp::from_datetime(&now)).expect("retire");
+        let retired =
+            fixture.home.convoys.convoys().retire(&launch, flotilla_schema::Timestamp::from_datetime(&now), false).expect("retire");
         assert_eq!(retired, flotilla_engine_convoys::convoys::Retirement::Retired);
         assert_eq!(held_by().await, Some(ExplainedHolds::Retired));
     }
@@ -1780,8 +1781,8 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             );
             // It is the current generation of the standing role.
-            target.admission_mut().expect("started").provenance =
-                BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
+            target.admission_mut().expect("started").standing =
+                Some(flotilla_resources::StandingAdmission::builder().project_ref("flotilla".into()).role("guide".into()).build());
             let launch = fixture.home.convoys.launch(target).await;
             let primitives = fixture.home.messages.primitives();
             let admit = |name: String, receiver: String| {
@@ -1834,8 +1835,6 @@ mod tests {
                 explanation.messages.iter().map(|message| message.name.as_str()).collect::<Vec<_>>(),
                 vec!["alias".to_string(), format!("message-{n}")]
             );
-            // A standing role's current generation comes from the convoys alone (#3108).
-            assert!(!reads.contains_key("ConvoyEnsure"), "no declarations read: {reads:?}");
             reads
         }
         assert_eq!(explain(10).await, explain(200).await);

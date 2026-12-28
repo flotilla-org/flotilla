@@ -1,8 +1,6 @@
 //! Project registration, refresh, and operational entry materialization.
 
 use crate::convoy_admission::{project_not_ready_error, ConvoyStartTask};
-use crate::reconcilers::convoy_ensure::reap_ensured_convoy;
-use flotilla_resources::convoy_address::convoy_ensure_name;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -35,9 +33,9 @@ use flotilla_resources::{
     discovered_checkouts::DiscoveredCheckouts,
 };
 use flotilla_resources::{
-    normalize_project_spec, Clock, ConvoyEnsureSpec, ConvoyRepositorySpec, DeclarationRefusedCondition, Forge, InputMeta, Project,
+    normalize_project_spec, Clock, ConvoyRepositorySpec, DeclarationRefusedCondition, DeclaredRole, Forge, InputMeta, Project,
     ProjectRepositoryRole, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch, Repository, RepositoryIdentity, RepositoryKey,
-    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplateSpec, MANAGED_BY_LABEL,
+    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, StandingConfiguration, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
 use flotilla_store::{
     apply_status_patch as apply_resource_status_patch, ensure_repository,
@@ -56,6 +54,21 @@ use crate::support::{ensure_repository_and_default_project_workflow, repository_
 struct OperationalEntryRefusal {
     entry_path: Option<String>,
     message: String,
+}
+
+/// What reading a project's operational entries gave.
+struct OperationalEntries {
+    changes: Vec<String>,
+    outcomes: Vec<String>,
+    /// Every standing role they declare; none when they were not all read here, so nothing is said
+    /// of the roles.
+    standing: Option<Vec<DeclaredRole>>,
+}
+
+impl OperationalEntries {
+    fn unread(outcome: String) -> Self {
+        Self { changes: Vec::new(), outcomes: vec![outcome], standing: None }
+    }
 }
 
 impl std::fmt::Display for OperationalEntryRefusal {
@@ -325,6 +338,25 @@ pub trait ProjectOperations: Send + Sync {
     /// Launches given-up image build `name` again here, its builder, returning the launch.
     async fn image_build_retry(&self, name: &str) -> Result<String, String>;
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool;
+    /// Tells `project`'s home every standing role its git declares now, read here (#5633), and
+    /// returns what that changed. The home applies the set whole, so a set that was not delivered
+    /// is made good by the next one.
+    async fn declare_standing_roles(
+        &self,
+        namespace: &str,
+        project: &str,
+        roles: Vec<DeclaredRole>,
+    ) -> Result<Vec<String>, StandingRolesNotDeclared>;
+}
+
+/// Why a project's standing roles were not applied at its home.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StandingRolesNotDeclared {
+    /// The home refused them.
+    Refused(String),
+    /// The home was not reached, or runs a build that does not take them. They are sent again when
+    /// it is linked again.
+    NotSent(String),
 }
 
 /// A declared member as registration plans it: the Repository the Project names, and the remote
@@ -347,8 +379,6 @@ pub struct ProjectService<'a> {
     pub authoring: flotilla_charter::charter_store::AuthoringLocks,
     pub repository_index: RepositoryIndex<'a>,
     pub operations: &'a dyn ProjectOperations,
-    /// Reaps the standing convoys of the ensures a refresh no longer declares.
-    pub teardown: &'a dyn crate::ports::ConvoyTeardown,
 }
 
 impl ProjectService<'_> {
@@ -934,9 +964,21 @@ impl ProjectService<'_> {
         bootstrap: Option<&ProjectDeclarationInspection>,
     ) -> Result<(Vec<String>, Vec<String>), OperationalEntryRefusal> {
         let mut entry_path = None;
-        self.reconcile_operational_stores(project_name, bootstrap, &mut entry_path)
-            .await
-            .map_err(|message| OperationalEntryRefusal { entry_path, message })
+        let read = self.reconcile_operational_stores(project_name, bootstrap, &mut entry_path).await;
+        let mut read = read.map_err(|message| OperationalEntryRefusal { entry_path, message })?;
+        // Sent once the authoring lock is released: the home's passes take it while they hold their
+        // own.
+        if let Some(roles) = read.standing {
+            match self.operations.declare_standing_roles(&self.provisioning_namespace(), project_name, roles).await {
+                Ok(changes) => read.changes.extend(changes),
+                Err(StandingRolesNotDeclared::Refused(message)) => return Err(OperationalEntryRefusal { entry_path: None, message }),
+                Err(StandingRolesNotDeclared::NotSent(reason)) => {
+                    tracing::warn!(project = project_name, %reason, "a project's standing roles did not reach its home");
+                    read.outcomes.push(format!("standing roles not sent to the project's home yet: {reason}"));
+                }
+            }
+        }
+        Ok((read.changes, read.outcomes))
     }
 
     async fn reconcile_operational_stores(
@@ -944,7 +986,7 @@ impl ProjectService<'_> {
         project_name: &str,
         bootstrap: Option<&ProjectDeclarationInspection>,
         entry_path: &mut Option<String>,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
+    ) -> Result<OperationalEntries, String> {
         use flotilla_resources::{manifest_roots::RootDeclaration, CharterSource};
         let namespace = self.provisioning_namespace();
         let lock = self.authoring.namespace(&namespace);
@@ -953,7 +995,7 @@ impl ProjectService<'_> {
         if project.spec.charter.is_some() {
             // Registration delegates reconciliation to the fleet store. Do not
             // continue authoring or pruning through previous ops member bindings.
-            return Ok((Vec::new(), vec!["operational entries managed by registered charter".into()]));
+            return Ok(OperationalEntries::unread("operational entries managed by registered charter".into()));
         }
         let mut names = Vec::new();
         for member in &project.spec.repositories {
@@ -998,7 +1040,7 @@ impl ProjectService<'_> {
         bootstrap: Option<&ProjectDeclarationInspection>,
         refused_entry_path: &mut Option<String>,
         bound_revisions: &mut BTreeMap<String, String>,
-    ) -> Result<(Vec<String>, Vec<String>), String> {
+    ) -> Result<OperationalEntries, String> {
         let namespace = self.provisioning_namespace();
         let project = self.kinds.projects.get(&namespace, project_name).await.map_err(|e| e.to_string())?;
         let aliases = project
@@ -1119,11 +1161,11 @@ impl ProjectService<'_> {
             if !bound_revisions.is_empty() {
                 return Err(message);
             }
-            return Ok((Vec::new(), vec![message]));
+            return Ok(OperationalEntries::unread(message));
         }
 
         let mut workflows = BTreeMap::new();
-        let mut ensures = BTreeMap::new();
+        let mut standing = BTreeMap::new();
         let mut commands = BTreeMap::<RepositoryKey, BTreeMap<String, String>>::new();
         let mut command_provenance = BTreeMap::<RepositoryKey, Vec<serde_json::Value>>::new();
         let mut outcomes = Vec::new();
@@ -1134,7 +1176,7 @@ impl ProjectService<'_> {
                 &all_code,
                 source,
                 &mut workflows,
-                &mut ensures,
+                &mut standing,
                 &mut commands,
                 &mut command_provenance,
                 &mut outcomes,
@@ -1196,81 +1238,36 @@ impl ProjectService<'_> {
             changes.push(format!("deleted WorkflowTemplate/{logical_name}"));
         }
 
-        let convoy_ensures = &self.kinds.convoy_ensures;
-        for (name, (meta, spec)) in &ensures {
-            *refused_entry_path = meta.annotations.get(SOURCE_ENTRY_PATH_ANNOTATION).cloned();
-            let stored_workflow_ref = flotilla_charter::ops_entry::materialized_workflow_name(project_name, &spec.workflow_ref);
+        for (path, declared) in standing.values() {
+            let (name, configuration) = (&declared.role, &declared.configuration);
+            // Its role's parent chain gives a workflow the entry leaves out, resolved as it starts.
+            if configuration.workflow_ref.is_empty() {
+                continue;
+            }
+            *refused_entry_path = Some(path.clone());
+            let stored_workflow_ref = flotilla_charter::ops_entry::materialized_workflow_name(project_name, &configuration.workflow_ref);
             let workflow = match templates.get(&namespace, &stored_workflow_ref).await {
                 Ok(workflow) => Ok(workflow),
-                Err(ResourceError::NotFound { .. }) => templates.get(&namespace, &spec.workflow_ref).await,
+                Err(ResourceError::NotFound { .. }) => templates.get(&namespace, &configuration.workflow_ref).await,
                 Err(error) => Err(error),
             }
             .map_err(|error| {
-                format!(
-                    "{} ensure `{name}` references workflow template {}: {error}",
-                    meta.annotations.get(SOURCE_ENTRY_PATH_ANNOTATION).map(String::as_str).unwrap_or("operational entry"),
-                    spec.workflow_ref
-                )
+                format!("{path} standing role `{name}` references workflow template {}: {error}", configuration.workflow_ref)
             })?;
             if workflow.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).is_some_and(|owner| owner != project_name) {
                 return Err(format!(
-                    "{} ensure `{name}` references workflow template {} materialized by project {}",
-                    meta.annotations.get(SOURCE_ENTRY_PATH_ANNOTATION).map(String::as_str).unwrap_or("operational entry"),
-                    spec.workflow_ref,
-                    workflow.metadata.annotations[MATERIALIZED_PROJECT_ANNOTATION]
+                    "{path} standing role `{name}` references workflow template {} materialized by project {}",
+                    configuration.workflow_ref, workflow.metadata.annotations[MATERIALIZED_PROJECT_ANNOTATION]
                 ));
             }
             if workflow.spec.exit.is_some() {
                 return Err(format!(
-                    "{} ensure `{name}` references workflow template {} with an exit declaration",
-                    meta.annotations.get(SOURCE_ENTRY_PATH_ANNOTATION).map(String::as_str).unwrap_or("operational entry"),
-                    spec.workflow_ref
+                    "{path} standing role `{name}` references workflow template {} with an exit declaration",
+                    configuration.workflow_ref
                 ));
-            }
-            let current = match convoy_ensures.get(&namespace, name).await {
-                Ok(current) => Some(current),
-                Err(ResourceError::NotFound { .. }) => None,
-                Err(error) => return Err(error.to_string()),
-            };
-            if let Some(current) = &current {
-                match current.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION) {
-                    Some(owner) if owner == project_name => {}
-                    Some(owner) => return Err(format!("ConvoyEnsure `{name}` is materialized by project `{owner}`")),
-                    None => return Err(format!("ConvoyEnsure `{name}` already exists and is not materialized by a project")),
-                }
-            }
-            if current
-                .as_ref()
-                .is_none_or(|current| current.spec != *spec || !stamped_alike(&current.metadata.annotations, &meta.annotations))
-            {
-                convoy_ensures.apply(&namespace, ApplyMeta::of(meta), spec.clone()).await.map_err(|error| error.to_string())?;
-                log_ignored_fields(&meta.annotations);
-                changes.push(format!("ConvoyEnsure/{name}"));
             }
         }
         *refused_entry_path = None;
-        for stale in selected_definitions(
-            &**convoy_ensures,
-            &namespace,
-            flotilla_store::StoreQuery {
-                fields: BTreeMap::from([("metadata.annotations.\"flotilla.work/materialized-project\"".into(), project_name.into())]),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|ensure| {
-            ensure.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
-                && !ensures.contains_key(&ensure.metadata.name)
-        }) {
-            let current = flotilla_store::standing_convoys(self.kinds.crews.as_ref(), [stale.metadata.name.clone()])?;
-            if let Some(convoy) = current.get(&stale.metadata.name) {
-                reap_ensured_convoy(self.kinds.crews.as_ref(), self.teardown, &namespace, &stale.metadata.name, convoy.name()).await?;
-            }
-            convoy_ensures.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
-            changes.push(format!("deleted ConvoyEnsure/{}", stale.metadata.name));
-        }
 
         let repositories = &self.kinds.repositories;
         let current_code_members = project
@@ -1363,7 +1360,8 @@ impl ProjectService<'_> {
         }
         changes.sort();
         self.patch_project_operational_entries(&namespace, project_name, true, None, &outcomes.join("; ")).await?;
-        Ok((changes, outcomes))
+        let standing = standing.into_values().map(|(_, declared)| declared).collect();
+        Ok(OperationalEntries { changes, outcomes, standing: Some(standing) })
     }
 
     async fn patch_project_operational_entries(
@@ -1389,8 +1387,6 @@ impl ProjectService<'_> {
             since: project.status.as_ref().and_then(|status| status.declaration_refused.as_ref()).map_or(now, |old| old.since),
             observed_at: now,
         });
-        // A standing role reads its project's refusal from the Project (#3108): no copy is
-        // written to its ensure.
         let mut errors = Vec::new();
         for patch in [
             ProjectStatusPatch::ReplaceOperationalEntries { ready, message: message.to_string() },
@@ -1414,7 +1410,7 @@ impl ProjectService<'_> {
         all_code: &[RepositoryKey],
         source: OperationalEntriesInspection,
         workflows: &mut BTreeMap<String, (InputMeta, WorkflowTemplateSpec)>,
-        ensures: &mut BTreeMap<String, (InputMeta, ConvoyEnsureSpec)>,
+        standing: &mut BTreeMap<String, (String, DeclaredRole)>,
         commands: &mut BTreeMap<RepositoryKey, BTreeMap<String, String>>,
         command_provenance: &mut BTreeMap<RepositoryKey, Vec<serde_json::Value>>,
         outcomes: &mut Vec<String>,
@@ -1507,35 +1503,19 @@ impl ProjectService<'_> {
                 }
                 OperationalEntryDefinition::Ensure(ensure) => {
                     let role = entry.name;
-                    let ensure_name = convoy_ensure_name(project_name, &role);
-                    outcomes.push(format!("{}: ConvoyEnsure/{} accepted", file.path, ensure_name));
-                    let meta = InputMeta::builder()
-                        .name(ensure_name.clone())
-                        .annotations(
-                            BTreeMap::from([
-                                (MATERIALIZED_PROJECT_ANNOTATION.to_string(), project_name.to_string()),
-                                (SOURCE_REPOSITORY_ANNOTATION.to_string(), source_repository.to_string()),
-                                (SOURCE_COMMIT_ANNOTATION.to_string(), source.commit.clone()),
-                                (SOURCE_ENTRY_PATH_ANNOTATION.to_string(), file.path.clone()),
-                            ])
-                            .into_iter()
-                            .chain(source.source_root.as_ref().map(|root| ("flotilla.work/manifest-reconciler-root".into(), root.clone())))
-                            .chain(ignored.clone())
-                            .collect(),
-                        )
-                        .build();
-                    let spec = ConvoyEnsureSpec {
-                        project_ref: project_name.to_string(),
-                        role: role.clone(),
-                        driver_ref: ensure.driver,
+                    outcomes.push(format!("{}: standing role `{role}` accepted", file.path));
+                    for field in &entry.unknown_fields {
+                        tracing::warn!(entry = file.path, field, "ignoring an operational entry field this build does not declare");
+                    }
+                    let configuration = StandingConfiguration {
                         workflow_ref: ensure.workflow,
                         placement_policy: ensure.placement,
                         escalation_reason: ensure.escalation_reason,
                         repositories: targets,
-                        presents_as: ensure.presents_as,
                         agent_overrides: ensure.agent_overrides,
                     };
-                    if ensures.insert(ensure_name, (meta, spec)).is_some() {
+                    let declared = DeclaredRole { role: role.clone(), title: ensure.presents_as, configuration };
+                    if standing.insert(role.clone(), (file.path.clone(), declared)).is_some() {
                         return Err(format!("duplicate standing convoy role `{role}` in project `{project_name}`"));
                     }
                 }
@@ -2048,7 +2028,6 @@ mod tests {
                     host: "local-host",
                 },
                 operations: &operations,
-                teardown: &crate::test_support::UnexpectedTeardown,
             };
             let repository = RepositorySpec::remote("https://github.com/example/ops").expect("repository");
             engine
@@ -2263,7 +2242,6 @@ mod tests {
                 host: "local-host",
             },
             operations: &operations,
-            teardown: &crate::test_support::UnexpectedTeardown,
         };
 
         // #2777 review: exercise bootstrap's handoff to ops materialization
@@ -2460,7 +2438,7 @@ mod tests {
             )
             .expect("collect operational entries");
             assert_eq!(commands.keys().cloned().collect::<Vec<_>>(), members);
-            assert_eq!(ensures.values().next().expect("ensure").1.repositories, members);
+            assert_eq!(ensures.values().next().expect("ensure").1.configuration.repositories, members);
         }
     }
 }

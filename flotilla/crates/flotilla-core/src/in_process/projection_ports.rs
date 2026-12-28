@@ -140,34 +140,6 @@ impl flotilla_projections::ports::AgentSessions for InProcessDaemon {
     }
 }
 
-/// Standing roles as the installed ConvoyEnsure controller derives them from their generations
-/// (#3108). Without the controller, or when the read fails, a role is unknown, with why.
-#[async_trait]
-impl flotilla_projections::ports::StandingRoles for InProcessDaemon {
-    async fn reading(
-        &self,
-        namespace: &str,
-        project: &str,
-        role: &str,
-    ) -> Result<flotilla_projections::ports::StandingRoleReading, String> {
-        let standing = self
-            .convoy_ensures()
-            .standing_role(namespace, project, role)
-            .await?
-            .ok_or_else(|| format!("no ConvoyEnsure declares role {role} of project {project}"))?;
-        Ok(flotilla_projections::ports::StandingRoleReading {
-            convoy_ref: standing.convoy,
-            hold: standing.hold.map(|hold| match hold {
-                flotilla_admission::standing::StandingHold::BackingUnverified => flotilla_protocol::StandingRoleHold::BackingUnverified,
-                flotilla_admission::standing::StandingHold::RestartLimit => flotilla_protocol::StandingRoleHold::RestartLimit,
-            }),
-            strikes: standing.strikes,
-            next_attempt: standing.next_attempt,
-            last_failure: standing.last_failure,
-        })
-    }
-}
-
 pub use agent_sessions::DecidedAgentSessions;
 
 /// Provisioning readings whose AgentSessions and Convoys are the daemon's own.

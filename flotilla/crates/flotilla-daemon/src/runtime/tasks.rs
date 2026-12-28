@@ -13,7 +13,7 @@ use std::{
 };
 
 use chrono::Utc;
-use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
+use flotilla_admission::reconcilers::standing::StandingSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
 use flotilla_provisioning::engine::controller::Runner;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
@@ -32,8 +32,8 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     attentions::Attentions,
     crew_changes::{self, CrewChange},
-    Artifact, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState,
-    Project, ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
+    Artifact, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState, Project,
+    ReadWatchEvent, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::load_metrics::{attributed, caller, inherit};
 use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
@@ -90,6 +90,7 @@ pub(super) fn spawn_charter_head_observer_task(daemon: Arc<InProcessDaemon>) -> 
 pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, namespace: String) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("charter manifests"), async move {
         let mut moved = daemon.charter_heads_moved();
+        let mut linked = daemon.linked_homes();
         let reads = daemon.resource_reads();
         let watches = async {
             let projects = reads.listed::<flotilla_resources::Project>().watch(&namespace).await?;
@@ -106,11 +107,18 @@ pub(super) fn spawn_charter_reconciliation_task(daemon: Arc<InProcessDaemon>, na
         // The hash of each Project's spec as last seen: its status is the pass's own write.
         let mut specs = BTreeMap::<String, u64>::new();
         loop {
+            // Watched from before the pass, so a home linked while a set to it fails is not missed.
+            linked.mark_unchanged();
             if let Err(error) = daemon.reconcile_bound_project_charters().instrument(tracing::info_span!("charter manifests")).await {
                 warn!(%error, "bound project charter reconciliation failed");
             }
             loop {
                 tokio::select! {
+                    // A home that did not take its projects' standing roles is linked again (#5633).
+                    changed = linked.changed() => match changed {
+                        Ok(()) => daemon.send_undeclared_standing_roles().await,
+                        Err(_) => return,
+                    },
                     head = moved.recv() => match head {
                         Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -156,7 +164,7 @@ fn project_spec_changed(specs: &mut BTreeMap<String, u64>, event: &ReadWatchEven
     }
 }
 
-pub(super) const CONVOY_ENSURE_CONDITION_TYPE: &str = "Controller/standing_convoy_ensure";
+pub(super) const STANDING_CONDITION_TYPE: &str = "Controller/standing_convoys";
 
 pub(crate) fn manifest_reconciler_enabled(declared_root: &str, local_root: &str) -> bool {
     declared_root == local_root
@@ -512,6 +520,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     .with_vcs(vcs)
                     .with_follow_cache(follow_cache)
                     .with_fleet(fleet)
+                    .with_project_operations(daemon)
                     .run(interval)
                     .await
             }
@@ -1266,25 +1275,19 @@ async fn wakes<R: Resource, T: Clone + Send + 'static>(surface: &ResourceReads, 
     Ok(changes.map(move |()| value.clone()).boxed())
 }
 
-/// What woke an ensure pass: a change any ensure may depend on, or a change to a generation of
-/// the standing role `(project, role)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum EnsureWake {
-    Every,
-    Standing(String, String),
-}
-
-pub(super) async fn convoy_ensure_dependency_watches(
+/// What wakes a pass over the standing convoys: a change any of them may depend on, or one to the
+/// convoy it names.
+pub(super) async fn standing_dependency_watches(
     surface: &ResourceReads,
     attentions: &dyn Attentions,
     reads: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
-) -> SelectAll<BoxStream<'static, EnsureWake>> {
+) -> SelectAll<BoxStream<'static, StandingSelection>> {
     let mut watches = Vec::new();
     match reads.clones() {
         Ok(clones) => {
             let changed = futures::stream::unfold(clones.changes(), |mut changes| async move {
                 match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((EnsureWake::Every, changes)),
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((StandingSelection::Every, changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
@@ -1297,7 +1300,7 @@ pub(super) async fn convoy_ensure_dependency_watches(
         Ok(environments) => {
             let changed = futures::stream::unfold(environments.changes(), |mut changes| async move {
                 match changes.recv().await {
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((EnsureWake::Every, changes)),
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some((StandingSelection::Every, changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
                 }
             });
@@ -1305,18 +1308,17 @@ pub(super) async fn convoy_ensure_dependency_watches(
         }
         Err(error) => error!(kind = "Environment", %error, "could not watch standing convoy backing evidence"),
     }
-    // A launch's change concerns only the role it is a generation of; a finite convoy's concerns
-    // none.
+    // A convoy's change concerns only itself; a finite one's concerns none.
     match reads.convoys() {
         Ok(convoys) => {
             let changed = futures::stream::unfold(convoys.changes(), |mut changes| async move {
                 loop {
                     let wake = match changes.recv().await {
                         Ok(RecordChange::Changed { name, .. }) => match flotilla_resources::convoy::engine::standing_role_of(&name) {
-                            Some((project, role)) => EnsureWake::Standing(project, role),
+                            Some(_) => StandingSelection::Named(BTreeSet::from([name])),
                             None => continue,
                         },
-                        Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => EnsureWake::Every,
+                        Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => StandingSelection::Every,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                     };
                     return Some((wake, changes));
@@ -1324,20 +1326,18 @@ pub(super) async fn convoy_ensure_dependency_watches(
             });
             watches.push(changed.boxed());
         }
-        Err(error) => error!(kind = "Convoy", %error, "could not watch standing convoy generations"),
+        Err(error) => error!(kind = "Convoy", %error, "could not watch the standing convoys"),
     }
-    // Clone and ConvoyEnsure lifecycle changes are trigger dependencies:
-    // renewed clone demand and ensure readmission can unblock work even
-    // though their payloads are not part of the admission hash.
+    // A clone's changes are triggers: renewed demand can unblock work even though its payload is
+    // not part of what a refused start is compared by.
     for dependency in [
-        wakes::<ConvoyEnsure, _>(surface, EnsureWake::Every).await,
-        wakes::<Project, _>(surface, EnsureWake::Every).await,
-        wakes::<Repository, _>(surface, EnsureWake::Every).await,
-        wakes::<WorkflowTemplate, _>(surface, EnsureWake::Every).await,
-        wakes::<FulfilmentKind, _>(surface, EnsureWake::Every).await,
-        wakes::<CredentialGrant, _>(surface, EnsureWake::Every).await,
-        wakes::<CredentialSpec, _>(surface, EnsureWake::Every).await,
-        wakes::<Host, _>(surface, EnsureWake::Every).await,
+        wakes::<Project, _>(surface, StandingSelection::Every).await,
+        wakes::<Repository, _>(surface, StandingSelection::Every).await,
+        wakes::<WorkflowTemplate, _>(surface, StandingSelection::Every).await,
+        wakes::<FulfilmentKind, _>(surface, StandingSelection::Every).await,
+        wakes::<CredentialGrant, _>(surface, StandingSelection::Every).await,
+        wakes::<CredentialSpec, _>(surface, StandingSelection::Every).await,
+        wakes::<Host, _>(surface, StandingSelection::Every).await,
     ] {
         match dependency {
             Ok(wakes) => watches.push(wakes),
@@ -1350,7 +1350,7 @@ pub(super) async fn convoy_ensure_dependency_watches(
         let acknowledged = futures::stream::unfold(changes, |mut changes| async move {
             loop {
                 match changes.recv().await {
-                    Ok(()) => return Some((EnsureWake::Every, changes)),
+                    Ok(()) => return Some((StandingSelection::Every, changes)),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
@@ -1361,91 +1361,62 @@ pub(super) async fn convoy_ensure_dependency_watches(
     futures::stream::select_all(watches)
 }
 
-/// The ensures `wakes` call for: every one, or those declaring the standing roles they name.
-async fn woken_ensures(surface: &ResourceReads, namespace: &str, wakes: Vec<EnsureWake>) -> EnsureSelection {
-    let mut roles = BTreeSet::new();
-    for wake in wakes {
-        match wake {
-            EnsureWake::Every => return EnsureSelection::Every,
-            EnsureWake::Standing(project, role) => {
-                roles.insert((project, role));
-            }
-        }
-    }
-    let ensures = surface.queried::<ConvoyEnsure>();
-    let mut named = BTreeSet::new();
-    for (project, role) in roles {
-        let declaring = flotilla_store::StoreQuery {
-            fields: BTreeMap::from([("spec.project_ref".into(), project), ("spec.role".into(), role)]),
-            ..Default::default()
-        };
-        match flotilla_store::selected_definitions(&*ensures, namespace, declaring).await {
-            Ok(declared) => named.extend(declared.into_iter().map(|ensure| ensure.metadata.name)),
-            Err(error) => {
-                warn!(%error, "the ensures a generation's change concerns could not be read; every ensure is reconciled");
-                return EnsureSelection::Every;
-            }
-        }
-    }
-    EnsureSelection::Named(named)
-}
-
-/// A failed ensure pass retries from one second to a minute, and after this many failures waits
+/// A failed pass over the standing convoys retries from one second to a minute, and after this many failures waits
 /// for the next change.
-const CONVOY_ENSURE_RETRY_LIMIT: u32 = 10;
-const CONVOY_ENSURE_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
+const STANDING_RETRY_LIMIT: u32 = 10;
+const STANDING_RETRY: RetryBackoff = RetryBackoff { initial: Duration::from_secs(1), maximum: Duration::from_secs(60) };
 
-/// The ensure pass wakes on its dependencies' changes, at the time it last deferred an ensure to
-/// (a strike or admission retry, or a backoff reset), and to retry its own failure. Its
+/// The pass wakes on its dependencies' changes, at the time it last deferred a convoy to (a failed
+/// crew's or refused start's retry), and to retry its own failure. Its
 /// dependencies' watches end only with their stores.
-pub(super) fn spawn_convoy_ensure_reconciler_task(
+pub(super) fn spawn_standing_convoys_task(
     state: Arc<ControllerRuntimeState>,
     namespace: String,
     overrun_after: Duration,
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {
-    tokio::spawn(attributed(caller("ConvoyEnsure"), async move {
+    tokio::spawn(attributed(caller("StandingConvoys"), async move {
         let (surface, attentions) = (state.daemon.resource_reads(), state.daemon.attentions());
-        let mut dependency_events = convoy_ensure_dependency_watches(&surface, &*attentions, &state.daemon.lifecycle_reads()).await;
+        let mut dependency_events = standing_dependency_watches(&surface, &*attentions, &state.daemon.lifecycle_reads()).await;
         // The local backing inventory latching is backing evidence too.
         let observed = futures::stream::unfold(state.local_backing_observed.subscribe(), |mut observed| async move {
-            observed.changed().await.ok().map(|()| (EnsureWake::Every, observed))
+            observed.changed().await.ok().map(|()| (StandingSelection::Every, observed))
         });
         dependency_events.push(observed.boxed());
         let clock = state.daemon.clock_for_scenarios();
         let mut failures = 0_u32;
-        let mut selection = EnsureSelection::Every;
-        // What a failed pass left owed: its ensures are visited again with the next pass.
-        let mut owed: Option<EnsureSelection> = None;
+        let mut selection = StandingSelection::Every;
+        // What a failed pass left owed: its convoys are visited again with the next pass.
+        let mut owed: Option<StandingSelection> = None;
         loop {
             let visiting = match owed.take() {
                 Some(owed) => owed.merge(selection),
                 None => selection,
             };
-            let pass = state.daemon.convoy_ensures().reconcile_convoy_ensures(&*state.daemon, &namespace, visiting.clone(), &*state);
+            let pass = state.daemon.standing().reconcile(&*state.daemon, &namespace, visiting.clone(), &*state);
             let result = run_watched_operation(overrun_after, pass, || {
-                runtime_health.report_convoy_ensure_timeout(overrun_after);
-                warn!(timeout_secs = overrun_after.as_secs(), "standing convoy ensure reconciliation pass overran its budget");
+                runtime_health.report_standing_timeout(overrun_after);
+                warn!(timeout_secs = overrun_after.as_secs(), "standing convoy reconciliation pass overran its budget");
             })
             .await;
-            runtime_health.clear_convoy_ensure_timeout();
-            // The time the pass deferred an ensure to.
-            let due = state.daemon.convoy_ensures().next_due(&namespace);
+            runtime_health.clear_standing_timeout();
+            // The time the pass deferred a convoy to.
+            let due = state.daemon.standing().next_due();
             let retry = match result {
                 Ok(changes) => {
                     failures = 0;
-                    info!(changes = changes.len(), "standing convoy ensure reconciler alive");
+                    info!(changes = changes.len(), "standing convoys reconciled");
                     None
                 }
                 Err(error) => {
                     owed = Some(visiting);
                     failures = failures.saturating_add(1);
-                    if failures >= CONVOY_ENSURE_RETRY_LIMIT {
-                        error!(%error, failures, "standing convoy ensure reconciliation keeps failing; waiting for the next change");
+                    if failures >= STANDING_RETRY_LIMIT {
+                        error!(%error, failures, "standing convoy reconciliation keeps failing; waiting for the next change");
                         None
                     } else {
-                        warn!(%error, failures, "standing convoy ensure reconciliation pass failed");
-                        Some(tokio::time::Instant::now() + CONVOY_ENSURE_RETRY.delay(failures))
+                        warn!(%error, failures, "standing convoy reconciliation pass failed");
+                        Some(tokio::time::Instant::now() + STANDING_RETRY.delay(failures))
                     }
                 }
             };
@@ -1453,25 +1424,25 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
             let due_wait = due.map(|due| (due - clock.now()).to_std().unwrap_or_default());
             selection = tokio::select! {
                 _ = tokio::time::sleep_until(retry.unwrap_or_else(tokio::time::Instant::now)), if retry.is_some() => {
-                    EnsureSelection::Named(BTreeSet::new())
+                    StandingSelection::Named(BTreeSet::new())
                 }
                 _ = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {
-                    EnsureSelection::Named(state.daemon.convoy_ensures().due_by(&namespace, clock.now()))
+                    StandingSelection::Named(state.daemon.standing().due_by(clock.now()))
                 }
                 Some(wake) = dependency_events.next() => {
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                    let mut wakes = vec![wake];
+                    let mut woken = wake;
                     while let Some(Some(wake)) = dependency_events.next().now_or_never() {
-                        wakes.push(wake);
+                        woken = woken.merge(wake);
                     }
                     // A change revives a pass that gave up.
-                    if failures >= CONVOY_ENSURE_RETRY_LIMIT {
+                    if failures >= STANDING_RETRY_LIMIT {
                         failures = 0;
                     }
-                    woken_ensures(&surface, &namespace, wakes).await
+                    woken
                 }
                 else => {
-                    error!("standing convoy ensure has no dependency, due time or retry left to wake it; it stops until the daemon restarts");
+                    error!("standing convoy reconciliation has no dependency, due time or retry left to wake it; it stops until the daemon restarts");
                     return;
                 }
             };
@@ -1560,7 +1531,6 @@ pub(super) fn spawn_aggregator_task(
                         issues: daemon.clone(),
                         lifecycles: daemon.lifecycle_reads(),
                         agent_sessions: daemon.clone(),
-                        standing_roles: daemon.clone(),
                         clock: daemon.clock_for_scenarios(),
                     },
                     &namespace,

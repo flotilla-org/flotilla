@@ -39,7 +39,6 @@ const SCHEMAS: &[Schema] = &[
     Schema { file: "forge_observation", title: "Forge observation", registry: || stored::forge_observation::registry().expect("registry") },
     Schema { file: "host", title: "Host", registry: || stored::host::registry().expect("registry") },
     Schema { file: "placement", title: "Placement", registry: || stored::placement::registry().expect("registry") },
-    Schema { file: "standing_role", title: "StandingRole", registry: || stored::standing_role::registry().expect("registry") },
 ];
 
 // Behaviour (CLAUDE.md schema review): each kind set renders deterministic DDL and a readable view

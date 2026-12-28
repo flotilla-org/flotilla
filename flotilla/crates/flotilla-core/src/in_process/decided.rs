@@ -94,7 +94,6 @@ fn serve(service: Arc<Service>, own_host: String, clock: Arc<dyn Clock>) -> Resu
         repository_observations,
         credentials,
         manifest_roots,
-        standing_roles,
         hosts,
     } = open_ports(&service, &own_host, clock)?;
     Ok(ComposedEngine {
@@ -112,7 +111,6 @@ fn serve(service: Arc<Service>, own_host: String, clock: Arc<dyn Clock>) -> Resu
         repository_observations,
         credentials,
         manifest_roots,
-        standing_roles,
         hosts,
     })
 }
@@ -230,7 +228,7 @@ mod tests {
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review".into()).build();
             let launch = home.launch(flotilla_engine_convoys_testkit::convoy("fix-it", spec, workflow)).await;
             home.path().fail(&home.convoy(&launch).launch, "operator", "failed").await.expect("end the launch");
-            assert_eq!(home.convoys().retire(&launch, flotilla_schema::Timestamp(9_000_000)), Ok(Retirement::Retired));
+            assert_eq!(home.convoys().retire(&launch, flotilla_schema::Timestamp(9_000_000), false), Ok(Retirement::Retired));
             launch
         };
 

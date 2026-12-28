@@ -9,7 +9,6 @@ use flotilla_resources::{
     engine_records::{ChangeRequestBranches, ObservationFailures},
     manifest_roots::ManifestRoots,
     ownership::LateOwners,
-    standing_roles::StandingRoles,
     Clock,
 };
 use flotilla_store::ServesKinds;
@@ -17,7 +16,7 @@ use flotilla_store::ServesKinds;
 use super::{
     access_deliveries::EngineAccessDeliveries, account::EngineAccounts, artifacts::EngineArtifacts, definitions::EngineDefinitions,
     hosts::EngineHosts, kinds::EngineKinds, manifest_root::EngineManifestRoots, observations::EngineObservations, projects::EngineProjects,
-    repositories::EngineRepositories, standing_roles::EngineStandingRoles,
+    repositories::EngineRepositories,
 };
 
 /// The ports over one decided store, each also held as the reader its other consumers take.
@@ -44,8 +43,6 @@ pub struct DecidedPorts {
     /// The credential declarations' and grants' changes.
     pub credentials: Arc<dyn flotilla_resources::credential_records::CredentialRecords>,
     pub manifest_roots: Arc<dyn ManifestRoots>,
-    /// Each standing role's running values, written by the home that admits it.
-    pub standing_roles: Arc<dyn StandingRoles>,
     /// Host, also installed among `records`: the planners read it through its port alone.
     pub hosts: Arc<EngineHosts>,
 }
@@ -94,7 +91,6 @@ pub fn open_ports(service: &Arc<Service>, own_host: &str, clock: Arc<dyn Clock>)
         artifacts,
         projects,
         manifest_roots,
-        standing_roles: Arc::new(EngineStandingRoles::open(Arc::clone(service), clock())),
         hosts,
     })
 }

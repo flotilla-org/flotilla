@@ -8,7 +8,6 @@ use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingSpec, BindingState},
     checkout::{Checkout, CheckoutRequest, Source},
-    definition::ConvoyEnsureDefinition,
     environment::{Environment, EnvironmentRequest, Recipe},
     Holder,
 };
@@ -16,7 +15,7 @@ use flotilla_resources::{
     access_delivery::access_key,
     account_access::{requester_address, AccessName, CredentialName, Selection},
     convoy::{admission::AdmissionDocument, engine::seat_address},
-    single_agent_workflow_spec, AccessDeliverySpec, ConvoyEnsureSpec, ConvoySpec as Asked, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
+    single_agent_workflow_spec, AccessDeliverySpec, ConvoySpec as Asked, StandingAdmission, WorkflowSnapshot,
 };
 use flotilla_schema::{Address, Frozen, NewChange, Records, Ref, State, Timestamp};
 use flotilla_schema_sqlite_testkit::{convoy, engine::resource, message};
@@ -109,14 +108,9 @@ fn admission(n: usize) -> Vec<u8> {
     // As long as a workflow's prompts make one.
     document.instruction = Some(format!("Convoy {n}. {}", "Read the brief, then do the work it asks for. ".repeat(400)));
     if standing(n) {
-        document.ensure_admission = Some(ensure(n));
-        document.provenance = BTreeMap::from([(ENSURED_FROM_ANNOTATION.to_owned(), format!("ensure-{n}"))]);
+        document.standing = Some(StandingAdmission::builder().project_ref(project_name(n)).role(role(n)).build());
     }
     document.encode().expect("a document")
-}
-
-fn ensure(n: usize) -> ConvoyEnsureSpec {
-    ConvoyEnsureSpec::builder().project_ref(project_name(n)).role(role(n)).repositories(Default::default()).build()
 }
 
 fn a_convoy(n: usize) -> Resource<Convoy> {
@@ -197,9 +191,6 @@ fn seed(engine: &EngineHome, home_name: &str) {
                 let at = NewChange::new("generated", Timestamp(n as i64 + 1));
                 let (name, project) = (launch(n), project_name(n));
                 write.insert(&name, &a_convoy(n), &at)?;
-                if standing(n) {
-                    write.insert(&format!("ensure-{n}"), &ConvoyEnsureDefinition::new(&ensure(n)), &at)?;
-                }
                 for w in 0..works(n) {
                     let request = Request {
                         convoy: ConvoyId::new(name.as_str(), home_name),

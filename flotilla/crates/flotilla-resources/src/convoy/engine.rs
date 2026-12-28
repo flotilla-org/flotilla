@@ -11,6 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 
 use super::promises::{PromiseOperation, Promises};
 use crate::{
@@ -74,11 +75,12 @@ pub enum Delivery {
 /// Why a standing convoy's crew was relaunched in place (#4957).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelaunchCause {
-    /// `flotilla ensure roll` applied a changed configuration, or started a failed crew again.
+    /// `flotilla convoy roll` applied a changed configuration, or started a failed crew
+    /// again.
     Roll,
     /// Its current launch failed, and its backoff passed.
     Failure,
-    /// A person resumed a role held at its strike limit: acknowledged its hold, or reconciled now.
+    /// A person resumed a role held at its failure limit by acknowledging its hold.
     Resume,
 }
 
@@ -117,6 +119,13 @@ pub enum ConvoyEnder {
     /// The convoy's own crew member, by its vessel and role: only the promises its seat may
     /// retract as their owner.
     Crew { vessel: String, role: String },
+}
+
+/// A standing role's convoy to open before its crew starts (#5633).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenStanding {
+    pub project: String,
+    pub declared: crate::DeclaredRole,
 }
 
 /// The engine-first Convoy writer, in the old shape.
@@ -247,6 +256,43 @@ pub trait EngineConvoys: Send + Sync {
     ) -> Result<Vec<String>, String> {
         let _ = (works, cause, reason, configured, bindings);
         Err(format!("convoy `{}`: this engine relaunches no crew in place", convoy.name))
+    }
+
+    /// Opens a standing role's convoy with no crew yet (#5633): it holds the role, its branch in
+    /// each of its repositories and the configuration it waits to start with, and returns its
+    /// name. Refused while another open convoy at this home holds the role.
+    async fn open_standing(&self, open: &OpenStanding) -> Result<String, String> {
+        Err(format!("{}@{}: this engine opens no standing convoy", open.declared.role, open.project))
+    }
+
+    /// Starts the crew of standing convoy `convoy`, which has none, as `configured`, the convoy as
+    /// admission froze it under its own name (#5633): it gets its workflow, admission, kinds,
+    /// seats and standing duty at once, with the account `bindings` admission chose, and wants
+    /// nothing more.
+    async fn start(&self, convoy: &ConvoyRecord, configured: &ConvoyRecord, bindings: &[PendingBinding]) -> Result<(), String> {
+        let _ = (configured, bindings);
+        Err(format!("convoy `{}`: this engine starts no standing convoy", convoy.name))
+    }
+
+    /// The configuration `convoy`'s role declares now and it does not run, or none when it runs
+    /// what is declared (#5633).
+    async fn want(&self, convoy: &ConvoyRecord, wanted: Option<&crate::StandingConfiguration>) -> Result<(), String> {
+        let _ = wanted;
+        Err(format!("convoy `{}`: this engine records no wanted configuration", convoy.name))
+    }
+
+    /// The failures in a row of standing convoy `convoy`'s crew, and when the last one ended.
+    async fn count_failures(&self, convoy: &ConvoyRecord, failures: u32, last: DateTime<Utc>) -> Result<(), String> {
+        let _ = (failures, last);
+        Err(format!("convoy `{}`: this engine counts no failures", convoy.name))
+    }
+
+    /// Ends standing convoy `convoy`, whose project no longer declares its role, and retires it:
+    /// one that had ended already is only retired. Its role holds it no longer; what still does is
+    /// returned, empty once it retired (#5633).
+    async fn withdraw(&self, convoy: &ConvoyRecord, reason: &str) -> Result<BTreeSet<String>, String> {
+        let _ = reason;
+        Err(format!("convoy `{}`: this engine withdraws no standing convoy", convoy.name))
     }
 
     /// The relaunches of `convoy`'s crew its log records, oldest first, at its home: keyed reads of one convoy (explain), never listings. An engine that keeps no log has

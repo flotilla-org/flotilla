@@ -249,7 +249,7 @@ pub use commands::{
     ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, ExplainedVesselLoss, IssueSelector,
     ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor, ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord,
     ResourceRecordProvenance, ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, SessionLogUnsaved,
-    StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
+    StallProposedDisposition, StallReason, StandingRoleDeclaration, StepStatus, TurnDeliveryRung,
 };
 pub use convoy_preview::{
     ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
@@ -276,7 +276,7 @@ pub use result_set::{
     AwarenessGrouping, AwarenessKind, AwarenessLimit, AwarenessLink, AwarenessNode, AwarenessPhase, AwarenessState, CheckoutRow,
     ConvoyChangeRequest, ConvoyPhase, ConvoyRow, CrewMemberSummary, DemandBackedMetadata, IndependentRow, IssueRow, ProjectRepositoriesRow,
     ProjectRepositoryMembership, QueryChanges, QueryId, QueryScope, ResultDelta, ResultSet, ResultSetCondition, ResultSetState, Rows,
-    Salience, SessionPhase, StandingRoleHold, StandingRoleRow, VesselRow, WorkPhase,
+    Salience, SessionPhase, VesselRow, WorkPhase,
 };
 use serde::{Deserialize, Serialize};
 

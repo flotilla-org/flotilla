@@ -33,7 +33,7 @@ use flotilla_state_machines::{
 use super::{
     admitting::{Admitting, AdmittingLog, OpeningLog, Rules, Uniqueness},
     delivery::ConvoyLog,
-    holds::{holds, HoldsError},
+    holds::{holds, HoldsError, STANDING_ROLE},
     reads::in_place,
 };
 
@@ -341,7 +341,8 @@ impl Convoys {
     /// read in place ([`holds`]), then Retire applies with what was read, so the log
     /// records why it retired. A hold that appears after the read finds the
     /// convoy retired, and its dependent takes it as gone. One the archive removes meanwhile is gone.
-    pub fn retire(&self, name: &str, now: Timestamp) -> Result<Retirement, String> {
+    /// The standing role of a `withdrawn` one, which its project no longer declares, does not hold it.
+    pub fn retire(&self, name: &str, now: Timestamp, withdrawn: bool) -> Result<Retirement, String> {
         let Some(current) = self.launch(name)? else { return Ok(Retirement::Gone) };
         match current.label() {
             ConvoyLabel::Open => return Ok(Retirement::NotEnded),
@@ -352,7 +353,10 @@ impl Convoys {
             Some(convoy) => holds(read, &convoy).map(Some),
             None => Ok::<_, HoldsError>(None),
         })?;
-        let Some(held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return Ok(Retirement::Gone) };
+        let Some(mut held) = held.map_err(|error| format!("convoy `{name}`'s holds: {error}"))? else { return Ok(Retirement::Gone) };
+        if withdrawn {
+            held.retain(|hold| !hold.starts_with(STANDING_ROLE));
+        }
         if !held.is_empty() {
             return Ok(Retirement::Held(held));
         }

@@ -13,26 +13,27 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_address::Address;
 use flotilla_protocol::Subject;
 use flotilla_provisioning::engine::account::LaunchBindings;
 use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::{
     address::subject_address,
     convoy::engine::{
-        Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoys, RelaunchCause as OldCause, SettlementEvidence, VerdictScope,
-        ENDED_DISPOSITION,
+        Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoys, OpenStanding, RelaunchCause as OldCause, SettlementEvidence,
+        VerdictScope, ENDED_DISPOSITION,
     },
     convoy_records::{ConvoyEnd, ConvoyRecord},
     promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource, Promises as OldPromises},
     relaunches::launch_name,
-    Forge, ForgeSpec, SubjectDiscoverySource,
+    standing_branch, Forge, ForgeSpec, StandingConfiguration, SubjectDiscoverySource,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
+use flotilla_schema::{reads::carry, Frozen, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        AbandonCause, AddSeat, Authority, Configuration, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState, Declare, Deliver,
-        FailSeat, Keep, Link, LinkSource, Progress, Promise, PromiseId, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename,
-        RetireDuty, Retract, SeatName, Submit, Unlink,
+        AbandonCause, AddSeat, AdmissionBytes, Authority, Configuration, Convoy, ConvoyEdge, ConvoyLabel, ConvoyRequest, ConvoyState,
+        CountFailures, Declare, Deliver, FailSeat, HeldBranch, Keep, Link, LinkSource, Priority, Progress, Promise, PromiseId,
+        PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, Rename, RetireDuty, Retract, SeatName, Start, Submit, Unlink, Want,
     },
     Ref, Resource, WriteError,
 };
@@ -138,6 +139,35 @@ impl ConvoyEngine {
         edited.map(|(_, output)| output).map_err(|error: EditError| error.to_string())
     }
 
+    /// Creates reserved launch `launch` as `request` asks, alone in what `rule` says, opening `bindings`
+    /// with it.
+    async fn create(
+        &self,
+        launch: &str,
+        request: ConvoyRequest,
+        rule: impl FnOnce(&ConvoyRequest) -> Uniqueness,
+        bindings: LaunchBindings,
+    ) -> Result<(), String> {
+        let rule = rule(&request);
+        let project = request.project.clone();
+        let (convoys, now, named) = (Arc::clone(&self.convoys), self.now(), launch.to_owned());
+        let created = tokio::task::spawn_blocking(carry(move || {
+            // Its caller read the project; the engine's gate reads that record.
+            convoys.world(|world| world.projects.put(&Ref::new(project.as_str()), ()));
+            convoys.create_reserved_opening(&named, request, rule, bindings, now)
+        }))
+        .await
+        .map_err(|error| error.to_string())?;
+        match created {
+            Ok(()) => Ok(()),
+            Err(WriteError::Log(error)) if error.source().downcast_ref::<Held>().is_some() => Err(error.to_string()),
+            Err(error) => match error.refusal() {
+                Some(refusal) => Err(format!("the engine refused convoy `{launch}`: {refusal:?}")),
+                None => Err(format!("convoy `{launch}` engine admission: {error:?}")),
+            },
+        }
+    }
+
     async fn forges(&self) -> Result<Vec<ForgeSpec>, String> {
         Ok(self.forges.definitions(&self.namespace).await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect())
     }
@@ -167,6 +197,11 @@ fn relaunched_configuration(
     })
 }
 
+/// `configuration` as a convoy stores what it wants.
+fn wanted(configuration: &StandingConfiguration) -> Result<Frozen<AdmissionBytes>, String> {
+    Frozen::new(AdmissionBytes::new(configuration.encode()?)).map_err(|error| error.to_string())
+}
+
 fn operator(principal: &str) -> SeatName {
     SeatName::new(OPERATOR, principal)
 }
@@ -194,7 +229,7 @@ fn how_ended(current: &ConvoyState, convoy: &ConvoyRecord) -> String {
     match end_held(current).or_else(read) {
         Some(ConvoyEnd::Delivered { disposition }) => format!("delivered: {disposition}"),
         Some(ConvoyEnd::Failed { reason }) => format!("failed: {reason}"),
-        Some(ConvoyEnd::Abandoned { reason }) => format!("abandoned: {reason}"),
+        Some(ConvoyEnd::Abandoned { reason } | ConvoyEnd::NotDeclared { reason }) => format!("abandoned: {reason}"),
         None => "retired".into(),
     }
 }
@@ -225,11 +260,11 @@ impl ConvoyEngine {
     /// after the delete does not still list it, and returns what still holds it; one still held
     /// is left to the home's retirement follower ([`super::retire`]), which tries it again as its
     /// holds release. A failed try is left to the follower too, and returns no holds: the end has
-    /// been written.
-    async fn retire(&self, convoy: &ConvoyRecord) -> BTreeSet<String> {
+    /// been written. The standing role of one that is `withdrawn` does not hold it.
+    async fn retire(&self, convoy: &ConvoyRecord, withdrawn: bool) -> BTreeSet<String> {
         let name = convoy.name.clone();
         let (convoys, now, named) = (Arc::clone(&self.convoys), self.now(), name.clone());
-        match tokio::task::spawn_blocking(carry(move || convoys.retire(&named, now))).await {
+        match tokio::task::spawn_blocking(carry(move || convoys.retire(&named, now, withdrawn))).await {
             Ok(Ok(Retirement::Held(holds))) => holds,
             Ok(Ok(Retirement::NotEnded | Retirement::Retired | Retirement::Gone)) => BTreeSet::new(),
             Ok(Err(error)) => {
@@ -266,25 +301,7 @@ impl EngineConvoys for ConvoyEngine {
             return Err(format!("convoy `{launch}`: {clash}"));
         }
         let rule = self.uniqueness(convoy, &request).await?;
-        let project = request.project.clone();
-        let (convoys, now) = (Arc::clone(&self.convoys), self.now());
-        let named = launch.clone();
-        let bindings = LaunchBindings::of(bindings);
-        let admitted = tokio::task::spawn_blocking(carry(move || {
-            // Admission read the project; the engine's gate reads that record.
-            convoys.world(|world| world.projects.put(&Ref::new(project.as_str()), ()));
-            convoys.create_reserved_opening(&named, request, rule, bindings, now)
-        }))
-        .await
-        .map_err(|error| error.to_string())?;
-        match admitted {
-            Ok(()) => Ok(()),
-            Err(WriteError::Log(error)) if error.source().downcast_ref::<Held>().is_some() => Err(error.to_string()),
-            Err(error) => match error.refusal() {
-                Some(refusal) => Err(format!("the engine refused convoy `{launch}`: {refusal:?}")),
-                None => Err(format!("convoy `{launch}` engine admission: {error:?}")),
-            },
-        }
+        self.create(&launch, request, |_| rule, LaunchBindings::of(bindings)).await
     }
 
     async fn promise(
@@ -585,7 +602,7 @@ impl EngineConvoys for ConvoyEngine {
 
     async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String> {
         self.end(convoy, principal, "deleted", AbandonCause::Operator).await?;
-        Ok(self.retire(convoy).await)
+        Ok(self.retire(convoy, false).await)
     }
 
     async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
@@ -705,6 +722,85 @@ impl EngineConvoys for ConvoyEngine {
             Ok((vec![Relaunch { seats, cause, reason: reason.clone(), configuration }.into()], launches))
         })
         .await
+    }
+
+    async fn open_standing(&self, open: &OpenStanding) -> Result<String, String> {
+        let OpenStanding { project, declared } = open;
+        let (role, configuration) = (&declared.role, &declared.configuration);
+        let launch_of = flotilla_resources::convoy::engine::standing_name(project, role)?;
+        let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
+        let branch = standing_branch(project, role);
+        let branches = configuration
+            .repositories
+            .iter()
+            .map(|repository| HeldBranch { repository: repository.to_string().into(), branch: branch.as_str().into() });
+        let request = ConvoyRequest {
+            title: declared.title.clone().filter(|title| !title.is_empty()),
+            started_by: None,
+            branches: branches.collect(),
+            launch_of: launch_of.clone(),
+            role: role.clone(),
+            workflow_ref: None,
+            admission: None,
+            wanted: Some(wanted(configuration)?),
+            project: address,
+            promises: BTreeMap::new(),
+            duties: BTreeMap::new(),
+            seats: Vec::new(),
+            priority: Priority(0),
+            kinds: None,
+            features: BTreeMap::new(),
+        };
+        let name = self.reserve(&launch_of).await?;
+        self.create(
+            &name,
+            request,
+            |request| Uniqueness { address: flotilla_resources::convoy_address::convoy_address(role, project), ..Uniqueness::of(request) },
+            LaunchBindings::default(),
+        )
+        .await?;
+        Ok(name)
+    }
+
+    async fn start(&self, convoy: &ConvoyRecord, configured: &ConvoyRecord, bindings: &[PendingBinding]) -> Result<(), String> {
+        let request = map::request(configured)?;
+        self.edit_opening(convoy, LaunchBindings::of(bindings), move |current, _| {
+            let configuration = relaunched_configuration(current.spec(), &request).ok_or("its admission configures no crew")?;
+            // What its workflow promises is declared as the crew starts, as admission fixes it for any
+            // other convoy.
+            let promises = request.promises.iter().map(|(&promise, promised)| {
+                Declare {
+                    promise,
+                    label: promised.label.clone(),
+                    kind: promised.kind.clone(),
+                    target: promised.target.clone(),
+                    owner: promised.owner.clone(),
+                }
+                .into()
+            });
+            let start = Start { configuration, duties: request.duties.clone() }.into();
+            Ok((std::iter::once(start).chain(promises).collect(), ()))
+        })
+        .await
+    }
+
+    async fn want(&self, convoy: &ConvoyRecord, configuration: Option<&StandingConfiguration>) -> Result<(), String> {
+        let wanted = configuration.map(wanted).transpose()?;
+        self.edit(convoy, move |current, _| {
+            let edges = if current.spec().wanted == wanted { Vec::new() } else { vec![Want { wanted: wanted.clone() }.into()] };
+            Ok((edges, ()))
+        })
+        .await
+    }
+
+    async fn count_failures(&self, convoy: &ConvoyRecord, failures: u32, last: chrono::DateTime<chrono::Utc>) -> Result<(), String> {
+        let last = Some(Timestamp::from_datetime(&last));
+        self.edit(convoy, move |_, _| Ok((vec![CountFailures { failures, last_failure_at: last }.into()], ()))).await
+    }
+
+    async fn withdraw(&self, convoy: &ConvoyRecord, reason: &str) -> Result<BTreeSet<String>, String> {
+        self.end(convoy, "standing", reason, AbandonCause::NotDeclared).await?;
+        Ok(self.retire(convoy, true).await)
     }
 
     fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {

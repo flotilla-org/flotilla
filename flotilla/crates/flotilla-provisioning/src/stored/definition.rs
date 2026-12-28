@@ -10,12 +10,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_protocol::{AgentOverride, RepositoryKey};
+use flotilla_protocol::RepositoryKey;
 use flotilla_resources::{
-    ConvoyEnsureSpec, CredentialConsumer, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
-    CredentialPlacementRequirements, CredentialSource, CredentialSpecSpec, CrewDefaultsSpec, DispatchWeightsSpec, FleetDesignationSpec,
-    FleetPerson, ForgeKind, ForgeSpec, HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec,
-    ImageLayerTier, ImageSelection, LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
+    CredentialConsumer, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle, CredentialPlacementRequirements,
+    CredentialSource, CredentialSpecSpec, CrewDefaultsSpec, DispatchWeightsSpec, FleetDesignationSpec, FleetPerson, ForgeKind, ForgeSpec,
+    HostActionSelector, HostImageAction, ImageCacheBinding, ImageLayerSource, ImageLayerSpec, ImageLayerTier, ImageSelection,
+    LandingCredentialScope, RepositoryTrust, RoleDefinition, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Described, Frozen, Kind, KindRegistry, RegistryError, Stored, Text};
 
@@ -404,56 +404,6 @@ impl WorkflowTemplateDefinition {
     }
 }
 
-/// A standing convoy's declaration, as the engine stores it: kind code `ce`. Project operations
-/// materialise it from a project's operational entries. It holds no status: the ensure pass derives
-/// that from the role's launches. The repositories and agent overrides keep
-/// their authored order, which the configuration-drift comparison reads, so each is a document.
-#[derive(Clone, Debug, PartialEq, Eq, Stored)]
-#[store(kind = "ConvoyEnsure", code = "ce")]
-pub struct ConvoyEnsureDefinition {
-    pub project: Text,
-    pub role: Text,
-    pub driver: Option<Text>,
-    pub workflow: Text,
-    pub placement: Option<Text>,
-    pub escalation_reason: Option<Text>,
-    pub presents_as: Option<Text>,
-    #[store(cbor)]
-    pub repositories: Vec<String>,
-    #[store(cbor)]
-    pub agent_overrides: Vec<AgentOverride>,
-}
-
-impl ConvoyEnsureDefinition {
-    pub fn new(spec: &ConvoyEnsureSpec) -> Self {
-        Self {
-            project: Text::from(&spec.project_ref),
-            role: Text::from(&spec.role),
-            driver: spec.driver_ref.as_deref().map(Text::from),
-            workflow: Text::from(&spec.workflow_ref),
-            placement: spec.placement_policy.as_deref().map(Text::from),
-            escalation_reason: spec.escalation_reason.as_deref().map(Text::from),
-            presents_as: spec.presents_as.as_deref().map(Text::from),
-            repositories: spec.repositories.iter().map(|key| key.0.clone()).collect(),
-            agent_overrides: spec.agent_overrides.clone(),
-        }
-    }
-
-    pub fn spec(&self) -> ConvoyEnsureSpec {
-        ConvoyEnsureSpec {
-            project_ref: self.project.to_string(),
-            role: self.role.to_string(),
-            driver_ref: self.driver.as_deref().map(String::from),
-            workflow_ref: self.workflow.to_string(),
-            placement_policy: self.placement.as_deref().map(String::from),
-            escalation_reason: self.escalation_reason.as_deref().map(String::from),
-            repositories: self.repositories.iter().map(|key| RepositoryKey(key.clone())).collect(),
-            presents_as: self.presents_as.as_deref().map(String::from),
-            agent_overrides: self.agent_overrides.clone(),
-        }
-    }
-}
-
 /// The weights admission draws each role's model and harness by (#4783), as the engine stores
 /// them: kind code `dw`. The whole document is one inline CBOR column, so reshaping it needs no
 /// schema change. The fleet's is one record; the record's name leaves room for project or
@@ -485,7 +435,7 @@ impl DispatchWeightsDefinition {
 
 /// Registers the definition kinds into `registry` under their codes: Forge `fo`,
 /// FleetDesignation `fl`, CredentialSpec `cp`, CredentialGrant `gt`, CrewDefaults `dc`,
-/// ImageLayer `il`, WorkflowTemplate `wt`, ConvoyEnsure `ce` and DispatchWeights `dw`. All are
+/// ImageLayer `il`, WorkflowTemplate `wt` and DispatchWeights `dw`. All are
 /// plain kinds.
 pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.register::<ForgeDefinition>()?;
@@ -532,7 +482,6 @@ pub fn register(registry: &mut KindRegistry) -> Result<(), RegistryError> {
     registry.describe_kind::<ImageLayerDefinition>(ImageLayerDefinition::DESCRIBED);
     registry.register::<WorkflowTemplateDefinition>()?;
     registry.describe_kind::<WorkflowTemplateDefinition>(WorkflowTemplateDefinition::DESCRIBED);
-    registry.register::<ConvoyEnsureDefinition>()?;
     registry.register::<DispatchWeightsDefinition>()?;
     registry.describe_kind::<DispatchWeightsDefinition>(DispatchWeightsDefinition::DESCRIBED);
     Ok(())

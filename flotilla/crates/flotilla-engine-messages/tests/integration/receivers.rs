@@ -12,7 +12,7 @@ use flotilla_resources::{
     crew_role_address,
     vessel_records::{VesselLaunchRequest, VesselStep},
     ConvoySpec, CrewDefaults, FleetDesignation, ObjectMeta, Project, ProjectSpec, ReadResourceList, ReadResourceObject, Resource,
-    ResourceObject, ResourceProvenance, RoleDefinition, RoleSubscription, ENSURED_FROM_ANNOTATION,
+    ResourceObject, ResourceProvenance, RoleDefinition, RoleSubscription, StandingAdmission,
 };
 use flotilla_store::{CascadeCatalog, CascadeDeclarations, ViewSnapshot};
 
@@ -64,9 +64,9 @@ impl Holders {
         self.0.admit(name, spec, single_agent("coder")).await
     }
 
-    /// Admits the next generation of `project`'s standing `role`, ensured from `ensure`, in place of
+    /// Admits the next generation of `project`'s standing `role` in place of
     /// the one before it; its launch.
-    async fn standing(&self, project: &str, role: &str, ensure: &str) -> String {
+    async fn standing(&self, project: &str, role: &str) -> String {
         let name = standing_name(project, role).expect("a standing name");
         if let Some(earlier) = self.0.convoys.convoys().get(&name).expect("the log reads") {
             let earlier = self.0.convoy(earlier.name()).launch;
@@ -74,7 +74,8 @@ impl Holders {
         }
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).role(role.into()).build();
         let mut draft = convoy(&name, spec, single_agent(role));
-        draft.admission_mut().expect("started").provenance.insert(ENSURED_FROM_ANNOTATION.into(), ensure.into());
+        draft.admission_mut().expect("started").standing =
+            Some(StandingAdmission::builder().project_ref(project.into()).role(role.into()).build());
         self.0.launch(draft).await
     }
 
@@ -112,7 +113,7 @@ async fn addresses_resolve_current_holders_after_replication() {
         async move { resolve_message_receiver(reads.as_ref(), &address).expect("resolve") }
     };
     assert!(resolve("flotilla/convoy#1/work/coder".into()).await.is_none());
-    let launch = holders.standing("flotilla", "governor", "governor-holder").await;
+    let launch = holders.standing("flotilla", "governor").await;
     let seat = crew_role_address("flotilla", &launch, "work", "coder");
     assert!(resolve(seat.clone()).await.is_none());
     let remote = holders.0.engine.other_home("remote");
@@ -133,8 +134,8 @@ async fn addresses_resolve_current_holders_after_replication() {
     assert_eq!((holder.name(), holder.origin()), (request.session.as_str(), Some("remote")));
     // A role with no live standing generation has no holder.
     assert!(resolve("flotilla/coder".into()).await.is_none());
-    // The role's current generation: its newest live convoy ensured from the role's declaration.
-    let launch = holders.standing("flotilla", "coder", "coder-holder").await;
+    // The role's current generation: its newest open convoy.
+    let launch = holders.standing("flotilla", "coder").await;
     let session = holders.session(&launch, "work", "coder");
     assert_eq!(resolve("flotilla/coder".into()).await.expect("holder").name(), session);
 }
@@ -202,7 +203,7 @@ fn routing_project(name: &str, parent: Option<&str>) -> ResourceObject<Project> 
 
 /// `project`'s standing guide, its newest generation and so its current one, held by a session.
 async fn routing_holder(holders: &Holders, project: &str) -> String {
-    let launch = holders.standing(project, "guide", &format!("{project}-holder")).await;
+    let launch = holders.standing(project, "guide").await;
     holders.session(&launch, "work", "guide")
 }
 
@@ -218,7 +219,7 @@ async fn subscription_supervision_follows_live_parent_chain() {
         if parent {
             routing_holder(&holders, "parent").await;
         }
-        let sender = if local { holders.standing("child", "guide", "child-holder").await } else { "task#1".to_owned() };
+        let sender = if local { holders.standing("child", "guide").await } else { "task#1".to_owned() };
         let sender = crew_role_address("child", &sender, "work", "guide");
         if local {
             let launch = flotilla_resources::convoy_of_segment(sender.split('/').nth(1).expect("a convoy segment"));

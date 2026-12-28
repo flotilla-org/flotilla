@@ -6,7 +6,6 @@ use std::sync::Arc;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_resources::{
     capabilities::CapabilityDeclarations,
-    convoy::reconcile::is_ensured,
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     convoy_records::{ListedConvoy, Over},
     lifecycle_reads::LifecycleReads,
@@ -76,7 +75,7 @@ fn works(convoy: &ConvoyRead, declared: &CapabilityDeclarations) -> Vec<WorkNeed
     if convoy.is_over() {
         return Vec::new();
     }
-    let standing = is_ensured(convoy);
+    let standing = convoy.launch.standing();
     convoy
         .workflow()
         .vessels
@@ -141,8 +140,10 @@ impl ConvoyWorks for EngineConvoyWorks {
             Held::Absent => return Ok(None),
         };
         // A standing convoy's relaunches, by work, from its record's seats.
-        let relaunches =
-            is_ensured(&convoy).then(|| convoy.launch.seats.keys().map(|work| (work.clone(), convoy.launch.relaunches(work))).collect());
+        let relaunches = convoy
+            .launch
+            .standing()
+            .then(|| convoy.launch.seats.keys().map(|work| (work.clone(), convoy.launch.relaunches(work))).collect());
         Ok(Some(ConvoyWorksRead {
             relaunches,
             standing: standing(&convoy),

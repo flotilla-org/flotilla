@@ -13,6 +13,7 @@ use flotilla_protocol::DaemonEvent;
 use flotilla_protocol::PlacementDecision;
 use flotilla_protocol::PrincipalRef;
 use flotilla_resources::normalize_project_spec;
+use flotilla_resources::DeclaredRole;
 use flotilla_resources::InputMeta;
 use flotilla_resources::ResourceError;
 use flotilla_store::kind_ports::ApplyMeta;
@@ -23,12 +24,12 @@ use crate::convoy_admission::ConvoyAdmission;
 use crate::convoy_admission::ConvoyCreateAdmission;
 use crate::convoy_admission::ConvoyStartTask;
 use crate::convoy_admission::{resolve_and_validate_workflow_credentials, GithubAccess};
-use crate::convoy_ensure::ConvoyEnsureAdmission;
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
 use crate::project_ops::ProjectService;
 use crate::project_ops::RepositoriesNotReady;
-use crate::reconcilers::convoy_ensure::EnsureReconciler;
+use crate::reconcilers::standing::StandingReconciler;
+use crate::standing::StandingConvoyAdmission;
 use crate::support::{
     adopted_checkout_spec, parse_and_validate_workflow_template_yaml, parse_project_yaml, placement_target_host, AdoptedCheckoutRequest,
 };
@@ -92,19 +93,48 @@ impl AdmissionActions<'_> {
         }
         self.events.finish(id, identity, result);
     }
-    pub async fn execute_action_ensure_roll(
+    /// Rolls a standing convoy homed here (#5633).
+    pub async fn execute_action_convoy_roll(
         &self,
         id: u64,
         command: &Command,
-        ensures: &EnsureReconciler,
-        ensure_admission: &dyn ConvoyEnsureAdmission,
+        standing: &StandingReconciler,
+        admission: &dyn StandingConvoyAdmission,
     ) -> Result<u64, String> {
-        let CommandAction::ConvoyEnsureRoll { namespace, name } = &command.action else {
-            return Err("ensure roll selected the wrong handler".into());
+        let CommandAction::ConvoyRoll { namespace, name } = &command.action else {
+            return Err("ConvoyRoll action selected the wrong handler".into());
         };
         let identity = self.events.start(id, command.description().to_string());
-        let result = match ensures.roll_convoy_ensure(ensure_admission, namespace, name).await {
-            Ok(message) => CommandValue::ResourceReconciled { resource_kind: "ConvoyEnsure".into(), name: name.clone(), message },
+        let namespace = match namespace {
+            Some(namespace) => namespace.clone(),
+            None => self.provisioning_namespace().await,
+        };
+        let result = match flotilla_store::resolve_rolled_convoy(self.admission.kinds().crews.as_ref(), name) {
+            Ok(convoy) => match standing.roll(admission, &namespace, convoy.name()).await {
+                Ok(message) => CommandValue::ResourceReconciled { resource_kind: "Convoy".into(), name: name.clone(), message },
+                Err(message) => CommandValue::Error { message },
+            },
+            Err(message) => CommandValue::Error { message },
+        };
+        self.events.finish(id, identity, result);
+        Ok(id)
+    }
+
+    /// Applies the standing roles a project's git declares, sent by the host that reads them
+    /// (#5633).
+    pub async fn execute_action_standing_roles_declare(
+        &self,
+        id: u64,
+        command: &Command,
+        standing: &StandingReconciler,
+    ) -> Result<u64, String> {
+        let CommandAction::StandingRolesDeclare { namespace, project, host, roles } = &command.action else {
+            return Err("StandingRolesDeclare action selected the wrong handler".into());
+        };
+        let identity = self.events.start(id, command.description().to_string());
+        let roles = roles.iter().cloned().map(DeclaredRole::from).collect::<Vec<_>>();
+        let result = match standing.declare(namespace, project, host, &roles).await {
+            Ok(changes) => CommandValue::StandingRolesDeclared { changes },
             Err(message) => CommandValue::Error { message },
         };
         self.events.finish(id, identity, result);

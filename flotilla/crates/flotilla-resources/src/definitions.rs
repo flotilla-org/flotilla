@@ -1,5 +1,5 @@
 //! The declared definition kinds' records (#3824 layer 2b-ii): Forge, FleetDesignation,
-//! CredentialSpec, CredentialGrant, CrewDefaults, ImageLayer, WorkflowTemplate and ConvoyEnsure,
+//! CredentialSpec, CredentialGrant, CrewDefaults, ImageLayer and WorkflowTemplate,
 //! and Project (layer 3b).
 //!
 //! On the engine each is a plain record at the home that declared it, holding only its own fields:

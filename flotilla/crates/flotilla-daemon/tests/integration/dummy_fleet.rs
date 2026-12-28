@@ -3,6 +3,7 @@
 //! message and convoy controllers, and change-request observation. Only the
 //! providers at the seams are dummies.
 
+use crate::standing_roles::{declare_roles, holds, role, role_row, rolled};
 use crate::text;
 use flotilla_protocol::table::Row;
 use flotilla_resources::convoy_reads::ConvoyRead;
@@ -719,79 +720,13 @@ async fn a_repeated_resume_invocation_delivers_one_message() {
     assert_eq!(fleet.counts().turns_received, turns + 1, "the invocation's one turn reached the crew");
 }
 
-// Behaviour (#4957): a standing role keeps its one convoy until a person abandons it; then the
-// role admits a new convoy under a new name, and the abandoned one stays ended.
-#[tokio::test(start_paused = true)]
-async fn a_standing_ensure_readmits_after_abandon() {
-    use flotilla_resources::ConvoyEnsure;
-
-    let fleet = TestDaemon::builder().start().await;
-    let mut standing = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
-    standing.exit = None;
-    fleet.apply::<WorkflowTemplate>("engine-standing-workflow", standing).await;
-    let forge = catalog::forge(&catalog_forge_url(&fleet).await);
-    let repository = catalog::repository(&forge).expect("repository");
-    let mut project = fleet.get::<flotilla_resources::Project>("fleet").await.expect("project").spec;
-    project.repositories = vec![flotilla_resources::ProjectRepositorySpec::builder().repo(repository.key()).build()];
-    fleet.apply::<flotilla_resources::Project>("fleet", project).await;
-    let ensure = flotilla_resources::ConvoyEnsureSpec::builder()
-        .project_ref("fleet".into())
-        .role("governor".into())
-        .workflow_ref("engine-standing-workflow".into())
-        .placement_policy(DUMMY_FULFILMENT_KIND.into())
-        .repositories(vec![repository.key()])
-        .build();
-    // Project operations' stamps, as they materialise an ensure: on the engine a definition keeps
-    // only the stamps of its origin, so a source commit alone reads back as an operator's.
-    let source = repository.key().to_string();
-    apply_annotated::<ConvoyEnsure>(
-        &fleet,
-        "engine-standing",
-        &[
-            (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, "fleet"),
-            (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-            (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
-        ],
-        ensure,
-    )
-    .await;
-    let first = fleet
-        .wait_convoy("a first generation", |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some("engine-standing"))
-        .await
-        .launch
-        .name;
-    let open = |status: &ConvoyRead| !status.phase.is_terminal();
-    // Abandon refuses a convoy still moving out of Pending.
-    fleet.wait_convoy_named(&first, "the first generation Active", in_phase(ConvoyPhase::Active)).await;
-    let abandoned = fleet
-        .execute(CommandAction::ConvoyAbandon {
-            namespace: Some(NAMESPACE.into()),
-            name: first.clone(),
-            reason: "exercise standing re-admission".into(),
-        })
-        .await;
-    assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
-    // The ended generation waits out its backoff.
-    let second = fleet
-        .wait_convoy("a fresh generation after abandon", |next: &ConvoyRead| {
-            ensured_from(next, "engine-standing") && next.launch.name != first
-        })
-        .await
-        .launch
-        .name;
-    fleet.wait_convoy_named(&second, "the next generation admitted", open).await;
-    let ended = fleet.convoy(&first).expect("the abandoned convoy");
-    assert_eq!(ended.phase, ConvoyPhase::Abandoned, "the abandoned convoy stays ended");
-    assert_eq!(generations_of(&fleet, "engine-standing").await.len(), 2, "one new admission, beside the abandoned convoy");
-}
-
 // Behaviour (#4851 O6, #4957): rolling a standing role relaunches its crew in the same convoy on
 // the same branch. The convoy keeps its checkout of the branch (Git keeps one worktree per branch,
 // as the dummy VCS does), so the relaunched vessel is served by it: nothing fails, no second convoy
 // is admitted, and the crew's next launch runs.
 #[tokio::test(start_paused = true)]
 async fn rolling_a_standing_role_relaunches_its_crew_in_the_same_convoy() {
-    use flotilla_resources::{ConvoyEnsure, Project, ProjectRepositorySpec};
+    use flotilla_resources::{Project, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().start().await;
     let mut standing = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
@@ -803,42 +738,17 @@ async fn rolling_a_standing_role_relaunches_its_crew_in_the_same_convoy() {
     let mut project = fleet.get::<Project>("fleet").await.expect("project").spec;
     project.repositories = vec![ProjectRepositorySpec::builder().repo(repository.key()).build()];
     fleet.apply::<Project>("fleet", project).await;
-    let source = repository.key().to_string();
-    let declare = |workflow: &'static str| {
-        let ensure = flotilla_resources::ConvoyEnsureSpec::builder()
-            .project_ref("fleet".into())
-            .role("governor".into())
-            .workflow_ref(workflow.into())
-            .placement_policy(DUMMY_FULFILMENT_KIND.into())
-            .repositories(vec![repository.key()])
-            .build();
-        let source = source.clone();
-        let fleet = &fleet;
-        async move {
-            apply_annotated::<ConvoyEnsure>(
-                fleet,
-                "rolled-governor",
-                &[
-                    (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, "fleet"),
-                    (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-                    (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
-                ],
-                ensure,
-            )
-            .await
-        }
-    };
+    let declare = |workflow: &'static str| declare_roles(&fleet, "fleet", vec![role("governor", workflow, vec![repository.key()])]);
     declare("rolled-workflow").await;
-    let first = fleet.wait_convoy("the role's convoy", |convoy: &ConvoyRead| ensured_from(convoy, "rolled-governor")).await;
+    let first = fleet.wait_convoy("the role's convoy", |convoy: &ConvoyRead| holds(convoy, "fleet", "governor")).await;
     let first = first.launch.name;
     fleet.wait_convoy_named(&first, "the convoy Active", in_phase(ConvoyPhase::Active)).await;
     let launched = fleet.wait_row("the crew's vessel ready", "vessels", "", crate::ready_vessel_of(&first)).await;
     let launched = text(&launched, "metadata.name").to_owned();
 
     declare("rolled-workflow-next").await;
-    let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "rolled-governor".into() }).await;
-    let CommandValue::ResourceReconciled { message, .. } = &rolled else { panic!("a roll: {rolled:?}") };
-    assert!(message.starts_with(&format!("ConvoyEnsure/rolled-governor relaunched convoy {first} in place as launch ")), "{message}");
+    let message = rolled(&fleet, "governor@fleet").await;
+    assert!(message.starts_with(&format!("governor@fleet relaunched convoy {first} in place as launch ")), "{message}");
     assert!(message.contains("#2: "), "the crew's second launch, with what changed: {message}");
     finish_roll(&fleet, &first, &launched).await;
 }
@@ -855,18 +765,18 @@ async fn finish_roll(fleet: &TestDaemon, first: &str, launched: &str) {
             crate::ready_vessel_of(first)(vessel) && text(vessel, "metadata.name") != launched
         })
         .await;
-    let convoys = generations_of(fleet, "rolled-governor").await;
+    let convoys = generations_of(fleet, "fleet", "governor").await;
     assert_eq!(convoys.iter().map(|convoy| convoy.launch.name.as_str()).collect::<Vec<_>>(), [first], "the roll keeps the one convoy");
     let status = &convoys[0];
     assert_eq!(status.phase, ConvoyPhase::Active, "{:?}", status.message());
 }
 
 // Behaviour (#4818): a role is unique only within its project, while a repository may be a member
-// of several. Two projects whose governor ensures share a repository each admit their governor, and
+// of several. Two projects whose governors share a repository each start theirs, and
 // both run, each on a branch naming its project.
 #[tokio::test(start_paused = true)]
 async fn two_projects_governors_sharing_a_repository_are_both_admitted_and_run() {
-    use flotilla_resources::{ConvoyEnsure, Project, ProjectRepositorySpec};
+    use flotilla_resources::{Project, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().start().await;
     let mut standing = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
@@ -879,53 +789,19 @@ async fn two_projects_governors_sharing_a_repository_are_both_admitted_and_run()
     fleet.apply::<Project>("fleet", project.clone()).await;
     project.display_name = "harbour".into();
     fleet.apply::<Project>("harbour", project).await;
-    let source = repository.key().to_string();
     for project in ["fleet", "harbour"] {
-        let ensure = flotilla_resources::ConvoyEnsureSpec::builder()
-            .project_ref(project.into())
-            .role("governor".into())
-            .workflow_ref("engine-standing-workflow".into())
-            .placement_policy(DUMMY_FULFILMENT_KIND.into())
-            .repositories(vec![repository.key()])
-            .build();
-        apply_annotated::<ConvoyEnsure>(
-            &fleet,
-            &format!("{project}-governor"),
-            &[
-                (flotilla_charter::ops_entry::MATERIALIZED_PROJECT_ANNOTATION, project),
-                (flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-                (flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION, "fixture"),
-            ],
-            ensure,
-        )
-        .await;
+        declare_roles(&fleet, project, vec![role("governor", "engine-standing-workflow", vec![repository.key()])]).await;
     }
     for project in ["fleet", "harbour"] {
-        let ensure = format!("{project}-governor");
-        let governor =
-            fleet.wait_convoy(&format!("{project}'s governor admitted"), |convoy: &ConvoyRead| ensured_from(convoy, &ensure)).await;
+        let governor = fleet
+            .wait_convoy(&format!("{project}'s governor"), |convoy: &ConvoyRead| {
+                holds(convoy, project, "governor") && convoy.launch.started()
+            })
+            .await;
         assert_eq!(governor.launch.branch(), Some(format!("{project}/governor").as_str()), "the branch names the project");
         fleet.wait_convoy_named(&governor.launch.name, &format!("{project}'s governor Active"), in_phase(ConvoyPhase::Active)).await;
     }
     assert_eq!(fleet.counts().command_errors, 0);
-}
-
-/// Apply `spec` as the `T` named `name`, with `annotations`, as `flotilla apply -f` does.
-pub(crate) async fn apply_annotated<T: flotilla_resources::Resource>(
-    fleet: &TestDaemon,
-    name: &str,
-    annotations: &[(&str, &str)],
-    spec: T::Spec,
-) {
-    let annotations: serde_json::Map<_, _> = annotations.iter().map(|(key, value)| ((*key).to_string(), (*value).into())).collect();
-    let document = serde_json::json!({
-        "apiVersion": format!("{}/{}", T::API_PATHS.group, T::API_PATHS.version),
-        "kind": T::API_PATHS.kind,
-        "metadata": { "name": name, "namespace": NAMESPACE, "annotations": annotations },
-        "spec": spec,
-    });
-    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-    assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {} {name}: {applied:?}", T::API_PATHS.kind);
 }
 
 /// The dummy forge's service URL, as the seeded Forge records it.
@@ -933,14 +809,26 @@ async fn catalog_forge_url(fleet: &TestDaemon) -> String {
     fleet.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url
 }
 
-/// The generations of the standing role ensure `ensure` declares.
-async fn generations_of(fleet: &TestDaemon, ensure: &str) -> Vec<ConvoyRead> {
-    fleet.every_convoy().await.into_iter().filter(|convoy| ensured_from(convoy, ensure)).collect()
+/// The convoys of `project`'s standing role `role`.
+async fn generations_of(fleet: &TestDaemon, project: &str, role: &str) -> Vec<ConvoyRead> {
+    fleet.every_convoy().await.into_iter().filter(|convoy| holds(convoy, project, role)).collect()
 }
 
-/// Whether `convoy` is a generation of the standing role ensure `ensure` declares.
-fn ensured_from(convoy: &ConvoyRead, ensure: &str) -> bool {
-    convoy.launch.ensured_from() == Some(ensure)
+/// Applies the fleet's standing governor's workflow, its crew running `script`, and declares it.
+pub(crate) async fn standing_governor(fleet: &TestDaemon, script: CrewScript) {
+    let (workflow, governor) = catalog::standing_governor(&catalog_forge_url(fleet).await, script).expect("the standing governor");
+    declare_governor(fleet, workflow, governor).await;
+}
+
+/// Applies `workflow` and declares `governor`, which runs it, the fleet project's one standing role.
+pub(crate) async fn declare_governor(
+    fleet: &TestDaemon,
+    workflow: catalog::CatalogDocument,
+    governor: flotilla_protocol::StandingRoleDeclaration,
+) {
+    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: workflow.document }).await;
+    assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {}: {applied:?}", workflow.name);
+    declare_roles(fleet, catalog::FLEET_PROJECT, vec![governor.into()]).await;
 }
 
 // A fixed admitted identity makes the dummy provider's seeded failure draw
@@ -1014,7 +902,7 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
     assert_eq!(faulted(), 1, "only the coder faulted");
 }
 
-// Behaviour: the load fleet's standing governor, kept by its ConvoyEnsure, receives a stalled
+// Behaviour: the load fleet's standing governor, receives a stalled
 // coder's supervision turn through the default project supervision, and resumes it with the
 // command the turn gives; the coder's convoy lands with no operator ruling.
 #[tokio::test(start_paused = true)]
@@ -1029,15 +917,10 @@ async fn the_standing_governor_resumes_a_stalled_coder() {
         .find(|role| dummy_draw(0, "crew-stall", &format!("{role}/coder/coder")) < rate)
         .expect("seeded case");
     let fleet = TestDaemon::builder().agent(&format!("stall_rate = {rate}\n")).start().await;
-    for catalog::CatalogDocument { kind, name, document } in
-        catalog::standing_governor_documents(&catalog_forge_url(&fleet).await).expect("governor documents")
-    {
-        let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-        assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
-    }
+    standing_governor(&fleet, CrewScript::Supervisor).await;
     let governor = fleet
         .wait_convoy("the standing governor's generation", |convoy: &ConvoyRead| {
-            convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE)
+            holds(convoy, catalog::FLEET_PROJECT, catalog::GOVERNOR_ROLE)
         })
         .await
         .launch
@@ -1060,15 +943,10 @@ async fn the_standing_governor_resumes_a_stalled_coder() {
 #[tokio::test(start_paused = true)]
 async fn a_standing_roles_environment_takes_a_docker_safe_name() {
     let fleet = TestDaemon::builder().start().await;
-    for catalog::CatalogDocument { kind, name, document } in
-        catalog::standing_governor_documents(&catalog_forge_url(&fleet).await).expect("governor documents")
-    {
-        let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-        assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
-    }
+    standing_governor(&fleet, CrewScript::Supervisor).await;
     let governor = fleet
         .wait_convoy("the standing governor's generation", |convoy: &ConvoyRead| {
-            convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE)
+            holds(convoy, catalog::FLEET_PROJECT, catalog::GOVERNOR_ROLE)
         })
         .await
         .launch
@@ -1546,11 +1424,7 @@ async fn acted_on_each_turn_once(fleet: &TestDaemon, name: &str) {
 // `message inbox`, and acknowledging it resumes the crew in the same convoy.
 #[tokio::test(start_paused = true)]
 async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes_on_acknowledgement() {
-    use flotilla_charter::ops_entry::{
-        MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
-    };
-    use flotilla_protocol::StandingRoleHold;
-    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, Project, ProjectRepositoryRole, ProjectRepositorySpec};
+    use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().start().await;
     let forge = catalog::forge(&catalog_forge_url(&fleet).await);
@@ -1573,43 +1447,18 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
         }])
         .build();
     fleet.apply::<Project>("standing", project).await;
-    let source = repository.to_string();
-    let annotations = [
-        (MATERIALIZED_PROJECT_ANNOTATION, "standing"),
-        (SOURCE_REPOSITORY_ANNOTATION, source.as_str()),
-        (SOURCE_COMMIT_ANNOTATION, "abc123"),
-        (SOURCE_ENTRY_PATH_ANNOTATION, "ops/quartermaster.md"),
-    ];
-    let ensure = ConvoyEnsureSpec {
-        project_ref: "standing".into(),
-        role: "quartermaster".into(),
-        driver_ref: None,
-        workflow_ref: "standing-coder".into(),
-        placement_policy: Some(DUMMY_FULFILMENT_KIND.into()),
-        escalation_reason: None,
-        repositories: vec![repository.clone()],
-        presents_as: None,
-        agent_overrides: Vec::new(),
-    };
     // Each crew launch fails before provisioning, as the vendor refuses its vessel: a strike. An
     // operator's abandon would not be one (decision 78(3)).
     fleet.vendor().refuse_provisioning(true);
-    apply_annotated::<ConvoyEnsure>(&fleet, "quartermaster", &annotations, ensure).await;
+    declare_roles(&fleet, "standing", vec![role("quartermaster", "standing-coder", vec![repository])]).await;
 
-    let convoys = || generations_of(&fleet, "quartermaster");
-    let convoy = fleet.wait_convoy("the role's convoy", |convoy: &ConvoyRead| ensured_from(convoy, "quartermaster")).await;
+    let convoys = || generations_of(&fleet, "standing", "quartermaster");
+    let convoy = fleet.wait_convoy("the role's convoy", |convoy: &ConvoyRead| holds(convoy, "standing", "quartermaster")).await;
     let convoy = convoy.launch.name;
     // Each failed launch waits out its backoff, then relaunches in the convoy.
-    let held = |set: &flotilla_protocol::ResultSet| {
-        set.rows
-            .as_standing_roles()
-            .into_iter()
-            .flatten()
-            .any(|row| row.resource.name == "quartermaster" && row.hold == Some(StandingRoleHold::RestartLimit))
-    };
-    let set = fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, held).await;
-    let role = set.rows.as_standing_roles().into_iter().flatten().find(|row| row.resource.name == "quartermaster").expect("the role");
-    assert_eq!((role.strikes, role.convoy_ref.as_deref()), (3, Some(convoy.as_str())), "three failed launches hold the role on its convoy");
+    let held = role_row(&fleet, "quartermaster", |row| row["standing.held"] == true).await;
+    let held = (held["standing.failures"].as_u64(), text(&held, "metadata.name"));
+    assert_eq!(held, (Some(3), convoy.as_str()), "three failed launches hold the role on its convoy");
     let held_convoys = convoys().await;
     assert_eq!(held_convoys.len(), 1, "the role keeps one convoy");
     assert!(!held_convoys[0].is_over(), "the held convoy stays open");
@@ -1956,7 +1805,6 @@ replication_kinds!(
     AccessDelivery,
     Artifact,
     ChangeRequest,
-    ConvoyEnsure,
     CredentialGrant,
     CredentialSpec,
     CrewDefaults,
@@ -1978,7 +1826,7 @@ replication_kinds!(
 /// ImageBuild is a demand admission writes, not a record applied here.
 async fn apply_transport_fixtures(fleet: &TestDaemon, host: &str) {
     use flotilla_resources::{
-        AccessDelivery, AccessDeliverySpec, ChangeRequest, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, ImageLayer, Issue,
+        AccessDelivery, AccessDeliverySpec, ChangeRequest, CredentialGrant, CredentialSpec, CrewDefaults, ImageLayer, Issue,
     };
     let local = fleet.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
     let place = flotilla_resources::host_direct_environment_name(&local);
@@ -2015,8 +1863,6 @@ async fn apply_transport_fixtures(fleet: &TestDaemon, host: &str) {
         .and_then(|address| flotilla_resources::address::record_name(&address))
         .expect("issue record name");
     apply_json::<Issue>(fleet, &issue, observed(2)).await;
-    let ensure = serde_json::json!({"project_ref": "fleet", "role": format!("{host}-standing"), "workflow_ref": CrewMix::Coder.workflow_name(), "repositories": []});
-    apply_json::<ConvoyEnsure>(fleet, &format!("{host}-ensure"), ensure).await;
 }
 
 // Both hosts follow the other's real change stream. What each host made is

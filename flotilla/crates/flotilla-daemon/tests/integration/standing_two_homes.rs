@@ -14,12 +14,14 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_client::address_context::convoy_reference;
-use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon, NAMESPACE};
+use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
-use flotilla_resources::{ConvoyEnsure, WorkflowTemplate};
+use flotilla_resources::WorkflowTemplate;
+
+use crate::standing_roles::{holds, role_row, roll};
 
 const OPS: &str = "https://github.com/robert/ops";
 
@@ -130,15 +132,8 @@ async fn register(daemon: &TestDaemon, ops: &Ops) -> CommandValue {
     daemon.execute(CommandAction::ProjectRegister { target: ops.target() }).await
 }
 
-/// The ConvoyEnsure registering wheelhouse materialised for its governor.
-async fn governor_ensure(daemon: &TestDaemon) -> String {
-    let ensures = daemon.list::<ConvoyEnsure>().await;
-    let ensure = ensures.iter().find(|ensure| ensure.spec.project_ref == "wheelhouse" && ensure.spec.role == "governor");
-    ensure.unwrap_or_else(|| panic!("wheelhouse's governor ensure: {ensures:?}")).metadata.name.clone()
-}
-
-fn ensured_from(convoy: &ConvoyRead, ensure: &str) -> bool {
-    convoy.launch.ensured_from() == Some(ensure)
+fn governs(convoy: &ConvoyRead) -> bool {
+    holds(convoy, "wheelhouse", "governor")
 }
 
 fn live(convoy: &ConvoyRead) -> bool {
@@ -149,12 +144,12 @@ fn live(convoy: &ConvoyRead) -> bool {
 /// generations may share a name.
 type Generation = (String, String);
 
-/// The live generations of `ensure` `daemon` holds, every home's.
-async fn live_generations(daemon: &TestDaemon, ensure: &str) -> Vec<Generation> {
+/// The live generations of the role `daemon` holds, every home's.
+async fn live_generations(daemon: &TestDaemon) -> Vec<Generation> {
     let mut names: Vec<Generation> = daemon
         .convoys()
         .into_iter()
-        .filter(|convoy| ensured_from(convoy, ensure) && live(convoy))
+        .filter(|convoy| governs(convoy) && live(convoy))
         .map(|convoy| generation_of(daemon, &convoy))
         .collect();
     names.sort();
@@ -168,21 +163,21 @@ fn generation_of(daemon: &TestDaemon, convoy: &ConvoyRead) -> Generation {
     (convoy.launch.name.clone(), home)
 }
 
-/// Waits at each of `daemons` until it holds a generation of `ensure` that `wanted` selects,
+/// Waits at each of `daemons` until it holds a generation of the role that `wanted` selects,
 /// live or ended as `live_wanted` asks.
-async fn held_at(daemons: [&TestDaemon; 2], ensure: &str, what: &str, live_wanted: bool, wanted: impl Fn(&Generation) -> bool) {
+async fn held_at(daemons: [&TestDaemon; 2], what: &str, live_wanted: bool, wanted: impl Fn(&Generation) -> bool) {
     for daemon in daemons {
         daemon
             .wait_convoy(what, |convoy: &ConvoyRead| {
-                ensured_from(convoy, ensure) && live(convoy) == live_wanted && wanted(&generation_of(daemon, convoy))
+                governs(convoy) && live(convoy) == live_wanted && wanted(&generation_of(daemon, convoy))
             })
             .await;
     }
 }
 
-/// The one live generation of `ensure` both hosts hold, asserted.
-async fn one_generation(a: &TestDaemon, b: &TestDaemon, ensure: &str) -> Generation {
-    let (at_a, at_b) = (live_generations(a, ensure).await, live_generations(b, ensure).await);
+/// The one live generation of the role both hosts hold, asserted.
+async fn one_generation(a: &TestDaemon, b: &TestDaemon) -> Generation {
+    let (at_a, at_b) = (live_generations(a).await, live_generations(b).await);
     assert_eq!(at_a.len(), 1, "one live generation at {}: {at_a:?}", a.host_name());
     assert_eq!(at_a, at_b, "both hosts hold the same live generation");
     at_a[0].clone()
@@ -198,7 +193,7 @@ async fn settle(a: &TestDaemon, b: &TestDaemon) {
 // registers a changed governor while the role is rolled: the roll relaunches the crew in the
 // convoy that holds the role, which remains the one open convoy, and stays so. That convoy is
 // explained and abandoned by each name the daemon prints of it, the record a refusal lists and its
-// canonical address, and abandoning it admits exactly one more.
+// canonical address; abandoned, it stays ended until it is rolled, which opens exactly one more.
 #[tokio::test(start_paused = true)]
 async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_convoy() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -211,11 +206,9 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
         let registered = register(daemon, ops).await;
         assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "register at {}: {registered:?}", daemon.host_name());
     }
-    let ensure = governor_ensure(&udder).await;
-    assert_eq!(governor_ensure(&kiwi).await, ensure, "one ensure name for the role");
     let mut admitted = Vec::new();
     for daemon in [&udder, &kiwi] {
-        let generation = daemon.wait_convoy("a governor admitted here", |convoy: &ConvoyRead| ensured_from(convoy, &ensure)).await;
+        let generation = daemon.wait_convoy("a governor admitted here", governs).await;
         let name = generation.launch.name;
         daemon
             .wait_convoy_named(&name, "the governor Active", |convoy: &ConvoyRead| convoy.phase == flotilla_resources::ConvoyPhase::Active)
@@ -226,34 +219,31 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
     TestDaemon::trust(&udder, &kiwi).await;
     settle(&udder, &kiwi).await;
     // The earlier of the two holds the role; the other is retired.
-    held_at([&udder, &kiwi], &ensure, "a superseded generation retired", false, |generation| admitted.contains(generation)).await;
-    let kept = one_generation(&udder, &kiwi, &ensure).await;
+    held_at([&udder, &kiwi], "a superseded generation retired", false, |generation| admitted.contains(generation)).await;
+    let kept = one_generation(&udder, &kiwi).await;
     assert!(admitted.contains(&kept), "{kept:?} is one of {admitted:?}");
 
-    // kiwi registers a changed governor while the role is rolled, as `ensure roll --drifted` does.
+    // kiwi registers a changed governor while the role is rolled, as `convoy roll --drifted` does.
     for ops in [&udder_ops, &kiwi_ops] {
         ops.commit(&[("wheelhouse/governor.md", &governor("wheelhouse-standing-next"))]);
     }
     let registered = register(&udder, &udder_ops).await;
     assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
-    let (registered, rolled) = tokio::join!(
-        register(&kiwi, &kiwi_ops),
-        kiwi.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ensure.clone() })
-    );
+    let (registered, rolled) = tokio::join!(register(&kiwi, &kiwi_ops), roll(&kiwi, "governor@wheelhouse"));
     assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "{registered:?}");
     if matches!(rolled, CommandValue::Error { .. }) {
-        let (at_udder, at_kiwi) = (all_generations(&udder, &ensure).await, all_generations(&kiwi, &ensure).await);
+        let (at_udder, at_kiwi) = (all_generations(&udder).await, all_generations(&kiwi).await);
         panic!("roll: {rolled:?}\nat udder {at_udder:?}\nat kiwi {at_kiwi:?}");
     }
     // The roll relaunches the role's crew in the convoy that holds it (#4957): no other is admitted.
     let CommandValue::ResourceReconciled { message, .. } = &rolled else { panic!("roll: {rolled:?}") };
     assert!(message.contains(&format!("relaunched convoy {} in place as launch ", kept.0)), "{message}");
     settle(&udder, &kiwi).await;
-    let held = one_generation(&udder, &kiwi, &ensure).await;
+    let held = one_generation(&udder, &kiwi).await;
     assert_eq!(held, kept, "the rolled convoy keeps holding the role");
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
-    assert_eq!(live_generations(&udder, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");
-    assert_eq!(live_generations(&kiwi, &ensure).await, std::slice::from_ref(&held), "the role stays held by one generation");
+    assert_eq!(live_generations(&udder).await, std::slice::from_ref(&held), "the role stays held by one generation");
+    assert_eq!(live_generations(&kiwi).await, std::slice::from_ref(&held), "the role stays held by one generation");
 
     // Each name printed of the generation names it back: its record, as a lookup refusal lists
     // it, and its canonical address, `governor%23<n>` under the project.
@@ -273,21 +263,65 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
     let name = convoy_reference(&address).expect("a convoy reference");
     let abandoned = kiwi.execute(CommandAction::ConvoyAbandon { namespace: None, name, reason: "exercise #4861".into() }).await;
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "abandon {address}: {abandoned:?}");
-    // The ended generation waits out its backoff; then one more is admitted, and only one.
-    held_at([&udder, &kiwi], &ensure, "the abandoned generation ended", false, |ended| *ended == generation).await;
-    held_at([&udder, &kiwi], &ensure, "the next generation", true, |next| *next != generation).await;
-    assert_ne!(one_generation(&udder, &kiwi, &ensure).await, generation, "a fresh generation holds the role");
+    // It stays ended until a person rolls it; then one more is opened, and only one.
+    held_at([&udder, &kiwi], "the abandoned generation ended", false, |ended| *ended == generation).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert_eq!(live_generations(&udder).await, [] as [Generation; 0], "it stays ended");
+    let opened = roll(&kiwi, "governor@wheelhouse").await;
+    assert!(
+        matches!(&opened, CommandValue::ResourceReconciled { message, .. } if message.contains("opened again as convoy")),
+        "{opened:?}"
+    );
+    held_at([&udder, &kiwi], "the next generation", true, |next| *next != generation).await;
+    assert_ne!(one_generation(&udder, &kiwi).await, generation, "a fresh generation holds the role");
 }
 
-/// Every generation of `ensure` `daemon` holds, with its origin and phase, for a failure to show.
-async fn all_generations(daemon: &TestDaemon, ensure: &str) -> Vec<(String, Option<String>, flotilla_resources::ConvoyPhase)> {
+/// Every generation of the role `daemon` holds, with its origin and phase, for a failure to show.
+async fn all_generations(daemon: &TestDaemon) -> Vec<(String, Option<String>, flotilla_resources::ConvoyPhase)> {
     daemon
         .convoys()
         .into_iter()
-        .filter(|convoy| ensured_from(convoy, ensure))
+        .filter(governs)
         .map(|convoy| {
             let origin = convoy.origin().map(str::to_owned);
             (convoy.launch.name, origin, convoy.phase)
         })
         .collect()
+}
+
+// Behaviour (#5633): a set the project's home did not take, its host cut off or on a build that
+// refuses it, is sent again once that home links: a changed entry is then shown at the home, and
+// nothing of the role ends meanwhile.
+#[tokio::test(start_paused = true)]
+async fn a_set_the_home_did_not_take_is_sent_again_once_it_links() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (udder_ops, kiwi_ops) = (Ops::new(dir.path().join("udder").join("ops")), Ops::new(dir.path().join("kiwi").join("ops")));
+    let udder = host("udder").await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let kiwi = host("kiwi").await;
+    for (daemon, ops) in [(&udder, &udder_ops), (&kiwi, &kiwi_ops)] {
+        let registered = register(daemon, ops).await;
+        assert!(matches!(registered, CommandValue::ProjectRegistered { .. }), "register at {}: {registered:?}", daemon.host_name());
+        let active = |convoy: &ConvoyRead| governs(convoy) && convoy.phase == flotilla_resources::ConvoyPhase::Active;
+        daemon.wait_convoy("a governor Active here", active).await;
+    }
+    TestDaemon::trust(&udder, &kiwi).await;
+    settle(&udder, &kiwi).await;
+    held_at([&udder, &kiwi], "a superseded generation retired", false, |_| true).await;
+    let kept = one_generation(&udder, &kiwi).await;
+
+    TestDaemon::cut(&udder, &kiwi).await;
+    for ops in [&udder_ops, &kiwi_ops] {
+        ops.commit(&[("wheelhouse/governor.md", &governor("wheelhouse-standing-next"))]);
+    }
+    // The role's convoy is at the project's home; the other host reads the entry and sends it there.
+    let (home, reader, ops) = if kept.1 == udder.home() { (&udder, &kiwi, &kiwi_ops) } else { (&kiwi, &udder, &udder_ops) };
+    let sent = register(reader, ops).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(live_generations(&udder).await, std::slice::from_ref(&kept), "{sent:?}");
+    TestDaemon::heal(&udder, &kiwi).await;
+    let changes = serde_json::json!(["workflow: was wheelhouse-standing, now wheelhouse-standing-next"]);
+    role_row(home, "governor", |row| row["standing.changes"] == changes).await;
+    settle(&udder, &kiwi).await;
+    assert_eq!(one_generation(&udder, &kiwi).await, kept);
 }

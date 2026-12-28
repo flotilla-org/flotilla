@@ -19,7 +19,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::Utc;
-use flotilla_admission::convoy_ensure::StandingConvoyBackingInspector;
+use flotilla_admission::standing::StandingConvoyBackingInspector;
 use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_config::ConfigStore;
@@ -77,14 +77,13 @@ use flotilla_resources::crew_sessions::{self, CrewSession};
 use flotilla_resources::environment_records::EnvironmentRecords;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalProgram, TerminalRecord, TerminalStart};
 use flotilla_resources::{
-    clone_key, Checkout, CheckoutSpec, CheckoutSpec as ResourceCheckoutSpec, CloneSpec, ConditionValue, ConvoyEnsure, ConvoyEnsureSpec,
-    ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialLifecycle, CredentialPlacementRequirements,
-    CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, EnvironmentSpec, Forge, ForgeSpec, FulfilmentFacts,
-    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host, HostDirectEnvironmentSpec, HostSpec, HostStatus, HostStatusPatch,
-    InputMeta, ModelProbeState, ObservedCheckoutSpec as ResourceObservedCheckoutSpec, Repository, RepositoryKey, RepositorySpec,
-    RepositoryTrust, Resource, ResourceError, Selector, TerminalAttentionState, TerminalBrief, VesselRequirement, WorkPhase,
-    WorkflowTemplate, WorkflowTemplateSpec, CREDENTIAL_REFS_ENV, CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ENV,
-    CREDENTIAL_SCOPES_SESSION_TAG, MANAGED_BY_LABEL,
+    clone_key, Checkout, CheckoutSpec, CheckoutSpec as ResourceCheckoutSpec, CloneSpec, ConditionValue, ConvoyPhase, ConvoyRepositorySpec,
+    ConvoySpec, CredentialConsumer, CredentialLifecycle, CredentialPlacementRequirements, CredentialSource, CredentialSpec,
+    CredentialSpecSpec, CrewSource, CrewSpec, EnvironmentSpec, Forge, ForgeSpec, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
+    FulfilmentRealisation, Host, HostDirectEnvironmentSpec, HostSpec, HostStatus, HostStatusPatch, InputMeta, ModelProbeState,
+    ObservedCheckoutSpec as ResourceObservedCheckoutSpec, Repository, RepositoryKey, RepositorySpec, RepositoryTrust, Resource,
+    ResourceError, Selector, TerminalAttentionState, TerminalBrief, VesselRequirement, WorkPhase, WorkflowTemplate, WorkflowTemplateSpec,
+    CREDENTIAL_REFS_ENV, CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ENV, CREDENTIAL_SCOPES_SESSION_TAG, MANAGED_BY_LABEL,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 // Some of these leave socket aliases and read-only trees, which a `tempfile` directory would not remove.

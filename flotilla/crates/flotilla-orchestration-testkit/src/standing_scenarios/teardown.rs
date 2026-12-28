@@ -5,7 +5,7 @@ use flotilla_engine_messages::sweep::OpenMessages;
 use flotilla_resources::attentions::{Attention, Fact};
 
 pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, _reads, _clock, _temp) = standing_fixture().await;
     let name = launch_convoy(
         &daemon,
         "abandon-race",
@@ -37,37 +37,35 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
     assert_eq!(current.phase, ConvoyPhase::Landed);
 }
 
-pub async fn reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let failed_ref = quartermaster(&daemon).await.convoy_ref.expect("live generation");
-    let failed = generation(&daemon, &failed_ref);
-    fail_generation(&daemon, &failed_ref, "clone failed before the work environment was provisioned").await;
+/// Ends the role's running convoy failed and changes its entry, which opens it again. Returns the
+/// ended convoy and the opened one.
+async fn end_and_open_again(daemon: &InProcessDaemon) -> (String, String) {
+    let failed = open_generation(daemon).launch.name;
+    fail_generation(daemon, &failed, "clone failed before the work environment was provisioned").await;
+    declare_changed(daemon, |configuration| configuration.escalation_reason = Some("needs a desk".into())).await;
+    (failed, open_generation(daemon).launch.name)
+}
 
-    assert_eq!(
-        daemon
-            .reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &RecordlessBacking)
-            .await
-            .expect("automatic reconcile holds when bypass deletion removed the backing records"),
-        vec!["ConvoyEnsure/quartermaster held for operator attention"]
-    );
+pub async fn a_roll_starts_a_role_past_its_last_convoys_teardown() {
+    let (daemon, _reads, _clock, _temp) = standing_fixture().await;
+    daemon.standing_pass().await.expect("initial admission");
+    let (failed, opened) = end_and_open_again(&daemon).await;
+    assert_ne!(failed, opened);
 
-    let outcome = daemon
-        .reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking)
-        .await
-        .expect("reconcile-now acknowledges the record wipe");
+    assert!(daemon.standing_pass_with(&RecordlessBacking).await.expect("the start waits for a person").is_empty());
+    assert!(!open_generation(&daemon).launch.started());
+    assert_eq!(open_holds(&daemon).await.len(), 1);
 
-    assert_eq!(outcome, "started quartermaster@standing-project");
-    assert!(open_generation(&daemon).launch.launch > failed.launch.launch);
+    let outcome = daemon.roll_standing(&opened).await.expect("a roll acknowledges the missing records");
+    assert_eq!(outcome, format!("quartermaster@standing-project: started convoy {opened}"));
     assert!(open_holds(&daemon).await.is_empty());
 }
 
-pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation() {
+pub async fn a_roll_waits_for_a_pass_inspecting_backing_and_starts_one_convoy() {
     struct PausedBacking {
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
     }
-    #[async_trait]
     #[async_trait]
     impl StandingConvoyBackingInspector for PausedBacking {
         async fn verify_backing_dead(&self, _convoy: &ConvoyRecord) -> Result<(), String> {
@@ -77,42 +75,34 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
         }
     }
 
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let failed = fail_ensured_generation(&daemon).await;
+    let (daemon, _reads, _clock, _temp) = standing_fixture().await;
+    daemon.standing_pass().await.expect("initial admission");
+    let (_, opened) = end_and_open_again(&daemon).await;
     let backing = Arc::new(PausedBacking { entered: Default::default(), release: Default::default() });
     let periodic = tokio::spawn({
         let daemon = Arc::clone(&daemon);
         let backing = Arc::clone(&backing);
-        async move { daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &*backing).await }
+        async move { daemon.standing_pass_with(&*backing).await }
     });
     backing.entered.notified().await;
-    // Rebuilding runtime around this daemon must retain the in-flight guard.
 
-    let mut forced = Box::pin(daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut forced).await.is_err(),
-        "explicit reconciliation must wait for the periodic transaction"
-    );
+    let mut rolled = Box::pin(daemon.roll_standing(&opened));
+    assert!(futures::poll!(&mut rolled).is_pending(), "a roll waits for the pass");
     backing.release.notify_one();
-    periodic.await.expect("periodic task").expect("record backing hold");
-    forced.await.expect("forced recovery");
-    daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking).await.expect("idempotent forced pass");
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("subsequent periodic pass");
+    periodic.await.expect("periodic task").expect("record the hold");
+    rolled.await.expect("the roll");
+    daemon.standing_pass_with(&RecordlessBacking).await.expect("a later pass");
 
     let live = open_generation(&daemon);
-    assert_ne!(live.launch.name, failed);
-    let role = quartermaster(&daemon).await;
-    assert_eq!(role.convoy_ref, Some(live.launch.name));
-    assert_eq!(role.last_failure, None, "a stale periodic pass must not overwrite the forced recovery");
-    assert_eq!(role.next_attempt, None);
-    assert_eq!(role.hold, None);
+    assert_eq!((live.name(), live.launch.started()), (opened.as_str(), true));
+    assert_eq!(daemon.standing().not_started(&opened), None, "the earlier pass must not overwrite the roll");
+    assert!(open_holds(&daemon).await.is_empty());
 }
 
 pub async fn standing_backing_inspection_holds_empty_evidence_after_provisioning_started() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
-    let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
+    let (daemon, _reads, _clock, _temp) = standing_fixture().await;
+    daemon.standing_pass().await.expect("initial admission");
+    let convoy_ref = open_generation(&daemon).launch.name;
     // Provisioning started: its work launched a vessel, which holds no environment yet.
     engine(&daemon).vessels.request(&convoy_ref, "work", "local");
     fail_generation(&daemon, &convoy_ref, "post-provisioning failure").await;
@@ -123,23 +113,19 @@ pub async fn standing_backing_inspection_holds_empty_evidence_after_provisioning
 
     assert_eq!(refusal, "no backing environment evidence is available");
 
-    assert_eq!(
-        daemon.reconcile_convoy_ensures_once("flotilla").await.expect("hold without backing evidence"),
-        vec!["ConvoyEnsure/quartermaster held for operator attention"]
-    );
-    let held = quartermaster(&daemon).await;
-    assert_eq!(held.hold, Some(StandingRoleHold::BackingUnverified));
-    assert_eq!(held.convoy_ref.as_deref(), Some(convoy_ref.as_str()), "held on its ended generation");
-    assert!(
-        held.last_failure.as_deref().is_some_and(|failure| failure.contains("no backing environment evidence is available")),
-        "{held:?}"
-    );
+    declare_changed(&daemon, |configuration| configuration.escalation_reason = Some("needs a desk".into())).await;
+    assert!(daemon.standing_pass().await.expect("hold without backing evidence").is_empty());
+    let opened = open_generation(&daemon);
+    assert!(!opened.launch.started());
+    let held = daemon.standing().not_started(opened.name()).expect("why it has not started");
+    assert!(held.reason.contains("no backing environment evidence is available"), "{held:?}");
+    assert_eq!(held.next_attempt, None, "it waits for a person or its backing, not a time");
 }
 
-pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_restarts_after_verified_death() {
-    let (daemon, _reads, clock, _temp) = standing_ensure_fixture().await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
-    let first_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
+pub async fn a_role_waits_while_its_last_convoys_backing_is_live_then_starts() {
+    let (daemon, _reads, clock, _temp) = standing_fixture().await;
+    daemon.standing_pass().await.expect("initial admission");
+    let first_ref = open_generation(&daemon).launch.name;
     let first = generation(&daemon, &first_ref);
     // Admission froze its workflow: its vessel, `work`, names the environment held for it.
     fail_generation(&daemon, &first_ref, "provider registry unavailable").await;
@@ -169,44 +155,33 @@ pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_rest
         Default::default(),
     );
 
-    assert_eq!(
-        daemon.reconcile_convoy_ensures_once("flotilla").await.expect("hold live backing"),
-        vec!["ConvoyEnsure/quartermaster held for operator attention"]
-    );
+    declare_changed(&daemon, |configuration| configuration.escalation_reason = Some("needs a desk".into())).await;
+    assert!(daemon.standing_pass().await.expect("hold live backing").is_empty());
     clock.advance(ChronoDuration::hours(1));
-    assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("continue holding").is_empty());
+    assert!(daemon.standing_pass().await.expect("continue holding").is_empty());
     assert_eq!(generation(&daemon, &first_ref).phase, ConvoyPhase::Failed, "failed convoy and its live container must survive");
-    let held = quartermaster(&daemon).await;
-    // ConvoyEnsure B: the failed generation is its strike as soon as it ends.
-    assert_eq!(held.strikes, 1);
-    assert_eq!(held.hold, Some(StandingRoleHold::BackingUnverified));
-    assert!(
-        held.last_failure.as_deref().is_some_and(|failure| failure.contains("not verified dead")),
-        "unexpected standing role: {held:?}"
-    );
+    let opened = open_generation(&daemon);
+    assert!(!opened.launch.started());
+    let held = daemon.standing().not_started(opened.name()).expect("why it has not started");
+    assert!(held.reason.contains("not verified dead"), "{held:?}");
     assert_eq!(open_holds(&daemon).await.len(), 1, "the live backing holds it for a person");
 
     // Its container stopped: on the engine the environment vanished, failed.
     environments
         .environments
         .finish("quartermaster-work", flotilla_provisioning_testkit::Ending::Failed("Docker container live-container is not running"));
-    // ConvoyEnsure B: the crash backoff runs from the generation's end an hour ago, so the
-    // replacement starts on the pass that sees the backing dead.
     assert_eq!(
-        daemon.reconcile_convoy_ensures_once("flotilla").await.expect("restart dead backing"),
-        vec!["started quartermaster@standing-project"]
+        daemon.standing_pass().await.expect("start over dead backing"),
+        [format!("quartermaster@standing-project: started convoy {}", opened.name())]
     );
-    let replacement = open_generation(&daemon);
-    assert!(replacement.launch.launch > first.launch.launch);
-    let running = quartermaster(&daemon).await;
-    assert_eq!(running.convoy_ref, Some(replacement.launch.name));
-    assert_eq!(running.hold, None);
+    assert!(open_generation(&daemon).launch.launch > first.launch.launch);
+    assert!(open_holds(&daemon).await.is_empty());
 }
 
 pub async fn convoy_teardown_removes_its_managed_children() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
-    let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
+    let (daemon, _reads, _clock, _temp) = standing_fixture().await;
+    daemon.standing_pass().await.expect("initial admission");
+    let convoy_ref = open_generation(&daemon).launch.name;
     // Convoy teardown ends the convoy and its managed children: its vessel's launch is released by
     // the vessel requester once the convoy has ended; its sessions are the engine's, released then too.
     let launch = engine(&daemon).vessels.request(&convoy_ref, "work", "local");
@@ -214,7 +189,7 @@ pub async fn convoy_teardown_removes_its_managed_children() {
     let attentions = daemon.attentions();
     let now = flotilla_resources::clock::now();
     for attention in [
-        Attention::new(Fact::Hold { ensure: "quartermaster".into(), convoy: convoy_ref.clone() }, "held", now),
+        Attention::new(Fact::Hold { convoy: convoy_ref.clone() }, "held", now),
         Attention::credential_refresh(&convoy_ref, "work", BTreeMap::from([("github".into(), "expired".into())]), now),
         Attention::new(
             Fact::DeliveryHeld { session: "quartermaster-work".into(), convoy: convoy_ref.clone(), role: "tool".into() },
@@ -226,12 +201,12 @@ pub async fn convoy_teardown_removes_its_managed_children() {
     }
     assert_eq!(open_attentions(&daemon).await.len(), 3, "one message per attention");
 
-    daemon.crew().reap("flotilla", &convoy_ref).await.expect("convoy teardown");
+    daemon.crew().withdraw("flotilla", &convoy_ref, "no longer declared").await.expect("convoy teardown");
 
     // Its hold ends with the teardown; the message sweep its end wakes withdraws the rest.
     let messages = daemon.message_primitives();
     flotilla_engine_messages_testkit::sweep(&messages, "flotilla", &mut OpenMessages::default()).await.expect("sweep");
-    assert!(open_attentions(&daemon).await.is_empty(), "no attention is left about the reaped convoy");
+    assert!(open_attentions(&daemon).await.is_empty(), "no attention is left about the withdrawn convoy");
 
     // The convoy ends and is never deleted (#3108).
     let convoy = generation(&daemon, &convoy_ref);
@@ -246,19 +221,13 @@ pub async fn convoy_teardown_removes_its_managed_children() {
         flotilla_protocol::CanonicalHostId::resolved("local"),
     );
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("vessel requests");
-    assert_eq!(pass.released, vec![launch], "a reaped convoy's vessel is released");
-
-    // Deleting it again has nothing left to end, and is refused naming what still holds it: its
-    // standing role has not counted its end.
-    let held = daemon.crew().reap("flotilla", &convoy_ref).await.expect_err("a held, ended convoy's delete is refused");
-    assert!(held.contains("standing-role:quartermaster"), "the refusal names the hold: {held}");
-    assert_eq!(generation(&daemon, &convoy_ref).phase, ConvoyPhase::Abandoned);
+    assert_eq!(pass.released, vec![launch], "a withdrawn convoy's vessel is released");
 }
 
-pub async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
-    daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
-    let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
+pub async fn a_withdrawn_convoy_ends_while_its_checkout_is_live() {
+    let (daemon, _reads, _clock, _temp) = standing_fixture().await;
+    daemon.standing_pass().await.expect("initial admission");
+    let convoy_ref = open_generation(&daemon).launch.name;
     // A checkout the convoy's launch holds on the engine, made for it and not yet removed.
     let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy_ref.clone());
     engine(&daemon).checkouts.put_ready(
@@ -276,6 +245,6 @@ pub async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
     );
 
     // The convoy ends, and the checkout is released by its controller.
-    daemon.crew().reap("flotilla", &convoy_ref).await.expect("reap");
+    daemon.crew().withdraw("flotilla", &convoy_ref, "no longer declared").await.expect("withdraw");
     assert_eq!(generation(&daemon, &convoy_ref).phase, ConvoyPhase::Abandoned);
 }

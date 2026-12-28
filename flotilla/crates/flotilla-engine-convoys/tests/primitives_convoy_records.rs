@@ -64,7 +64,7 @@ fn document() -> AdmissionDocument {
         placement_decision: None,
         placement_policy: None,
         role: "fixer".into(),
-        ensure_admission: None,
+        standing: None,
         naming: None,
         dispatching_principal_ref: Some(PrincipalRef { namespace: "flotilla".into(), name: "robert".into() }),
         continuation: None,
@@ -337,7 +337,7 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
         authority: Ref::new("granted"),
     };
     let ended = convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned").0;
-    assert_eq!(convoys.retire(launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
+    assert_eq!(convoys.retire(launch, Timestamp(3_000_000), false), Ok(Retirement::Retired));
     ended
 }
 

@@ -17832,7 +17832,7 @@ export_file(
 
 rust_library(
     name = "flotilla-orchestration-testkit",
-    srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**", "crates/flotilla-orchestration-testkit/tests/**", "crates/flotilla-orchestration-testkit/benches/**"]),
+    srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/standing_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**", "crates/flotilla-orchestration-testkit/tests/**", "crates/flotilla-orchestration-testkit/benches/**"]),
     crate = "flotilla_orchestration_testkit",
     crate_root = "crates/flotilla-orchestration-testkit/src/lib.rs",
     edition = "2021",
@@ -17904,7 +17904,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-orchestration-testkit-unittest",
-    srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/standing_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**"]),
     crate = "flotilla_orchestration_testkit",
     crate_root = "crates/flotilla-orchestration-testkit/src/lib.rs",
     edition = "2021",
@@ -17983,7 +17983,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-orchestration-testkit-rustfmt",
-    srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/standing_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/standing_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-orchestration-testkit/src/lib.rs"],
     },
@@ -23918,7 +23918,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-store-testkit-unittest",
-    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "crates/flotilla-resources/src/crds/convoy_ensure.crd.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
     crate = "flotilla_store_testkit",
     crate_root = "crates/flotilla-store-testkit/src/lib.rs",
     edition = "2021",
@@ -23987,7 +23987,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-store-testkit-test-forge_admission",
-    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "crates/flotilla-resources/src/crds/convoy_ensure.crd.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
     crate = "forge_admission",
     crate_root = "crates/flotilla-store-testkit/tests/forge_admission.rs",
     edition = "2021",
@@ -24058,7 +24058,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-store-testkit-test-integration",
-    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "crates/flotilla-resources/src/crds/convoy_ensure.crd.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
     crate = "integration",
     crate_root = "crates/flotilla-store-testkit/tests/integration/main.rs",
     edition = "2021",
@@ -24129,7 +24129,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-store-testkit-rustfmt",
-    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "crates/flotilla-resources/src/crds/convoy_ensure.crd.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml", "tests/support/integration_modules.rs"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-store-testkit/src/lib.rs", "crates/flotilla-store-testkit/tests/forge_admission.rs", "crates/flotilla-store-testkit/tests/integration/main.rs"],
     },

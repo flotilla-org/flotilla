@@ -18,16 +18,6 @@ use crate::{
     ChangeRequest, ChangeRequestLeafSubject, ForgeSpec, InputValue, ObservedChangeRequestState, RepositoryKey, ThreeValue,
 };
 
-pub fn is_ensured(convoy: &ConvoyRead) -> bool {
-    convoy.launch.ensured_from().is_some()
-}
-
-/// Whether an ensure keeps `convoy` existing: it carries the ensure it was admitted or adopted
-/// under, or the annotation naming it. Standing is a property of the convoy, not its workflow.
-pub fn is_standing(convoy: &ConvoyRead) -> bool {
-    is_ensured(convoy) || convoy.launch.standing()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SettlementMode {

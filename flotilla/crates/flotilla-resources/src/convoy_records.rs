@@ -31,6 +31,7 @@ use crate::convoy::{
     DiscoveredSubject, NudgeObligation, StalledCondition, TurnDeliveryStatus, WorkCompletionAuthority, WorkPhase, WorkState,
     WorkflowSnapshot,
 };
+use crate::standing::{configuration_changes, standing_branch, StandingConfiguration};
 use flotilla_protocol::{PlacementDecision, PrincipalRef};
 
 /// How a launch ended.
@@ -42,6 +43,8 @@ pub enum ConvoyEnd {
     Failed { reason: String },
     /// Abandoned by an operator.
     Abandoned { reason: String },
+    /// Abandoned because its project no longer declares its standing role (#5633).
+    NotDeclared { reason: String },
 }
 
 /// That a launch ended, and how and when where this store holds it.
@@ -118,6 +121,12 @@ pub struct ConvoyRecord {
     /// The role stored with it; none for a launch admitted before its role was stored, whose
     /// admission names it ([`Self::role`]).
     pub stored_role: Option<String>,
+    /// The configuration its standing role declares when the convoy does not run it (#5633); always
+    /// one while its crew has not started.
+    pub wanted: Option<Arc<StandingConfiguration>>,
+    /// Its crew's failures in a row, as its home counts them, and when the last one counted ended.
+    pub failures: u32,
+    pub last_failure_at: Option<DateTime<Utc>>,
     /// When it was admitted: its creation's log time.
     pub admitted_at: DateTime<Utc>,
     /// That it ended, and how and when where held here; none while it is open.
@@ -294,7 +303,6 @@ impl ConvoyRecord {
     /// open, unwritten, owing what its workflow and `spec`'s dispatch give its seats.
     pub fn admitting(name: &str, home: &str, spec: ConvoySpec, admission: AdmissionDocument, at: DateTime<Utc>) -> Result<Self, String> {
         let (of, launch) = split_launch(name).ok_or_else(|| format!("`{name}` names no reserved launch"))?;
-        let ensured = admission.provenance.contains_key(crate::ENSURED_FROM_ANNOTATION);
         Ok(Self {
             name: name.to_owned(),
             home: home.to_owned(),
@@ -304,8 +312,11 @@ impl ConvoyRecord {
             project: spec.project_ref,
             workflow_ref: Some(spec.workflow_ref),
             stored_role: None,
-            promises: promises::admitted_promises(&admission.workflow_snapshot, &spec.promises, ensured),
+            promises: promises::admitted_promises(&admission.workflow_snapshot, &spec.promises, admission.standing.is_some()),
             admission: Some(Arc::new(admission)),
+            wanted: None,
+            failures: 0,
+            last_failure_at: None,
             admitted_at: at,
             ended: None,
             retired: false,
@@ -316,11 +327,6 @@ impl ConvoyRecord {
             title: spec.title,
             started_by: spec.started_by,
         })
-    }
-
-    /// The ensure it was admitted or adopted under, by name.
-    pub fn ensured_from(&self) -> Option<&str> {
-        self.provenance(crate::ENSURED_FROM_ANNOTATION)
     }
 
     /// What admission recorded with it under annotation `key`.
@@ -378,10 +384,19 @@ impl ConvoyRecord {
         self.admission.as_deref().map_or(&NONE, |admission| &admission.adopted_checkout_refs)
     }
 
+    /// Orders a standing role's runs, whichever homes they are at: the current one is the last. An
+    /// open one comes after every ended one, and of those the one that ended last is the role's
+    /// newest: of two homes' runs the one kept is the earlier. Each home numbers its own launches,
+    /// so the number only orders those of one instant.
+    pub fn standing_order(&self) -> impl Ord + '_ {
+        let ended = self.ended.as_ref().and_then(Ending::held).map(|(_, at)| at);
+        (self.ended.is_none(), ended, self.admitted_at, self.launch, self.home.as_str())
+    }
+
     /// The project and role it stands for; none for a finite convoy.
     pub fn standing_role(&self) -> Option<(&str, &str)> {
         match self.admission.as_deref() {
-            Some(admission) => admission.ensure_admission.as_ref().map(|ensure| (ensure.project_ref.as_str(), ensure.role.as_str())),
+            Some(admission) => admission.standing.as_ref().map(|standing| (standing.project_ref.as_str(), standing.role.as_str())),
             None => Some((&self.project, self.role())),
         }
     }
@@ -407,9 +422,27 @@ impl ConvoyRecord {
         self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
     }
 
+    /// The configuration its crew was started with: a standing convoy's, where its admission recorded it.
+    pub fn configuration(&self) -> Option<&StandingConfiguration> {
+        self.admission.as_deref()?.standing.as_ref().map(|standing| &standing.configuration)
+    }
+
+    /// How what a started standing convoy runs differs from what its role declares: the
+    /// configuration it wants, and the branch it works on, one line per change (#5633). Empty for
+    /// any other convoy, and for one whose crew has not started, which runs nothing.
+    pub fn changes(&self) -> Vec<String> {
+        let Some((project, role)) = self.standing_role().filter(|_| self.started()) else { return Vec::new() };
+        let mut changes = self.wanted.as_ref().map(|wanted| configuration_changes(wanted, self.configuration())).unwrap_or_default();
+        let (worked, branch) = (self.branch().unwrap_or("not set"), standing_branch(project, role));
+        if worked != branch {
+            changes.push(format!("branch: was {worked}, now {branch}"));
+        }
+        changes
+    }
+
     /// Whether this is a standing role's convoy: only one opens before its crew starts.
     pub fn standing(&self) -> bool {
-        self.admission.as_ref().is_none_or(|admission| admission.ensure_admission.is_some())
+        self.admission.as_ref().is_none_or(|admission| admission.standing.is_some())
     }
 
     /// The relaunches counted for work `work`: the most any of its seats counts (#4957).
@@ -446,7 +479,7 @@ impl ConvoyRecord {
     /// The role it was admitted for.
     pub fn role(&self) -> &str {
         match &self.admission {
-            Some(admission) => admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()),
+            Some(admission) => admission.standing.as_ref().map_or(admission.role.as_str(), |standing| standing.role.as_str()),
             None => self.stored_role.as_deref().unwrap_or_default(),
         }
     }
@@ -500,7 +533,7 @@ impl ConvoyRecord {
         self.ended.as_ref().map(|ending| match ending {
             Ending::Held(ConvoyEnd::Delivered { .. }, _) => Ended::Delivered,
             Ending::Held(ConvoyEnd::Failed { .. }, _) => Ended::Failed,
-            Ending::Held(ConvoyEnd::Abandoned { .. }, _) => Ended::Abandoned,
+            Ending::Held(ConvoyEnd::Abandoned { .. } | ConvoyEnd::NotDeclared { .. }, _) => Ended::Abandoned,
             Ending::NotHeld => Ended::NotHeld,
         })
     }
@@ -612,7 +645,9 @@ impl ConvoyRecord {
                         let message = match phase {
                             CrewWorkPhase::Ended => self.held_end().map(|(end, _)| match end {
                                 ConvoyEnd::Delivered { disposition } => disposition.clone(),
-                                ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason } => reason.clone(),
+                                ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason } | ConvoyEnd::NotDeclared { reason } => {
+                                    reason.clone()
+                                }
                             }),
                             _ => seat.and_then(|seat| seat.failed.clone()).or(noted
                                 .stall_report

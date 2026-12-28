@@ -97,7 +97,7 @@ use flotilla_daemon_testkit::server::{spawn_in_memory_request_mesh_with_replicat
 use flotilla_discovery_testkit::fake_discovery_with_host_directories;
 use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND},
-    DummyFleet, DUMMY_AGENT_ADAPTER,
+    CrewScript, DummyFleet, DUMMY_AGENT_ADAPTER,
 };
 use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_engine_store::stream::{Frame, Service};
@@ -338,17 +338,19 @@ async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::
         &[catalog::NO_TENDER_HOME.to_owned()],
     )
     .expect("dummy catalog");
-    documents.extend(catalog::standing_governor_documents(&config.forge_service_url).expect("standing governor"));
+    let (workflow, mut governor) =
+        catalog::standing_governor(&config.forge_service_url, CrewScript::Supervisor).expect("standing governor");
+    governor.placement_policy = Some(crews.to_owned());
+    documents.push(workflow);
     for catalog::CatalogDocument { kind, name, mut document } in documents {
         if name == DUMMY_FULFILMENT_KIND {
             document["metadata"]["name"] = crews.into();
         }
-        if kind == "ConvoyEnsure" {
-            document["spec"]["placement_policy"] = crews.into();
-        }
         let applied = port.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
         assert!(matches!(applied, Ok(CommandValue::ResourceObject(_))), "apply {kind} {name}: {applied:?}");
     }
+    let declared = port.execute(catalog::declare_roles(catalog::FLEET_PROJECT, vec![governor])).await;
+    assert!(matches!(declared, Ok(CommandValue::StandingRolesDeclared { .. })), "declare the governor: {declared:?}");
     let repository = catalog::repository(&catalog::forge(&config.forge_service_url)).expect("dummy repository");
     let repositories = reads.keyed::<Repository>();
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -393,13 +395,8 @@ fn clients(root: &std::path::Path, index: usize, home: &Home) -> Vec<AbortOnDrop
     let following = tokio::spawn(async move {
         let client = uuid::Uuid::new_v4();
         let _subscription = daemon.query_subscription(client);
-        let cursors = [
-            QueryId::Convoys { scope: None },
-            QueryId::Independents { scope: None },
-            QueryId::Checkouts { scope: None },
-            QueryId::StandingRoles { scope: None },
-        ]
-        .map(|query| QueryCursor { query, since: None });
+        let cursors = [QueryId::Convoys { scope: None }, QueryId::Independents { scope: None }, QueryId::Checkouts { scope: None }]
+            .map(|query| QueryCursor { query, since: None });
         let mut events = daemon.subscribe();
         drop(daemon.subscribe_queries(client, &cursors).await.expect("the client's queries"));
         while !matches!(events.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {}
@@ -1108,7 +1105,7 @@ async fn receiver_snapshot_decode_measurement() {
         .expect("scoped snapshot");
     let rows = |reads: &CallerReads| -> u64 {
         let reads = reads.snapshot();
-        ["Convoy", "ConvoyEnsure"].into_iter().map(|kind| reads.get(kind).map_or(0, |counts| counts.rows)).sum()
+        reads.get("Convoy").map_or(0, |counts| counts.rows)
     };
     eprintln!("receiver stage per pass: before rows={}; after rows={}", rows(&full), rows(&targeted));
     // The one convoy addressed, read by its key twice: as a receiver, and to find its vessels.

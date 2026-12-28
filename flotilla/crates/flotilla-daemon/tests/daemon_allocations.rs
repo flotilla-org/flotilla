@@ -93,7 +93,6 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
                 issues: aggregate_daemon.clone(),
                 lifecycles: aggregate_daemon.lifecycle_reads(),
                 agent_sessions: aggregate_daemon.clone(),
-                standing_roles: aggregate_daemon.clone(),
                 clock: aggregate_daemon.clock_for_scenarios(),
             },
             "flotilla",

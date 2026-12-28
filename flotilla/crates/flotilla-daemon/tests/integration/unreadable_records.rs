@@ -349,10 +349,10 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
 
     let stopped = written(fleet, &held, Later::StartedBy(LATER_FORM)).await;
     let fleet = stopped.start().await;
-    let refused = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "standing-coder".into() }).await;
+    let refused = crate::standing_roles::roll(&fleet, "governor@fleet").await;
     assert!(matches!(&refused, CommandValue::Error { message } if message.contains(&held) && message.contains(LATER_FORM)), "{refused:?}");
 
-    // The ensure pass runs at the start and at every change of a convoy: another one's admission.
+    // The standing pass runs at the start and at every change of a convoy: another one's admission.
     started_on(&fleet, "lived", &kind).await;
     fleet
         .wait_convoy("another convoy under way", |convoy: &ConvoyRead| convoy.role() == "lived" && convoy.phase == ConvoyPhase::Active)

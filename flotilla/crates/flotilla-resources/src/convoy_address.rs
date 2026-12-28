@@ -14,11 +14,6 @@ pub fn convoy_invocation_record_name(namespace: &str, project: &str, invocation:
     format!("convoy-{}", &format!("{digest:x}")[..32])
 }
 
-pub fn convoy_ensure_name(project: &str, role: &str) -> String {
-    let digest = Sha256::digest(format!("{project}\0{role}").as_bytes());
-    format!("ensure-{digest:x}")
-}
-
 pub fn convoy_address(role: &str, project: &str) -> String {
     format!("{role}@{project}")
 }

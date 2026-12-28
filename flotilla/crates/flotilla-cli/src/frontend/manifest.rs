@@ -1,17 +1,15 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 use color_eyre::Result;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction, NodeId};
 
 use binnacle_described::DescribedSource;
-use flotilla_protocol::ConvoyPhase;
-use flotilla_resources::ConvoyEnsureSpec;
 
 use super::attach::{
     select::{nested, text},
     tables,
 };
-use crate::cli::args::{Cli, EnsureSubCommand, ManifestApplyArgs, ManifestRecordArgs, ManifestSubCommand, ReconcileArgs};
+use crate::cli::args::{Cli, ManifestApplyArgs, ManifestRecordArgs, ManifestSubCommand, ReconcileArgs};
 
 use super::connection::{cli_surface_from, connect_daemon, reset_sigpipe};
 use super::resource::run_control_command;
@@ -182,117 +180,29 @@ fn format_manifest_status_row(row: &serde_json::Value, resolution_action: Option
     )
 }
 
-/// A standing role's live convoy, as the `convoys` table's row reads.
-#[derive(Clone, Debug)]
-struct Generation {
-    ensure: String,
-    launch: i64,
-    /// The configuration that admitted it.
-    admitted: Option<ConvoyEnsureSpec>,
-    branch: Option<String>,
+/// The standing convoys of `convoys`, the `convoys` table, whose crews run other settings than git
+/// declares now.
+fn drifted(convoys: &DescribedSource) -> BTreeSet<String> {
+    let changed =
+        |row| nested(convoys, row, "standing.changes").is_some_and(|changes| changes.as_array().is_some_and(|all| !all.is_empty()));
+    convoys.row_keys().iter().filter(|&&row| changed(row)).filter_map(|&row| text(convoys, row, "metadata.name")).collect()
 }
 
-impl Generation {
-    /// The live convoys of `convoys` that a standing role was admitted as.
-    fn listed(convoys: &DescribedSource) -> Result<Vec<Generation>> {
-        let mut generations = Vec::new();
-        for &row in convoys.row_keys() {
-            let Some(ensure) = text(convoys, row, "ensured_from") else { continue };
-            let phase = text(convoys, row, "status.phase").unwrap_or_default();
-            if serde_json::from_value::<ConvoyPhase>(serde_json::Value::String(phase)).is_ok_and(ConvoyPhase::is_terminal) {
-                continue;
-            }
-            let launch = nested(convoys, row, "launch").and_then(|launch| launch.as_i64());
-            generations.push(Generation {
-                launch: launch.ok_or_else(|| color_eyre::eyre::eyre!("a convoy of {ensure} has no launch"))?,
-                admitted: nested(convoys, row, "ensure_admission").map(serde_json::from_value).transpose()?,
-                branch: text(convoys, row, "spec.ref"),
-                ensure,
-            });
-        }
-        Ok(generations)
-    }
-}
-
-/// The standing roles `ensures`, the `convoy_ensure` table, declares, by name: every home's rows, so
-/// a name may be declared more than once.
-fn declared_ensures(ensures: &DescribedSource) -> Result<Vec<(String, ConvoyEnsureSpec)>> {
-    let declared = |&row: &_| {
-        let name = text(ensures, row, "resource.name").ok_or_else(|| color_eyre::eyre::eyre!("a ConvoyEnsure row has no name"))?;
-        let required = |field: &str| text(ensures, row, field).ok_or_else(|| color_eyre::eyre::eyre!("ConvoyEnsure {name} has no {field}"));
-        let list = |field: &str| nested(ensures, row, field).ok_or_else(|| color_eyre::eyre::eyre!("ConvoyEnsure {name} has no {field}"));
-        let spec = ConvoyEnsureSpec::builder()
-            .project_ref(required("project")?)
-            .role(required("role")?)
-            .maybe_driver_ref(text(ensures, row, "driver"))
-            .workflow_ref(text(ensures, row, "workflow").unwrap_or_default())
-            .maybe_placement_policy(text(ensures, row, "placement"))
-            .maybe_escalation_reason(text(ensures, row, "escalation_reason"))
-            .repositories(serde_json::from_value(list("repositories")?)?)
-            .maybe_presents_as(text(ensures, row, "presents_as"))
-            .agent_overrides(serde_json::from_value(list("agent_overrides")?)?)
-            .build();
-        Ok((name, spec))
-    };
-    ensures.row_keys().iter().map(declared).collect()
-}
-
-/// The ensures whose current generation (newest live convoy ensured from them) was admitted under
-/// another configuration than they declare now. Drift is derived from the generation, never held.
-fn drifted_ensure_names(
-    ensures: impl IntoIterator<Item = (String, ConvoyEnsureSpec)>,
-    generations: impl IntoIterator<Item = Generation>,
-) -> std::collections::BTreeSet<String> {
-    let mut current = std::collections::BTreeMap::<String, Generation>::new();
-    for generation in generations {
-        if current.get(&generation.ensure).is_none_or(|held| held.launch < generation.launch) {
-            current.insert(generation.ensure.clone(), generation);
-        }
-    }
-    let drifted = |(name, declared): &(String, ConvoyEnsureSpec)| {
-        current.get(name).is_some_and(|generation| {
-            !flotilla_resources::admission_changes(declared, generation.admitted.as_ref(), generation.branch.as_deref()).is_empty()
-        })
-    };
-    // Homes declaring one name are one role: authority routing resolves the active generation and
-    // rejects ambiguous multiple admissions.
-    ensures.into_iter().filter(drifted).map(|(name, _)| name).collect()
-}
-
-pub async fn run_ensure_command(cli: &Cli, command: EnsureSubCommand, format: OutputFormat) -> Result<()> {
-    let EnsureSubCommand::Roll { name, drifted, namespace, host } = command;
-    let node_id = resolve_optional_host_node(cli, host.as_deref()).await?;
+/// `flotilla convoy roll --drifted`: rolls each changed standing convoy.
+pub async fn run_roll_drifted(cli: &Cli, format: OutputFormat) -> Result<()> {
     let daemon = connect_daemon(cli).await?;
-    let names = if drifted {
-        let at = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
-        let read = async |table| tables::read(&at, table).await.map_err(|error| color_eyre::eyre::eyre!(error));
-        let ensures = read(tables::ENSURES).await?;
-        let convoys = read(tables::CONVOYS).await?;
-        drifted_ensure_names(declared_ensures(&ensures)?, Generation::listed(&convoys)?)
-    } else {
-        std::collections::BTreeSet::from([name.expect("clap requires a name without --drifted")])
-    };
+    let at = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let names = drifted(&tables::read(&at, tables::CONVOYS).await.map_err(|error| color_eyre::eyre::eyre!(error))?);
     let total = names.len();
     let mut errors = Vec::new();
     for name in names {
-        let result = crate::cli::run_command(
-            &*daemon,
-            Command {
-                node_id: node_id.clone(),
-                provisioning_target: None,
-                context_repo: None,
-                action: CommandAction::ConvoyEnsureRoll { namespace: namespace.clone(), name: name.clone() },
-            },
-            format,
-        )
-        .await;
-        match result {
-            Ok(CommandValue::Error { message }) => errors.push(format!("{name}: {message}")),
-            Err(message) => errors.push(format!("{name}: {message}")),
+        let action = CommandAction::ConvoyRoll { namespace: None, name: name.clone() };
+        let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
+        match crate::cli::run_command(&*daemon, command, format).await {
+            Ok(CommandValue::Error { message }) | Err(message) => errors.push(format!("{name}: {message}")),
             Ok(_) => {}
         }
     }
-    // A successful request can be a no-op or a driver handoff, not an admission.
     match format {
         OutputFormat::Human => println!("{} successful, {} failed", total - errors.len(), errors.len()),
         OutputFormat::Json => println!("{}", serde_json::json!({"successful": total - errors.len(), "failed": errors.len()})),
@@ -322,10 +232,9 @@ async fn run_resolution(
 #[cfg(test)]
 mod tests {
     use binnacle_described::{decode_json_line, DescribedSource, HostRequest, Received, Scope};
-    use flotilla_resources::ConvoyEnsureSpec;
     use serde_json::json;
 
-    use super::{tables, Generation};
+    use super::tables;
 
     /// `table` holding `rows` of `columns`, each a name and type, the first its key, as its watch
     /// sends them.
@@ -339,19 +248,6 @@ mod tests {
             assert!(matches!(source.receive(message), Received::Applied(_)));
         }
         source
-    }
-
-    /// The standing roles' live convoys among `rows` of the `convoys` table.
-    fn generations(rows: &[serde_json::Value]) -> color_eyre::Result<Vec<Generation>> {
-        let columns = [
-            ("metadata.name", "string"),
-            ("ensured_from", "string"),
-            ("launch", "integer"),
-            ("status.phase", "string"),
-            ("ensure_admission", "object"),
-            ("spec.ref", "string"),
-        ];
-        Generation::listed(&fed(tables::CONVOYS, &columns, rows))
     }
 
     // Glue: explain projects applier-owned provenance from both authored record formats.
@@ -370,88 +266,18 @@ mod tests {
         }
     }
 
-    // Behaviour (#5274): a `convoy_ensure` row carries every field a role's drift is judged by, so
-    // the declaration read from it is the one stored, whichever optional fields it holds; a row
-    // without its repositories is an error, not a role declaring none.
+    // Behaviour (#5633): the changed standing convoys are those whose row lists a change: not one
+    // that runs its declared settings, one that has not started, or an ordinary one.
     #[test]
-    fn a_declared_role_is_read_whole_from_its_row() {
-        let columns = [
-            ("resource.name", "string"),
-            ("project", "string"),
-            ("role", "string"),
-            ("driver", "string"),
-            ("workflow", "string"),
-            ("placement", "string"),
-            ("escalation_reason", "string"),
-            ("presents_as", "string"),
-            ("repositories", "array"),
-            ("agent_overrides", "array"),
+    fn drifted_convoys_are_those_whose_rows_list_changes() {
+        let columns = [("metadata.name", "string"), ("standing.started", "boolean"), ("standing.changes", "array")];
+        let rows = [
+            json!({ "metadata.name": "governor#1", "standing.started": true, "standing.changes": ["workflow: was a, now b"] }),
+            json!({ "metadata.name": "scout#1", "standing.started": true, "standing.changes": [] }),
+            json!({ "metadata.name": "keeper#1", "standing.started": false, "standing.changes": [] }),
+            json!({ "metadata.name": "ordinary#1" }),
         ];
-        let agents = json!([{ "capability": "governor", "adapter": "claude-code" }]);
-        let full = json!({
-            "resource.name": "governor", "project": "demo", "role": "governor", "driver": "kiwi", "workflow": "standing",
-            "placement": "lab", "escalation_reason": "why", "presents_as": "Gov", "repositories": ["a", "b"], "agent_overrides": agents,
-        });
-        let least = json!({ "resource.name": "scout", "project": "demo", "role": "scout", "workflow": "", "repositories": [], "agent_overrides": [] });
-        let read = super::declared_ensures(&fed(tables::ENSURES, &columns, &[full, least.clone()])).expect("typed rows");
-        let stored = [
-            json!({
-                "project_ref": "demo", "role": "governor", "driver_ref": "kiwi", "workflow_ref": "standing", "placement_policy": "lab",
-                "escalation_reason": "why", "presents_as": "Gov", "repositories": ["a", "b"], "agent_overrides": agents,
-            }),
-            json!({ "project_ref": "demo", "role": "scout", "workflow_ref": "", "repositories": [] }),
-        ];
-        let stored = stored.map(|spec| serde_json::from_value::<ConvoyEnsureSpec>(spec).expect("a spec"));
-        assert_eq!(read, [("governor".to_owned(), stored[0].clone()), ("scout".to_owned(), stored[1].clone())]);
-
-        let mut partial = least;
-        partial.as_object_mut().expect("a row").remove("repositories");
-        assert!(super::declared_ensures(&fed(tables::ENSURES, &columns, &[partial])).is_err());
-    }
-
-    // Behaviour (#3108): an ensure is drifted when its current generation, the newest live convoy
-    // ensured from it, was admitted under another configuration or works on another branch than
-    // its project and role name (#4818); older or ended generations and replica copies do not
-    // count twice, and a malformed record is an error, not a silent skip.
-    #[test]
-    fn drifted_batch_selection_reads_each_roles_current_generation() {
-        use flotilla_protocol::ConvoyPhase;
-        let declared = |role: &str, workflow: &str| {
-            ConvoyEnsureSpec::builder()
-                .project_ref("demo".to_string())
-                .role(role.to_string())
-                .workflow_ref(workflow.to_string())
-                .repositories(vec![])
-                .build()
-        };
-        let ensures = ["governor", "scout", "keeper"].map(|role| (role.to_owned(), declared(role, "standing")));
-        let on_branch = |name: &str, ensure: &str, launch: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec, branch: &str| {
-            json!({
-                "metadata.name": name, "ensured_from": ensure, "launch": launch, "status.phase": phase,
-                "ensure_admission": admitted, "spec.ref": branch,
-            })
-        };
-        let generation = |name: &str, ensure: &str, launch: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec| {
-            on_branch(name, ensure, launch, phase, admitted, &format!("demo/{ensure}"))
-        };
-        let convoys = vec![
-            // The governor's current generation predates a workflow change; an ended newer one does not count.
-            generation("governor-1", "governor", 1, ConvoyPhase::Active, &declared("governor", "older")),
-            generation("governor-2", "governor", 2, ConvoyPhase::Failed, &declared("governor", "standing")),
-            // The scout's current generation is its newest live one, admitted as declared.
-            generation("scout-1", "scout", 1, ConvoyPhase::Active, &declared("scout", "older")),
-            generation("scout-2", "scout", 2, ConvoyPhase::Active, &declared("scout", "standing")),
-            // The keeper was admitted as declared, on the branch an older build named by its role alone.
-            on_branch("keeper-1", "keeper", 1, ConvoyPhase::Active, &declared("keeper", "standing"), "keeper"),
-        ];
-        let replicated = ensures.iter().chain(ensures.iter()).cloned();
-        assert_eq!(
-            super::drifted_ensure_names(replicated, generations(&convoys).expect("typed rows")),
-            std::collections::BTreeSet::from(["governor".to_string(), "keeper".to_string()])
-        );
-        let mut malformed = convoys[0].clone();
-        malformed["ensure_admission"] = json!({ "role": 7 });
-        assert!(generations(&[malformed]).is_err(), "malformed records must not silently disappear");
+        assert_eq!(super::drifted(&fed(tables::CONVOYS, &columns, &rows)), ["governor#1".to_owned()].into());
     }
 
     #[test]

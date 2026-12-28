@@ -1,6 +1,5 @@
 use flotilla_protocol::AgentOverride;
 use flotilla_resources::WorkflowTemplateSpec;
-pub use flotilla_resources::ENSURED_FROM_ANNOTATION;
 use serde::Deserialize;
 
 // Declared in flotilla-resources for the definitions import (#3824 layer 2b); this path goes with
@@ -9,8 +8,6 @@ pub use flotilla_resources::definition_provenance::{
     IGNORED_FIELDS_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION,
     SOURCE_REPOSITORY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION,
 };
-pub const ENSURE_PROVENANCE_ANNOTATION: &str = "flotilla.work/ensure-provenance";
-pub const PRESENTS_AS_ANNOTATION: &str = "flotilla.work/presents-as";
 pub const DECLARATION_STALE_AFTER: chrono::Duration = chrono::Duration::hours(24);
 
 /// Store identity for a project-owned workflow template.
@@ -46,8 +43,6 @@ pub enum OperationalEntryDefinition {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnsureEntry {
-    /// Shim `convoy-ensure-driver`: carried into the ensure for older builds, acted on by none here.
-    pub driver: Option<String>,
     pub workflow: String,
     pub placement: Option<String>,
     pub escalation_reason: Option<String>,
@@ -77,7 +72,6 @@ struct EntryFrontmatter {
     kind: EntryKind,
     name: Option<String>,
     role: Option<String>,
-    driver: Option<String>,
     repos: Option<Vec<String>>,
 }
 
@@ -119,9 +113,6 @@ pub fn parse_operational_entry(contents: &str) -> Result<Option<OperationalEntry
             (None, None) => return Err("operational entry name cannot be empty".to_string()),
         },
     };
-    if !matches!(frontmatter.kind, EntryKind::Ensure) && frontmatter.driver.is_some() {
-        return Err("only ensure entries declare `driver`".to_string());
-    }
     let repos = frontmatter
         .repos
         .map(|repos| {
@@ -144,7 +135,6 @@ pub fn parse_operational_entry(contents: &str) -> Result<Option<OperationalEntry
             let body: EnsureBody = decode(if body.trim().is_empty() { "{}" } else { body }, &mut unknown_fields)
                 .map_err(|error| format!("invalid ensure entry `{name}`: {error}"))?;
             let mut body = EnsureEntry {
-                driver: frontmatter.driver.map(|value| required(value, "driver")).transpose()?,
                 workflow: body.workflow,
                 placement: body.placement,
                 escalation_reason: body.escalation_reason,
@@ -184,13 +174,13 @@ mod tests {
     #[test]
     fn fields_this_build_does_not_declare_are_named_and_left_out() {
         let entry = parse_operational_entry(
-            "---\nkind: ensure\nrole: governor\ncolour: blue\n---\nworkflow: govern\nstance: trusted\ndriver: udder\n",
+            "---\nkind: ensure\nrole: governor\ndriver: udder\n---\nworkflow: govern\nstance: trusted\ncolour: blue\n",
         )
         .expect("an entry with undeclared fields parses")
         .expect("ensure entry");
-        assert_eq!(entry.unknown_fields, ["colour", "stance", "driver"]);
+        assert_eq!(entry.unknown_fields, ["driver", "stance", "colour"]);
         let OperationalEntryDefinition::Ensure(ensure) = entry.definition else { panic!("expected ensure") };
-        assert_eq!((ensure.workflow.as_str(), ensure.driver), ("govern", None));
+        assert_eq!(ensure.workflow, "govern");
     }
 
     #[test]
@@ -213,9 +203,9 @@ mod tests {
     }
 
     #[test]
-    fn parses_standing_convoy_ensure_preferences() {
+    fn parses_standing_role_preferences() {
         let entry = parse_operational_entry(
-            "---\nkind: ensure\nrole: quartermaster\ndriver: udder\nrepos: [project-map]\n---\nworkflow: quartermaster\nplacement: feta\npresents-as: fleet\n",
+            "---\nkind: ensure\nrole: quartermaster\nrepos: [project-map]\n---\nworkflow: quartermaster\nplacement: feta\npresents-as: fleet\n",
         )
         .expect("parse")
         .expect("entry");
@@ -223,13 +213,12 @@ mod tests {
         assert!(matches!(
             entry.definition,
             OperationalEntryDefinition::Ensure(super::EnsureEntry {
-                driver: Some(driver),
                 workflow,
                 placement: Some(placement),
                 escalation_reason: None,
                 presents_as: Some(presents_as),
                 agent_overrides,
-            }) if driver == "udder" && workflow == "quartermaster" && placement == "feta" && presents_as == "fleet" && agent_overrides.is_empty()
+            }) if workflow == "quartermaster" && placement == "feta" && presents_as == "fleet" && agent_overrides.is_empty()
         ));
     }
 
@@ -257,7 +246,6 @@ mod tests {
         assert!(matches!(
             ensure.definition,
             OperationalEntryDefinition::Ensure(super::EnsureEntry {
-                driver: None,
                 workflow,
                 placement: Some(placement),
                 escalation_reason: None,

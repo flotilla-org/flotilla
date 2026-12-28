@@ -28,11 +28,6 @@ impl HeldConvoy {
             Self::Unreadable(_) => None,
         }
     }
-
-    /// The ensure it is a generation of.
-    fn ensured_from(&self) -> Option<&str> {
-        self.read()?.launch.ensured_from()
-    }
 }
 
 #[derive(Default)]
@@ -48,8 +43,6 @@ pub(super) struct ConvoysChanged {
     pub(super) keys: Vec<ConvoyKey>,
     /// Whether any is new or gone.
     pub(super) membership: bool,
-    /// The ensures they are generations of.
-    pub(super) ensures: BTreeSet<String>,
 }
 
 impl Convoys {
@@ -97,14 +90,12 @@ impl Convoys {
             let previous = before.remove(&key);
             if previous.as_deref() != Some(&convoy) {
                 changed.membership |= previous.is_none();
-                changed.ensures.extend(convoy.ensured_from().map(str::to_owned));
                 changed.keys.push(key.clone());
             }
             self.hold(key, convoy);
         }
-        for (key, gone) in before {
+        for (key, _) in before {
             changed.membership = true;
-            changed.ensures.extend(gone.ensured_from().map(str::to_owned));
             changed.keys.push(key);
         }
         changed

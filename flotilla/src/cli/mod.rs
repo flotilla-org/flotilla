@@ -16,7 +16,7 @@ pub(crate) use flotilla_cli::frontend::allocations::run_allocations_command;
 pub(crate) use flotilla_cli::frontend::attach::{run_attach, while_input_is_open};
 pub(crate) use flotilla_cli::frontend::hooks::{run_complete, run_completions, run_hook, run_hooks_command};
 pub(crate) use flotilla_cli::frontend::logs::{run_logs, run_status, run_wait, run_watch};
-pub(crate) use flotilla_cli::frontend::manifest::{run_ensure_command, run_manifest_command, run_reconcile_command};
+pub(crate) use flotilla_cli::frontend::manifest::{run_manifest_command, run_reconcile_command};
 pub(crate) use flotilla_cli::frontend::memory::run_memory_command;
 pub(crate) use image::run_image_command;
 pub(crate) use mcp::run_mcp_command;

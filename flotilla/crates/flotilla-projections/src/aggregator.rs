@@ -18,8 +18,7 @@ use flotilla_daemon_api::event_sink::BroadcastEventSink;
 use flotilla_protocol::{
     result_set::{
         CheckoutRow, ConvoyPhase, ConvoyRow, CrewMemberSummary, IndependentRow, ProjectRepositoriesRow, ProjectRepositoryMembership,
-        QueryChanges, QueryId, QueryScope, ReadinessBlocker, ReadinessState, ResultDelta, SessionPhase, StandingRoleRow, SurfaceState,
-        VesselRow, WorkPhase,
+        QueryChanges, QueryId, QueryScope, ReadinessBlocker, ReadinessState, ResultDelta, SessionPhase, SurfaceState, VesselRow, WorkPhase,
     },
     DaemonEvent, EnvironmentKind, HostName, LifecycleAuthority, PlacementDecision, RepositoryKey, ResourceRef, UNKNOWN_REPOSITORY_LABEL,
 };
@@ -28,7 +27,7 @@ use flotilla_resources::attentions::{Attentions, OpenAttention, Sender, Subject 
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::lifecycle_reads::RecordChange;
 use flotilla_resources::{
-    api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec, ConvoyEnsure,
+    api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec,
     ConvoyPhase as ResourceConvoyPhase, CrewSource, FulfilmentKind, FulfilmentRealisation, Project, ReadResourceObject, ReadWatchEvent,
     Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, StallRung, StalledCondition, VesselRequirement,
     WorkPhase as ResourceWorkPhase, WorkState, CONVOY_LABEL,
@@ -68,7 +67,6 @@ use readiness::{apply_readiness_event, next_checkout_change, readiness_resources
 
 type RepositorySourceKey = (String, String, Option<flotilla_protocol::NodeId>);
 
-type EnsureKey = (String, String, Option<flotilla_protocol::NodeId>);
 /// The API version a convoy, a vessel or a terminal session is referred to in.
 const CREW_API: &str = "flotilla.work/v1";
 /// What a convoy's row and the records under it refer to it as.
@@ -79,7 +77,6 @@ const CONVOY_PROJECTION_COALESCE_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(bon::Builder)]
 pub struct AggregatorResolvers {
-    durable_convoy_ensures: Box<dyn AggregatorReplicaWatchSource<ConvoyEnsure>>,
     durable_fulfilment_kinds: Option<Box<dyn AggregatorReplicaWatchSource<FulfilmentKind>>>,
     durable_projects: Box<dyn AggregatorReplicaWatchSource<Project>>,
     durable_fleet_designation: Option<Box<dyn AggregatorReplicaWatchSource<flotilla_resources::FleetDesignation>>>,
@@ -89,7 +86,6 @@ pub struct AggregatorResolvers {
 
 #[derive(bon::Builder)]
 struct AggregatorSourceRefs<'a> {
-    durable_convoy_ensures: &'a dyn AggregatorReplicaWatchSource<ConvoyEnsure>,
     durable_fulfilment_kinds: Option<&'a dyn AggregatorReplicaWatchSource<FulfilmentKind>>,
     durable_projects: &'a dyn AggregatorReplicaWatchSource<Project>,
     durable_fleet_designation: Option<&'a dyn AggregatorReplicaWatchSource<flotilla_resources::FleetDesignation>>,
@@ -132,15 +128,6 @@ pub struct Aggregator {
     projects: HashMap<(String, String), ResourceObject<Project>>,
     #[builder(skip)]
     fleet_projects: BTreeMap<String, String>,
-    #[builder(skip)]
-    convoy_ensures: BTreeMap<EnsureKey, ResourceObject<ConvoyEnsure>>,
-    /// Reads each declared role's state from its generations (#3108).
-    #[builder(skip = Arc::new(crate::ports::NoStandingRoles))]
-    standing_role_port: Arc<dyn crate::ports::StandingRoles>,
-    /// The last reading of each declared role, by its ensure's namespace and name; `None` when
-    /// it did not read.
-    #[builder(skip)]
-    standing_readings: HashMap<(String, String), Result<crate::ports::StandingRoleReading, String>>,
     /// The one of `repository_sources` that stands for each repository.
     repositories: HashMap<RepositoryKey, Arc<ReadResourceObject<Repository>>>,
     repository_sources: BTreeMap<RepositorySourceKey, Arc<ReadResourceObject<Repository>>>,
@@ -233,9 +220,6 @@ impl Aggregator {
             origin_hosts: HashMap::new(),
             projects: HashMap::new(),
             fleet_projects: BTreeMap::new(),
-            convoy_ensures: BTreeMap::new(),
-            standing_role_port: Arc::new(crate::ports::NoStandingRoles),
-            standing_readings: HashMap::new(),
             repositories: HashMap::new(),
             repository_sources: BTreeMap::new(),
             discovered_checkouts: DiscoveredCheckouts::default(),
@@ -272,12 +256,6 @@ impl Aggregator {
     /// Crew members show their AgentSessions, read from the decided store through `port`.
     pub fn with_agent_sessions(mut self, port: Arc<dyn crate::ports::AgentSessions>) -> Self {
         self.agent_session_port = port;
-        self
-    }
-
-    /// Standing role rows show each role's state as `port` derives it.
-    pub fn with_standing_roles(mut self, port: Arc<dyn crate::ports::StandingRoles>) -> Self {
-        self.standing_role_port = port;
         self
     }
 
@@ -330,7 +308,6 @@ impl Aggregator {
 
     pub async fn run(self, resolvers: AggregatorResolvers) -> Result<(), ResourceError> {
         let AggregatorResolvers {
-            durable_convoy_ensures,
             durable_fulfilment_kinds,
             durable_projects,
             durable_fleet_designation,
@@ -338,7 +315,6 @@ impl Aggregator {
             durable_hosts,
         } = resolvers;
         let sources = AggregatorSourceRefs::builder()
-            .durable_convoy_ensures(&*durable_convoy_ensures)
             .maybe_durable_fulfilment_kinds(durable_fulfilment_kinds.as_deref())
             .durable_projects(&*durable_projects)
             .maybe_durable_fleet_designation(durable_fleet_designation.as_deref())
@@ -350,7 +326,6 @@ impl Aggregator {
 
     async fn run_with_sources(mut self, sources: AggregatorSourceRefs<'_>) -> Result<(), ResourceError> {
         let AggregatorSourceRefs {
-            durable_convoy_ensures,
             durable_fulfilment_kinds,
             durable_projects,
             durable_fleet_designation,
@@ -392,7 +367,6 @@ impl Aggregator {
                 as BoxStream<'static, Result<ReadWatchEvent<flotilla_resources::FleetDesignation>, ResourceError>>,
         };
         let mut durable_project_stream = self.recover_project_watch(durable_projects).await?;
-        let mut durable_ensure_stream = self.recover_convoy_ensure_watch(durable_convoy_ensures).await?;
         let mut durable_repository_stream = self.recover_repository_watch(durable_repositories).await?;
         // Hosts name the origins of every replica row.
         let (items, mut host_stream) = Self::recover_replica_watch(durable_hosts).await?;
@@ -613,14 +587,6 @@ impl Aggregator {
                     Some(Err(err)) => return Err(err),
                     None => return Err(ResourceError::other("aggregator durable project watch ended")),
                 },
-                event = durable_ensure_stream.next() => match event {
-                    Some(Ok(event)) => self.apply_convoy_ensure_event(event).await,
-                    Some(Err(ResourceError::WatchExpired { .. })) => {
-                        durable_ensure_stream = self.recover_convoy_ensure_watch(durable_convoy_ensures).await?;
-                    }
-                    Some(Err(err)) => return Err(err),
-                    None => return Err(ResourceError::other("aggregator durable convoy ensure watch ended")),
-                },
                 event = durable_repository_stream.next() => match event {
                     Some(Ok(event)) => self.apply_repository_read_event(event).await,
                     Some(Err(ResourceError::WatchExpired { .. })) => {
@@ -669,21 +635,6 @@ impl Aggregator {
             })
             .collect();
         self.rebuild_store_catalog().await;
-        Ok(watch)
-    }
-
-    async fn recover_convoy_ensure_watch(
-        &mut self,
-        resolver: &dyn AggregatorReplicaWatchSource<ConvoyEnsure>,
-    ) -> Result<BoxStream<'static, Result<ReadWatchEvent<ConvoyEnsure>, ResourceError>>, ResourceError> {
-        let (items, watch) = Self::recover_replica_watch(resolver).await?;
-        self.convoy_ensures = items
-            .into_iter()
-            .map(|ensure| {
-                (repository_source_key(&ensure.object.metadata.namespace, &ensure.object.metadata.name, &ensure.provenance), ensure.object)
-            })
-            .collect();
-        self.rebuild_standing_roles().await;
         Ok(watch)
     }
 
@@ -802,7 +753,6 @@ impl Aggregator {
         if self.read_attentions().await {
             self.rebuild_local_projection().await;
             // A role's hold is read from its attention.
-            self.rebuild_standing_roles().await;
         }
     }
 
@@ -864,10 +814,6 @@ impl Aggregator {
                 debug!(%error, "could not refresh checkout orphan attention after a convoy change");
             }
         }
-        // A role's state is read from its generations.
-        for ensure in changed.ensures {
-            self.refresh_standing_role(&self.engine_namespace.clone(), &ensure).await;
-        }
     }
 
     /// The checkouts the engine holds for `convoy`, at every home, by checkout name (#3108), as
@@ -901,7 +847,6 @@ impl Aggregator {
         if let Err(error) = self.rebuild_checkout_rows().await {
             debug!(%error, "could not refresh checkout orphan attention after every convoy was read");
         }
-        self.rebuild_standing_roles().await;
     }
 
     /// Projects again `convoys`, whose crews were read anew. Crews at a home not seen before
@@ -1189,66 +1134,6 @@ impl Aggregator {
             }
         }
         self.rebuild_store_catalog().await;
-    }
-
-    async fn apply_convoy_ensure_event(&mut self, event: ReadWatchEvent<ConvoyEnsure>) {
-        let key = match event {
-            ReadWatchEvent::Added(ensure) | ReadWatchEvent::Modified(ensure) => {
-                let key = repository_source_key(&ensure.object.metadata.namespace, &ensure.object.metadata.name, &ensure.provenance);
-                self.convoy_ensures.insert(key.clone(), ensure.object);
-                key
-            }
-            ReadWatchEvent::Deleted { tombstone, provenance } => {
-                let key = tombstone_key(&tombstone, &provenance);
-                self.convoy_ensures.remove(&key);
-                key
-            }
-        };
-        self.refresh_standing_role(&key.0, &key.1).await;
-    }
-
-    /// One declaration per role. Several roots may hold a copy of the same definition; any copy
-    /// serves, since nothing of the role's state is stored on it (#3108). This host's comes first.
-    fn standing_role_declarations(&self) -> BTreeMap<(String, String), ResourceObject<ConvoyEnsure>> {
-        let mut declared = BTreeMap::new();
-        for ((namespace, name, _), ensure) in &self.convoy_ensures {
-            declared.entry((namespace.clone(), name.clone())).or_insert_with(|| ensure.clone());
-        }
-        declared
-    }
-
-    /// Re-reads every declared role and republishes their rows.
-    async fn rebuild_standing_roles(&mut self) {
-        let declared = self.standing_role_declarations();
-        for (key, ensure) in &declared {
-            let reading = self.standing_role_port.reading(&key.0, &ensure.spec.project_ref, &ensure.spec.role).await;
-            self.standing_readings.insert(key.clone(), reading);
-        }
-        self.publish_standing_roles(&declared).await;
-    }
-
-    /// Re-reads the role that ensure `name` in `namespace` declares, after a change to it or to
-    /// one of its generations.
-    async fn refresh_standing_role(&mut self, namespace: &str, name: &str) {
-        let declared = self.standing_role_declarations();
-        let key = (namespace.to_owned(), name.to_owned());
-        if let Some(ensure) = declared.get(&key) {
-            let reading = self.standing_role_port.reading(namespace, &ensure.spec.project_ref, &ensure.spec.role).await;
-            self.standing_readings.insert(key, reading);
-        }
-        self.publish_standing_roles(&declared).await;
-    }
-
-    async fn publish_standing_roles(&mut self, declared: &BTreeMap<(String, String), ResourceObject<ConvoyEnsure>>) {
-        self.standing_readings.retain(|key, _| declared.contains_key(key));
-        let rows = declared
-            .iter()
-            .map(|(key, ensure)| {
-                standing_role_row(ensure, self.standing_readings.get(key).cloned().unwrap_or_else(|| Err("not read yet".into())))
-            })
-            .collect();
-        let deltas = self.state.replace_standing_role_rows(rows).await;
-        self.emit_store_deltas(deltas).await;
     }
 
     #[cfg(test)]
@@ -1801,7 +1686,7 @@ impl Aggregator {
             .min()
             .filter(|_| !phase.is_terminal());
         // A standing role's drift is about the role, told on its running convoy.
-        let drift = (launch.ensured_from().is_some() && !phase.is_terminal())
+        let drift = (launch.standing() && !phase.is_terminal())
             .then(|| AttentionSubject::StandingRole { project: launch.project.clone(), role: convoy.role().to_owned() })
             .and_then(|role| self.attentions.iter().find(|open| open.sender == Sender::Standing && open.subject == role));
         // A checkout held for this convoy whose removal keeps failing is about the checkout, not
@@ -1864,7 +1749,6 @@ impl Aggregator {
             )
             .resource(resource.clone())
             .maybe_address_role(Some(convoy.role().to_owned()).filter(|role| !role.is_empty()))
-            .maybe_ensured_from(launch.ensured_from().map(str::to_owned))
             .name(name)
             .generation(launch.launch)
             .workflow_ref(launch.workflow_ref.as_deref().unwrap_or_default())
@@ -2143,30 +2027,6 @@ fn host_naming(host: &ResourceObject<flotilla_resources::Host>) -> Option<(&flot
     Some((&description.node.node_id, &description.host_name))
 }
 
-/// `ensure`'s row, its state from `reading`; without one the state is unknown, with why.
-fn standing_role_row(ensure: &ResourceObject<ConvoyEnsure>, reading: Result<crate::ports::StandingRoleReading, String>) -> StandingRoleRow {
-    let row = StandingRoleRow::builder()
-        .resource(ResourceRef::new(
-            api_version(ConvoyEnsure::API_PATHS),
-            ConvoyEnsure::API_PATHS.kind,
-            &ensure.metadata.namespace,
-            &ensure.metadata.name,
-        ))
-        .project_ref(&ensure.spec.project_ref)
-        .role(&ensure.spec.role)
-        .maybe_presents_as(ensure.spec.presents_as.clone());
-    match reading {
-        Ok(reading) => row
-            .maybe_convoy_ref(reading.convoy_ref)
-            .maybe_hold(reading.hold)
-            .strikes(reading.strikes)
-            .maybe_next_attempt(reading.next_attempt)
-            .maybe_last_failure(reading.last_failure)
-            .build(),
-        Err(reason) => row.state_unknown(reason).build(),
-    }
-}
-
 #[cfg(test)]
 fn local_read_event<T: Resource>(event: WatchEvent<T>) -> ReadWatchEvent<T> {
     let local = |object| ReadResourceObject { object, provenance: ResourceProvenance::Local };
@@ -2176,17 +2036,6 @@ fn local_read_event<T: Resource>(event: WatchEvent<T>) -> ReadWatchEvent<T> {
         WatchEvent::Deleted(object) => ReadWatchEvent::deleted(local(object)),
         WatchEvent::DeletedByName(tombstone) => ReadWatchEvent::Deleted { tombstone, provenance: ResourceProvenance::Local },
     }
-}
-
-fn tombstone_key(
-    tombstone: &flotilla_resources::ResourceTombstone,
-    provenance: &ResourceProvenance,
-) -> (String, String, Option<flotilla_protocol::NodeId>) {
-    let origin = match provenance {
-        ResourceProvenance::Local => None,
-        ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.clone()),
-    };
-    (tombstone.namespace.clone(), tombstone.name.clone(), origin)
 }
 
 fn agent_surface_state(activity: flotilla_protocol::AgentActivity) -> SurfaceState {
@@ -2283,7 +2132,7 @@ mod tests {
     use async_trait::async_trait;
     use chrono::Utc;
     use flotilla_engine_convoys_testkit::EngineHome;
-    use flotilla_protocol::{result_set::Rows, LifecycleReading, PrincipalRef, StandingRoleHold, Subject};
+    use flotilla_protocol::{result_set::Rows, LifecycleReading, PrincipalRef, Subject};
     use flotilla_provisioning_testkit::TerminalsFixture;
     use flotilla_resources::checkout_records::{CheckoutLaunch, CheckoutRecord, CheckoutsFound};
     use flotilla_resources::{
@@ -3117,76 +2966,27 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn subscriber_joining_during_bootstrap_receives_every_materialized_family() {
         let home = EngineHome::open("kiwi-root");
-        home.keyed::<ConvoyEnsure>()
-            .apply("flotilla", ApplyMeta::named("ensure-governor"), convoy_ensure_spec("governor"))
-            .await
-            .expect("declare standing role");
         home.keyed::<Project>().apply("flotilla", ApplyMeta::named("widgets"), project_spec("widgets")).await.expect("declare project");
 
         let state = AggregatorProjectionState::new();
-        let roles_query = QueryId::StandingRoles { scope: None };
         let projects_query = QueryId::ProjectRepositories { scope: None };
-        let joined_roles = state.result_set_for(&roles_query).await.expect("standing roles snapshot");
         let joined_projects = state.result_set_for(&projects_query).await.expect("project repositories snapshot");
-        assert!(joined_roles.rows.as_standing_roles().expect("standing role rows").is_empty());
         assert!(joined_projects.rows.as_project_repositories().expect("project rows").is_empty());
 
         let (event_tx, mut event_rx) = broadcast::channel(64);
         let run = tokio::spawn(engine_aggregator(state.clone(), &home, event_tx).run(namespace_resolvers(&home)));
 
         timeout(Duration::from_secs(5), async {
-            let (mut role, mut project) = (false, false);
-            while !(role && project) {
+            let mut project = false;
+            while !project {
                 let DaemonEvent::ResultSet(set) = event_rx.recv().await.expect("aggregator bootstrap event") else { continue };
-                if let Some(rows) = set.rows.as_standing_roles() {
-                    role |= rows.iter().any(|row| row.role == "governor");
-                }
                 if let Some(rows) = set.rows.as_project_repositories() {
                     project |= rows.iter().any(|row| row.resource.name == "widgets");
                 }
             }
         })
         .await
-        .expect("bootstrap end publishes the standing role and project rows the joined subscriber missed");
-
-        run.abort();
-        let _ = run.await;
-    }
-
-    // A role another home declares is seeded under that home, as its events name it (#3108): when
-    // its home deletes it, the role is withdrawn here too.
-    #[tokio::test(start_paused = true)]
-    async fn a_role_another_home_declares_is_withdrawn_when_that_home_deletes_it() {
-        let home = EngineHome::open("kiwi-root");
-        let feta = home.engine.other_home("feta-root");
-        let ensure = convoy_ensure_object("governor").await;
-        feta.definition::<ConvoyEnsure>(&ensure.metadata.name, &ensure.spec).await;
-        home.engine.receive(&feta);
-
-        let state = AggregatorProjectionState::new();
-        let (event_tx, _) = broadcast::channel(64);
-        let run = tokio::spawn(engine_aggregator(state.clone(), &home, event_tx).run(namespace_resolvers(&home)));
-        let roles = |state: AggregatorProjectionState| async move {
-            let set = state.result_set_for(&QueryId::StandingRoles { scope: None }).await.expect("standing roles");
-            set.rows.as_standing_roles().expect("standing role rows").iter().map(|row| row.role.clone()).collect::<Vec<_>>()
-        };
-        timeout(Duration::from_secs(5), async {
-            while roles(state.clone()).await != ["governor"] {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("feta's role is declared here");
-
-        feta.delete_definition::<ConvoyEnsure>(&ensure.metadata.name).await;
-        flotilla_provisioning_testkit::replicate_home_tail(feta.service(), feta.home(), home.service());
-        timeout(Duration::from_secs(5), async {
-            while !roles(state.clone()).await.is_empty() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("feta's deletion withdraws its role here");
+        .expect("bootstrap end publishes the project rows the joined subscriber missed");
 
         run.abort();
         let _ = run.await;
@@ -3202,12 +3002,7 @@ mod tests {
         fn view<R: Resource>(reads: &flotilla_read_surface::ResourceReads) -> Box<dyn AggregatorReplicaWatchSource<R>> {
             Box::new(reads.of::<R>().expect("a served kind").view("flotilla"))
         }
-        AggregatorResolvers::builder()
-            .durable_convoy_ensures(view(reads))
-            .durable_projects(view(reads))
-            .durable_repositories(view(reads))
-            .durable_hosts(view(reads))
-            .build()
+        AggregatorResolvers::builder().durable_projects(view(reads)).durable_repositories(view(reads)).durable_hosts(view(reads)).build()
     }
 
     #[tokio::test(start_paused = true)]
@@ -3251,20 +3046,6 @@ mod tests {
         assert!(state.result_set_for(&query).await.expect("query").rows.is_empty());
     }
 
-    async fn convoy_ensure_object(role: &str) -> ResourceObject<ConvoyEnsure> {
-        stored(InputMeta::builder().name(format!("ensure-{role}")).build(), convoy_ensure_spec(role), None)
-    }
-
-    fn convoy_ensure_spec(role: &str) -> flotilla_resources::ConvoyEnsureSpec {
-        flotilla_resources::ConvoyEnsureSpec::builder()
-            .project_ref("widgets".to_string())
-            .role(role.to_string())
-            .workflow_ref("govern".to_string())
-            .repositories(Vec::new())
-            .presents_as("fleet".to_string())
-            .build()
-    }
-
     /// The object `meta` names in `flotilla` as a store hands it out, with `spec` and `status`.
     fn stored<T: Resource>(meta: InputMeta, spec: T::Spec, status: Option<T::Status>) -> ResourceObject<T> {
         ResourceObject {
@@ -3283,98 +3064,6 @@ mod tests {
             spec,
             status,
         }
-    }
-
-    /// Reads whatever reading a test sets, for any role.
-    #[derive(Default)]
-    struct ScriptedStandingRoles(std::sync::Mutex<Option<crate::ports::StandingRoleReading>>);
-
-    #[async_trait]
-    impl crate::ports::StandingRoles for ScriptedStandingRoles {
-        async fn reading(&self, _: &str, project: &str, role: &str) -> Result<crate::ports::StandingRoleReading, String> {
-            assert_eq!((project, role), ("widgets", "governor"), "the role is asked for by its project and name");
-            self.0.lock().expect("scripted reading").clone().ok_or_else(|| "the controller is not reading".to_string())
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn standing_roles_show_the_reading_their_generations_give_and_unknown_until_it_reads() {
-        let state = AggregatorProjectionState::new();
-        let (event_tx, _) = broadcast::channel(8);
-        let roles = Arc::new(ScriptedStandingRoles::default());
-        let mut aggregator = Aggregator::new(state.clone(), HostName::new("local"), event_tx).with_standing_roles(roles.clone());
-        let query = QueryId::StandingRoles { scope: None };
-
-        // Every root may hold a copy of the declaration; none carries the role's state.
-        for provenance in [
-            ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("feta-node-id"),
-                last_synced_at: flotilla_resources::clock::now(),
-            },
-            ResourceProvenance::Local,
-        ] {
-            let object = convoy_ensure_object("governor").await;
-            aggregator.apply_convoy_ensure_event(ReadWatchEvent::Added(ReadResourceObject { object, provenance })).await;
-        }
-        let set = state.result_set_for(&query).await.expect("standing roles result set");
-        let rows = set.rows.as_standing_roles().expect("standing role rows");
-        assert_eq!(rows.len(), 1, "copies of one declaration fold onto one role");
-        assert_eq!(rows[0].role, "governor");
-        assert_eq!(rows[0].project_ref, "widgets");
-        assert_eq!(rows[0].presents_as.as_deref(), Some("fleet"));
-        assert_eq!(
-            rows[0].state_unknown.as_deref(),
-            Some("the controller is not reading"),
-            "a role that did not read is unknown, with why"
-        );
-        assert_eq!(rows[0].hold, None);
-
-        // A generation's change re-reads its role.
-        *roles.0.lock().expect("scripted reading") = Some(crate::ports::StandingRoleReading {
-            convoy_ref: Some("convoy-a".to_string()),
-            hold: Some(StandingRoleHold::RestartLimit),
-            strikes: 3,
-            next_attempt: None,
-            last_failure: Some("ensured convoy entered a terminal failure phase".to_string()),
-        });
-        let mut convoy = convoy_read("convoy-a");
-        convoy
-            .launch
-            .admission_mut()
-            .expect("started")
-            .provenance
-            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure-governor".to_string());
-        // A standing convoy is a launch of its ensure's role, which the engine reads it by.
-        convoy.launch.admission_mut().expect("started").role = "governor".to_string();
-        hold_convoy(&mut aggregator, convoy).await;
-        let convoys = state.result_set().await;
-        let row = convoys.rows.as_convoys().expect("convoy rows").first().expect("convoy row");
-        assert_eq!(row.ensured_from.as_deref(), Some("ensure-governor"));
-        let set = state.result_set_for(&query).await.expect("standing roles result set");
-        let rows = set.rows.as_standing_roles().expect("standing role rows");
-        assert_eq!(rows[0].state_unknown, None);
-        assert_eq!(rows[0].convoy_ref.as_deref(), Some("convoy-a"));
-        assert_eq!(rows[0].hold, Some(StandingRoleHold::RestartLimit));
-        assert_eq!(rows[0].strikes, 3);
-        assert_eq!(rows[0].last_failure.as_deref(), Some("ensured convoy entered a terminal failure phase"));
-
-        for provenance in [
-            ResourceProvenance::Local,
-            ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("feta-node-id"),
-                last_synced_at: flotilla_resources::clock::now(),
-            },
-        ] {
-            let tombstone = flotilla_resources::ResourceTombstone {
-                name: "ensure-governor".to_string(),
-                namespace: "flotilla".to_string(),
-                resource_version: "2".to_string(),
-                annotations: BTreeMap::new(),
-            };
-            aggregator.apply_convoy_ensure_event(ReadWatchEvent::Deleted { tombstone, provenance }).await;
-        }
-        let set = state.result_set_for(&query).await.expect("standing roles result set");
-        assert!(set.rows.is_empty(), "a removed declaration retracts its role");
     }
 
     #[tokio::test(start_paused = true)]
@@ -3618,12 +3307,10 @@ mod tests {
         aggregator: Aggregator,
         durable_projects: &dyn AggregatorReplicaWatchSource<Project>,
     ) -> Result<(), ResourceError> {
-        let durable_convoy_ensures = ScriptedSource::<ConvoyEnsure>::new(vec![empty_list()], vec![Ok(pending_watch())]);
         let durable_repositories = ScriptedSource::<Repository>::new(vec![empty_list()], vec![Ok(pending_watch())]);
         let durable_hosts = ScriptedSource::<flotilla_resources::Host>::new(vec![empty_list()], vec![Ok(pending_watch())]);
         let sources = AggregatorSourceRefs::builder()
             .durable_projects(durable_projects)
-            .durable_convoy_ensures(&durable_convoy_ensures)
             .durable_repositories(&durable_repositories)
             .durable_hosts(&durable_hosts)
             .build();

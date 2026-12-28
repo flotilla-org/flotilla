@@ -773,6 +773,15 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
             let _ = writeln!(output, "  {} at {} ({}){reason}", launch.launches.join(", "), launch.at.to_rfc3339(), launch.why);
         }
     }
+    if let Some(wanted) = &explanation.wanted {
+        let workflow = Some(wanted.workflow_ref.as_str()).filter(|workflow| !workflow.is_empty()).unwrap_or("the role's own");
+        let placement = wanted.placement_policy.as_deref().map(|placement| format!(", placement {placement}")).unwrap_or_default();
+        let repositories = Some(wanted.repositories.join(", ")).filter(|keys| !keys.is_empty()).unwrap_or_else(|| "none".into());
+        let _ = writeln!(output, "Declared: workflow {workflow}{placement}, repositories {repositories}");
+    }
+    for change in &explanation.changes {
+        let _ = writeln!(output, "Changed since it started: {change}");
+    }
     for line in drawn_settings(explanation.cascade.as_ref()) {
         let _ = writeln!(output, "{line}");
     }
@@ -1394,6 +1403,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::CrewEscalationRefused { rung, reason } => format!("escalation refused at {rung} rung: {reason}"),
         CommandValue::CrewFollowUpDelivered => flotilla_protocol::commands::CREW_FOLLOW_UP_INSTRUCTION.to_string(),
         CommandValue::ResourceReconciled { message, .. } => message.clone(),
+        CommandValue::StandingRolesDeclared { changes } => changes.join("\n"),
         CommandValue::VerbInvoked { invoked } => serde_json::to_string(&invoked.outcomes).unwrap_or_default(),
         CommandValue::ConvoyBriefDelivered { displaced: Some(displaced) } => {
             format!("brief delivered now; displaced pending brief:\n{displaced}")

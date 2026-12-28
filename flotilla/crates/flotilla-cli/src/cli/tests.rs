@@ -188,6 +188,8 @@ fn fulfilment_list_distinguishes_image_and_host_model_support() {
 #[test]
 fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     let explanation = ConvoyExplanation {
+        wanted: None,
+        changes: Vec::new(),
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: Vec::new(),
@@ -481,6 +483,8 @@ fn convoy_explanation_says_when_and_why_a_vessel_stopped_and_was_relaunched() {
 #[test]
 fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
     let explanation = ConvoyExplanation {
+        wanted: None,
+        changes: Vec::new(),
         waiting_vessels: Default::default(),
         current_slots: Default::default(),
         warnings: vec!["issue flotilla#3397: skipped label `needs:multi-host`: invalid namespaced capability `multi-host`".into()],

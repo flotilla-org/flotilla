@@ -83,8 +83,6 @@ def main():
                     crews['spec']['image'] = f'{project}/crew:latest'
                     documents += [{**fleet, 'metadata': {**fleet['metadata'], 'name': project}}, crews]
                 for document in documents:
-                    if document['kind'] == 'ConvoyEnsure':
-                        continue  # The standing governor; it would only add load.
                     path = root / 'document.json'
                     path.write_text(json.dumps(document))
                     cli('manifest', 'apply', '--file', str(path))
