@@ -554,7 +554,45 @@ fn row(value: &Value, table: &Table, subject: Option<&SubjectTable>) -> Row {
         .collect();
     addressed(row, subject, value)
 }
-/// A complete source snapshot. The carrier never sees backend ids or watch tokens.
+/// The rows of a table a read takes, gathered one at a time. A read that sends one page and nothing
+/// of the rest holds about two pages of rows, however many the table has; any other holds each row
+/// the query keeps.
+struct Gathered<'a> {
+    query: &'a Query,
+    rows: Vec<(Vec<Value>, Row)>,
+    /// The rows the page is made of, one past it among them to say there are more.
+    page: Option<usize>,
+    after: Option<Vec<Value>>,
+}
+impl<'a> Gathered<'a> {
+    /// The rows `query` reads of table `name`.
+    fn new(name: &str, query: &'a Query) -> Self {
+        let page = (!query.watch && !query.summarised()).then(|| query.offset + query.limit + 1);
+        // A cursor of another query starts again, as the page made of these rows does.
+        let after = page.and_then(|_| query.after(name).ok().flatten());
+        Self { query, rows: Vec::new(), page, after }
+    }
+    fn push(&mut self, row: Row) {
+        if !self.query.keeps(&row) {
+            return;
+        }
+        let Some(page) = self.page else { return self.rows.push((Vec::new(), row)) };
+        let values = self.query.values(&row);
+        if self.after.as_ref().is_some_and(|after| self.query.compare(&values, after) != Ordering::Greater) {
+            return;
+        }
+        self.rows.push((values, row));
+        if self.rows.len() >= page * 2 {
+            self.rows.sort_by(|(a, _), (b, _)| self.query.compare(a, b));
+            self.rows.truncate(page);
+        }
+    }
+    fn rows(self) -> Vec<Row> {
+        self.rows.into_iter().map(|(_, row)| row).collect()
+    }
+}
+/// A source snapshot: every row the query keeps, or, for a read of one page, at least that page's.
+/// The carrier never sees backend ids or watch tokens.
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     pub rows: Vec<Row>,
@@ -1144,23 +1182,8 @@ impl TableSource {
                     summary: None,
                 })
             }
-            Self::Decided { service, name, subject: None } => {
-                let (sequence, rows) = decided::read(service, name, query).await?;
-                Ok(Snapshot { rows, sequence, incarnation: "durable".into(), summary: None })
-            }
-            Self::Decided { service, name, subject: Some(subject) } => {
-                // The rows hold no address column: the filter, which may read the derived
-                // address, is evaluated over the addressed rows.
-                let unfiltered = Query { filter: None, ..query.clone() };
-                let (sequence, rows) = decided::read(service, name, &unfiltered).await?;
-                let rows = rows
-                    .into_iter()
-                    .map(|row| {
-                        let source = Value::Object(row.clone().into_iter().collect());
-                        addressed(row, Some(subject), &source)
-                    })
-                    .filter(|row| query.keeps(row))
-                    .collect();
+            Self::Decided { service, name, subject } => {
+                let (sequence, rows) = decided::read(service, name, *subject, query).await?;
                 Ok(Snapshot { rows, sequence, incarnation: "durable".into(), summary: None })
             }
             Self::Derived { derived, name, incarnation } => {
@@ -1425,11 +1448,12 @@ fn source_failure(error: flotilla_resources::ResourceError) -> Failure {
 }
 fn page(name: &str, schema: Value, query: &Query, snapshot: &Snapshot) -> Result<Vec<Message>, Failure> {
     let (mut messages, after) = resumed_after(name, query);
-    let mut rows = snapshot.rows.clone();
-    rows.sort_by(|a, b| query.compare(&query.values(a), &query.values(b)));
+    let mut rows: Vec<_> = snapshot.rows.iter().map(|row| (query.values(row), row)).collect();
     if let Some(after) = after {
-        rows.retain(|row| query.compare(&query.values(row), &after) == Ordering::Greater)
+        rows.retain(|(values, _)| query.compare(values, &after) == Ordering::Greater)
     }
+    rows.sort_by(|(a, _), (b, _)| query.compare(a, b));
+    let rows = rows.into_iter().map(|(_, row)| row).collect();
     let summary = query.summary(snapshot.summary.as_ref(), snapshot.sequence);
     let opened = Opened { incarnation: &snapshot.incarnation, sequence: snapshot.sequence, summary };
     messages.extend(opening(name, schema, query, opened, rows)?);
@@ -1450,7 +1474,7 @@ struct Opened<'a> {
 }
 /// The messages that open a read whose rows after its cursor, in order, are `rows`: those past its
 /// page only say that there are more.
-fn opening(name: &str, mut schema: Value, query: &Query, opened: Opened<'_>, rows: Vec<Row>) -> Result<Vec<Message>, Failure> {
+fn opening(name: &str, mut schema: Value, query: &Query, opened: Opened<'_>, rows: Vec<&Row>) -> Result<Vec<Message>, Failure> {
     let Opened { incarnation, sequence, summary } = opened;
     schema["fields"]
         .as_array_mut()
@@ -1470,7 +1494,7 @@ fn opening(name: &str, mut schema: Value, query: &Query, opened: Opened<'_>, row
     let partial = more || query.offset > 0 || query.cursor.is_some();
     rows.truncate(query.limit);
     let cursor = if more && !name.ends_with(".log") { rows.last().map(|row| query.cursor(name, row)).transpose()? } else { None };
-    messages.extend(batches(rows.iter().map(|row| query.project(row)).collect(), sequence, partial, cursor)?);
+    messages.extend(batches(rows.into_iter().map(|row| query.project(row)).collect(), sequence, partial, cursor)?);
     messages.push(Message::Synced { sequence });
     Ok(messages)
 }
@@ -1727,7 +1751,13 @@ mod properties {
         let mut seen = Vec::new();
         let mut page_query = query.clone();
         loop {
-            let snapshot = Snapshot { rows: rows.clone(), sequence: 1, incarnation: "same".into(), summary: None };
+            // The rows are gathered as a source gathers them: never more than two pages (#5689).
+            let mut gathered = Gathered::new("projects", &page_query);
+            for row in &rows {
+                gathered.push(row.clone());
+                assert!(gathered.rows.len() < 2 * (limit + 1), "{} rows held for a page of {limit}", gathered.rows.len());
+            }
+            let snapshot = Snapshot { rows: gathered.rows(), sequence: 1, incarnation: "same".into(), summary: None };
             let messages = page("projects", json!({"fields": []}), &page_query, &snapshot).unwrap();
             let mut cursor = None;
             for message in messages {

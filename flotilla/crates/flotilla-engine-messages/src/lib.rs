@@ -2516,14 +2516,22 @@ impl MessagePrimitives {
     }
 
     /// One message as [`Self::verb_listing`] shows it. Its full address is resolved by its exact
-    /// identity at the followed homes; a bare record name names no inbox, so only the verb's
-    /// listing can find it.
+    /// identity at the followed homes; a bare record name names no inbox, so it is looked for among
+    /// the messages' names, the first the listing would show, and only that message is read.
     pub(crate) fn verb_get(&self, namespace: &str, name: &str) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
-        if record_name(name).is_none() {
-            return Ok(self.verb_listing(namespace)?.into_iter().find(|read| read.object.metadata.name == name));
-        }
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
-        let held = read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose();
+        let held = match record_name(name) {
+            Some(_) => read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose(),
+            None => {
+                let named = read.homes().find_map(|home| {
+                    let held = read.partition(home)?.every_held(Resource::<Message>::CODE);
+                    // Compared as text first: an address is parsed only where it could match.
+                    let named = held.filter(|(full, _)| full.ends_with(name) && record_name(full).as_deref() == Some(name));
+                    named.min_by_key(|(_, held)| held.arrival).map(|(full, _)| (full, home))
+                });
+                named.map_or(Ok(None), |(full, home)| read.found::<Resource<Message>>(full, home))
+            }
+        };
         let Some(found) = held.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
         let object = view::stored_view(&found.value, found.created_at, namespace).map_err(ResourceError::invalid)?;
         Ok(Some(self.saying_what_it_waits_for(&read, &found.home, found.created_at, &found.value, object)))
