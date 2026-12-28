@@ -20,6 +20,8 @@ struct UIShell_SteadyBox
   UI_Key key;
   B32 visible;
   U64 frame;     // last seen in
+  F32 thickness; // then
+  B32 squeezed;  // gone only for want of room, having got thinner until it was
   U32 changes;
   Rng2F32 rect;  // where it was as the pointer stopped
   U64 rect_frame;
@@ -65,9 +67,17 @@ uishell_steady_frames(UIShell_SteadyDiagnostic *d, U32 count)
   for(U32 i = 0; i < count; i += 1) { uishell_steady_frame(d, UI_EventKind_Null); }
 }
 
-// Whether `box` draws anything. One scrolled out of its view still does.
+// How thick a box is, the thinner way.
+internal F32
+uishell_steady_thickness(UI_Box *box)
+{
+  Vec2F32 dim = dim_2f32(box->rect);
+  return Min(dim.x, dim.y);
+}
+
+// Whether `box` would draw anything, given room. One scrolled out of its view still does.
 internal B32
-uishell_steady_visible(UI_Box *box)
+uishell_steady_drawn(UI_Box *box)
 {
   UI_BoxFlags draws = UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawText|UI_BoxFlag_DrawSideTop|UI_BoxFlag_DrawSideBottom|
     UI_BoxFlag_DrawSideLeft|UI_BoxFlag_DrawSideRight;
@@ -75,9 +85,11 @@ uishell_steady_visible(UI_Box *box)
   if(box->custom_draw == 0 && (box->flags & draws) == UI_BoxFlag_DrawText && ui_box_display_string(box).size == 0) { return 0; }
   F32 shown = 1;
   for(UI_Box *b = box; !ui_box_is_nil(b); b = b->parent) { shown *= 1 - b->transparency; }
-  Vec2F32 dim = dim_2f32(box->rect);
-  return shown > 0.5f && dim.x >= 1 && dim.y >= 1;
+  return shown > 0.5f;
 }
+
+internal B32
+uishell_steady_visible(UI_Box *box) { return uishell_steady_drawn(box) && uishell_steady_thickness(box) >= 1; }
 
 // Notes what this frame shows; `held`: the pointer has stopped (1), or has
 // long been still (2), or didn't move this frame alone (3). Returns how many
@@ -99,9 +111,14 @@ uishell_steady_note(UIShell_SteadyDiagnostic *d, B32 count, U32 held)
       n = push_array(d->arena, UIShell_SteadyBox, 1);
       n->key = b->key; n->next = *slot; *slot = n;
     }
+    // Something getting thinner until nothing is left of it hasn't flickered:
+    // a scroll bar's thumb in a section with no height left.
+    if(!visible && n->visible && n->thickness <= 2 && uishell_steady_drawn(b)) { n->visible = 0; n->squeezed = 1; }
     if(visible)
     {
-      if(count && !n->visible) { n->changes += 1; }
+      if(count && !n->visible && !(n->squeezed && uishell_steady_thickness(b) <= 2)) { n->changes += 1; }
+      n->squeezed = 0;
+      n->thickness = uishell_steady_thickness(b);
       if(held == 1) { n->rect = b->rect; n->rect_frame = d->frame; }
       B32 known = held == 2 ? n->rect_frame != 0 : held == 3 && n->rect_frame == d->frame-1;
       if(known && !MemoryMatchStruct(&n->rect, &b->rect))
@@ -370,6 +387,8 @@ uishell_steady_diagnostics(void)
   rd_state->frame_replay.no_presentation = 1;
   uishell_steady_frames(d, 30);
 
+  // Text small enough that a small screen has room for all of it.
+  cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, window, str8_lit("font_size")), str8_lit("8"));
   // A panel beside two, one above the other: the first with an open dock, the
   // second with its tabs down its side, one View behind another so the tool
   // strip shows.
@@ -378,6 +397,8 @@ uishell_steady_diagnostics(void)
   ws->root_controlled_split_selected_workspace_id = workspace->id;
   RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(workspace));
   RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
+  rd_arrangement_present_weight(left, 0.7f);
+  rd_arrangement_present_weight(right, 0.3f);
   RD_PanelAddress below = rd_fixture_split(right, Dir2_Down);
   RD_ViewAddress hosting = rd_view_address_from_cfg(rd_fixture_view(left, str8_lit("text"), str8_zero(), 1));
   for(U32 i = 0; i < 4; i += 1) { rd_fixture_view(right, str8_lit("text"), str8_zero(), i == 0); }
@@ -409,7 +430,9 @@ uishell_steady_diagnostics(void)
   // Across the workspace: two panels, a dock and its host, a side tab strip
   // and its body.
   SteadyCheck(found[UIShell_SteadyKind_Sidebar] == 1 && found[UIShell_SteadyKind_Sections] >= 2 && found[UIShell_SteadyKind_ToolStrip] == 1 &&
-              found[UIShell_SteadyKind_WorkspaceX] >= 3 && found[UIShell_SteadyKind_WorkspaceY] >= 1, "every kind of divider is there");
+              found[UIShell_SteadyKind_WorkspaceX] >= 3 && found[UIShell_SteadyKind_WorkspaceY] >= 1, "every kind of divider is there (%llu, %llu, %llu, %llu, %llu in a window %g by %g)",
+              (unsigned long long)found[0], (unsigned long long)found[1], (unsigned long long)found[2], (unsigned long long)found[3], (unsigned long long)found[4],
+              dim_2f32(wm_client_rect_from_window(ws->os)).x, dim_2f32(wm_client_rect_from_window(ws->os)).y);
   for(U64 i = 0; i < count; i += 1)
   {
     String8 name = push_str8f(arena, "%s %llu", uishell_steady_kind_names[kinds[i]], (unsigned long long)i);
@@ -419,6 +442,9 @@ uishell_steady_diagnostics(void)
     for(U32 at = 1; at <= 2; at += 1)
     { uishell_steady_drag(d, (char *)name.str, keys[i], axes[i], at*0.5f, 150, sections && at == 1 && i == 1 && uishell_steady_screenshots_dir.size); }
   }
+  // The first of the sidebar's leaves room between it and the next.
+  for(U64 i = 0; i < count; i += 1)
+  { if(kinds[i] == UIShell_SteadyKind_Sections) { uishell_steady_let_go(d, "making room, sidebar sections", keys[i], axes[i], -60); break; } }
   for(U64 i = 0; i < count; i += 1)
   {
     String8 name = push_str8f(arena, "%s %llu", uishell_steady_kind_names[kinds[i]], (unsigned long long)i);
