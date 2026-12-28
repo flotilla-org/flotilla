@@ -215,11 +215,11 @@ impl Page {
         }
     }
 
-    /// It ended, or was lost for the reason `why`.
+    /// It ended after the line `last`, or was lost for the reason `why`.
     #[wasm_bindgen(js_name = streamEnded)]
-    pub fn stream_ended(&mut self, stream: f64, why: Option<String>, now: f64) {
+    pub fn stream_ended(&mut self, stream: f64, why: Option<String>, last: &str, now: f64) {
         if let Some(conversation) = self.fleet.conversation_mut() {
-            conversation.ended(stream as u64, why.as_deref(), at(now));
+            conversation.ended(stream as u64, why.as_deref(), last, at(now));
         }
     }
 

@@ -85,6 +85,8 @@ enum Phase {
     Refused,
     /// It ended, and so has its session.
     Done,
+    /// So it has, but what was saved of it may stop before its end.
+    CutShort,
 }
 
 struct Stream {
@@ -104,8 +106,8 @@ struct Lost {
 enum Kind {
     /// There is no conversation yet.
     NothingYet,
-    /// What there is can't be read, and won't be.
-    Unreadable,
+    /// Its session has ended, and nothing was kept of it.
+    NotSaved,
     /// The server doesn't know who asks.
     SignedOut,
     Other,
@@ -178,7 +180,7 @@ impl Conversation {
             }
             match &mut self.stream {
                 Some(stream) if stream.session.address == shown.address => {
-                    if shown.running && !stream.session.running && matches!(stream.phase, Phase::Refused | Phase::Done) {
+                    if shown.running && !stream.session.running && matches!(stream.phase, Phase::Refused | Phase::Done | Phase::CutShort) {
                         stream.phase = Phase::Waiting(now);
                     }
                     stream.session = shown.clone();
@@ -221,7 +223,7 @@ impl Conversation {
         let kind = match status {
             404 => Kind::NothingYet,
             401 | 403 => Kind::SignedOut,
-            500 if code(body).as_deref() == Some("unreadable") => Kind::Unreadable,
+            500 if code(body).as_deref() == Some("not_saved") => Kind::NotSaved,
             _ => Kind::Other,
         };
         let again = match status {
@@ -238,12 +240,18 @@ impl Conversation {
         }
     }
 
-    /// Stream `number` ended, or was lost for the reason `why`.
-    pub fn ended(&mut self, number: u64, why: Option<&str>, now: Duration) {
+    /// Stream `number` ended after the line `last`, or was lost for the
+    /// reason `why`.
+    pub fn ended(&mut self, number: u64, why: Option<&str>, last: &str, now: Duration) {
         let settle = self.backoff.settle;
         let Some(stream) = self.asked(number) else { return };
         if matches!(stream.phase, Phase::Open(since) if since + settle <= now) {
             stream.failures = 0;
+        }
+        // The tables may not have it as ended yet.
+        if why.is_none() && not_closed(last) {
+            stream.phase = Phase::CutShort;
+            return;
         }
         if why.is_none() && !stream.session.running {
             stream.phase = Phase::Done;
@@ -312,13 +320,15 @@ impl Conversation {
             (Phase::Refused, Some(Lost { kind: Kind::SignedOut, .. })) => {
                 (Follows::Refused, "Sign in again to follow this conversation.".to_owned())
             }
-            // Once its session has ended, only what was saved of it is left.
-            (Phase::Refused, Some(Lost { why, kind: Kind::Unreadable })) if !stream.session.running => {
+            (Phase::Refused, Some(Lost { why, kind: Kind::NotSaved })) => {
                 (Follows::Refused, format!("This conversation wasn't saved: {why}"))
             }
             (Phase::Refused, lost) => {
                 let why = lost.as_ref().map_or("", |lost| &lost.why);
                 (Follows::Refused, format!("This conversation can't be read: {why}"))
+            }
+            (Phase::CutShort, _) => {
+                (Follows::Finished, "This session has finished. The end of its conversation may be missing.".to_owned())
             }
             (Phase::Done, _) | (Phase::Open(_), _) if !stream.session.running => {
                 (Follows::Finished, "This session has finished.".to_owned())
@@ -353,6 +363,12 @@ pub fn reason(status: u16, body: &str) -> String {
     let json: Value = serde_json::from_str(body).unwrap_or_default();
     let said = [&json["error"]["message"], &json["message"], &json["error"]].into_iter().find_map(Value::as_str);
     said.filter(|said| !said.is_empty()).map_or_else(|| format!("HTTP {status}"), str::to_owned)
+}
+
+/// Whether an event says that the saved conversation it ends was not closed.
+fn not_closed(event: &str) -> bool {
+    let json: Value = serde_json::from_str(event).unwrap_or_default();
+    json["type"] == "RunError" && json["code"] == "log_not_closed"
 }
 
 /// The code flotillad gives with a refusal.
@@ -410,7 +426,7 @@ mod tests {
         let relaunched = member("reviewer", 6, true);
         open.staffed(crew(&relaunched, &[&coder, &relaunched]), true, AT);
         assert_eq!(open.poll(AT), Some(Follow { stream: stream + 1, session: relaunched.address }));
-        open.ended(stream, None, AT);
+        open.ended(stream, None, "", AT);
         assert_eq!(open.due(), None, "the stream left counts for nothing");
     }
 
@@ -420,7 +436,7 @@ mod tests {
         let (mut now, mut last) = (AT, Duration::ZERO);
         for _ in 0..3 {
             open.opened(stream, now);
-            open.ended(stream, Some("network error"), now);
+            open.ended(stream, Some("network error"), "", now);
             assert_eq!(open.view(None).follows, Follows::Lost);
             let wait = open.due().expect("it tries again") - now;
             assert!(wait > last, "{wait:?} after {last:?}");
@@ -428,13 +444,13 @@ mod tests {
             let before = stream;
             stream = followed(&mut open, now).0;
             open.opened(before, now);
-            open.ended(before, None, now);
+            open.ended(before, None, "", now);
             assert!(open.due().is_none(), "the new one is still asked for");
         }
         open.opened(stream, now);
         assert_eq!(open.view(None).follows, Follows::Live);
         now += Duration::from_secs(60);
-        open.ended(stream, None, now);
+        open.ended(stream, None, "", now);
         assert!(open.due().unwrap() - now < last, "one that lasted starts the waits over");
     }
 
@@ -469,6 +485,25 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_conversation_without_its_end_says_so_and_is_not_asked_for_again() {
+        let not_closed = r#"{"type":"RunError","threadId":"t","seq":9,"message":"It stops here.","code":"log_not_closed"}"#;
+        let (mut open, _, stream) = opened();
+        open.opened(stream, AT);
+        open.ended(stream, None, not_closed, AT);
+        let view = open.view(None);
+        assert_eq!(view.follows, Follows::Finished, "though it is listed as running");
+        assert_eq!(view.says, "This session has finished. The end of its conversation may be missing.");
+        open.retry(AT);
+        assert_eq!(open.due(), None);
+
+        // Any other failed run is the agent's, and its next is awaited.
+        let (mut open, _, stream) = opened();
+        open.opened(stream, AT);
+        open.ended(stream, None, r#"{"type":"RunError","message":"It broke.","code":"overloaded"}"#, AT);
+        assert_eq!(open.view(None).follows, Follows::Lost);
+    }
+
+    #[test]
     fn signed_out_it_asks_to_sign_in_and_follows_again_after() {
         let (mut open, coder, stream) = opened();
         open.refused(stream, 401, "", AT);
@@ -488,11 +523,15 @@ mod tests {
         open.staffed(None, true, AT);
         let view = open.view(None);
         assert_eq!((view.follows, view.title.as_str(), view.role.as_str()), (Follows::Finished, "Berths", "coder"));
-        open.ended(stream, Some("its vessel is gone"), AT);
+        open.ended(stream, Some("its vessel is gone"), "", AT);
         let now = open.due().expect("it asks what was saved");
         let (stream, _) = followed(&mut open, now);
-        open.refused(stream, 500, r#"{"code":"unreadable","message":"its transcript was not shipped"}"#, now);
+        open.refused(stream, 500, r#"{"code":"not_saved","message":"its transcript was not shipped"}"#, now);
         assert_eq!(open.view(None).says, "This conversation wasn't saved: its transcript was not shipped");
+        open.retry(now);
+        let (stream, _) = followed(&mut open, now);
+        open.refused(stream, 500, r#"{"code":"unreadable","message":"its records are of another version"}"#, now);
+        assert_eq!(open.view(None).says, "This conversation can't be read: its records are of another version");
         assert_eq!(open.due(), None);
 
         // Opened by its address alone, and followed again once it is listed.
@@ -513,7 +552,7 @@ mod tests {
         coder.running = false;
         open.staffed(crew(&coder, &[&coder]), true, AT);
         assert_eq!(open.view(None).follows, Follows::Finished);
-        open.ended(stream, None, AT);
+        open.ended(stream, None, "", AT);
         assert_eq!((open.view(None).follows, open.due()), (Follows::Finished, None));
     }
 }

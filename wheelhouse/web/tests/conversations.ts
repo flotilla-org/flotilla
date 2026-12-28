@@ -30,10 +30,16 @@ export function recorded(cases: string[], from = 1): Event[] {
 }
 
 /// A message as a terminal crew's come: whole.
-export const said = (id: string, role: string, text: string, seq: number): Event[] => [
-  { type: "TextMessageStart", threadId: THREAD, seq, messageId: id, role },
+export const said = (id: string, role: string, text: string, seq: number, origin?: { kind: string; name?: string }): Event[] => [
+  { type: "TextMessageStart", threadId: THREAD, seq, messageId: id, role, origin },
   { type: "TextMessageContent", threadId: THREAD, seq: seq + 5, messageId: id, delta: text },
   { type: "TextMessageEnd", threadId: THREAD, seq: seq + 9, messageId: id },
+];
+
+/// How a saved log that was not closed ends, as flotillad sends it.
+export const notClosed = (seq: number): Event[] => [
+  { type: "StateSnapshot", threadId: THREAD, seq: seq - 1, key: "status", snapshot: "idle" },
+  { type: "RunError", threadId: THREAD, seq, message: "The saved conversation stops here. Its log was not closed, so what followed may be missing.", code: "log_not_closed" },
 ];
 
 export async function conversations(page: Page, events: Record<string, Event[]>) {

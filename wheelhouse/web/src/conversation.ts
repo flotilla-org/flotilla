@@ -166,8 +166,8 @@ export function createConversation(root: HTMLElement, page: Page, streams: Strea
           page.streamRefused(stream, status, why, performance.now());
           acted();
         },
-        ended(why) {
-          page.streamEnded(stream, why, performance.now());
+        ended(last, why) {
+          page.streamEnded(stream, why, last, performance.now());
           acted();
         },
       });

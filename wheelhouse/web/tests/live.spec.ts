@@ -1,6 +1,6 @@
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { decode, encode, type Item } from "./cbor";
-import { conversations, recorded, said } from "./conversations";
+import { conversations, notClosed, recorded, said, type Event } from "./conversations";
 
 declare const Buffer: { from(bytes: number[]): any };
 
@@ -425,7 +425,7 @@ test("a finished conversation that wasn't saved says so", async ({ page }) => {
   await page.goto(`/?subject=${encodeURIComponent(CONVOY)}`);
   await follows(page, "live");
   // As flotillad words it.
-  talk.refuse(500, { code: "unreadable", message: "reviewer#4 has ended and its transcript was not shipped" });
+  talk.refuse(500, { code: "not_saved", message: "reviewer#4 has ended and its transcript was not shipped" });
   fleet.remove("agent_session", "coder#1", 2);
   fleet.remove("agent_session", "reviewer#4", 3);
   fleet.remove("convoys", "c", 2);
@@ -439,7 +439,55 @@ test("a finished conversation that wasn't saved says so", async ({ page }) => {
   await expect(page.locator(".events")).toContainText("The north berth is clear.");
 
   await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
-  await expect(says).toContainText("reviewer#4");
+  await expect(says).toContainText(why);
+  // One that was, but is no use, isn't said to be lost.
+  talk.refuse(500, { code: "unreadable", message: "its records are of another version" });
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(says).toContainText("This conversation can't be read: its records are of another version");
+});
+
+// A log saved without its end is read as far as it goes and closes: it stays,
+// what may be missing is said, and nothing is asked for again, though the
+// tables still have its session as running.
+test("a saved conversation without its end says so", async ({ page }) => {
+  await page.clock.install();
+  await flotillad(page);
+  const start: Event[] = [{ type: "RunStarted", threadId: "t", seq: 10, runId: "r" }, { type: "StateSnapshot", threadId: "t", seq: 11, key: "status", snapshot: "running" }];
+  const talk = await conversations(page, { [reviewer]: [...start, ...said("r", "assistant", "The north berth is clear.", 20)] });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  await expect(page.getByText("Working…")).toBeVisible();
+  talk.say(reviewer, notClosed(100));
+  await expect(page.locator(".events")).toContainText("The saved conversation stops here.");
+  await expect(page.getByText("Working…")).toBeHidden();
+  talk.end();
+  await follows(page, "finished");
+  await expect(page.locator(".conversation .follows")).toHaveText(/^This session has finished\. The end of its conversation may be missing\./);
+  await expect(page.locator(".events")).toContainText("The north berth is clear.");
+  await expect(page.getByRole("button", { name: "Try again" })).toBeHidden();
+  // Longer than the first wait before a lost one is asked for again.
+  await page.clock.runFor(60_000);
+  expect(talk.requests.filter((request) => request.before === undefined)).toHaveLength(1);
+});
+
+// Each message is headed by who sent it; only the operator's are "You".
+test("a message from another crew or from flotilla names its sender", async ({ page }) => {
+  await flotillad(page);
+  const aide = "project:p/convoy:c/role:aide";
+  await conversations(page, {
+    [reviewer]: [
+      ...said("p", "user", "The south berth is done.", 20, { kind: "peer", name: aide }),
+      ...said("o", "user", "Carry on with the north berth.", 40, { kind: "orchestrator" }),
+      ...said("h", "user", "Measure it in metres.", 60, { kind: "human" }),
+      ...said("n", "user", "And note the depth.", 80),
+    ],
+  });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  const events = page.locator(".events .fn-scroller");
+  await expect(events).toContainText("And note the depth.");
+  const read = (await events.innerText()).split("\n").filter((line) => line.trim());
+  expect(read).toEqual([aide, "The south berth is done.", "orchestrator", "Carry on with the north berth.", "You", "Measure it in metres.", "You", "And note the depth."]);
 });
 
 // What is typed stays until it is accepted, and with whom it is for; it is

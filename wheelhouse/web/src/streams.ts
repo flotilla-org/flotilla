@@ -9,8 +9,8 @@ export interface Sink {
   /// JSON Lines, cut anywhere.
   came(events: Uint8Array): void;
   refused(status: number, body: string): void;
-  /// It ended, or was lost for the reason `why`.
-  ended(why?: string): void;
+  /// It ended after the line `last`, or was lost for the reason `why`.
+  ended(last: string, why?: string): void;
 }
 
 export interface Streams {
@@ -23,10 +23,29 @@ export interface Streams {
 
 const route = (session: string, query: string) => `/v1/conversations/${encodeURIComponent(session)}/events${query}`;
 
+/// The last line of what comes in parts cut anywhere, and no more of it.
+function lastLine() {
+  const NEWLINE = 10;
+  let parts: Uint8Array[] = [];
+  return {
+    came(part: Uint8Array) {
+      if (!part.length) return;
+      const start = part.lastIndexOf(NEWLINE, part.length - 2) + 1;
+      if (start || parts.at(-1)?.at(-1) === NEWLINE) parts = [];
+      parts.push(part.slice(start));
+    },
+    text() {
+      const decoder = new TextDecoder();
+      return parts.map((part) => decoder.decode(part, { stream: true })).join("");
+    },
+  };
+}
+
 export const flotillad: Streams = {
   follow(session, after, sink) {
     const abort = new AbortController();
     const { signal } = abort;
+    const last = lastLine();
     const follow = async () => {
       const response = await fetch(route(session, after === undefined ? "" : `?after=${after}`), {
         headers: { Accept: "application/jsonl" },
@@ -41,12 +60,13 @@ export const flotillad: Streams = {
       sink.opened();
       const reader = response.body.getReader();
       for (let next = await reader.read(); !signal.aborted; next = await reader.read()) {
-        if (next.done) return sink.ended();
+        if (next.done) return sink.ended(last.text());
+        last.came(next.value);
         sink.came(next.value);
       }
     };
     follow().catch((error: unknown) => {
-      if (!signal.aborted) sink.ended(error instanceof Error ? error.message : String(error));
+      if (!signal.aborted) sink.ended("", error instanceof Error ? error.message : String(error));
     });
     return () => abort.abort();
   },
