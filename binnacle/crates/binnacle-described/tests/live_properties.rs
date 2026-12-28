@@ -422,9 +422,8 @@ impl Naive {
             }
             Message::Rows(rows) if self.schema.is_some() => {
                 if self.pages == 0 {
-                    self.partial = false;
+                    self.partial = rows.cursor.is_some();
                 }
-                self.partial |= rows.cursor.is_some();
                 self.pages += 1;
                 for row in &rows.rows {
                     let tuple = self.key_of(row);

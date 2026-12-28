@@ -178,8 +178,7 @@ impl TrackerDelivery {
             )
             .expect("register test environment");
         engine_environments(&daemon);
-        let mut delivery = CredentialDelivery::new(Arc::clone(&state)).expect("a credential store");
-        delivery.start().await.expect("nothing to deliver");
+        let delivery = CredentialDelivery::new(Arc::clone(&state)).expect("a credential store");
         let controller = AbortOnDropHandle::new(tokio::spawn(delivery.run(state.controller_metrics.for_kind("CredentialDelivery"))));
         Self { temp, daemon, state, store, session, repository: key, _controller: controller }
     }

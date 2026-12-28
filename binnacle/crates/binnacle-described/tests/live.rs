@@ -517,7 +517,7 @@ fn the_end_of_a_stream_asks_for_the_watch_again_and_resyncs() {
 }
 
 #[test]
-fn a_cursor_on_any_message_of_a_page_sets_partial_and_no_page_is_asked_for() {
+fn a_cursor_on_the_first_page_sets_partial_and_no_page_is_asked_for() {
     let mut source = DescribedSource::new("crews", Scope::new("flotilla"));
     source.poll_request();
     source.receive(Message::Table(table_message()));
@@ -534,13 +534,10 @@ fn a_cursor_on_any_message_of_a_page_sets_partial_and_no_page_is_asked_for() {
     source.receive(page(None, true));
     assert!(source.status().partial, "a later page leaves it");
     assert_eq!(source.poll_request(), None, "never a second page");
-    // A fresh table is whole until a cursor comes, on the last message of
-    // the page.
+    // A fresh table: the first page with `partial` but no cursor is whole.
     source.receive(Message::Table(table_message()));
     source.receive(page(None, true));
     assert!(!source.status().partial);
-    source.receive(page(Some("more"), true));
-    assert!(source.status().partial);
     assert_eq!(source.poll_request(), None);
 }
 

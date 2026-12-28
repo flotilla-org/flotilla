@@ -248,10 +248,10 @@ pub struct Status {
     /// A `synced` has come and no resync began since: the rows are the
     /// table as of then.
     pub synced: bool,
-    /// A `rows` message since the last `table` had a cursor: the table has
-    /// more rows than [`ROW_CAP`], and only those that came are shown
-    /// ("10,000 of more"). Only a `table` starts it afresh, so a resync
-    /// whose server sends none keeps it.
+    /// The first `rows` message after the last `table` had a cursor: the
+    /// table has more rows than [`ROW_CAP`], and only those that came are
+    /// shown ("10,000 of more"). Only a `table` starts it afresh, so a
+    /// resync whose server sends none keeps it.
     pub partial: bool,
     /// How many rows match the Scope and the `where` clauses, if a `count`
     /// message gave it, and whether it is an estimate.
@@ -1397,8 +1397,8 @@ impl DescribedSource {
                 (Axis::Rows, ChangeNotice::Reset(self.count(Axis::Rows))),
             ];
         };
-        // Even an unchanged table starts the pages again, so the
-        // `rows` after it set `partial` afresh.
+        // Even an unchanged table starts the pages again, so the first
+        // `rows` after it sets `partial`.
         if old == schema {
             self.schema = Some(old);
             return Vec::new();
@@ -1591,16 +1591,15 @@ impl DescribedSource {
 
     /// A `rows` message: each row is upserted, in place in the sort and
     /// filter in force; a row whose primary key is held takes that row's
-    /// place. A cursor means the table is over the cap: a server that sends
-    /// a page in several messages puts it on the last.
+    /// place. A cursor on the first page after a `table` means the table
+    /// is over the cap.
     fn take_rows(&mut self, message: RowsMessage) -> Vec<(Axis, ChangeNotice)> {
         if self.schema.is_none() {
             return Vec::new();
         }
         if self.pages == 0 {
-            self.status.partial = false;
+            self.status.partial = message.cursor.is_some();
         }
-        self.status.partial |= message.cursor.is_some();
         self.pages += 1;
         let mut known = Vec::new();
         let mut known_at: HashMap<usize, usize> = HashMap::new();

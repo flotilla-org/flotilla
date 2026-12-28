@@ -314,9 +314,6 @@ fn a_crew_that_failed_or_finished_says_so_in_place_of_its_terminal() {
     let (title, detail) = words(&fleet, workspace);
     assert_eq!(title, "This session has ended", "its convoy may launch another");
     assert!(!detail.contains("connect"), "{detail}");
-    fleet.sidebar.set_provider_stale(PROVIDER, true);
-    assert_eq!(words(&fleet, workspace).0, "This session has ended", "and still has while its fleet is out of reach");
-    fleet.sidebar.set_provider_stale(PROVIDER, false);
     fleet.upsert("convoys", json!(["c1"]), failed());
     assert_eq!(words(&fleet, workspace), said);
 
@@ -329,6 +326,4 @@ fn a_crew_that_failed_or_finished_says_so_in_place_of_its_terminal() {
     assert_eq!(words(&fleet, workspace), said);
     fleet.upsert("convoys", json!(["c1"]), convoy("c1", "wheelhouse", "coder", "Landed"));
     assert_eq!(words(&fleet, workspace).0, "This crew has finished");
-    fleet.sidebar.set_provider_stale(PROVIDER, true);
-    assert_eq!(words(&fleet, workspace).0, "This crew has finished", "and still has while its fleet is out of reach");
 }

@@ -18,12 +18,11 @@ use std::time::Duration;
 use binnacle_described::{Event, Listing, Message};
 use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
 use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason};
-use wheelhouse_core::listed::Listed;
 use wheelhouse_core::MetadataPatch;
 
 use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
 use crate::runs::{Answer, Runs, Ticket};
-use crate::subjects::{Subject, Subjects, TableId, SOURCE};
+use crate::subjects::{Subject, Subjects, TableId};
 use crate::{Link, Random};
 
 /// The slot the listing is read in, the one Tender's feed is followed in,
@@ -189,11 +188,6 @@ pub struct Provider {
     /// Why the first line of Tender's feed that couldn't be read was skipped.
     skipped: Option<String>,
     runs: Runs,
-    /// What it last said it lists whole.
-    listed: Option<Listed>,
-    /// Whether anything has come since that could change `listed`: a poll in
-    /// which nothing came works nothing out, and so allocates nothing.
-    moved: bool,
 }
 
 impl Provider {
@@ -215,8 +209,6 @@ impl Provider {
             unread: None,
             skipped: None,
             runs: Runs::new(random),
-            listed: None,
-            moved: true,
         }
     }
 
@@ -251,7 +243,6 @@ impl Provider {
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         while let Some((slot, came)) = self.port.take() {
-            self.moved = true;
             if Runs::holds(slot) {
                 self.runs.came(slot, came, &mut self.port);
                 continue;
@@ -324,26 +315,7 @@ impl Provider {
             self.relisting = true;
             self.port.read_after(LISTING, "/tables", RELIST);
         }
-        let mut patches = self.subjects.changes();
-        if !std::mem::take(&mut self.moved) {
-            return patches;
-        }
-        let listed = if self.connected() { self.subjects.listed() } else { Listed::nothing() };
-        // One that has given nothing yet has nothing to say it of.
-        if self.listed.is_none() && patches.is_empty() && listed == Listed::nothing() {
-            return patches;
-        }
-        // Less is said before the rows that go with it, more after those
-        // that come.
-        let less = self.listed.as_ref().map_or_else(Listed::nothing, |before| before.and(&listed));
-        if self.listed.as_ref() != Some(&less) {
-            patches.insert(0, less.patch(SOURCE));
-        }
-        if less != listed {
-            patches.push(listed.patch(SOURCE));
-        }
-        self.listed = Some(listed);
-        patches
+        self.subjects.changes()
     }
 
     /// Runs the fleet's `verb` on `subject`, `reason` its one parameter,
@@ -411,7 +383,6 @@ impl Provider {
     }
 
     fn reopen(&mut self, which: impl Fn(&Watch) -> bool) {
-        self.moved = true;
         for (&table, watch) in &mut self.watches {
             if which(watch) {
                 *watch = Watch::Retrying;
@@ -422,7 +393,7 @@ impl Provider {
 
     /// Every fact given so far, as patches, for a core that has none.
     pub fn snapshot(&self) -> Vec<MetadataPatch> {
-        self.subjects.snapshot().into_iter().chain(self.listed.as_ref().map(|listed| listed.patch(SOURCE))).collect()
+        self.subjects.snapshot()
     }
 
     /// The listing came, every listed table's rows have come, and the

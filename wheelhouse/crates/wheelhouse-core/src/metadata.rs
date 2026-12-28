@@ -1,7 +1,6 @@
 #[cfg(test)]
 use crate::census::Census;
 use crate::facts::Shapes;
-use crate::listed::Listed;
 use crate::subject_source::SubjectIndex;
 use crate::{FastHashMap, FastHashSet};
 use std::cell::RefCell;
@@ -287,8 +286,6 @@ pub struct MetadataStore {
     /// Stale providers, with the time each became stale. Their facts are
     /// judged live as of that time, so none expires while it stays stale.
     stale: BTreeMap<ProviderIx, u64>,
-    /// What each provider that says so lists whole.
-    listed: BTreeMap<ProviderIx, Listed>,
     changed: Changed,
     /// The same, for the catalog (`take_catalog_changes`), which reads it
     /// when it evaluates rather than when facts arrive.
@@ -591,17 +588,6 @@ impl MetadataStore {
         self.provider_ixs.get(provider).is_some_and(|p| self.stale.contains_key(p))
     }
 
-    /// What `provider` lists whole, if it says: scripts and watchers don't.
-    pub fn listed(&self, provider: &str) -> Option<&Listed> {
-        self.listed.get(self.provider_ixs.get(provider)?)
-    }
-
-    /// Returns whether it is news.
-    pub fn set_listed(&mut self, provider: &str, listed: Listed) -> bool {
-        let ix = self.intern(provider);
-        self.listed.insert(ix, listed.clone()) != Some(listed)
-    }
-
     /// Mark a provider stale, or fresh again. A stale provider's facts are
     /// kept, and its entities' records read as stale. Of its leased facts
     /// (on workspaces and panes; an entity's have none), those live when it
@@ -691,7 +677,6 @@ impl MetadataStore {
         });
         self.records = records;
         self.stale.remove(&ix);
-        self.listed.remove(&ix);
         (removed, affected)
     }
 

@@ -169,7 +169,6 @@ use crate::detail::{resolve_field, DetailCard};
 use crate::facts::Entries;
 use crate::host::PaneObservation;
 use crate::item_actions::{best_workspace, Best, Held};
-use crate::listed::Listed;
 use crate::metadata::{select_primary_entry, CandidateEntry, EntityId, Fact, MetadataStore, ResolvedFacts};
 use crate::profile;
 #[cfg(test)]
@@ -985,52 +984,39 @@ enum SubjectLifecycle {
     Ended,
 }
 
-/// The states that say a subject is over.
-const ENDED_STATES: [&str; 5] = ["landed", "abandoned", "cancelled", "ended", "retired"];
-
-/// Whether a producer publishes the subject `facts` are of.
-fn observed(facts: &ResolvedFacts) -> bool {
-    facts.contains_key(KEY_ENTITY_ID) || facts.contains_key(KEY_DISPLAY_LABEL)
-}
-
 /// Current producer evidence, independent of attachment recipes and saved
 /// workspace history. A standing role outlives the attempt whose phase it lifts.
-/// A subject its provider doesn't name has ended if the provider lists all
-/// of its kind: it was removed while no one here was watching.
-fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, metadata: &MetadataStore) -> SubjectLifecycle {
-    if metadata.is_stale(&subject.provider) {
+fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, stale: bool) -> SubjectLifecycle {
+    if stale {
         return SubjectLifecycle::Unknown;
     }
-    if !observed(facts) && metadata.listed(&subject.provider).is_some_and(|listed| listed.all_of(&subject.kind)) {
-        return SubjectLifecycle::Ended;
-    }
-    stated_lifecycle(subject, facts)
-}
-
-/// What a subject's facts say of its life, however old they are.
-fn stated_lifecycle(subject: &EntityRef, facts: &ResolvedFacts) -> SubjectLifecycle {
     let declared = facts.contains_key(KEY_ENTITY_ID) && facts.contains_key(KEY_ENTITY_KIND);
-    // What its provider's description calls its state, whatever its kind: one
-    // still listed is live unless that says it ended. A failed one is too, as
-    // its provider lists it for as long as it can be run again.
-    if let Some(state) = metadata_entry_text(facts, KEY_SUBJECT_STATE) {
-        return if ENDED_STATES.iter().any(|ended| state.eq_ignore_ascii_case(ended)) {
-            SubjectLifecycle::Ended
-        } else if declared {
-            SubjectLifecycle::Live
-        } else {
-            SubjectLifecycle::Unknown
-        };
-    }
-    // Facts from before subjects had a state (#122), where a role carries its
-    // attempt's phase.
-    let phase = metadata_entry_text(facts, KEY_CONVOY_PHASE);
-    let superseded = matches!(facts.get(KEY_CONVOY_SUPERSEDED).map(|e| &e.value), Some(MetadataValue::Bool(true)));
-    match (subject.kind.as_str(), phase) {
-        ("role" | "project", _) if declared => SubjectLifecycle::Live,
-        ("convoy" | "vessel", Some("landed" | "abandoned" | "cancelled")) => SubjectLifecycle::Ended,
-        ("convoy" | "vessel", _) if superseded => SubjectLifecycle::Ended,
-        ("convoy" | "vessel", Some("pending" | "active" | "interrupted" | "landing")) if declared => SubjectLifecycle::Live,
+    match subject.kind.as_str() {
+        "role" | "project" if declared => SubjectLifecycle::Live,
+        "convoy" | "session" if facts.contains_key(KEY_SUBJECT_STATE) => {
+            let state = metadata_entry_text(facts, KEY_SUBJECT_STATE).unwrap_or_default().to_ascii_lowercase();
+            match state.as_str() {
+                "landed" | "abandoned" | "cancelled" | "ended" | "retired" => SubjectLifecycle::Ended,
+                // A live state proves a subject live only once it's declared,
+                // as a convoy's phase does below; until then it's unknown.
+                "pending" | "active" | "interrupted" | "landing" | "live" if declared => SubjectLifecycle::Live,
+                _ => SubjectLifecycle::Unknown,
+            }
+        }
+        "convoy" | "vessel" => {
+            // TODO(#122): consume a producer-declared lifecycle-ended fact.
+            if matches!(metadata_entry_text(facts, KEY_CONVOY_PHASE), Some("landed" | "abandoned" | "cancelled"))
+                || matches!(facts.get(KEY_CONVOY_SUPERSEDED).map(|e| &e.value), Some(MetadataValue::Bool(true)))
+            {
+                SubjectLifecycle::Ended
+            } else if declared
+                && matches!(metadata_entry_text(facts, KEY_CONVOY_PHASE), Some("pending" | "active" | "interrupted" | "landing"))
+            {
+                SubjectLifecycle::Live
+            } else {
+                SubjectLifecycle::Unknown
+            }
+        }
         _ => SubjectLifecycle::Unknown,
     }
 }
@@ -1836,16 +1822,7 @@ impl ControllerState {
         self.metadata.is_stale(provider)
     }
 
-    /// Whether a subject no longer named is gone, for all its provider says:
-    /// not when the provider says it leaves out some of its kind.
-    fn gone_when_unnamed(&self, subject: &EntityRef) -> bool {
-        self.metadata.listed(&subject.provider).is_none_or(|listed| listed.all_of(&subject.kind))
-    }
-
     fn apply_patch_from(&mut self, provider: Option<&str>, patch: MetadataPatch) -> bool {
-        if let Some(listed) = Listed::said(&patch) {
-            return provider.is_some_and(|provider| self.metadata.set_listed(provider, listed));
-        }
         // A producer removes an entity by unsetting both identity facts. TTL
         // expiry and reassertion after a connection loss never take this path.
         let removed = match &patch.target {
@@ -1879,7 +1856,6 @@ impl ControllerState {
         let mut ended_changed = false;
         if let Some(entity) = removed {
             if self.retained_subjects.contains_key(&entity)
-                && self.gone_when_unnamed(&entity)
                 && !self.metadata.has_contributors(&EntityId::Entity(entity.clone()), KEY_ENTITY_ID)
             {
                 ended_changed = self.ended_subjects.insert(entity);
@@ -1890,7 +1866,7 @@ impl ControllerState {
         if !is_removal {
             if let Some(entity) = retained_target.as_ref().filter(|entity| self.retained_subjects.contains_key(*entity)) {
                 let current = self.metadata.resolved(&EntityId::Entity(entity.clone()), self.now());
-                if observed(&current) {
+                if current.contains_key(KEY_ENTITY_ID) || current.contains_key(KEY_DISPLAY_LABEL) {
                     if let Some(retained) = self.retained_subjects.get_mut(entity) {
                         for key in unset_keys {
                             ended_changed |= retained.remove(&key).is_some();
@@ -4079,7 +4055,7 @@ impl ControllerState {
                 // Seed history before choosing retained display facts below.
                 // Neither saved phases nor stale facts are new lifecycle evidence.
                 if saved.get(&subject).is_some_and(|record| record.ended)
-                    && subject_lifecycle(&subject, &facts, &self.metadata) != SubjectLifecycle::Live
+                    && subject_lifecycle(&subject, &facts, self.metadata.is_stale(&subject.provider)) != SubjectLifecycle::Live
                 {
                     changed |= self.ended_subjects.insert(subject.clone());
                 }
@@ -4114,10 +4090,10 @@ impl ControllerState {
         };
         for (subject, retained) in self.retained_subjects.range_mut::<EntityRef, _>(range) {
             let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), now);
-            let lifecycle = subject_lifecycle(subject, &facts, &self.metadata);
+            let lifecycle = subject_lifecycle(subject, &facts, self.metadata.is_stale(&subject.provider));
             // While identity remains observed, individual facts keep their ordinary
             // freshness. Only unobserved identities need the last known record.
-            if observed(&facts) {
+            if facts.contains_key(KEY_ENTITY_ID) || facts.contains_key(KEY_DISPLAY_LABEL) {
                 changed |= retained.facts != facts;
                 retained.facts = facts;
             }
@@ -4141,10 +4117,8 @@ impl ControllerState {
                 if let Some(subject) = subjects.get(id) {
                     let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
                     // Historical ancestry cannot end a currently live subject.
-                    if !self.metadata.is_stale(&subject.provider)
-                        && (observed(&facts) || self.gone_when_unnamed(subject))
-                        && subject_lifecycle(subject, &facts, &self.metadata) != SubjectLifecycle::Live
-                    {
+                    let stale = self.metadata.is_stale(&subject.provider);
+                    if !stale && subject_lifecycle(subject, &facts, stale) != SubjectLifecycle::Live {
                         changed |= self.ended_subjects.insert(subject.clone());
                     }
                 }
@@ -4467,9 +4441,7 @@ impl ControllerState {
         let previous = kept.evaluation.take().filter(|_| !changed.all);
         let Some(previous) = previous else {
             kept.generation += 1;
-            let mut catalog = CatalogEvaluation::new(self.catalog_entities(), kept.generation);
-            catalog.derived.extend(self.retained_subjects.keys().cloned());
-            let catalog = Rc::new(catalog);
+            let catalog = Rc::new(CatalogEvaluation::new(self.catalog_entities(), kept.generation));
             kept.evaluation = Some(catalog.clone());
             return catalog;
         };
@@ -4866,16 +4838,11 @@ impl ControllerState {
         let convoy = parent.filter(|_| shown.kind != "convoy").unwrap_or(shown);
         let ended = |subject: &EntityRef| {
             let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
-            // One that had finished still has while its fleet is out of reach.
-            stated_lifecycle(subject, &facts) == SubjectLifecycle::Ended
-                || subject_lifecycle(subject, &facts, &self.metadata) == SubjectLifecycle::Ended
+            subject_lifecycle(subject, &facts, false) == SubjectLifecycle::Ended
         };
         let facts = self.entity_facts(convoy);
-        // One its fleet no longer lists is what it was when last seen.
-        let last = self.retained_subjects.get(convoy).filter(|_| facts.is_empty());
-        let known = |key| text(&facts, key).or_else(|| metadata_entry_text(&last?.facts, key).map(str::to_owned));
-        if known(KEY_SUBJECT_STATE).is_some_and(|state| state.eq_ignore_ascii_case("failed")) {
-            return Some(WaitReason::Failed(known(KEY_CONVOY_MESSAGE)));
+        if text(&facts, KEY_SUBJECT_STATE).is_some_and(|state| state.eq_ignore_ascii_case("failed")) {
+            return Some(WaitReason::Failed(text(&facts, KEY_CONVOY_MESSAGE)));
         }
         if convoy.kind == "convoy" && ended(convoy) {
             return Some(WaitReason::Finished);
