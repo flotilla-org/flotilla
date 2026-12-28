@@ -677,7 +677,7 @@ Both jobs take what earlier candidates built from a shared Buck2 action cache
 (`buck2/cache.sh remote`, "The shared cache" in `buck2/README.md`), and store what they build. Two
 settings of the Forgejo repository turn it on:
 
-- the variable `FLEET_ACTION_CACHE`: the server's address, `grpcs://HOST:PORT`;
+- the variable `FLEET_ACTION_CACHE`: the server's address, `grpcs://HOST:443`;
 - the secret `FLEET_ACTION_CACHE_AUTHORIZATION`: the authorization header's whole value, `Basic ` and
   the base64 of `USER:PASSWORD`. Only the candidate jobs' build steps have it. Without it a job only reads.
 
@@ -693,16 +693,18 @@ that job builds in `/Users/Shared/fleet-candidate`.
 The server is bazel-remote 2.6.4, the version `buck2/cache.sh` pins:
 
 ```sh
-bazel-remote --dir DIR --max_size 40 --grpc_address 0.0.0.0:9092 --http_address 127.0.0.1:9093 \
-  --tls_cert_file CERT --tls_key_file KEY --htpasswd_file FILE --allow_unauthenticated_reads
+bazel-remote --dir DIR --max_size 46 --grpc_address 0.0.0.0:9092 --http_address 127.0.0.1:9093 \
+  --htpasswd_file FILE --allow_unauthenticated_reads
 ```
 
-A full Linux candidate stores 1.6 GiB, and one after a line changed in `flotilla-store` another
-0.5 GiB, so 40 GiB holds some 35 candidates on both platforms, taking macOS's for the same size:
-five a day for a week. The least recently used results go first.
+The address is a TLS proxy's, on port 443. The proxy holds the certificate, which the workers must
+trust, so the server itself needs none.
 
-Its certificate must be one the workers trust. The password's hash must be a cheap one
-(`htpasswd -nB -C 5 writer`): `buck2/README.md` says why.
+The server has a 60 GB disk of its own. A full candidate of both platforms stores 2.8 GiB, so 46 GiB
+holds about 16 of them, and more when little changes: on Linux, a candidate after a line changed in
+`flotilla-store` added 0.5 GiB. The least recently used results go first.
+
+The password's hash must be a cheap one (`htpasswd -nB -C 5 writer`): `buck2/README.md` says why.
 
 Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
 (`cleat/ghostty/BUCK`).
