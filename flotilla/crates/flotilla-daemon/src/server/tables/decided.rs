@@ -1,6 +1,6 @@
 //! The engine's tables, read from the views; a kind's log, which the views do not hold, from the
 //! store. Every view and store operation runs on blocking workers.
-use super::{Query, Retired, Row, Table};
+use super::{addressed, Gathered, Query, Retired, Row, SubjectTable, Table};
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::{ViewRead, Views};
 use flotilla_provisioning::engine::reads::unreadable_of;
@@ -133,14 +133,20 @@ pub(super) fn home(namespace: &str, local: &str) -> String {
     }
 }
 
-/// Table `name`'s rows `query` keeps, and the position they are read at.
-pub(super) async fn read(service: &Arc<Service>, name: &str, query: &Query) -> Result<(u64, Vec<Row>), String> {
+/// Table `name`'s rows `query` reads, each a subject's with its address, and the position they are
+/// read at.
+pub(super) async fn read(
+    service: &Arc<Service>,
+    name: &str,
+    subject: Option<SubjectTable>,
+    query: &Query,
+) -> Result<(u64, Vec<Row>), String> {
     let (service, name, query) = (Arc::clone(service), name.to_owned(), query.clone());
     tokio::task::spawn_blocking(move || {
         within_routes(|| match name.as_str() {
             UNREADABLE => read_unreadable(&service, &query),
             log if log.ends_with(".log") => read_log(&service, log, &query),
-            table => read_records(&service, table, &query),
+            table => read_records(&service, table, subject.as_ref(), &query),
         })
     })
     .await
@@ -194,7 +200,7 @@ fn described(source: &Table) -> Table {
     table
 }
 
-fn read_records(service: &Service, name: &str, query: &Query) -> Result<(u64, Vec<Row>), String> {
+fn read_records(service: &Service, name: &str, subject: Option<&SubjectTable>, query: &Query) -> Result<(u64, Vec<Row>), String> {
     let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
     let read = views.read().map_err(|error| error.to_string())?;
     let kinds = views.kinds();
@@ -209,7 +215,7 @@ fn read_records(service: &Service, name: &str, query: &Query) -> Result<(u64, Ve
         Retired::Read => None,
     };
     let reader = Reader { read: &read, here: service.home(), kinds, source, table: &table };
-    let mut rows = Vec::new();
+    let mut rows = Gathered::new(name, query);
     let mut records = 0;
     for (home, record, held) in read.every_held(set.code) {
         let stored = read.rows(set.code, held).map_err(|error| error.to_string())?;
@@ -223,14 +229,19 @@ fn read_records(service: &Service, name: &str, query: &Query) -> Result<(u64, Ve
                 continue;
             }
             let row = wire(reader.cells(home, record, &stored, row)?, &readable)?;
-            if query.keeps(&row) {
-                rows.push(row);
-            }
+            // Addressed before it is filtered: the filter may read the derived address.
+            rows.push(match subject {
+                Some(_) => {
+                    let source = Value::Object(row.clone().into_iter().collect());
+                    addressed(row, subject, &source)
+                }
+                None => row,
+            });
         }
     }
     flotilla_schema::reads::read(&set.kind, ReadShape::WholeKind);
     flotilla_schema::reads::rows(&set.kind, records);
-    Ok((read.watermarks().values().sum(), rows))
+    Ok((read.watermarks().values().sum(), rows.rows()))
 }
 
 /// Whether a record whose state column holds `value` is listed, its kind's retired state `code`:

@@ -128,9 +128,7 @@ pub fn listed(reads: &dyn LifecycleReads) -> Result<Vec<VesselRead>, String> {
 
 /// Those [`listed`] lists of the convoys named in `convoys`: only theirs are joined.
 pub fn listed_of(reads: &dyn LifecycleReads, convoys: &HashSet<String>) -> Result<Vec<VesselRead>, String> {
-    let mut launches = reads.vessels()?.every()?;
-    launches.retain(|launch| convoys.contains(&launch.convoy));
-    listed_among(reads, launches)
+    listed_among(reads, reads.vessels()?.every_of(convoys)?)
 }
 
 /// The launches [`listed`] lists, without what they are joined with.
@@ -141,8 +139,9 @@ pub fn listed_launches(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, 
 
 /// The launches [`listed`] lists that this home holds, without what they are joined with.
 pub fn listed_launches_here(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, String> {
-    let home = reads.home()?;
-    Ok(listed_launches(reads)?.into_iter().filter(|launch| launch.home == home).collect())
+    // A work's newest launch is judged at each home apart, so no other home's launches are needed.
+    let launches = reads.vessels()?.readable_at(reads.home()?)?;
+    Convoys::new(reads).listed(launches)
 }
 
 /// The vessels listed of convoy `convoy`'s works, at every home.

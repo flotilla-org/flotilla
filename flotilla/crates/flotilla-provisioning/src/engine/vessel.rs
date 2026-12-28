@@ -24,7 +24,7 @@
 //! An ended launch is never provisioned again; a replacement is the work's next launch.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex, PoisonError,
@@ -55,7 +55,7 @@ use super::{
     checkouts::holder_of,
     evidence,
     leasing::{self, realisation, Caps, Leasing},
-    reads::{indexed, keyed, scan, view, ReadError, Reading, Scan, StoreReads, View},
+    reads::{indexed, keyed, scan, scan_picked, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
@@ -400,6 +400,22 @@ impl VesselRecords for EngineVessels {
             let mut views = Vec::new();
             for home in &homes {
                 views.extend(scan(read, home, Scan::Listing, Ok)?);
+            }
+            Ok(views)
+        })
+    }
+
+    fn readable_at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
+        self.records(&format!("readable at {home}"), |read| scan(read, home, Scan::Listing, Ok))
+    }
+
+    fn every_of(&self, convoys: &HashSet<String>) -> Result<Vec<VesselRecord>, String> {
+        let homes = (self.homes)();
+        self.records("of some convoys", |read| {
+            let mut views = Vec::new();
+            for home in &homes {
+                let theirs = |request: &VesselSpec| convoys.contains(&*request.convoy.name);
+                views.extend(scan_picked(read, home, Scan::Listing, theirs, Ok)?);
             }
             Ok(views)
         })
