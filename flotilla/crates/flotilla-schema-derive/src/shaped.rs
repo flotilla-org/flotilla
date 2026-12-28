@@ -60,7 +60,7 @@ impl Attrs {
                         let when = match path.value().rsplit("::").next().unwrap_or_default() {
                             "is_none" => quote!(Absent),
                             "is_empty" => quote!(Empty),
-                            "not" | "is_false" => quote!(False),
+                            "not" => quote!(False),
                             _ => return Err(refuse(path, "a field is left out when absent, empty or false")),
                         };
                         parsed.omit = Some(when);
