@@ -7,6 +7,7 @@ use flotilla_engine_store::{registry, views::Views, MessageLog, StoreLog};
 use flotilla_quint_testkit::agent_session::agent_session_request;
 use flotilla_schema::{Address, Kind, Timestamp, Token, Tokens};
 use flotilla_schema_sqlite::stream::{Follower, Service};
+use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, MemoryAgentSessionWorld},
@@ -275,11 +276,8 @@ async fn a_subscriber_that_waited_for_a_write_takes_it() {
 #[tokio::test]
 async fn a_record_that_does_not_decode_is_held_as_unreadable() {
     use flotilla_state_machines::machines::message::MessageLabel;
-    let forms = [
-        ("sender", "UPDATE message SET sender = (SELECT id FROM strings WHERE s = 'berth:later/role:x')", Some("berth:later/role:x")),
-        ("admitted_seq", "UPDATE message SET admitted_seq = -1", None),
-    ];
-    for (column, rewrite, value) in forms {
+    let forms = [("sender", Cell::Text("berth:later/role:x"), Some("berth:later/role:x")), ("admitted_seq", Cell::Int(-1), None)];
+    for (column, cell, value) in forms {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = service(&dir, "alpha");
         let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(home.store())).expect("message home");
@@ -290,10 +288,10 @@ async fn a_record_that_does_not_decode_is_held_as_unreadable() {
         messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(1)).expect("message");
         messages.create(&beside, elsewhere, &MemoryMessageWorld::default(), Timestamp(2)).expect("message");
         drop((messages, home));
-        let store = rusqlite::Connection::open(dir.path().join("alpha.db")).expect("open the store");
-        store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('ad', 'berth:later/role:x')", []).expect("intern");
-        let of = "WHERE id = (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
-        assert_eq!(store.execute(&format!("{rewrite} {of}"), [&name]).expect("rewrite"), 1);
+        let mut build = LaterBuild::over(&dir.path().join("alpha.db"), registry().expect("registry"));
+        let record = build.record("message", &name);
+        build.write("message", &record, &[(column, cell)]);
+        drop(build);
 
         let home = service(&dir, "alpha");
         let read = views(&home).read().expect("the views hold the store");

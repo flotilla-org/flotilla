@@ -260,6 +260,8 @@ pub enum LogError {
     Refused { log: String, reason: String },
     #[error("log {log}: snapshot at {position}: {reason}")]
     Snapshot { log: String, position: u64, reason: SnapshotRefusal },
+    #[error("write {link} follows one that was not taken: the last taken is {taken}")]
+    Unlinked { link: u64, taken: u64 },
     #[error("the log file's format is {found}, newer than this build's {known}")]
     Format { found: i64, known: i64 },
     #[error("the log is closed")]
@@ -271,6 +273,108 @@ pub enum LogError {
 impl LogError {
     pub fn storage(error: impl fmt::Display) -> LogError {
         LogError::Storage(error.to_string())
+    }
+}
+
+/// One step of a [`LogWrite`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogStep {
+    /// Appends a batch, as [`EntryLog::append`] does.
+    Append(Batch),
+    /// Replaces everything held of a followed host's log with a full copy of its state as of
+    /// `position`: the log then begins from that snapshot, and its floor is just past it.
+    Replace(FullCopy),
+    /// Keeps `entries` of `log` from before its next position, each unless its position is held:
+    /// a change its home opened before a full copy and wrote into after it.
+    Carry { log: String, entries: Vec<Entry> },
+    /// Records when `log`'s host was last heard, as [`EntryLog::hear`] does.
+    Hear { log: String, at: Timestamp },
+    /// Drops a followed host's log and its snapshots: this host then holds nothing of it, and a copy
+    /// of it begins anew. Nothing is done for a log not held.
+    Forget { log: String },
+}
+
+/// A followed host's whole state, as a full copy from it installs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullCopy {
+    pub log: String,
+    /// The last position the copy holds.
+    pub position: u64,
+    pub saved_at: Timestamp,
+    pub parts: Vec<SnapshotPart>,
+    /// The documents the copied records name.
+    pub documents: BTreeMap<Hash, Vec<u8>>,
+    /// Entries of the copied records that readers need and their rows do not hold, and their
+    /// changes: kept below the floor, never applied.
+    pub carried: Vec<Entry>,
+}
+
+/// Steps written together: all of them, or none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LogWrite {
+    /// The write's number in its writer's chain, where it has one: the first is 1, and each is
+    /// refused unless the one before it was taken. So once a write fails, every write made on top
+    /// of it fails too, whichever logs they are of.
+    pub link: Option<u64>,
+    pub steps: Vec<LogStep>,
+}
+
+/// A write handed to the log and not yet known to be on disk.
+#[must_use = "a queued write is not on disk until `wait` returns"]
+pub struct Queued {
+    wait: Box<dyn FnOnce() -> Result<(), LogError> + Send>,
+    /// Bytes of entries it adds to each log.
+    pub written: BTreeMap<String, u64>,
+}
+
+impl Queued {
+    pub fn new(written: BTreeMap<String, u64>, wait: impl FnOnce() -> Result<(), LogError> + Send + 'static) -> Queued {
+        Queued { wait: Box::new(wait), written }
+    }
+
+    /// Waits until the write is on disk, or refused.
+    pub fn wait(self) -> Result<(), LogError> {
+        (self.wait)()
+    }
+}
+
+impl fmt::Debug for Queued {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Queued")
+    }
+}
+
+/// Which of one record's entries [`EntryLog::history`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct History<'a> {
+    pub log: &'a str,
+    pub kind: &'a str,
+    pub name: &'a str,
+    /// The first position read: the lowest, or the highest when `newest_first`.
+    pub from: u64,
+    pub newest_first: bool,
+    /// Only entries that are this.
+    pub only: Option<What>,
+    pub limit: u32,
+}
+
+impl<'a> History<'a> {
+    /// Every entry of a record from its first, up to `limit`.
+    pub fn of(log: &'a str, kind: &'a str, name: &'a str, limit: u32) -> History<'a> {
+        History { log, kind, name, from: 0, newest_first: false, only: None, limit }
+    }
+
+    pub fn from(self, from: u64) -> History<'a> {
+        History { from, ..self }
+    }
+
+    pub fn only(self, what: What) -> History<'a> {
+        History { only: Some(what), ..self }
+    }
+
+    /// The same, from its newest entry back.
+    pub fn newest_first(self) -> History<'a> {
+        History { from: u64::MAX, newest_first: true, ..self }
     }
 }
 
@@ -287,17 +391,26 @@ pub trait EntryLog: Send + Sync {
     /// position once the batch is on disk.
     fn append(&self, batch: Batch) -> Result<u64, LogError>;
 
+    /// Hands `write` to the writer and returns before it is on disk: [`Queued::wait`] waits for
+    /// that. Writes are taken in the order they are queued, those waiting together sharing one
+    /// commit and one flush.
+    fn queue(&self, write: LogWrite) -> Result<Queued, LogError>;
+
     /// Entries at or after `from`, up to `limit`.
     fn read(&self, log: &str, from: u64, limit: PageLimit) -> Result<Page, LogError>;
 
     /// The entry at `position`, if the log holds one there.
     fn entry(&self, log: &str, position: u64) -> Result<Option<Logged>, LogError>;
 
-    /// A record's entries at or after `from`, in position order, up to `limit` entries.
-    fn history(&self, log: &str, kind: &str, name: &str, from: u64, limit: u32) -> Result<Vec<Logged>, LogError>;
+    /// A record's entries, in position order or from the newest back.
+    fn history(&self, history: History<'_>) -> Result<Vec<Logged>, LogError>;
 
-    /// The edges about the master `about` ([`about_text`]) in every log, in each log's order.
-    fn about(&self, about: &str, limit: u32) -> Result<Vec<Logged>, LogError>;
+    /// `log`'s entries of `kind` at or after `from`, in position order, up to `limit`.
+    fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError>;
+
+    /// The edges about the master `about` ([`about_text`]) in every log, by log then position, up
+    /// to `limit` of those after `after`, the log and position of the last one read.
+    fn about(&self, about: &str, after: Option<(&str, u64)>, limit: u32) -> Result<Vec<Logged>, LogError>;
 
     /// One log's facts; none for a log never written.
     fn info(&self, log: &str) -> Result<Option<LogInfo>, LogError>;
@@ -334,19 +447,23 @@ pub trait EntryLog: Send + Sync {
     /// whose last entry is its expunge goes with [`EntryLog::remove_expunged`].
     fn remove_record(&self, log: &str, kind: &str, name: &str) -> Result<usize, LogError>;
 
-    /// Removes the entries of every record expunged at or before `log`'s oldest kept snapshot,
-    /// through its expunge, and raises the floor past them; returns how many. An expunge is the
+    /// Removes the entries before its expunge of every record expunged at or before `log`'s oldest
+    /// kept snapshot, and raises the floor past them; returns how many. An expunge is the
     /// archive's last write of a record, after its bundle is shipped (ADR 0064), so it is what
-    /// marks the record's entries removable once no kept snapshot needs them. [`crate::engine::Durable`]
+    /// marks the record's entries removable once no kept snapshot needs them. The expunge itself
+    /// stays: it is what says the record was archived. [`crate::engine::Durable`]
     /// runs it each time a snapshot drops older ones.
     fn remove_expunged(&self, log: &str) -> Result<usize, LogError>;
 
     /// Records when `log`'s host was last heard.
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError>;
 
-    /// Deletes every document no entry names and `named` (the state, and the snapshots kept) does
-    /// not; returns how many.
-    fn collect_documents(&self, named: &(dyn Fn(&Hash) -> bool + Sync)) -> Result<usize, LogError>;
+    /// The documents no entry names: each is one that only a state or a kept snapshot names, or
+    /// that nothing does.
+    fn unlinked_documents(&self) -> Result<Vec<Hash>, LogError>;
+
+    /// Deletes those of `hashes` that no entry names when the write is made; returns how many.
+    fn remove_documents(&self, hashes: Vec<Hash>) -> Result<usize, LogError>;
 
     /// Finishes every write already waiting and refuses later ones.
     fn close(&self) -> Result<(), LogError>;
@@ -356,17 +473,23 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     fn append(&self, batch: Batch) -> Result<u64, LogError> {
         (**self).append(batch)
     }
+    fn queue(&self, write: LogWrite) -> Result<Queued, LogError> {
+        (**self).queue(write)
+    }
     fn read(&self, log: &str, from: u64, limit: PageLimit) -> Result<Page, LogError> {
         (**self).read(log, from, limit)
     }
     fn entry(&self, log: &str, position: u64) -> Result<Option<Logged>, LogError> {
         (**self).entry(log, position)
     }
-    fn history(&self, log: &str, kind: &str, name: &str, from: u64, limit: u32) -> Result<Vec<Logged>, LogError> {
-        (**self).history(log, kind, name, from, limit)
+    fn history(&self, history: History<'_>) -> Result<Vec<Logged>, LogError> {
+        (**self).history(history)
     }
-    fn about(&self, about: &str, limit: u32) -> Result<Vec<Logged>, LogError> {
-        (**self).about(about, limit)
+    fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError> {
+        (**self).of_kind(log, kind, from, limit)
+    }
+    fn about(&self, about: &str, after: Option<(&str, u64)>, limit: u32) -> Result<Vec<Logged>, LogError> {
+        (**self).about(about, after, limit)
     }
     fn info(&self, log: &str) -> Result<Option<LogInfo>, LogError> {
         (**self).info(log)
@@ -401,8 +524,11 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError> {
         (**self).hear(log, at)
     }
-    fn collect_documents(&self, named: &(dyn Fn(&Hash) -> bool + Sync)) -> Result<usize, LogError> {
-        (**self).collect_documents(named)
+    fn unlinked_documents(&self) -> Result<Vec<Hash>, LogError> {
+        (**self).unlinked_documents()
+    }
+    fn remove_documents(&self, hashes: Vec<Hash>) -> Result<usize, LogError> {
+        (**self).remove_documents(hashes)
     }
     fn close(&self) -> Result<(), LogError> {
         (**self).close()

@@ -22,7 +22,6 @@ flotilla-inbox-testkit = {workspace = true}
 hegeltest = {workspace = true}
 tempfile = {workspace = true}
 flotilla-schema-sqlite = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

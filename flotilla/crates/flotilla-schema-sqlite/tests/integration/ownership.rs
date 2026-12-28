@@ -1,7 +1,5 @@
 use flotilla_schema::Kind;
-use flotilla_schema_sqlite::{Stamp, Store, StoreError};
-
-use rusqlite::Connection;
+use flotilla_schema_sqlite::{Stamp, Store, StoreError, StoreOptions};
 
 use flotilla_state_machines::machines::message::MessageSpec;
 
@@ -9,16 +7,14 @@ use crate::fixtures::{addr, message, origin, registry, Message, Resource, LOCAL}
 
 // Behaviour (#3320 ownership): the generated write path refuses rows whose identity is homed
 // elsewhere; only the replication applier writes them. The foreign row is written by a store
-// homed at `remote` over the same database, as a replica would hold it.
+// homed at `remote` over the same log, as a replica would hold it.
 #[test]
 fn writes_to_resources_homed_elsewhere_are_refused() {
-    let conn = Connection::open_in_memory().expect("in-memory database");
-    let mut remote = Store::open(conn, "remote", registry()).expect("open as remote");
+    let mut remote = Store::in_memory("remote", registry()).expect("open as remote");
     let mut write = remote.write().expect("write");
     let inserted = write.insert("far", &message::sample_in(addr("replicated")), &origin()).expect("replica row");
     write.commit().expect("commit");
-    let conn = remote.into_connection();
-    let mut store = Store::open(conn, LOCAL, registry()).expect("reopen");
+    let mut store = remote.restarted(LOCAL, registry(), StoreOptions::default()).expect("reopen");
 
     let mut read = store.read().expect("read");
     let id = read.resolve(Resource::<Message>::CODE, "far", "remote").expect("resolve").expect("present");

@@ -118,6 +118,7 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     });
     engine.terminals.ready(&coder, "coder-sid", &Default::default());
     let probe = Arc::new(SessionStagingProbe {
+        _directory: None,
         convoy: two_crew.clone(),
         session: coder_session.clone(),
         environment: "contained-env".to_string(),

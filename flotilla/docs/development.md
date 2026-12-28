@@ -142,6 +142,9 @@ home's log, and `why`: who wrote that entry, when and from what. `log` prints ea
 by field. A record this build cannot decode prints too, with the values it does not know as they are
 stored; records of a kind this build does not have are left out.
 
+`flotillad store rehearse-move <from> <to>` runs a first start's move of an earlier build's store over
+a copy: see [the roll onto the engine's log](fleet-install.md#the-roll-onto-the-engines-log-5081).
+
 Pass `--state-dir` for a store elsewhere, such as a copy. To read a store with another build, run
 that build's `flotillad --state-dir <dir> store show`.
 
