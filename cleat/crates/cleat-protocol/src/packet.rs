@@ -26,8 +26,8 @@ pub const MSG_CONTROL_CLOSE_CHANNEL: u8 = 5;
 pub const MSG_CONTROL_ERROR: u8 = 6;
 pub const MSG_CONTROL_ACTIVITY_SNAPSHOT: u8 = 7;
 pub const MSG_CONTROL_ACTIVITY_EVENT: u8 = 8;
-/// Precedes the `ControlError` that closes a channel whose session moved to
-/// another host. Clients that do not know it ignore it and see the close.
+/// Sent only by releases before #439, before closing the channel of a session
+/// that moved. The session is found at the address the client already has.
 pub const MSG_CONTROL_REDIRECT: u8 = 9;
 /// Views protocol only: open an attachment with no views ([`OpenAttachment`]).
 /// Nothing renders on it until its first view opens.
@@ -138,6 +138,8 @@ pub struct DirectoryDelta {
 /// Host metadata accompanies snapshots and changes independently of session selectors.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirectoryDaemon {
+    /// Always `None`: a daemon has no number. The field keeps its place on the
+    /// wire, which has no names, until protocol 16 is no longer supported.
     pub generation: Option<u64>,
     pub build: crate::build_info::BuildInfo,
     pub drain_state: String,
@@ -347,54 +349,6 @@ impl ViewFrame {
 pub struct CloseChannel {
     pub channel: u32,
     pub reason: Option<String>,
-}
-
-/// Where a transferred session went. Carried by the packet redirect and by
-/// HTTP 421 responses from the host it left.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionRedirect {
-    pub session_id: String,
-    /// `daemon:<name@generation>`.
-    pub address: String,
-    pub runtime_root: String,
-    /// Physical daemon name, `<name>@<generation>`.
-    pub daemon: String,
-    pub hosting_epoch: u64,
-    /// The packet protocol range the new host speaks.
-    pub protocol_version: u16,
-    pub min_supported_version: u16,
-}
-
-impl SessionRedirect {
-    pub fn accepts_protocol(&self, version: u16) -> bool {
-        (self.min_supported_version..=self.protocol_version).contains(&version)
-    }
-
-    /// Why a client speaking `version` cannot follow, if it cannot.
-    pub fn incompatibility(&self, version: u16) -> Option<String> {
-        (!self.accepts_protocol(version)).then(|| {
-            format!(
-                "session {} moved to {}, a daemon speaking protocol {} (this client speaks {version})",
-                self.session_id, self.address, self.protocol_version
-            )
-        })
-    }
-}
-
-impl SessionRedirect {
-    pub fn current_incompatibility(&self) -> Option<String> {
-        if self.accepts_protocol(PROTOCOL_VERSION) || self.accepts_protocol(MIN_SUPPORTED_PROTOCOL_VERSION) {
-            None
-        } else {
-            self.incompatibility(PROTOCOL_VERSION)
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelRedirect {
-    pub channel: u32,
-    pub redirect: SessionRedirect,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

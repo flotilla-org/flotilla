@@ -24,20 +24,21 @@ pub fn daemon_pid_path(root: &Path, daemon_name: &str) -> PathBuf {
         .unwrap_or_else(|_| root.join(daemon_name).join(PID_NAME))
 }
 
-pub fn spawn_daemon_process(root: &Path, daemon_name: &str) -> Result<(), String> {
+/// Start a daemon process. With `replace`, it takes over from one that serves.
+pub fn spawn_daemon_process(root: &Path, daemon_name: &str, replace: bool) -> Result<(), String> {
     let exe = resolve_cleat_executable()?;
-    spawn_daemon(&exe, root, daemon_name).map_err(|err| format!("spawn daemon {daemon_name}: {err}"))
+    spawn_daemon(&exe, root, daemon_name, replace).map_err(|err| format!("spawn daemon {daemon_name}: {err}"))
 }
 
 #[cfg(windows)]
-fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str) -> std::io::Result<()> {
-    windows::spawn(exe, root, daemon_name)
+fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> std::io::Result<()> {
+    windows::spawn(exe, root, daemon_name, replace)
 }
 
 #[cfg(not(windows))]
-fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str) -> std::io::Result<()> {
+fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str, replace: bool) -> std::io::Result<()> {
     let mut command = Command::new(exe);
-    command.arg("--runtime-root").arg(root).arg("--server").arg(daemon_name).arg("serve");
+    command.arg("--runtime-root").arg(root).arg("--server").arg(daemon_name).arg("serve").args(replace.then_some("--replace"));
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     // The daemon must outlive launchers that clean up their whole process
@@ -51,13 +52,11 @@ fn spawn_daemon(exe: &Path, root: &Path, daemon_name: &str) -> std::io::Result<(
     Ok(())
 }
 
-/// Returns true if the daemon is alive, or if no PID file exists yet because
-/// the daemon may still be starting. Returns false only for a definitive stale
-/// PID file.
+/// Whether the process that last wrote the daemon's PID file is alive.
 pub fn is_session_daemon_alive(root: &Path, daemon_name: &str) -> bool {
     let pid_path = daemon_pid_path(root, daemon_name);
     let Ok(contents) = fs::read_to_string(&pid_path) else {
-        return true;
+        return false;
     };
     let Some(pid) = contents.trim().parse::<i32>().ok() else {
         return false;

@@ -955,13 +955,20 @@ A native macOS dylib is not a Linux Docker vessel runtime asset.
 Local Docker binds the provider-owned `environment-tools/fleet` directories
 `tools`, `bin`, `lib`, and `share/terminfo` to matching `/opt/flotilla` children,
 read-only to the vessel. This preserves the image's sibling harness paths. The
-provider publishes immutable `tools/<content-generation>/` trees containing
-`bin`, `lib`, and `share/terminfo`. Relative entries in the stable real delivery
+provider publishes immutable `tools/<version>/` trees containing
+`bin`, `lib` and `share/terminfo`. A version is named by the
+checksums in the release's guest catalog, which the installer verified, so one
+already published is not read or copied again. Relative entries in the stable real delivery
 directories follow one atomically replaced `tools/current` link. CLI invocations see the new generation immediately. Cleat's candidate RPATH
 (`$ORIGIN/../lib`) selects its own generation's library even during a link flip;
 tool delivery does not override that with a current-link library search path. A per-root filesystem
 lock serializes publication and pruning. Mounting a resolved child directory
 would pin Docker to that inode and is forbidden by the tools contract.
+
+A vessel elsewhere (drydock, SSH hosts, the cloud) cannot share those directories,
+nor can a container made before #5626. Its agent is asked which version
+`/opt/flotilla/tools/current` names. If it is not the published one, that version's
+files are streamed there and `current` is replaced last.
 
 `fleet post-install` publishes the complete incoming tools before invoking
 `cleat server handover --json` through every registered local environment runner.

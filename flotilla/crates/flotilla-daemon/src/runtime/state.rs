@@ -524,7 +524,7 @@ impl ControllerRuntimeState {
         local_host_ref: String,
         host_direct_environment_name: String,
     ) -> Self {
-        let environment_tools = EnvironmentToolProvisioner::for_local_host(&daemon, &config, daemon_socket_path.clone());
+        let environment_tools = EnvironmentToolProvisioner::for_local_host(&config, daemon_socket_path.clone());
         let mut environment_providers = EnvironmentProviderRegistry::default();
         hold_providers(&mut environment_providers, &local_host_ref, &local_registry);
         let skill_trees = Arc::new(flotilla_credentials::SkillTrees::new(

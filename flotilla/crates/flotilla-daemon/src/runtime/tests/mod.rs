@@ -100,8 +100,8 @@ use super::{
 };
 use crate::{
     environment_tools::{
-        tests::with_fourth_tool, EnvironmentToolProvisioner, ENVIRONMENT_CLEAT_GHOSTTY_LIBRARY_PATH, ENVIRONMENT_CLEAT_LIBRARY_DIR,
-        ENVIRONMENT_CLEAT_PATH, ENVIRONMENT_CLEAT_RUNTIME_DIR, ENVIRONMENT_FLOTILLA_PATH,
+        tests::{release_tools, with_fourth_tool},
+        EnvironmentToolProvisioner, ENVIRONMENT_CLEAT_RUNTIME_DIR,
     },
     resource_manifest::materialize_manifest_root,
     startup::{phase, test_support::GatedCredentialPreflight, PENDING_WARNING_THRESHOLD},

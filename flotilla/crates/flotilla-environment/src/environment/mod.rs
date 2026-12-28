@@ -131,11 +131,11 @@ impl EnvironmentTool {
 /// The source is deliberately described as a host path rather than as a bind
 /// mount. Bind mounting is one provider's delivery strategy, not the contract.
 /// Generation tools deliver stable real directories for `tools`, `bin`, `lib`,
-/// and `share/terminfo`, mounted/copied to the matching `/opt/flotilla` children.
+/// and `share/terminfo` to the matching `/opt/flotilla` children.
 /// Relative links from the latter three follow `tools/current`, which selects
-/// `tools/<identity>`. Preserve these links and expose atomic replacement to
-/// running vessels: Docker binds the real directories; k8s populates a shared
-/// volume; sandboxes upload a generation before replacing the current link.
+/// `tools/<version>`. Preserve these links and expose atomic replacement to
+/// running vessels: Docker mounts the real directories read-only; elsewhere the
+/// vessel's agent is sent a version before the `current` link is replaced.
 /// ReadOnly describes guest access; the provider owns and rewrites the source.
 /// Do not mount resolved generation children (they pin the vessel), or the whole
 /// `/opt/flotilla` parent (it would hide image-owned harnesses).
@@ -554,7 +554,7 @@ pub trait EnvironmentProvider: Send + Sync {
     }
 
     /// Whether this instance's environments receive the host's tools (the
-    /// flotilla CLI, cleat and build limits) and run crews in the delivered
+    /// flotilla CLI and cleat) and run crews in the delivered
     /// cleat pool. Per-vessel (Docker-kind) environments do unless their
     /// instance brings its own crew runtime; host adoption never does.
     fn receives_host_tools(&self) -> bool {

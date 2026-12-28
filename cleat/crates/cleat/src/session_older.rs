@@ -1,0 +1,1085 @@
+//! The older processes of this daemon, seen from the newest one (#439).
+//!
+//! An update starts a new process, which publishes itself at the daemon's one
+//! address and then takes over from the processes before it. Until a session
+//! has moved, or if it never does, the newest process answers for it:
+//!
+//! - a request for a session on the move waits for the move to end;
+//! - a request for a session that stayed is relayed to the process that has it.
+//!
+//! Each older process is followed over a packet connection, so what it hosts
+//! and when it exits arrive as events. Everything that can block runs on a
+//! thread; the servicing loop only drains the event channel.
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, Sender, TryRecvError},
+    thread,
+    time::{Duration, Instant},
+};
+
+use cleat_protocol::{
+    packet::{
+        ActivityEvent, ActivitySnapshot, ChannelExit, ControlError, DirectoryDelta, DirectoryEntry, DirectorySnapshot, OpenAttachment,
+        OpenChannel, PacketFrame, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL,
+        MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO,
+        MSG_CONTROL_OPEN_ATTACHMENT, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT,
+    },
+    protocol::{InspectResult, TransferResult},
+};
+use http::{Method, StatusCode};
+
+use super::{PacketClient, PendingHttpRequest, WaitingOpen};
+use crate::{
+    http_uds::{self, StayedSession, UpdateReport},
+    numbered_layout::{self, NumberedProcess},
+    platform::ipc::{set_stream_write_timeout, shutdown_stream, try_connect_session_stream, PeerProcess, SessionStream},
+    runtime::RuntimeLayout,
+};
+
+/// Sessions on the move at once.
+const CONCURRENT_MOVES: usize = 16;
+const MOVE_TIMEOUT_MS: u64 = 10_000;
+/// A process of the previous release tells its viewers and callers where a
+/// session went. It gets this long to do so after its last session left.
+const NUMBERED_PROCESS_LINGER: Duration = Duration::from_secs(10);
+
+/// Where a session this process does not host is.
+pub(super) enum Place {
+    /// On its way here, or an older process has not said yet what it hosts.
+    Moving,
+    /// It stayed with this older process.
+    Older(u64),
+    Nowhere,
+}
+
+struct Process {
+    id: u64,
+    socket: PathBuf,
+    numbered: Option<NumberedProcess>,
+    /// As the system reports it for the connection, never as read from a file.
+    pid: Option<i32>,
+    /// What it hosts; `None` until it has said so.
+    entries: Option<HashMap<String, DirectoryEntry>>,
+    /// Why it cannot be followed. It is then left alone.
+    unfollowed: Option<String>,
+    retire_at: Option<Instant>,
+    retired: bool,
+}
+
+impl Process {
+    fn follow(id: u64, socket: PathBuf, numbered: Option<NumberedProcess>, tx: &Sender<Event>) -> Self {
+        follow(id, socket.clone(), numbered.is_some(), tx.clone());
+        Self { id, socket, pid: None, numbered, entries: None, unfollowed: None, retire_at: None, retired: false }
+    }
+}
+
+pub(super) enum Event {
+    Listed {
+        process: u64,
+        pid: Option<i32>,
+        sessions: Vec<DirectoryEntry>,
+    },
+    Changed {
+        process: u64,
+        delta: DirectoryDelta,
+    },
+    Unfollowed {
+        process: u64,
+        sessions: Vec<DirectoryEntry>,
+        reason: String,
+    },
+    /// Sessions an older process had lent to other programs. A byte written to
+    /// `accepted` makes them this process's.
+    #[cfg(unix)]
+    Held {
+        records: Vec<super::transfer_host::HeldSession>,
+        accepted: SessionStream,
+    },
+    Exited {
+        process: u64,
+    },
+    Moved {
+        id: String,
+        result: Result<TransferResult, NotMoved>,
+    },
+    /// The older process no longer has the session: look again.
+    Again(PendingHttpRequest),
+}
+
+/// Why a process did not hand over a session.
+pub(super) enum NotMoved {
+    /// It is still handing it to a process that has died since. Its directory
+    /// says when that has ended, and how.
+    Busy,
+    /// It no longer has it: the session ended, or went to such a process.
+    Left(Option<String>),
+    Refused(String),
+}
+
+#[derive(Default)]
+struct Pass {
+    queue: VecDeque<(u64, String)>,
+    enqueued: bool,
+    drop_incompatible: bool,
+    report: UpdateReport,
+}
+
+pub(super) struct OlderProcesses {
+    processes: Vec<Process>,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    pass: Option<Pass>,
+    moving: HashMap<String, u64>,
+    /// Of those, the ones to ask for again when their process reports a change,
+    /// and the ones it reported a change of since it was last asked.
+    busy: HashSet<String>,
+    changed: HashSet<String>,
+    /// The outcome of the last pass, until an update command has read it.
+    unread: Option<UpdateReport>,
+    waiting: Vec<SessionStream>,
+    parked: Vec<PendingHttpRequest>,
+    warnings: Vec<String>,
+    next_process: u64,
+}
+
+/// What the servicing loop has to do after [`OlderProcesses::service`].
+#[derive(Default)]
+pub(super) struct Changes {
+    pub did_work: bool,
+    pub upserted: Vec<DirectoryEntry>,
+    pub removed: Vec<String>,
+    pub requests: Vec<PendingHttpRequest>,
+    #[cfg(unix)]
+    pub held: Vec<(Vec<super::transfer_host::HeldSession>, SessionStream)>,
+}
+
+impl OlderProcesses {
+    /// Take over from every process that serves this daemon beside `own`.
+    pub(super) fn take_over(layout: &RuntimeLayout, own: u32, warnings: Vec<String>) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let mut processes = Vec::new();
+        for pid in layout.process_ids().into_iter().filter(|pid| *pid != own) {
+            let socket = layout.process_socket_path(pid);
+            if try_connect_session_stream(&socket).is_ok() {
+                processes.push((socket, None));
+            } else {
+                let _ = std::fs::remove_file(socket);
+            }
+        }
+        processes.extend(numbered_layout::live(layout).into_iter().map(|process| (process.socket(), Some(process))));
+        let processes: Vec<_> =
+            processes.into_iter().zip(1..).map(|((socket, numbered), id)| Process::follow(id, socket, numbered, &tx)).collect();
+        let pass = (!processes.is_empty()).then(Pass::default);
+        let next_process = processes.len() as u64 + 1;
+        let (moving, waiting, parked) = (HashMap::new(), Vec::new(), Vec::new());
+        let (busy, changed) = (HashSet::new(), HashSet::new());
+        Self { processes, tx, rx, pass, moving, busy, changed, unread: None, waiting, parked, warnings, next_process }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.processes.is_empty() && self.moving.is_empty() && self.waiting.is_empty()
+    }
+
+    /// A newer process has taken over from this one, and from those before it.
+    pub(super) fn stand_down(&mut self) {
+        self.processes.clear();
+        if let Some(pass) = self.pass.take() {
+            self.unread = Some(pass.report);
+        }
+        self.answer_updates();
+    }
+
+    /// Whether some older process has yet to say what it hosts.
+    pub(super) fn unlisted(&self) -> bool {
+        self.processes.iter().any(|process| process.entries.is_none())
+    }
+
+    pub(super) fn place(&self, id: &str) -> Place {
+        if self.unlisted() || self.is_moving(id) {
+            return Place::Moving;
+        }
+        self.processes
+            .iter()
+            .find(|process| process.entries.as_ref().is_some_and(|entries| entries.contains_key(id)))
+            .map_or(Place::Nowhere, |process| Place::Older(process.id))
+    }
+
+    fn is_moving(&self, id: &str) -> bool {
+        self.moving.contains_key(id) || self.pass.as_ref().is_some_and(|pass| pass.queue.iter().any(|(_, queued)| queued == id))
+    }
+
+    /// Ids whose directory is in place because the session is on its way.
+    #[cfg(unix)]
+    pub(super) fn expected(&self) -> HashSet<String> {
+        self.moving.keys().cloned().collect()
+    }
+
+    /// Ids a process of the previous release has lent to another program.
+    #[cfg(unix)]
+    pub(super) fn lent(&self) -> HashSet<String> {
+        self.processes
+            .iter()
+            .filter(|process| process.numbered.is_some())
+            .flat_map(|process| process.entries.iter().flatten())
+            .filter(|(_, entry)| entry.state == "hosted-elsewhere")
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub(super) fn entries(&self) -> impl Iterator<Item = &DirectoryEntry> {
+        self.processes.iter().flat_map(|process| process.entries.iter().flat_map(HashMap::values))
+    }
+
+    /// Hold a request back until something here changes.
+    pub(super) fn park(&mut self, request: PendingHttpRequest) {
+        self.parked.push(request);
+    }
+
+    /// Answer `stream` with the outcome of moving what is still elsewhere.
+    pub(super) fn update(&mut self, layout: &RuntimeLayout, stream: SessionStream, drop_incompatible: bool) {
+        self.waiting.push(stream);
+        // A host that went back to the previous release has started numbered
+        // processes beside this one. They join when it comes forward again.
+        let started = numbered_layout::live(layout);
+        let started = started.into_iter().filter(|found| !self.processes.iter().any(|known| known.socket == found.socket()));
+        for (numbered, id) in started.collect::<Vec<_>>().into_iter().zip(self.next_process..) {
+            self.next_process = id + 1;
+            self.processes.push(Process::follow(id, numbered.socket(), Some(numbered), &self.tx));
+            // What the last pass found is no longer all there is to move.
+            if self.pass.is_none() {
+                self.pass = Some(Pass { drop_incompatible, report: self.unread.take().unwrap_or_default(), ..Default::default() });
+            } else if let Some(pass) = &mut self.pass {
+                pass.enqueued = false;
+            }
+        }
+        if self.pass.is_some() {
+            return;
+        }
+        let retry = drop_incompatible && self.unread.as_ref().is_some_and(|report| !report.stayed.is_empty());
+        if self.unread.is_none() || retry {
+            let report = self.unread.take().map(|report| UpdateReport { stayed: Vec::new(), ..report }).unwrap_or_default();
+            self.pass = Some(Pass { drop_incompatible, report, ..Default::default() });
+        }
+        self.answer_updates();
+    }
+
+    fn answer_updates(&mut self) {
+        if self.pass.is_some() || self.waiting.is_empty() {
+            return;
+        }
+        let report = self.unread.take().unwrap_or_default();
+        for mut stream in self.waiting.drain(..) {
+            let _ = http_uds::write_json(&mut stream, StatusCode::OK, &report);
+        }
+    }
+
+    pub(super) fn service(&mut self, layout: &RuntimeLayout, is_local: impl Fn(&str) -> bool) -> Changes {
+        let mut changes = Changes::default();
+        while let Ok(event) = self.rx.try_recv() {
+            changes.did_work = true;
+            self.apply(layout, &is_local, event, &mut changes);
+        }
+        self.advance(layout, &mut changes);
+        self.retire();
+        // Without processes there is nothing left to wait for.
+        if changes.did_work || self.is_empty() {
+            changes.requests.append(&mut self.parked);
+        }
+        changes
+    }
+
+    fn apply(&mut self, layout: &RuntimeLayout, is_local: &impl Fn(&str) -> bool, event: Event, changes: &mut Changes) {
+        match event {
+            Event::Listed { process, pid, sessions } => {
+                let Some(process) = self.processes.iter_mut().find(|known| known.id == process) else { return };
+                process.pid = pid;
+                let mut entries = HashMap::new();
+                for entry in sessions {
+                    if let Some(numbered) = &process.numbered {
+                        if let Err(err) = numbered_layout::link_session(layout, numbered, &entry.session_id) {
+                            eprintln!("cleat: {err}");
+                        }
+                    }
+                    if !is_local(&entry.session_id) {
+                        changes.upserted.push(entry.clone());
+                    }
+                    entries.insert(entry.session_id.clone(), entry);
+                }
+                if let Some(numbered) = &process.numbered {
+                    numbered_layout::link_recordings(layout, numbered, |id| entries.contains_key(id) || self.moving.contains_key(id));
+                }
+                let gone = process.entries.take().into_iter().flatten().map(|(id, _)| id).filter(|id| !entries.contains_key(id));
+                changes.removed.extend(gone.filter(|id| !is_local(id)));
+                process.entries = Some(entries);
+            }
+            Event::Changed { process, delta } => {
+                for id in delta.upserted.iter().map(|entry| &entry.session_id).chain(&delta.removed_session_ids) {
+                    if self.moving.contains_key(id) && !self.busy.remove(id) {
+                        self.changed.insert(id.clone());
+                    } else if self.moving.contains_key(id) {
+                        self.request_move(layout, id.clone());
+                    }
+                }
+                let Some(process) = self.processes.iter_mut().find(|known| known.id == process) else { return };
+                let Some(entries) = process.entries.as_mut() else { return };
+                for entry in delta.upserted {
+                    // Its own record of a session that is already here.
+                    if is_local(&entry.session_id) {
+                        continue;
+                    }
+                    changes.upserted.push(entry.clone());
+                    entries.insert(entry.session_id.clone(), entry);
+                }
+                for id in delta.removed_session_ids {
+                    // A session on the move leaves its process before it
+                    // arrives here. The move's own outcome removes the entry.
+                    if self.moving.contains_key(&id) || entries.remove(&id).is_none() {
+                        continue;
+                    }
+                    if !is_local(&id) {
+                        changes.removed.push(id.clone());
+                        if !layout.session_dir(&id).is_dir() {
+                            numbered_layout::unlink_session(layout, &id);
+                        }
+                    }
+                }
+            }
+            Event::Unfollowed { process, sessions, reason } => {
+                self.ask_again_of(layout, process);
+                if let Some(process) = self.processes.iter_mut().find(|known| known.id == process) {
+                    eprintln!("cleat: cannot follow an older process at {}: {reason}", process.socket.display());
+                    process.unfollowed = Some(reason);
+                    process.entries = Some(sessions.into_iter().map(|entry| (entry.session_id.clone(), entry)).collect());
+                }
+            }
+            #[cfg(unix)]
+            Event::Held { records, accepted } => changes.held.push((records, accepted)),
+            Event::Exited { process } => {
+                let Some(index) = self.processes.iter().position(|known| known.id == process) else { return };
+                let process = self.processes.remove(index);
+                self.ask_again_of(layout, process.id);
+                let ids = process.entries.into_iter().flatten().map(|(id, _)| id);
+                changes.removed.extend(ids.filter(|id| !is_local(id)));
+                let _ = std::fs::remove_file(&process.socket);
+                if process.numbered.is_some() {
+                    self.warnings = numbered_layout::absorb_dead(layout);
+                }
+            }
+            Event::Moved { id, result: Err(NotMoved::Busy) } => {
+                let followed = |process: &&Process| process.unfollowed.is_none() && Some(&process.id) == self.moving.get(&id);
+                if self.changed.remove(&id) {
+                    self.request_move(layout, id);
+                } else if self.processes.iter().any(|process| followed(&process)) {
+                    self.busy.insert(id);
+                } else {
+                    let reason = "its process is handing it over already, and cannot be followed";
+                    let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Refused(reason.into())) });
+                }
+            }
+            Event::Moved { id, result } => {
+                self.changed.remove(&id);
+                let source = self.moving.remove(&id);
+                let process = self.processes.iter_mut().find(|process| Some(process.id) == source);
+                let pass = self.pass.as_mut();
+                match result {
+                    Ok(moved) => {
+                        if let Some(entries) = process.and_then(|process| process.entries.as_mut()) {
+                            entries.remove(&id);
+                        }
+                        if !is_local(&id) {
+                            changes.removed.push(id);
+                        }
+                        if let Some(pass) = pass {
+                            pass.report.moved.push(moved);
+                        }
+                    }
+                    Err(NotMoved::Busy) => unreachable!("handled above"),
+                    Err(NotMoved::Left(whereto)) => {
+                        if let Some(entries) = process.and_then(|process| process.entries.as_mut()) {
+                            entries.remove(&id);
+                        }
+                        if let (Some(whereto), Some(pass)) = (whereto, pass) {
+                            pass.report.warnings.push(format!("{whereto}, which is gone; its recording is kept"));
+                        }
+                        if !is_local(&id) {
+                            changes.removed.push(id);
+                        }
+                    }
+                    Err(NotMoved::Refused(reason)) => {
+                        eprintln!("cleat: session {id} stays with its process: {reason}");
+                        if let Some(process) = process {
+                            if let Some(numbered) = &process.numbered {
+                                if let Err(err) = numbered_layout::link_session(layout, numbered, &id) {
+                                    eprintln!("cleat: {err}");
+                                }
+                            }
+                        }
+                        if let Some(pass) = pass {
+                            pass.report.stayed.push(StayedSession { session_id: id, reason });
+                        }
+                    }
+                }
+            }
+            Event::Again(request) => changes.requests.push(request),
+        }
+    }
+
+    /// Start what the current pass can start, and end it when nothing is left.
+    fn advance(&mut self, layout: &RuntimeLayout, changes: &mut Changes) {
+        if self.unlisted() {
+            return;
+        }
+        let Some(pass) = self.pass.as_mut() else { return };
+        if !pass.enqueued {
+            pass.enqueued = true;
+            changes.did_work = true;
+            for process in &self.processes {
+                let mut ids: Vec<_> = process.entries.iter().flatten().filter(|(_, entry)| entry.state == "running").collect();
+                ids.sort_by_key(|(id, _)| *id);
+                pass.queue.extend(ids.into_iter().map(|(id, _)| (process.id, id.clone())));
+            }
+        }
+        let mut starting = Vec::new();
+        while self.moving.len() + starting.len() < CONCURRENT_MOVES {
+            let Some((process, id)) = pass.queue.pop_front() else { break };
+            changes.did_work = true;
+            starting.push((id, process));
+        }
+        for (id, process) in starting.drain(..) {
+            self.moving.insert(id.clone(), process);
+            self.request_move(layout, id);
+        }
+        let Some(pass) = self.pass.as_ref() else { return };
+        if pass.queue.is_empty() && self.moving.is_empty() {
+            let Some(mut pass) = self.pass.take() else { return };
+            changes.did_work = true;
+            pass.report.moved.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+            for moved in &mut pass.report.moved {
+                moved.address = format!("daemon:{}", layout.daemon_name());
+            }
+            for process in &self.processes {
+                if let Some(reason) = &process.unfollowed {
+                    pass.report.warnings.push(format!("an older process at {} was left alone: {reason}", process.socket.display()));
+                }
+            }
+            pass.report.warnings.append(&mut self.warnings);
+            self.unread = Some(pass.report);
+            self.answer_updates();
+        }
+    }
+
+    /// Ask the process that has `id`, which is in `moving`, to hand it over.
+    fn request_move(&mut self, layout: &RuntimeLayout, id: String) {
+        self.changed.remove(&id);
+        let process = self.moving.get(&id).and_then(|source| self.processes.iter().find(|known| known.id == *source));
+        let Some(process) = process else {
+            let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Left(None)) });
+            return;
+        };
+        let daemon = match &process.numbered {
+            None => Ok(layout.daemon_name().to_string()),
+            Some(_) => {
+                // Its process moves the directory to exactly this path.
+                numbered_layout::unlink_session(layout, &id);
+                numbered_layout::transfer_name(layout)
+            }
+        };
+        let request = daemon.map(|daemon| http_uds::SessionTransferRequest {
+            runtime_root: layout.root().to_string_lossy().into_owned(),
+            daemon,
+            drop_incompatible: self.pass.as_ref().is_some_and(|pass| pass.drop_incompatible),
+            timeout_ms: MOVE_TIMEOUT_MS,
+        });
+        let (socket, tx, session) = (process.socket.clone(), self.tx.clone(), id.clone());
+        let spawned = thread::Builder::new().name(format!("cleat-move:{id}")).spawn(move || {
+            let result = request.map_err(NotMoved::Refused).and_then(|request| request_move(&socket, &session, &request));
+            let _ = tx.send(Event::Moved { id: session, result });
+        });
+        if let Err(err) = spawned {
+            let _ = self.tx.send(Event::Moved { id, result: Err(NotMoved::Refused(format!("start the move: {err}"))) });
+        }
+    }
+
+    /// No more changes will be reported by `process`.
+    fn ask_again_of(&mut self, layout: &RuntimeLayout, process: u64) {
+        let ids: Vec<_> = self.busy.iter().filter(|id| self.moving.get(*id) == Some(&process)).cloned().collect();
+        for id in ids {
+            self.busy.remove(&id);
+            self.request_move(layout, id);
+        }
+    }
+
+    /// End a process of the previous release once nothing is left in it. It
+    /// would stay for as long as any program it started runs, only to pass on
+    /// an exit status that this process reads for itself.
+    fn retire(&mut self) {
+        if self.pass.is_some() {
+            return;
+        }
+        for process in self.processes.iter_mut().filter(|process| process.numbered.is_some() && process.unfollowed.is_none()) {
+            if process.entries.as_ref().is_none_or(|entries| !entries.is_empty()) {
+                process.retire_at = None;
+                continue;
+            }
+            let at = *process.retire_at.get_or_insert_with(|| Instant::now() + NUMBERED_PROCESS_LINGER);
+            if Instant::now() >= at && !process.retired {
+                process.retired = true;
+                if let Some(pid) = process.pid.filter(|pid| *pid > 1) {
+                    crate::platform::process::terminate_process(pid);
+                }
+            }
+        }
+    }
+
+    fn socket(&self, process: u64) -> Option<PathBuf> {
+        self.processes.iter().find(|known| known.id == process).map(|process| process.socket.clone())
+    }
+
+    /// Pass a request on to the process that has the session.
+    pub(super) fn relay(&mut self, process: u64, request: PendingHttpRequest) {
+        let Some(socket) = self.socket(process) else {
+            self.parked.push(request);
+            return;
+        };
+        let tx = self.tx.clone();
+        let _ = thread::Builder::new().name("cleat-relay".into()).spawn(move || relay_request(process, &socket, request, &tx));
+    }
+
+    /// Ask every older process for its sessions, then handle `request` again.
+    /// A list that lacks some would say that they are gone, so one process that
+    /// runs and does not answer fails the request.
+    pub(super) fn list(&mut self, mut request: PendingHttpRequest) {
+        let processes: Vec<_> = self.processes.iter().map(|process| (process.id, process.socket.clone())).collect();
+        let tx = self.tx.clone();
+        let _ = thread::Builder::new().name("cleat-list".into()).spawn(move || {
+            let mut sessions = Vec::new();
+            for (process, socket) in processes {
+                match list_sessions(&socket) {
+                    Ok(listed) => sessions.extend(listed),
+                    Err(_) if running(&socket).is_none() => {
+                        let _ = tx.send(Event::Exited { process });
+                    }
+                    Err(err) => {
+                        let _ = http_uds::write_error(&mut request.stream, StatusCode::BAD_GATEWAY, &err);
+                        return;
+                    }
+                }
+            }
+            request.older_sessions = Some(sessions);
+            let _ = tx.send(Event::Again(request));
+        });
+    }
+
+    /// Whether a list that lacks these ids was taken while they were between
+    /// two processes.
+    pub(super) fn missed_in(&self, listed: &HashSet<&str>) -> bool {
+        self.moving.keys().any(|id| !listed.contains(id.as_str()))
+    }
+}
+
+/// One request to another process of this daemon.
+fn exchange(socket: &Path, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
+    let failed = |err: std::io::Error| format!("ask the older process: {err}");
+    let mut stream = try_connect_session_stream(socket).map_err(failed)?;
+    http_uds::write_request(&mut stream, method, path, body).map_err(failed)?;
+    http_uds::read_response(&mut stream).map_err(failed)
+}
+
+fn request_move(socket: &Path, id: &str, request: &http_uds::SessionTransferRequest) -> Result<TransferResult, NotMoved> {
+    let body = serde_json::to_vec(request).map_err(|err| NotMoved::Refused(err.to_string()))?;
+    let path = format!("/sessions/{}/transfer", crate::session_name::path_segment(id));
+    let response = exchange(socket, Method::POST, &path, &body).map_err(|err| match running(socket) {
+        Some(_) => NotMoved::Refused(err),
+        None => NotMoved::Left(None),
+    })?;
+    match response.status {
+        StatusCode::OK => {
+            serde_json::from_slice(&response.body).map_err(|err| NotMoved::Refused(format!("read the move's outcome: {err}")))
+        }
+        StatusCode::NOT_FOUND => Err(NotMoved::Left(None)),
+        StatusCode::MISDIRECTED_REQUEST => Err(NotMoved::Left(Some(super::http_error_message(response)))),
+        status if has_left(status, &response.body) => Err(NotMoved::Busy),
+        _ => Err(NotMoved::Refused(super::http_error_message(response))),
+    }
+}
+
+fn list_sessions(socket: &Path) -> Result<Vec<InspectResult>, String> {
+    let response = exchange(socket, Method::GET, "/sessions", &[])?;
+    serde_json::from_slice::<http_uds::SessionListResponse>(&response.body)
+        .map(|listed| listed.sessions)
+        .map_err(|err| format!("read the older process's sessions: {err}"))
+}
+
+/// Follow one process until it exits. Its connection ends then, but also when a
+/// newer process takes over from both, and that one follows it from then on; so
+/// a lost connection is not opened again.
+fn follow(process: u64, socket: PathBuf, numbered: bool, tx: Sender<Event>) {
+    let _ = thread::Builder::new().name("cleat-follow".into()).spawn(move || {
+        // Both make the process refuse new sessions.
+        let _ = exchange(&socket, Method::POST, if numbered { "/drain" } else { "/supersede" }, &[]);
+        #[cfg(unix)]
+        if !numbered {
+            match super::transfer_host::take_held(&socket) {
+                Ok(Some((records, accepted))) => {
+                    let _ = tx.send(Event::Held { records, accepted });
+                }
+                Ok(None) => {}
+                Err(err) => eprintln!("cleat: take over lent sessions: {err}"),
+            }
+        }
+        let ended = follow_directory(process, &socket, &tx);
+        if let Some(peer) = running(&socket) {
+            let reason = ended.err().unwrap_or_else(|| "it closed the connection".into());
+            let sessions = list_sessions(&socket).unwrap_or_default().iter().map(entry_from_inspect).collect();
+            let _ = tx.send(Event::Unfollowed { process, sessions, reason });
+            if !peer.is_some_and(|peer| peer.exits_within(Duration::MAX)) {
+                return;
+            }
+        }
+        let _ = tx.send(Event::Exited { process });
+    });
+}
+
+/// How long a process that has closed a connection gets to be gone.
+const EXIT_GRACE: Duration = Duration::from_secs(1);
+
+/// The process behind `socket`, or `None` when there is none any more. One that
+/// is exiting closes its connections before its listener, so to connect is not
+/// enough: this waits for the exit. The inner `None` is a process that runs but
+/// cannot be watched.
+fn running(socket: &Path) -> Option<Option<PeerProcess>> {
+    let stream = try_connect_session_stream(socket).ok()?;
+    match PeerProcess::of(&stream) {
+        Ok(peer) => (!peer.exits_within(EXIT_GRACE)).then_some(Some(peer)),
+        Err(_) => try_connect_session_stream(socket).is_ok().then_some(None),
+    }
+}
+
+fn entry_from_inspect(inspect: &InspectResult) -> DirectoryEntry {
+    DirectoryEntry {
+        session_id: inspect.session.id.clone(),
+        tags: inspect.session.tags.clone(),
+        state: inspect.session.state.clone(),
+        controller_count: 0,
+        watcher_count: 0,
+        controller: None,
+        recreatable: false,
+        cols: inspect.terminal.cols,
+        rows: inspect.terminal.rows,
+    }
+}
+
+fn follow_directory(process: u64, socket: &Path, tx: &Sender<Event>) -> Result<(), String> {
+    let mut stream = connect_packets(socket, &http_uds::PacketSubscribeRequest::default())?;
+    let pid = peer_pid(&stream);
+    loop {
+        let frame = PacketFrame::read(&mut stream).map_err(|err| format!("read its directory: {err}"))?;
+        if frame.channel != CHANNEL_CONTROL {
+            continue;
+        }
+        let event = match frame.msg_type {
+            MSG_CONTROL_DIRECTORY_SNAPSHOT => {
+                let snapshot = frame.decode::<DirectorySnapshot>().map_err(|err| format!("decode its directory: {err}"))?;
+                Event::Listed { process, pid, sessions: snapshot.sessions }
+            }
+            MSG_CONTROL_DIRECTORY_DELTA => {
+                Event::Changed { process, delta: frame.decode().map_err(|err| format!("decode its directory: {err}"))? }
+            }
+            _ => continue,
+        };
+        if tx.send(event).is_err() {
+            return Ok(());
+        }
+    }
+}
+
+/// The process at the other end, where the system tells.
+fn peer_pid(stream: &SessionStream) -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    return nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::PeerCredentials).ok().map(|peer| peer.pid());
+    #[cfg(target_os = "macos")]
+    return nix::sys::socket::getsockopt(stream, nix::sys::socket::sockopt::LocalPeerPid).ok();
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = stream;
+        None
+    }
+}
+
+fn connect_packets(socket: &Path, subscribe: &http_uds::PacketSubscribeRequest) -> Result<SessionStream, String> {
+    let failed = |err: std::io::Error| format!("connect to the older process: {err}");
+    let mut stream = try_connect_session_stream(socket).map_err(failed)?;
+    let body = serde_json::to_vec(subscribe).map_err(|err| err.to_string())?;
+    // The viewer was admitted here; this hop is not a second viewer.
+    let context = crate::output_admission::remote_client_header()?;
+    let head = format!(
+        "POST /connect HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-packet/1\r\n{}: {context}\r\n{}: 1\r\n\r\n",
+        body.len(),
+        crate::output_admission::HEADER,
+        http_uds::RELAY_HEADER,
+    );
+    stream.write_all(&[head.as_bytes(), &body].concat()).map_err(failed)?;
+    let response = http_uds::read_response_head(&mut stream).map_err(failed)?;
+    if response.status != StatusCode::SWITCHING_PROTOCOLS {
+        return Err(http_uds::upgrade_error(&mut stream, response.status));
+    }
+    Ok(stream)
+}
+
+/// Whether an older process answered that the session is leaving it.
+fn has_left(status: StatusCode, body: &[u8]) -> bool {
+    status == StatusCode::MISDIRECTED_REQUEST
+        || status == StatusCode::CONFLICT && String::from_utf8_lossy(body).contains(super::TRANSFERRING_SUFFIX)
+}
+
+fn relay_request(process: u64, socket: &Path, mut request: PendingHttpRequest, tx: &Sender<Event>) {
+    // Its answer so far, and the rest of it to come. `None` if it has let go
+    // of the session.
+    let answer = (|| -> std::io::Result<Option<(Vec<u8>, SessionStream)>> {
+        let mut upstream = try_connect_session_stream(socket)?;
+        http_uds::write_relayed_request(&mut upstream, &request.request)?;
+        let mut head = http_uds::read_raw_head(&mut upstream)?;
+        let status = http_uds::raw_status(&head)?;
+        let mut body = Vec::new();
+        if status == StatusCode::MISDIRECTED_REQUEST || status == StatusCode::CONFLICT {
+            upstream.read_to_end(&mut body)?;
+            if has_left(status, &body) {
+                return Ok(None);
+            }
+        }
+        head.append(&mut body);
+        Ok(Some((head, upstream)))
+    })();
+    match answer {
+        Ok(Some((start, upstream))) => {
+            let _ = set_stream_write_timeout(&request.stream, None);
+            if request.stream.write_all(&start).is_ok() {
+                pump(request.stream, upstream);
+            }
+        }
+        Ok(None) => {
+            let _ = tx.send(Event::Again(request));
+        }
+        // Said here too, so that the request does not find it again.
+        Err(_) if running(socket).is_none() => {
+            let _ = tx.send(Event::Exited { process });
+            let _ = tx.send(Event::Again(request));
+        }
+        Err(err) => {
+            let message = format!("the process that has the session did not answer: {err}");
+            let _ = http_uds::write_error(&mut request.stream, StatusCode::BAD_GATEWAY, &message);
+        }
+    }
+}
+
+/// Copy both ways until either end closes.
+fn pump(near: SessionStream, far: SessionStream) {
+    let (Ok(mut near_reader), Ok(mut far_writer)) = (near.try_clone(), far.try_clone()) else { return };
+    let _ = thread::Builder::new().name("cleat-relay-in".into()).spawn(move || {
+        let _ = std::io::copy(&mut near_reader, &mut far_writer);
+        shutdown_stream(&far_writer);
+    });
+    let (mut near, mut far) = (near, far);
+    let _ = std::io::copy(&mut far, &mut near);
+    shutdown_stream(&near);
+}
+
+/// One client's connection onward to one older process, for the channels it
+/// opened on sessions there. Channel numbers and frames pass unchanged.
+pub(super) struct Relay {
+    process: u64,
+    to: Sender<PacketFrame>,
+    from: Receiver<PacketFrame>,
+    channels: HashMap<u32, Option<crate::output_admission::OutputLease>>,
+    /// Channels whose program exited; the error that closes them follows.
+    ended: HashSet<u32>,
+}
+
+impl Relay {
+    fn open(process: u64, socket: PathBuf, subscribe: http_uds::PacketSubscribeRequest) -> Self {
+        let (to, outbound) = mpsc::channel::<PacketFrame>();
+        let (inbound, from) = mpsc::channel();
+        let _ = thread::Builder::new().name("cleat-relay-packets".into()).spawn(move || {
+            let mut stream = match connect_packets(&socket, &subscribe) {
+                Ok(stream) => stream,
+                Err(err) => return eprintln!("cleat: relay to an older process: {err}"),
+            };
+            let Ok(mut writer) = stream.try_clone() else { return };
+            let _ = thread::Builder::new().name("cleat-relay-packets-out".into()).spawn(move || {
+                while let Ok(frame) = outbound.recv() {
+                    if frame.write(&mut writer).is_err() {
+                        break;
+                    }
+                }
+                shutdown_stream(&writer);
+            });
+            while let Ok(frame) = PacketFrame::read(&mut stream) {
+                if inbound.send(frame).is_err() {
+                    break;
+                }
+            }
+            shutdown_stream(&stream);
+        });
+        Self { process, to, from, channels: HashMap::new(), ended: HashSet::new() }
+    }
+}
+
+/// Bring one client's relays up to date and pass on what arrived.
+pub(super) fn service_relays(older: &OlderProcesses, client: &mut PacketClient, is_local: impl Fn(&str) -> bool) -> Result<bool, String> {
+    let mut did_work = false;
+    if client.screen_activity_stable_ms.is_some() || client.program_status {
+        let missing: Vec<_> = older
+            .processes
+            .iter()
+            .filter(|process| !client.relays.iter().any(|relay| relay.process == process.id))
+            .filter(|process| process.entries.iter().flat_map(HashMap::keys).any(|id| !older.is_moving(id) && !is_local(id)))
+            .map(|process| (process.id, process.socket.clone()))
+            .collect();
+        if older.pass.is_none() && !older.unlisted() {
+            for (process, socket) in missing {
+                let relay = Relay::open(process, socket, client.subscription());
+                client.relays.push(relay);
+            }
+        }
+    }
+    let mut relays = std::mem::take(&mut client.relays);
+    let mut lost = false;
+    relays.retain_mut(|relay| loop {
+        match relay.from.try_recv() {
+            Ok(frame) => {
+                did_work = true;
+                match pass_on(relay, frame, client, &is_local, older) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        lost = true;
+                        return false;
+                    }
+                    Err(err) => {
+                        eprintln!("cleat: relay from an older process: {err}");
+                        lost = true;
+                        return false;
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => {
+                did_work = true;
+                // A channel's session moved or ended with its process. The
+                // client finds out which by connecting again.
+                lost |= !relay.channels.is_empty();
+                return false;
+            }
+        }
+    });
+    client.relays = relays;
+    if lost {
+        client.disconnect();
+    }
+    Ok(did_work)
+}
+
+/// `false` when a relayed session has moved, so the client has to reconnect.
+fn pass_on(
+    relay: &mut Relay,
+    frame: PacketFrame,
+    client: &mut PacketClient,
+    is_local: &impl Fn(&str) -> bool,
+    older: &OlderProcesses,
+) -> Result<bool, String> {
+    if frame.channel != CHANNEL_CONTROL {
+        if relay.channels.contains_key(&frame.channel) {
+            client.enqueue_frame(&frame)?;
+        }
+        return Ok(true);
+    }
+    match frame.msg_type {
+        MSG_CONTROL_REDIRECT => return Ok(false),
+        MSG_CONTROL_HELLO | MSG_CONTROL_DIRECTORY_SNAPSHOT | MSG_CONTROL_DIRECTORY_DELTA => {}
+        MSG_CONTROL_ERROR => {
+            let error = frame.decode::<ControlError>().map_err(|err| err.to_string())?;
+            if relay.channels.contains_key(&error.channel) {
+                client.enqueue_frame(&frame)?;
+            }
+            if relay.ended.remove(&error.channel) {
+                relay.channels.remove(&error.channel);
+            }
+        }
+        // To the client these sessions join the ones it already knows.
+        MSG_CONTROL_ACTIVITY_SNAPSHOT => {
+            let snapshot = frame.decode::<ActivitySnapshot>().map_err(|err| err.to_string())?;
+            for session in snapshot.sessions.into_iter().filter(|session| !is_local(&session.session_id)) {
+                let event = ActivityEvent::MembershipAdded { session, changed_at_unix_ms: super::unix_time_ms() };
+                client.enqueue_control(MSG_CONTROL_ACTIVITY_EVENT, &event)?;
+            }
+        }
+        MSG_CONTROL_ACTIVITY_EVENT => {
+            let id = match frame.decode::<ActivityEvent>().map_err(|err| err.to_string())? {
+                ActivityEvent::ActivityChanged { session, .. } | ActivityEvent::MembershipAdded { session, .. } => session.session_id,
+                ActivityEvent::MembershipRemoved { session_id, .. } | ActivityEvent::RolesChanged { session_id, .. } => session_id,
+                ActivityEvent::ProgramStatusChanged { session, .. } => session.session_id,
+                _ => return Ok(true),
+            };
+            if !is_local(&id) && !older.is_moving(&id) {
+                client.enqueue_frame(&frame)?;
+            }
+        }
+        MSG_CONTROL_EXIT => {
+            let exit = frame.decode::<ChannelExit>().map_err(|err| err.to_string())?;
+            if relay.channels.contains_key(&exit.channel) {
+                relay.ended.insert(exit.channel);
+                client.enqueue_frame(&frame)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// Pass a client's frame on if its channel is relayed.
+pub(super) fn relay_frame(client: &mut PacketClient, frame: &PacketFrame) -> bool {
+    let closes = frame.channel == CHANNEL_CONTROL && frame.msg_type == MSG_CONTROL_CLOSE_CHANNEL;
+    let channel = if closes { super::controlled_channel(frame) } else { Some(frame.channel) };
+    let Some(channel) = channel.filter(|channel| *channel != CHANNEL_CONTROL) else { return false };
+    let Some(relay) = client.relays.iter_mut().find(|relay| relay.channels.contains_key(&channel)) else { return false };
+    let _ = relay.to.send(frame.clone());
+    if closes {
+        relay.channels.remove(&channel);
+    }
+    true
+}
+
+/// Open a channel on a session that stayed with an older process.
+pub(super) fn open_relayed(
+    older: &OlderProcesses,
+    process: u64,
+    layout: &RuntimeLayout,
+    client: &mut PacketClient,
+    mut requested: WaitingOpen,
+) -> Result<(), String> {
+    let id = requested.open.session_id.clone();
+    let lease = match requested.admission.admit(&client.output_context, layout, &[&id]) {
+        None => {
+            client.waiting_open = Some(requested);
+            return Ok(());
+        }
+        Some(Ok(mut leases)) => leases.remove(&id).flatten(),
+        Some(Err(message)) => {
+            return client.enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel: requested.open.channel, message });
+        }
+    };
+    let Some(socket) = older.socket(process) else {
+        return Err("the session's process has ended".into());
+    };
+    let WaitingOpen { open, default_view, .. } = requested;
+    let channel = open.channel;
+    if client.channels.contains_key(&channel) || client.relays.iter().any(|relay| relay.channels.contains_key(&channel)) {
+        return Err("session channel is already open".into());
+    }
+    let frame = if default_view {
+        PacketFrame::new::<OpenChannel>(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &open)
+    } else {
+        let open = OpenAttachment { channel, session_id: open.session_id, identity: open.identity };
+        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_ATTACHMENT, &open)
+    }
+    .map_err(|err| format!("encode open-channel packet: {err}"))?;
+    let index = client.relays.iter().position(|relay| relay.process == process).unwrap_or_else(|| {
+        client.relays.push(Relay::open(process, socket, client.subscription()));
+        client.relays.len() - 1
+    });
+    let relay = &mut client.relays[index];
+    relay.channels.insert(channel, lease);
+    let _ = relay.to.send(frame);
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_fails_rather_than_leave_out_a_process_that_does_not_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let socket = temp.path().join("older");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        // It accepts, and hangs up without an answer.
+        thread::spawn(move || listener.incoming().for_each(drop));
+        let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+        older.processes.push(Process {
+            id: 1,
+            socket,
+            numbered: None,
+            pid: None,
+            entries: Some(HashMap::new()),
+            unfollowed: None,
+            retire_at: None,
+            retired: false,
+        });
+        let (stream, mut client) = SessionStream::pair().unwrap();
+        let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
+        older.list(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
+        assert_eq!(http_uds::read_response(&mut client).unwrap().status, StatusCode::BAD_GATEWAY);
+    }
+
+    // An update that died left its older process handing over a session. The
+    // next update asks again when that has ended, and not before.
+    #[test]
+    fn a_session_still_being_handed_over_is_asked_for_again_when_that_ends() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let socket = temp.path().join("older");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let (asked, requests) = mpsc::channel();
+        thread::spawn(move || {
+            for (stream, answer) in listener.incoming().zip([StatusCode::CONFLICT, StatusCode::NOT_FOUND]) {
+                let mut stream = stream.unwrap();
+                http_uds::read_http_request_for_test(&mut stream);
+                let _ = http_uds::write_error(&mut stream, answer, &format!("session moving{}", super::super::TRANSFERRING_SUFFIX));
+                asked.send(answer).unwrap();
+            }
+        });
+        let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+        let entry = DirectoryEntry {
+            session_id: "moving".into(),
+            tags: Vec::new(),
+            state: "running".into(),
+            controller_count: 0,
+            watcher_count: 0,
+            controller: None,
+            recreatable: false,
+            cols: 80,
+            rows: 24,
+        };
+        older.processes.push(Process {
+            id: 1,
+            socket,
+            numbered: None,
+            pid: None,
+            entries: Some(HashMap::from([("moving".into(), entry)])),
+            unfollowed: None,
+            retire_at: None,
+            retired: false,
+        });
+        older.pass = Some(Pass::default());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while older.busy.is_empty() {
+            assert!(Instant::now() < deadline);
+            older.service(&layout, |_| false);
+        }
+        assert_eq!(requests.try_iter().count(), 1);
+        for _ in 0..100 {
+            older.service(&layout, |_| false);
+        }
+        assert_eq!(requests.try_iter().count(), 0, "nothing has changed");
+
+        let delta = DirectoryDelta { daemon: None, upserted: Vec::new(), removed_session_ids: vec!["moving".into()] };
+        older.tx.send(Event::Changed { process: 1, delta }).unwrap();
+        while older.pass.is_some() {
+            assert!(Instant::now() < deadline);
+            older.service(&layout, |_| false);
+        }
+        assert!(older.unread.unwrap().stayed.is_empty(), "it has left");
+    }
+}

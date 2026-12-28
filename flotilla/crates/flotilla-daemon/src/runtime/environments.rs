@@ -336,7 +336,13 @@ pub(super) async fn reconcile_provisioned_environment(
     if let Some(agent) = agent.as_ref().filter(|_| receives_host_tools) {
         let context = super::docker::DockerToolContext;
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
-        agent.push_tools(&tools).await?;
+        // Preparing published this release's tools where a container made since #5626 mounts them.
+        // Shim `container-without-tools-mount`: one made before has no such mount and is sent them.
+        let mounted = handle.provisioned_mounts();
+        let mut shared = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
+        if !shared.any(|asset| mounted.iter().any(|mount| mount.environment_path == asset.environment_path)) {
+            agent.push_tools(&tools).await?;
+        }
     }
 
     // Retry the socket even when the interior registry was already adopted.

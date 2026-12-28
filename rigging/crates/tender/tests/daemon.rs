@@ -59,7 +59,14 @@ async fn echoes(mut stream: impl AsyncRead + AsyncWrite + Unpin) {
 }
 
 fn publish_request(id: &PublicationId, endpoint: &Path) -> PublishEndpoint {
-    PublishEndpoint { id: id.clone(), label: Label("echo".into()), display: "Echo".into(), endpoint: endpoint.into(), audience: None }
+    PublishEndpoint {
+        id: id.clone(),
+        label: Label("echo".into()),
+        display: "Echo".into(),
+        endpoint: endpoint.into(),
+        audience: None,
+        needs_caller: false,
+    }
 }
 
 fn trusted(identity: &Identity) -> TrustedInstance {

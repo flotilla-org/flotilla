@@ -129,6 +129,7 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         display: String::new(),
         endpoint: first.main_socket(),
         audience: None,
+        needs_caller: false,
     };
     first.account_tender().publish(&published).await;
 
@@ -263,6 +264,7 @@ async fn a_host_whose_fleet_lists_no_homes_serves_only_its_own_machine() {
         display: String::new(),
         endpoint: host.main_socket(),
         audience: None,
+        needs_caller: false,
     };
     host.account_tender().publish(&published).await;
     let refused = refusal(&bound_to(&member, &side_door).await).await.expect("the trusted member is refused");

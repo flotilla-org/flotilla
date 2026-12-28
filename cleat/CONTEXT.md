@@ -76,23 +76,22 @@ longer pinned to one child process). Survives client restarts.
 _Avoid_: "one daemon per session" (the historical 1:1 model; a daemon now hosts a
 set of sessions).
 
-Daemons are **named** (default: `default`). A **generation** is a daemon's coarse
-epoch: a positive integer, increasing per logical name. The physical directory
-is `<root>/<name>@<generation>/`; `<root>/<name>` aliases the current generation
-(a Unix symlink or Windows text file). Creates target the current generation;
-session-id lookups search generations and refuse multiple live claims. Explicit
-`--server name@N` selects one generation. Ambient coordinates retain the logical
-name. Auto-start advances only after death, never alongside a live current host.
-Live legacy directories remain at their original path; dead ones adopt generation 1.
-The socket derives from the physical generation. A
-daemon auto-starts on first use of its name and, when it hosts no sessions, lingers
+Daemons are **named** (default: `default`), and the name is the whole address: a
+daemon has one directory, `<root>/<name>/`, and one public `socket` in it. While
+an update runs, more than one **process** serves the daemon: the newest answers
+at the address, takes over the sessions of the older ones, and relays requests
+for any session that has yet to move or can't. Processes are told apart by pid
+only, inside Cleat; no address or environment names one.
+_Avoid_: "generation" (the number that used to be part of a daemon's name, and
+still appears in the import of roots that have `<name>@N` directories).
+A daemon auto-starts on first use of its name and, when it hosts no sessions, lingers
 for a grace period before exiting (kills the empty-teardown race without leaving a
 resident process forever). A daemon is an **isolation boundary** — analogous to a
 k8s namespace: separate project checkouts, an agent loop's process backing, test
 scratch space. It is *not* an organizational grouping mechanism.
 
 **Hosting epoch**:
-A session's hosting incarnation, distinct from its daemon's generation. Stored as
+A session's hosting incarnation, distinct from the process that hosts it. Stored as
 a positive integer in `<session directory>/epoch`, initially 1 and interpreted
 as 1 when absent. Each Transfer advances it by one at commit; a holder that
 states an older epoch is stale and its mutating operations are refused.
@@ -106,13 +105,6 @@ addressing. Daemon *discovery* (enumerating daemons at well-known state roots
 plus the ambient root) is best-effort convenience, never exhaustive: private
 daemons (e.g. temp-dir state in a test suite) legitimately exist outside it, and
 each daemon's Directory remains the only authority on its sessions.
-
-**Output source daemon** (`CLEAT_OUTPUT_DAEMON`):
-The physical daemon generation hosting the containing session, exported by the
-daemon for output-cycle admission. Unlike logical `CLEAT_DAEMON` command
-targeting, this coordinate stays pinned across a generation switch (including
-`name@legacy` for legacy directories). Together with `CLEAT_RUNTIME_DIR` and
-`CLEAT_SESSION`, it identifies the source of a local output relationship.
 
 **Sibling session**:
 A session launched into the same daemon as an existing source session, thereby

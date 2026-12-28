@@ -578,7 +578,15 @@ mod tests {
         let publication = PublicationId::new("vessel/v", "cleat/default");
         let label = Label("cleat".into());
         Event::Binding {
-            binding: BindingEntry { publication, label, display: String::new(), local_endpoint: "/here".into(), protection: None, state },
+            binding: BindingEntry {
+                publication,
+                label,
+                display: String::new(),
+                local_endpoint: "/here".into(),
+                protection: None,
+                unnamed: None,
+                state,
+            },
         }
     }
 

@@ -280,6 +280,7 @@ impl CleatPublisher {
                 display: daemon.display.clone(),
                 endpoint,
                 audience: Some(audience.clone()),
+                needs_caller: false,
             };
             match self.tender.publish(&control, &epoch, request).await {
                 Ok(publication) => {

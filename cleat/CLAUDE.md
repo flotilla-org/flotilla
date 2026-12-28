@@ -30,8 +30,7 @@ buck2 kill   # a running Buck daemon keeps the environment it started with
 env -u CLEAT_SESSION -u CLEAT_DAEMON -u CLEAT_OUTPUT_DAEMON -u CLEAT_RUNTIME_DIR buck2 test //cleat:
 ```
 
-An older enclosing daemon can otherwise cause attach tests to fail with
-`physical source daemon coordinate missing; restart the containing session with an upgraded daemon`.
+Otherwise a test's commands address the enclosing session's daemon and state root.
 This is inherited environment state, separate from the lifecycle failures below;
 the command still runs every test.
 

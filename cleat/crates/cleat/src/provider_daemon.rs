@@ -25,7 +25,7 @@
 //! operations there. The caller's channel id and slot stay valid.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     io::Write,
     path::PathBuf,
     sync::{
@@ -38,11 +38,10 @@ use std::{
 
 use cleat_protocol::{
     packet::{
-        ChannelExit, ChannelRedirect, ChannelRole, ControlError, ControlHello, DirectoryDelta, DirectoryEntry, DirectorySnapshot,
-        OpenChannel, PacketFrame, RenderPacket, SessionRedirect, CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA,
-        MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL,
-        MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
-        PROTOCOL_VERSION,
+        ChannelExit, ChannelRole, ControlError, ControlHello, DirectoryDelta, DirectoryEntry, DirectorySnapshot, OpenChannel, PacketFrame,
+        RenderPacket, CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
+        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_CONTROL_REDIRECT, MSG_SESSION_ACK,
+        MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE, PROTOCOL_VERSION,
     },
     protocol::AttachmentIdentity,
     provider::{
@@ -65,6 +64,11 @@ pub(crate) type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
 
 const RECONNECT_BACKOFF_START: Duration = Duration::from_millis(100);
 const RECONNECT_BACKOFF_MAX: Duration = Duration::from_secs(2);
+/// How often in a row a command may connect and end again at once, each time
+/// without an error, before that counts as one.
+const COMMAND_RETRIES: u32 = 5;
+/// A connection that held this long was not one of those.
+const COMMAND_SETTLED: Duration = Duration::from_secs(2);
 const BACKOFF_POLL_STEP: Duration = Duration::from_millis(10);
 /// A panic in one client callback must not turn every later provider call into
 /// another panic. The protected values use exception-safe standard collection
@@ -439,19 +443,20 @@ impl DirectoryState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Transport {
     /// The daemon socket under the connection's runtime layout. Reconnects
-    /// with backoff and follows transferred sessions to other local daemons.
+    /// with backoff.
     Runtime,
     /// An explicit Unix socket for a forwarded or remote daemon. Reconnects
     /// with backoff; never discovers, starts or recovers a local daemon.
     UnixSocket(PathBuf),
-    /// A command whose stdin and stdout carry the packet stream. It is
-    /// spawned once; a failure or exit is reported, not retried.
+    /// A command whose stdin and stdout carry the packet stream. It is started
+    /// again when it ends without an error, as `cleat proxy` does when an
+    /// update of the daemon closes the connection. A failed one is not.
     Command(Vec<String>),
 }
 
 impl Transport {
     /// A transport to a daemon this process cannot manage: sessions can be
-    /// attached but not created, ended, transferred or followed.
+    /// attached but not created, ended or transferred.
     pub(crate) fn is_remote(&self) -> bool {
         !matches!(self, Transport::Runtime)
     }
@@ -477,7 +482,7 @@ pub(crate) struct TransportStatus {
     /// The daemon's output-admission warning, e.g. that cycle protection does
     /// not cover remote relationships. Never part of the rendered content.
     pub warning: Option<String>,
-    /// False once a command transport has failed: it is not respawned.
+    /// False once a command transport is no longer started again.
     pub retrying: bool,
 }
 
@@ -545,8 +550,9 @@ impl CommandChild {
     }
 
     /// Why the command stopped carrying the stream: its last stderr line, or
-    /// its exit status. Waits briefly for it to exit on its own, then kills it.
-    fn reason(&mut self) -> String {
+    /// its exit status; and whether it ended without an error. Waits briefly for
+    /// it to exit on its own, then kills it.
+    fn end(&mut self) -> (String, bool) {
         let deadline = Instant::now() + COMMAND_EXIT_GRACE;
         let status = loop {
             match self.child.try_wait() {
@@ -557,14 +563,12 @@ impl CommandChild {
             }
         };
         self.stop();
+        let clean = status.as_ref().is_ok_and(|status| status.success());
         let stderr = recover_lock(&self.stderr).clone();
         if let Some(line) = stderr.lines().rev().map(str::trim).find(|line| !line.is_empty()) {
-            return line.to_string();
+            return (line.to_string(), clean);
         }
-        match status {
-            Ok(status) => format!("transport command exited ({status})"),
-            Err(reason) => reason,
-        }
+        (status.map_or_else(|reason| reason, |status| format!("transport command exited ({status})")), clean)
     }
 
     fn stop(&mut self) {
@@ -587,8 +591,9 @@ struct ConnectionState {
     next_channel: u32,
     channels: HashMap<u32, Arc<Mutex<ChannelSlot>>>,
     directory: DirectoryState,
-    /// Redirects received for channels whose close has not arrived yet.
-    pending_redirects: HashMap<u32, SessionRedirect>,
+    /// Channels a daemon of the previous release said it is about to close
+    /// because their session moved.
+    moved: HashSet<u32>,
     /// The current connection speaks the views protocol.
     views: bool,
 }
@@ -602,13 +607,6 @@ fn viewless_unsupported() -> String {
 
 fn views_unsupported() -> String {
     format!("the daemon predates views (protocol {}); open another session handle instead", cleat_protocol::packet::VIEWS_PROTOCOL_VERSION)
-}
-
-/// Where a redirected channel lives now.
-#[derive(Clone)]
-struct ChannelRoute {
-    connection: Arc<DaemonConnection>,
-    channel: u32,
 }
 
 /// One multiplexed packet connection to a named daemon, shared by every
@@ -627,14 +625,10 @@ pub(crate) struct DaemonConnection {
     writer: Mutex<Option<SessionStream>>,
     state: Mutex<ConnectionState>,
     reader: Mutex<Option<JoinHandle<()>>>,
-    /// Redirected channels, by the caller's channel id. Never held across a
-    /// call into the routed connection.
-    routes: Mutex<HashMap<u32, ChannelRoute>>,
-    /// One connection per daemon that redirected channels moved to.
-    followers: Mutex<HashMap<(std::path::PathBuf, String), Arc<DaemonConnection>>>,
 }
 
 impl DaemonConnection {
+    #[cfg(any(unix, test))]
     pub(crate) fn open(layout: RuntimeLayout, selectors: Vec<String>, wake: WakeFn) -> Arc<Self> {
         Self::open_with_transport(layout, Transport::Runtime, selectors, wake)
     }
@@ -658,12 +652,10 @@ impl DaemonConnection {
                 next_channel: 1,
                 channels: HashMap::new(),
                 directory: DirectoryState::default(),
-                pending_redirects: HashMap::new(),
+                moved: HashSet::new(),
                 views: false,
             }),
             reader: Mutex::new(None),
-            routes: Mutex::new(HashMap::new()),
-            followers: Mutex::new(HashMap::new()),
         });
         let thread_connection = Arc::clone(&connection);
         let handle = std::thread::Builder::new()
@@ -688,35 +680,6 @@ impl DaemonConnection {
 
     pub(crate) fn is_connected(&self) -> bool {
         self.state.lock().map(|state| state.connected).unwrap_or(false)
-    }
-
-    /// Connectivity of the daemon that currently hosts `channel`'s session.
-    pub(crate) fn channel_connected(&self, channel: u32) -> bool {
-        match self.route(channel) {
-            Some(route) => route.connection.channel_connected(route.channel),
-            None => self.is_connected(),
-        }
-    }
-
-    pub(crate) fn channel_layout(&self, channel: u32) -> RuntimeLayout {
-        match self.route(channel) {
-            Some(route) => route.connection.channel_layout(route.channel),
-            None => {
-                let generation = self.with_directory(|directory| directory.daemon.as_ref().and_then(|daemon| daemon.generation));
-                match generation {
-                    Some(generation) => self
-                        .layout
-                        .clone()
-                        .with_daemon(format!("{}@{generation}", self.layout.logical_name()))
-                        .unwrap_or_else(|_| self.layout.clone()),
-                    None => self.layout.resolved().unwrap_or_else(|_| self.layout.clone()),
-                }
-            }
-        }
-    }
-
-    fn route(&self, channel: u32) -> Option<ChannelRoute> {
-        recover_lock(&self.routes).get(&channel).cloned()
     }
 
     pub(crate) fn with_directory<R>(&self, read: impl FnOnce(&DirectoryState) -> R) -> R {
@@ -778,52 +741,10 @@ impl DaemonConnection {
         channel
     }
 
-    /// Follow a transferred session: re-home the channel's slot on the new
-    /// daemon, re-requesting the roles its views last held.
-    fn follow_redirect(&self, channel: u32, slot: Arc<Mutex<ChannelSlot>>, redirect: SessionRedirect) {
-        if self.transport.is_remote() {
-            recover_lock(&slot).closed =
-                Some(format!("session {} moved to daemon {}; remote transports do not follow it", redirect.session_id, redirect.daemon));
-            return;
-        }
-        if let Some(reason) = redirect.current_incompatibility() {
-            recover_lock(&slot).closed = Some(reason);
-            return;
-        }
-        let layout = match RuntimeLayout::new(redirect.runtime_root.clone().into()).with_daemon(redirect.daemon.clone()) {
-            Ok(layout) => layout,
-            Err(err) => {
-                recover_lock(&slot).closed = Some(format!("session {} moved to an invalid address: {err}", redirect.session_id));
-                return;
-            }
-        };
-        {
-            let mut slot = recover_lock(&slot);
-            // The grant died with the old host; the role it held is re-requested.
-            for view in slot.views.values_mut() {
-                if let Some(role) = view.granted_role {
-                    view.desired_role = role;
-                }
-            }
-            slot.reset_for_reopen();
-        }
-        let follower = {
-            let mut followers = recover_lock(&self.followers);
-            let key = (layout.root().to_path_buf(), layout.daemon_name().to_string());
-            Arc::clone(followers.entry(key).or_insert_with(|| DaemonConnection::open(layout, Vec::new(), Arc::clone(&self.wake))))
-        };
-        recover_lock(&self.state).channels.remove(&channel);
-        let routed = follower.register_slot(slot);
-        recover_lock(&self.routes).insert(channel, ChannelRoute { connection: follower, channel: routed });
-    }
-
     /// Open another view on an attachment. The view is opened now when the
     /// daemon serves views, or on the next connect; on a daemon that predates
     /// views it reports why it is closed.
     pub(crate) fn open_view(&self, channel: u32, geometry: TerminalResizeEvent, role: ChannelRole) -> Option<u32> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.open_view(route.channel, geometry, role);
-        }
         let (slot, connected, views) = {
             let state = recover_lock(&self.state);
             (state.channels.get(&channel).cloned()?, state.connected, state.views)
@@ -851,9 +772,6 @@ impl DaemonConnection {
     /// Close one view; the attachment and its other views stay open. The
     /// default view of a daemon that predates views cannot be closed.
     pub(crate) fn close_view(&self, channel: u32, view: u32) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.close_view(route.channel, view);
-        }
         let (slot, connected, views) = {
             let state = recover_lock(&self.state);
             (state.channels.get(&channel).cloned().ok_or("session channel is closed")?, state.connected, state.views)
@@ -878,9 +796,6 @@ impl DaemonConnection {
     /// Request a role change (take=true requests exclusive control and demotes
     /// the other controllers). The grant arrives asynchronously as a RoleState.
     pub(crate) fn request_role(&self, channel: u32, view: u32, role: ChannelRole, take: bool) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.request_role(route.channel, view, role, take);
-        }
         {
             let state = recover_lock(&self.state);
             if let Some(slot) = state.channels.get(&channel) {
@@ -897,10 +812,6 @@ impl DaemonConnection {
     }
 
     pub(crate) fn close_session_channel(&self, channel: u32) {
-        let route = recover_lock(&self.routes).remove(&channel);
-        if let Some(route) = route {
-            return route.connection.close_session_channel(route.channel);
-        }
         let removed = {
             let mut state = recover_lock(&self.state);
             state.channels.remove(&channel)
@@ -917,9 +828,6 @@ impl DaemonConnection {
     }
 
     pub(crate) fn send_input(&self, channel: u32, view: u32, event: TerminalInputEvent) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.send_input(route.channel, view, event);
-        }
         let state = recover_lock(&self.state);
         if !state.connected {
             return Err("daemon connection is down; input was not sent".into());
@@ -947,23 +855,14 @@ impl DaemonConnection {
     }
 
     pub(crate) fn send_resize(&self, channel: u32, view: u32, cols: u16, rows: u16) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.send_resize(route.channel, view, cols, rows);
-        }
         self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols, rows }))
     }
 
     pub(crate) fn size_policy(&self, channel: u32, fixed: Option<cleat_protocol::packet::Resize>) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.size_policy(route.channel, fixed);
-        }
         self.send_frame_result(PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY, &fixed))
     }
 
     pub(crate) fn send_viewport(&self, channel: u32, view: u32, command: cleat_protocol::provider::ViewportCommand) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.send_viewport(route.channel, view, command);
-        }
         self.send_view_frame(
             view,
             PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_VIEWPORT, &cleat_protocol::packet::Viewport { command }),
@@ -971,9 +870,6 @@ impl DaemonConnection {
     }
 
     pub(crate) fn send_ack(&self, channel: u32, ack: RenderAck) -> Result<(), String> {
-        if let Some(route) = self.route(channel) {
-            return route.connection.send_ack(route.channel, ack);
-        }
         match ack {
             RenderAck::Channel(generation) => {
                 self.send_frame_result(PacketFrame::new(channel, MSG_SESSION_ACK, &cleat_protocol::packet::Ack { generation }))
@@ -1089,10 +985,6 @@ impl DaemonConnection {
     }
 
     pub(crate) fn shutdown(&self) {
-        let followers: Vec<_> = recover_lock(&self.followers).drain().map(|(_, follower)| follower).collect();
-        for follower in followers {
-            follower.shutdown();
-        }
         self.stop.store(true, Ordering::SeqCst);
         if let Some(stream) = recover_lock(&self.writer).take() {
             shutdown_stream(&stream);
@@ -1112,6 +1004,7 @@ impl DaemonConnection {
 
     fn reader_loop(self: Arc<Self>) {
         let mut backoff = RECONNECT_BACKOFF_START;
+        let mut quick_ends = 0;
         while !self.stop.load(Ordering::SeqCst) {
             match self.connect() {
                 Ok(Connected { mut stream, directory, warning, views }) => {
@@ -1129,19 +1022,23 @@ impl DaemonConnection {
                     if !self.install_connection(&stream, directory, views) {
                         continue;
                     }
+                    let connected_at = Instant::now();
                     self.read_until_disconnect(&mut stream);
                     self.teardown_connection();
                     if let Transport::Command(_) = self.transport {
-                        let reason = self.command_reason().unwrap_or_else(|| "transport command closed the stream".into());
-                        self.give_up(reason);
-                        return;
+                        quick_ends = if connected_at.elapsed() >= COMMAND_SETTLED { 0 } else { quick_ends + 1 };
+                        let (reason, clean) = self.command_end().unwrap_or_else(|| ("transport command closed the stream".into(), false));
+                        if !clean || quick_ends >= COMMAND_RETRIES {
+                            self.give_up(reason);
+                            return;
+                        }
+                        recover_lock(&self.status).error = Some(reason);
                     }
                 }
                 Err(err) => {
                     if let Transport::Command(_) = self.transport {
                         // The command's own explanation beats a generic EOF.
-                        let reason = self.command_reason().unwrap_or(err);
-                        self.give_up(reason);
+                        self.give_up(self.command_end().map_or(err, |(reason, _)| reason));
                         return;
                     }
                     recover_lock(&self.status).error = Some(err);
@@ -1152,30 +1049,30 @@ impl DaemonConnection {
         }
     }
 
+    /// Provider connections declare virtual placements and views, and keep the
+    /// admission warning for [`TransportStatus`] instead of printing it.
     fn connect(&self) -> Result<Connected, String> {
-        match &self.transport {
-            Transport::Runtime => connect_declared(
-                try_connect_session_stream(&self.layout.socket_path()),
-                &self.layout.socket_path().display().to_string(),
-                &self.selectors,
-                &crate::output_admission::client_header()?,
-            ),
-            Transport::UnixSocket(path) => connect_declared(
-                try_connect_session_stream(path),
-                &path.display().to_string(),
-                &self.selectors,
-                &crate::output_admission::remote_client_header()?,
-            ),
+        let context = match &self.transport {
+            Transport::Runtime => crate::output_admission::client_header()?,
+            _ => crate::output_admission::remote_client_header()?,
+        };
+        let connect = || match &self.transport {
+            Transport::Runtime => crate::session::connect_daemon(&self.layout)
+                .map_err(|err| format!("connect {}: {err}", self.layout.socket_path().display())),
+            Transport::UnixSocket(path) => try_connect_session_stream(path).map_err(|err| format!("connect {}: {err}", path.display())),
             Transport::Command(argv) => {
                 let (stream, command) = CommandChild::spawn(argv)?;
-                *recover_lock(&self.command) = Some(command);
-                connect_declared(Ok(stream), &argv.join(" "), &self.selectors, &crate::output_admission::remote_client_header()?)
+                if let Some(mut earlier) = recover_lock(&self.command).replace(command) {
+                    earlier.stop();
+                }
+                Ok(stream)
             }
-        }
+        };
+        upgrade_packet_stream(connect, &self.selectors, &context, true, true)
     }
 
-    fn command_reason(&self) -> Option<String> {
-        recover_lock(&self.command).take().map(|mut command| command.reason())
+    fn command_end(&self) -> Option<(String, bool)> {
+        recover_lock(&self.command).take().map(|mut command| command.end())
     }
 
     /// A command transport failed: report why and stay disconnected.
@@ -1201,6 +1098,7 @@ impl DaemonConnection {
         let reopen: Vec<(u32, Arc<Mutex<ChannelSlot>>)> = {
             let mut state = recover_lock(&self.state);
             state.connected = true;
+            state.moved.clear();
             state.views = views;
             state.directory.replace(snapshot);
             state
@@ -1240,6 +1138,14 @@ impl DaemonConnection {
         }
     }
 
+    /// Give up the current connection for a new one to the same address, where
+    /// every open channel is opened again.
+    fn reconnect(&self) {
+        if let Some(stream) = recover_lock(&self.writer).take() {
+            shutdown_stream(&stream);
+        }
+    }
+
     /// Close the failed asset channel on both peers, releasing pending transfers.
     fn fail_image_channel(&self, channel: u32, message: String) {
         let slot = recover_lock(&self.state).channels.get(&channel).cloned();
@@ -1275,8 +1181,10 @@ impl DaemonConnection {
                 }
             }
             (CHANNEL_CONTROL, MSG_CONTROL_REDIRECT) => {
-                if let Ok(redirect) = frame.decode::<ChannelRedirect>() {
-                    recover_lock(&self.state).pending_redirects.insert(redirect.channel, redirect.redirect);
+                // The channel comes first. The rest names the session's new
+                // address, which for this daemon is the one it already has.
+                if let Ok((channel, _)) = postcard::take_from_bytes::<u32>(&frame.payload) {
+                    recover_lock(&self.state).moved.insert(channel);
                 }
             }
             (CHANNEL_CONTROL, MSG_CONTROL_EXIT) => {
@@ -1289,20 +1197,20 @@ impl DaemonConnection {
             }
             (CHANNEL_CONTROL, MSG_CONTROL_ERROR) => {
                 if let Ok(error) = frame.decode::<ControlError>() {
-                    let (slot, redirect) = {
+                    let slot = {
                         let mut state = recover_lock(&self.state);
-                        let redirect = state.pending_redirects.remove(&error.channel);
-                        (state.channels.get(&error.channel).cloned(), redirect)
+                        if state.moved.remove(&error.channel) {
+                            drop(state);
+                            self.reconnect();
+                            return;
+                        }
+                        state.channels.get(&error.channel).cloned()
                     };
                     if let Some(slot) = slot {
-                        match redirect {
-                            Some(redirect) => self.follow_redirect(error.channel, slot, redirect),
-                            None => {
-                                let mut slot = recover_lock(&slot);
-                                slot.clipboard.clear();
-                                slot.closed = Some(error.message);
-                            }
-                        }
+                        let mut slot = recover_lock(&slot);
+                        slot.clipboard.clear();
+                        slot.closed = Some(error.message);
+                        drop(slot);
                         (self.wake)();
                     }
                 }
@@ -1520,66 +1428,76 @@ struct Connected {
 /// Client half of the daemon-scoped `/connect` upgrade: HTTP upgrade dance,
 /// protocol hello, initial directory snapshot.
 pub(crate) fn connect_packet_stream(layout: &RuntimeLayout, selectors: &[String]) -> Result<(SessionStream, DirectorySnapshot), String> {
-    connect_packet_endpoint(&layout.socket_path(), selectors, &crate::output_admission::client_header()?)
+    let connect = || crate::session::connect_daemon(layout).map_err(|err| format!("connect {}: {err}", layout.socket_path().display()));
+    connect_command_line(connect, selectors, &crate::output_admission::client_header()?)
 }
 
 /// Connect without runtime discovery, session metadata, startup, or recovery.
-/// A command-line client: the admission warning goes to stderr.
 pub(crate) fn connect_packet_endpoint(
     socket_path: &std::path::Path,
     selectors: &[String],
     output_context: &str,
 ) -> Result<(SessionStream, DirectorySnapshot), String> {
-    let connected = upgrade_packet_stream(
-        try_connect_session_stream(socket_path).map_err(|err| format!("connect {}: {err}", socket_path.display()))?,
-        selectors,
-        output_context,
-        false,
-        false,
-    )?;
+    let connect = || try_connect_session_stream(socket_path).map_err(|err| format!("connect {}: {err}", socket_path.display()));
+    connect_command_line(connect, selectors, output_context)
+}
+
+/// For a command-line client: the admission warning goes to stderr.
+fn connect_command_line(
+    connect: impl Fn() -> Result<SessionStream, String>,
+    selectors: &[String],
+    output_context: &str,
+) -> Result<(SessionStream, DirectorySnapshot), String> {
+    let connected = upgrade_packet_stream(connect, selectors, output_context, false, false)?;
     if let Some(warning) = &connected.warning {
         eprintln!("cleat: warning: {warning}");
     }
     Ok((connected.stream, connected.directory))
 }
 
-/// Provider connections declare virtual placements and views, and keep the
-/// admission warning for [`TransportStatus`] instead of printing it.
-fn connect_declared(
-    stream: std::io::Result<SessionStream>,
-    endpoint: &str,
-    selectors: &[String],
+/// Upgrade a connection to the packet protocol. A process that a newer one has
+/// replaced says so, and the same address then leads to the newer one.
+pub(crate) fn upgrade_newest(
+    connect: impl Fn() -> Result<SessionStream, String>,
+    subscribe: &http_uds::PacketSubscribeRequest,
     output_context: &str,
-) -> Result<Connected, String> {
-    let stream = stream.map_err(|err| format!("connect {endpoint}: {err}"))?;
-    upgrade_packet_stream(stream, selectors, output_context, true, true)
+) -> Result<(SessionStream, http_uds::HttpResponse), String> {
+    let body = serde_json::to_vec(subscribe).map_err(|err| format!("serialize packet subscribe request: {err}"))?;
+    let head = format!(
+        "POST /connect HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-packet/1\r\nx-cleat-output-context: {output_context}\r\n\r\n",
+        body.len()
+    );
+    let request = [head.as_bytes(), &body].concat();
+    for attempt in 0.. {
+        let mut stream = connect()?;
+        stream.write_all(&request).map_err(|err| format!("write packet upgrade request: {err}"))?;
+        let response = http_uds::read_response_head(&mut stream).map_err(|err| format!("read packet upgrade response: {err}"))?;
+        if response.status == StatusCode::SWITCHING_PROTOCOLS {
+            return Ok((stream, response));
+        }
+        if response.status != StatusCode::MISDIRECTED_REQUEST || attempt == 3 {
+            return Err(http_uds::upgrade_error(&mut stream, response.status));
+        }
+    }
+    unreachable!("the last attempt returns")
 }
 
 fn upgrade_packet_stream(
-    mut stream: SessionStream,
+    connect: impl Fn() -> Result<SessionStream, String>,
     selectors: &[String],
     output_context: &str,
     virtual_placements: bool,
     views: bool,
 ) -> Result<Connected, String> {
-    let body = serde_json::to_vec(&http_uds::PacketSubscribeRequest {
+    let subscribe = http_uds::PacketSubscribeRequest {
         recognizer_roles: false,
         program_status: false,
         selectors: selectors.to_vec(),
         screen_activity_stable_ms: None,
         virtual_placements,
         views,
-    })
-    .map_err(|err| format!("serialize packet subscribe request: {err}"))?;
-    let head = format!(
-        "POST /connect HTTP/1.1\r\nHost: cleat\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: Upgrade\r\nUpgrade: cleat-packet/1\r\nx-cleat-output-context: {output_context}\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(&[head.as_bytes(), &body].concat()).map_err(|err| format!("write packet upgrade request: {err}"))?;
-    let response = http_uds::read_response_head(&mut stream).map_err(|err| format!("read packet upgrade response: {err}"))?;
-    if response.status != StatusCode::SWITCHING_PROTOCOLS {
-        return Err(http_uds::upgrade_error(&mut stream, response.status));
-    }
+    };
+    let (mut stream, response) = upgrade_newest(connect, &subscribe, output_context)?;
     let warning = response.output_warning.clone();
 
     let hello = PacketFrame::read(&mut stream).map_err(|err| format!("read packet hello: {err}"))?;
@@ -1991,99 +1909,6 @@ mod tests {
         assert_eq!((input.channel, input.msg_type), (channel, MSG_SESSION_INPUT));
         assert_eq!(input.decode::<Input>().expect("input payload"), Input { event: TerminalInputEvent::RawBytes(b"fresh".to_vec()) });
 
-        connection.shutdown();
-    }
-
-    fn role_state(role: ChannelRole) -> cleat_protocol::packet::RoleState {
-        cleat_protocol::packet::RoleState {
-            clipboard_writes: false,
-            role,
-            controller: None,
-            denial_reason: None,
-            participants: Vec::new(),
-            exclusive: None,
-            fixed_size: None,
-        }
-    }
-
-    fn redirect_to(layout: &RuntimeLayout, session_id: &str, protocol_version: u16) -> SessionRedirect {
-        SessionRedirect {
-            session_id: session_id.to_string(),
-            address: format!("daemon:{}", layout.daemon_name()),
-            runtime_root: layout.root().display().to_string(),
-            daemon: layout.daemon_name().to_string(),
-            hosting_epoch: 2,
-            protocol_version,
-            min_supported_version: protocol_version,
-        }
-    }
-
-    fn send_redirect_and_close(server: &mut SessionStream, channel: u32, redirect: SessionRedirect) {
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_REDIRECT, &ChannelRedirect { channel, redirect }).unwrap().write(server).unwrap();
-        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_ERROR, &ControlError { channel, message: "session alpha moved".to_string() })
-            .unwrap()
-            .write(server)
-            .unwrap();
-    }
-
-    #[test]
-    fn redirected_channel_reopens_at_the_new_daemon_with_its_role() {
-        let (_source_temp, source) = test_layout();
-        let (_target_temp, target) = test_layout();
-        let source_daemon = FakeDaemon::bind(&source);
-        let target_daemon = FakeDaemon::bind(&target);
-        let connection = DaemonConnection::open(source, Vec::new(), Arc::new(|| {}));
-        let mut server = source_daemon.accept(vec![directory_entry("alpha")]);
-        wait_until(|| connection.is_connected());
-        let identity = AttachmentIdentity { kind: cleat_protocol::protocol::AttachmentKind::Tool, name: "driver".into() };
-        let (channel, slot) = connection.open_session_channel("alpha".into(), geometry(90, 30), ChannelRole::Controller, identity.clone());
-        let _open = PacketFrame::read(&mut server).unwrap();
-        let _resize = PacketFrame::read(&mut server).unwrap();
-        PacketFrame::new(channel, MSG_SESSION_ROLE, &role_state(ChannelRole::Controller)).unwrap().write(&mut server).unwrap();
-        wait_until(|| recover_lock(&slot).view_mut(0).unwrap().granted_role == Some(ChannelRole::Controller));
-
-        send_redirect_and_close(&mut server, channel, redirect_to(&target, "alpha", PROTOCOL_VERSION));
-        let mut moved = target_daemon.accept(vec![directory_entry("alpha")]);
-        let open = PacketFrame::read(&mut moved).expect("reopen at the new daemon");
-        let open = open.decode::<OpenChannel>().unwrap();
-        assert_eq!((open.session_id.as_str(), open.role, open.take, open.identity), ("alpha", ChannelRole::Controller, false, identity));
-        let resize = PacketFrame::read(&mut moved).unwrap();
-        assert_eq!(resize.decode::<Input>().unwrap().event, TerminalInputEvent::Resize(geometry(90, 30)));
-        PacketFrame::new(open.channel, MSG_SESSION_ROLE, &role_state(ChannelRole::Controller)).unwrap().write(&mut moved).unwrap();
-        PacketFrame::new(open.channel, MSG_SESSION_RENDER, &RenderPacket::live(render_update(3))).unwrap().write(&mut moved).unwrap();
-        wait_until(|| {
-            let mut slot = recover_lock(&slot);
-            slot.view_mut(0).unwrap().granted_role == Some(ChannelRole::Controller) && slot.view_mut(0).unwrap().pending.is_some()
-        });
-        assert!(recover_lock(&slot).closed.is_none());
-        assert!(connection.channel_connected(channel));
-
-        // The caller's channel id keeps working: input reaches the new host.
-        connection.send_input(channel, 0, TerminalInputEvent::RawBytes(b"after".to_vec())).unwrap();
-        let input = PacketFrame::read(&mut moved).unwrap();
-        assert_eq!((input.channel, input.msg_type), (open.channel, MSG_SESSION_INPUT));
-        assert_eq!(input.decode::<Input>().unwrap().event, TerminalInputEvent::RawBytes(b"after".to_vec()));
-        connection.close_session_channel(channel);
-        let close = PacketFrame::read(&mut moved).unwrap();
-        assert_eq!(close.decode::<cleat_protocol::packet::CloseChannel>().unwrap().channel, open.channel);
-        connection.shutdown();
-    }
-
-    #[test]
-    fn a_redirect_to_an_incompatible_protocol_closes_the_channel_with_the_reason() {
-        let (_source_temp, source) = test_layout();
-        let (_target_temp, target) = test_layout();
-        let source_daemon = FakeDaemon::bind(&source);
-        let connection = DaemonConnection::open(source, Vec::new(), Arc::new(|| {}));
-        let mut server = source_daemon.accept(vec![directory_entry("alpha")]);
-        wait_until(|| connection.is_connected());
-        let (channel, slot) =
-            connection.open_session_channel("alpha".into(), geometry(80, 24), ChannelRole::Watcher, AttachmentIdentity::default());
-        let _open = PacketFrame::read(&mut server).unwrap();
-        send_redirect_and_close(&mut server, channel, redirect_to(&target, "alpha", PROTOCOL_VERSION + 1));
-        wait_until(|| recover_lock(&slot).closed.is_some());
-        let reason = recover_lock(&slot).closed.clone().unwrap();
-        assert!(reason.contains(&format!("speaking protocol {}", PROTOCOL_VERSION + 1)), "{reason}");
         connection.shutdown();
     }
 

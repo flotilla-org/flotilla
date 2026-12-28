@@ -32,7 +32,7 @@ impl Fixture {
             .unwrap();
         let service = SessionService::new(RuntimeLayout::new(temp.path().into()));
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !temp.path().join("default@1/socket").exists() {
+        while !temp.path().join("default/socket").exists() {
             assert!(Instant::now() < deadline, "daemon did not start");
             std::thread::sleep(Duration::from_millis(10));
         }
