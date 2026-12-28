@@ -10,23 +10,12 @@ const headers = (page: Page) => page.getByRole("grid").getByRole("columnheader")
 
 const offsets = (page: Page) => scroller(page).evaluate((el) => ({ left: el.scrollLeft, top: el.scrollTop }));
 
-/** Starts a smooth scroll by the given distance and waits for the offsets to stop moving. */
-async function smoothScrollBy(page: Page, left: number, top: number) {
-  await scroller(page).evaluate((el, { left, top }) => el.scrollBy({ left, top, behavior: "smooth" }), { left, top });
-  let last = { left: NaN, top: NaN };
-  await expect
-    .poll(
-      async () => {
-        const now = await offsets(page);
-        const still = now.left === last.left && now.top === last.top;
-        last = now;
-        return still;
-      },
-      { intervals: [200] },
-    )
-    .toBe(true);
-  return last;
-}
+/**
+ * Starts a smooth scroll by the given distance. Wait for where it should end, not for the
+ * offsets to hold still: on a busy machine an animation can pause partway.
+ */
+const smoothScrollBy = (page: Page, left: number, top: number) =>
+  scroller(page).evaluate((el, { left, top }) => el.scrollBy({ left, top, behavior: "smooth" }), { left, top });
 
 test.describe("records", () => {
   test.beforeEach(async ({ page }) => {
@@ -38,10 +27,11 @@ test.describe("records", () => {
 
   /** Scrolls smoothly across to 10 px short of the far end, and 600 px down. */
   async function nearlyAcross(page: Page) {
-    const start = await smoothScrollBy(page, 0, 0);
+    const start = await offsets(page);
     const left = (await scroller(page).evaluate((el) => el.scrollWidth - el.clientWidth)) - start.left - 10;
     expect(left).toBeGreaterThan(50);
-    expect(await smoothScrollBy(page, left, 600)).toEqual({ left: start.left + left, top: start.top + 600 });
+    await smoothScrollBy(page, left, 600);
+    await expect.poll(() => offsets(page)).toEqual({ left: start.left + left, top: start.top + 600 });
   }
 
   test("a smooth scroll reaches its full distance", async ({ page }) => {
