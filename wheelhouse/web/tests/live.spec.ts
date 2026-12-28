@@ -516,6 +516,56 @@ test("a finished conversation whose earlier messages can't be loaded is opened a
   await expect(page.getByRole("button", { name: "Open again" })).toBeHidden();
 });
 
+// Scrolling asks again for what may come the next time, and not for what the
+// server says it can't give.
+test("earlier messages are asked for again only where that may help", async ({ page }) => {
+  await flotillad(page);
+  const talk = await conversations(page, { [reviewer]: recorded(HISTORY) });
+  let lost = true;
+  await page.route(/before=/, (route) => (lost ? route.abort() : route.fallback()));
+  const answers: string[] = [];
+  page.on("requestfailed", (request) => request.url().includes("before=") && answers.push("lost"));
+  page.on("response", (response) => response.url().includes("before=") && answers.push(String(response.status())));
+  talk.refuseEarlier(503, { message: "its machine is away" });
+  await page.goto(`/?subject=${encodeURIComponent(reviewer)}`);
+  await follows(page, "live");
+  const events = page.locator(".events .fn-scroller");
+  const back = async () => {
+    await events.press("End");
+    await events.press("Home");
+  };
+  const until = (answer: string) =>
+    expect(async () => {
+      await back();
+      expect(answers).toContain(answer);
+    }).toPass();
+  await until("lost");
+  lost = false;
+  await until("503");
+  await expect(page.getByText("its machine is away")).toBeVisible();
+  talk.refuseEarlier(500, { message: "its log is damaged" });
+  await until("500");
+  await expect(page.getByText("its log is damaged")).toBeVisible();
+
+  const asked = () => talk.requests.filter((request) => request.before !== undefined).length;
+  const before = asked();
+  for (let i = 0; i < 5; i++) {
+    await back();
+    await events.hover();
+    await page.mouse.wheel(0, -200);
+  }
+  // Drawn, and so after any request the scrolling made.
+  talk.say(reviewer, said("new", "assistant", "The north berth is clear.", 90_000));
+  await events.press("End");
+  await expect(events.getByText("The north berth is clear.")).toBeVisible();
+  expect(asked()).toBe(before);
+
+  talk.refuse();
+  await page.getByRole("button", { name: "Open again" }).click();
+  await until("200");
+  await expect(page.getByText("its log is damaged")).toBeHidden();
+});
+
 // Opening again leaves a reply as it is typed, and what was asked for before
 // it counts for nothing after.
 test("opening a conversation again keeps the reply and drops what was on its way", async ({ page }) => {
@@ -531,7 +581,7 @@ test("opening a conversation again keeps the reply and drops what was on its way
       await events.press("Home");
       expect(asked()).toBeGreaterThan(than);
     }).toPass();
-  talk.refuseEarlier(500, { message: "its log is damaged" });
+  talk.refuseEarlier(503, { message: "its log is damaged" });
   await back(0);
   const failed = page.getByText("its log is damaged");
   await expect(failed).toBeVisible();
@@ -544,7 +594,7 @@ test("opening a conversation again keeps the reply and drops what was on its way
   held.pass();
   talk.refuse();
   const earlier = (status: number) => page.waitForResponse((response) => response.url().includes("before=") && response.status() === status);
-  const [late, loaded] = [earlier(500), earlier(200)];
+  const [late, loaded] = [earlier(503), earlier(200)];
   await page.getByRole("button", { name: "Open again" }).click();
   await expect(failed).toBeHidden();
   await follows(page, "live");

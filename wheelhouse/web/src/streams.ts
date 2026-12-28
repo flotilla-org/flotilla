@@ -1,7 +1,7 @@
 // The way to a crew's conversation: flotillad's route, which gives
 // Fearnought's events. Nothing else knows the way, so that another can take
 // its place.
-import { refusalReason } from "./core/wheelhouse_wasm";
+import { refusalMayPass, refusalReason } from "./core/wheelhouse_wasm";
 
 /// What comes of one stream. Nothing does once it is given up.
 export interface Sink {
@@ -13,11 +13,22 @@ export interface Sink {
   ended(last: string, why?: string): void;
 }
 
+/// The server wouldn't give what was asked for.
+export class Refused extends Error {
+  /// Asking again may get it.
+  readonly mayPass: boolean;
+  constructor(status: number, body: string) {
+    super(refusalReason(status, body));
+    this.mayPass = refusalMayPass(status);
+  }
+}
+
 export interface Streams {
   /// Follows `session`'s conversation past the `seq` `after`, or from its
   /// newest part: gives what gives it up.
   follow(session: string, after: number | undefined, sink: Sink): () => void;
-  /// The part of it before the `seq` `before`, as JSON.
+  /// The part of it before the `seq` `before`, as JSON,
+  /// or fails, with `Refused` where the server says no.
   earlier(session: string, before: number): Promise<Uint8Array>;
 }
 
@@ -73,7 +84,7 @@ export const flotillad: Streams = {
 
   async earlier(session, before) {
     const response = await fetch(route(session, `?before=${before}&limit=50`), { headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(refusalReason(response.status, await response.text()));
+    if (!response.ok) throw new Refused(response.status, await response.text());
     return new Uint8Array(await response.arrayBuffer());
   },
 };

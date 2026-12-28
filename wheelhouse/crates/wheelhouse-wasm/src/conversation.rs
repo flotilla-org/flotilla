@@ -227,10 +227,7 @@ impl Conversation {
         };
         let again = match status {
             404 => stream.session.running,
-            408 | 429 => true,
-            // flotillad gives 503 where trying again may help, and 500 where
-            // it won't; the rest are of what stands before it.
-            _ => status > 501,
+            _ => refusal_may_pass(status),
         };
         stream.lost = Some(Lost { kind, why: reason(status, body), said: message(body).is_some() });
         match again {
@@ -368,6 +365,14 @@ fn reply_box(reply: Reply, inbox: &str) -> Option<ReplyBox> {
 #[wasm_bindgen(js_name = refusalReason)]
 pub fn reason(status: u16, body: &str) -> String {
     message(body).unwrap_or_else(|| format!("HTTP {status}"))
+}
+
+/// Whether asking again may get what was refused with `status`: flotillad
+/// gives 503 where it may and 500 where it won't, and the rest are of what
+/// stands before it.
+#[wasm_bindgen(js_name = refusalMayPass)]
+pub fn refusal_may_pass(status: u16) -> bool {
+    matches!(status, 408 | 429) || status > 501
 }
 
 fn message(body: &str) -> Option<String> {

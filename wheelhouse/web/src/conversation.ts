@@ -5,7 +5,7 @@ import { ConversationWidget } from "@flotilla-org/fearnought/component";
 import * as core from "./core/wheelhouse_wasm";
 import type { ConversationView, CrewMember, Follow, Page, ReplyBox } from "./core/wheelhouse_wasm";
 import { button, element, place, say } from "./dom";
-import type { Streams } from "./streams";
+import { Refused, type Streams } from "./streams";
 
 const UNLOADED = "Earlier messages couldn't be loaded";
 
@@ -72,7 +72,8 @@ export function createConversation(root: HTMLElement, page: Page, streams: Strea
             },
             (error: unknown) => {
               if (shown !== mine) return;
-              mine.widget.loadEarlierFailed(request);
+              // Told of it, the widget asks again at the reader's next scroll.
+              if (!(error instanceof Refused) || error.mayPass) mine.widget.loadEarlierFailed(request);
               say(unloadedWhy, `${UNLOADED}: ${error instanceof Error ? error.message : error}`);
               unloaded.hidden = false;
             },
