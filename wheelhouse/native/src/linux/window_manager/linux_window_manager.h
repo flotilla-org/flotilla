@@ -45,6 +45,7 @@ struct LNX_WM_Window
   LNX_WM_Window *next;
   LNX_WM_Window *prev;
   Window window;
+  WM_WindowFacts facts;
   LNX_WM_Window *popup_owner;
   VisualID popup_visual_id;
   U32 popup_layer;

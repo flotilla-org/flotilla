@@ -2379,7 +2379,7 @@ rd_workspace_preview_demand_width(RD_WindowState *ws, U64 workspace_id)
 internal Vec2S32
 rd_workspace_surface_size(RD_WindowState *ws, RD_WorkspaceSurfaceEntry *ws_entry, Rng2F32 surface_rect)
 {
-  F32 backing_scale = wm_backing_scale_from_window(ws->os);
+  F32 backing_scale = wm_window_facts(ws->os)->backing_scale;
   // non-visible workspace surfaces render at reduced resolution: they're
   // only ever consumed as previews, & this quarters their memory
   if(ws_entry != 0 && !ws_entry->composite && !ws_entry->full_res)
@@ -2817,8 +2817,8 @@ rd_window_state_from_cfg(CFG_Node *cfg)
     ws->drop_completion_arena = arena_alloc();
     ws->query_arena = arena_alloc();
     ws->completion_arena = arena_alloc();
-    ws->last_layout_scale = wm_layout_scale_from_window(ws->os);
-    ws->last_backing_scale = wm_backing_scale_from_window(ws->os);
+    ws->last_layout_scale = wm_window_facts(ws->os)->layout_scale;
+    ws->last_backing_scale = wm_window_facts(ws->os)->backing_scale;
     WM_Monitor zero_monitor = {0};
     if(!wm_monitor_match(zero_monitor, preferred_monitor))
     {
@@ -5676,7 +5676,7 @@ rd_drop_pill_ui(UI_Key key, Rng2F32 rect, Dir2 dir)
 internal F32
 rd_window_edge_inset_px(RD_WindowState *ws)
 {
-  return 96.f*wm_layout_scale_from_window(ws->os)*0.035f;
+  return 96.f*wm_window_facts(ws->os)->layout_scale*0.035f;
 }
 
 internal F32
@@ -5723,7 +5723,7 @@ rd_dock_geometry_from_mount(UIShell_WorkspaceMount *mount)
     // Window build pushes this same window-level rd_font_size before control
     // chrome/panel layout; per-View font scopes start inside those panel bodies.
     F32 font_size = rd_font_size();
-    result.area = pad_2f32(wm_client_rect_from_window(ws->os), -rd_window_edge_inset_px(ws));
+    result.area = pad_2f32(wm_window_facts(ws->os)->client_rect, -rd_window_edge_inset_px(ws));
     UIShell_ControlledSplit split = {.owner_cfg = mount->window_cfg};
     F32 control_width = uishell_controlled_split_settled_control_width(&split, result.area, font_size);
     if(cfg_node_child_from_string(split.owner_cfg, str8_lit("control_split_collapsed")) != &cfg_nil_node) { control_width = 0; }
@@ -7644,7 +7644,7 @@ rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown)
     }
     rd_state->dock_style = rd_view_dock_style();
     if(mount.panel_tree.root != &rd_nil_panel_node)
-    { rd_panel_area_ui(scratch, panels, panels, ws, &mount, wm_window_is_focused(ws->os), 0, 0, 0, 0); }
+    { rd_panel_area_ui(scratch, panels, panels, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0); }
     rd_state->dock_style = 0;
     Rng2F32 preview = panels;
     if(rd_view_dock_has_views(owner)) { preview.y0 = panels.y1 - dim_2f32(panels).y*0.3f; }
@@ -7682,7 +7682,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
       }
     }
     uishell_sidebar_size_panels(split, &mount, panels_rect);
-    rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_is_focused(ws->os), 0, 0, 0, 0);
+    rd_panel_area_ui(scratch, panels_rect, rect, ws, &mount, wm_window_facts(ws->os)->focused, 0, 0, 0, 0);
   }
   uishell_sidebar_footer_ui(r2f32p(rect.x0, panels_rect.y1, rect.x1, rect.y1), split);
   // These are control-surface edges, not outer workspace edges. The panel
@@ -7984,7 +7984,7 @@ rd_window_frame(void)
   ws->tool_strip_shown = rd_setting_b32_from_name(str8_lit("show_tool_strip")) &&
     uishell_store_strip_shown(root_controlled_split.inventory.selected ? cfg_node_from_id(root_controlled_split.inventory.selected->id) : &cfg_nil_node);
   uishell_arrange_frame(ws, workspace_mount, now_time_us());
-  B32 window_is_focused   = (wm_window_is_focused(ws->os) || ws->window_temporarily_focused_ipc);
+  B32 window_is_focused   = (wm_window_facts(ws->os)->focused || ws->window_temporarily_focused_ipc);
   B32 popup_is_open       = (rd_state->popup_active);
   B32 query_is_open       = (ws->query_is_active);
   if(!window_is_focused || popup_is_open)
@@ -8028,7 +8028,7 @@ rd_window_frame(void)
   if(rd_state->first_window_state == ws && rd_state->last_window_state == ws && ws->frames_alive == 0)
   {
     F32 font_size = rd_font_size();
-    F32 raster_scale = wm_backing_scale_from_window(ws->os);
+    F32 raster_scale = wm_window_facts(ws->os)->backing_scale;
     RD_FontSlot english_font_slots[] = {RD_FontSlot_Main, RD_FontSlot_Code};
     RD_FontSlot icon_font_slot = RD_FontSlot_Icons;
     for(U64 idx = 0; idx < ArrayCount(english_font_slots); idx += 1)
@@ -8075,9 +8075,9 @@ rd_window_frame(void)
   //
   {
     Temp scratch = scratch_begin(0, 0);
-    B32 is_fullscreen = wm_window_is_fullscreen(ws->os);
-    B32 is_maximized = wm_window_is_maximized(ws->os);
-    B32 is_minimized = wm_window_is_minimized(ws->os);
+    B32 is_fullscreen = wm_window_facts(ws->os)->fullscreen;
+    B32 is_maximized = wm_window_facts(ws->os)->maximized;
+    B32 is_minimized = wm_window_facts(ws->os)->minimized;
     if(is_fullscreen)
     {
       cfg_node_child_from_string_or_alloc(rd_state->cfg, window, str8_lit("fullscreen"));
@@ -8096,8 +8096,8 @@ rd_window_frame(void)
     }
     
     //- rjf: scale changes -> xform layout font size and refresh raster caches
-    F32 layout_scale = wm_layout_scale_from_window(ws->os);
-    F32 backing_scale = wm_backing_scale_from_window(ws->os);
+    F32 layout_scale = wm_window_facts(ws->os)->layout_scale;
+    F32 backing_scale = wm_window_facts(ws->os)->backing_scale;
     if(layout_scale != ws->last_layout_scale)
     {
       fnt_reset();
@@ -8118,7 +8118,7 @@ rd_window_frame(void)
     }
     
     //- rjf: commit position
-    Rng2F32 window_rect = wm_rect_from_window(ws->os);
+    Rng2F32 window_rect = wm_window_facts(ws->os)->window_rect;
     if(!is_fullscreen && !is_maximized && !is_minimized)
     {
       Vec2F32 pos = window_rect.p0;
@@ -8171,7 +8171,7 @@ rd_window_frame(void)
     //- rjf: commit monitor
     if(!is_minimized)
     {
-      WM_Monitor monitor = wm_monitor_from_window(ws->os);
+      WM_Monitor monitor = wm_window_facts(ws->os)->monitor;
       String8 monitor_name = wm_name_from_monitor(scratch.arena, monitor);
       CFG_Node *monitor_root = cfg_node_child_from_string_or_alloc(rd_state->cfg, window, str8_lit("monitor"));
       if(!str8_match(monitor_root->first->string, monitor_name, 0))
@@ -8290,7 +8290,7 @@ rd_window_frame(void)
     ////////////////////////////
     //- rjf: @window_ui_part calculate top-level rectangles/sizes
     //
-    Rng2F32 window_rect = wm_client_rect_from_window(ws->os);
+    Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     Vec2F32 window_rect_dim = dim_2f32(window_rect);
     F32 top_bar_dim_px = floor_f32(ui_top_font_size()*3.f);
     // status bar is optional (default off): when hidden it occupies no height &
@@ -8838,7 +8838,7 @@ rd_window_frame(void)
         if(t->force_inside_window_x || t->force_inside_window_y)
         {
           B32 axis_mask[] = {t->force_inside_window_x, t->force_inside_window_y};
-          Rng2F32 window_rect = wm_client_rect_from_window(ws->os);
+          Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
           for EachEnumVal(Axis2, axis)
           {
             if(!axis_mask[axis]) { continue; }
@@ -9046,8 +9046,8 @@ rd_window_frame(void)
     ProfScope("build top bar")
     {
       F32 workspace_path_w = 0;
-      B32 draw_custom_title_bar_controls = wm_window_should_draw_custom_title_bar_controls(ws->os);
-      F32 native_title_bar_left_padding = wm_window_native_title_bar_left_padding(ws->os);
+      B32 draw_custom_title_bar_controls = wm_window_facts(ws->os)->draw_title_bar_controls;
+      F32 native_title_bar_left_padding = wm_window_facts(ws->os)->title_bar_left_padding;
       B32 draw_self_menu_bar = !wm_application_menu_bar_is_native();
 
       //- rjf: chrome placement resolution (ADR-0006). resolves the title-bar &
@@ -9201,9 +9201,7 @@ rd_window_frame(void)
         // Its border is the line under the bar; where the OS rounds the window
         // and draws its edge, the bar's left and top border sit just off it.
         Rng2F32 top_bar_box_rect = top_bar_rect;
-#if OS_MAC
-        if(mac_wm_window_corner_radius(ws->os) > 0.f) { top_bar_box_rect.x0 -= 1.f; top_bar_box_rect.y0 -= 1.f; }
-#endif
+        if(wm_window_facts(ws->os)->corner_radius > 0.f) { top_bar_box_rect.x0 -= 1.f; top_bar_box_rect.y0 -= 1.f; }
         ui_set_next_rect(top_bar_box_rect);
         UI_Box *top_bar_pane = ui_build_box_from_string(top_bar_flags, str8_lit("###top_bar"));
         UI_Parent(top_bar_pane) UI_PrefWidth(ui_pct(1, 0)) UI_WidthFill UI_Row UI_Focus(UI_FocusKind_Null)
@@ -9559,7 +9557,7 @@ rd_window_frame(void)
               UI_FontSize(ui_top_font_size()*0.75f)
             {
               min_sig = rd_icon_buttonf(RD_IconKind_WindowMinimize,  0, "##minimize");
-              max_sig = rd_icon_buttonf(wm_window_is_maximized(ws->os) ? RD_IconKind_WindowRestore : RD_IconKind_Window, 0, "##maximize");
+              max_sig = rd_icon_buttonf(wm_window_facts(ws->os)->maximized ? RD_IconKind_WindowRestore : RD_IconKind_Window, 0, "##maximize");
             }
             UI_PrefWidth(ui_px(button_dim, 1.f))
               UI_FontSize(ui_top_font_size()*0.75f)
@@ -9572,7 +9570,7 @@ rd_window_frame(void)
             }
             if(ui_clicked(max_sig))
             {
-              wm_window_set_maximized(ws->os, !wm_window_is_maximized(ws->os));
+              wm_window_set_maximized(ws->os, !wm_window_facts(ws->os)->maximized);
             }
             if(ui_clicked(cls_sig))
             {
@@ -10353,7 +10351,7 @@ rd_window_frame(void)
   {
     Temp scratch = scratch_begin(0, 0);
     F32 box_squish_epsilon = 0.001f;
-    Rng2F32 window_rect = wm_client_rect_from_window(ws->os);
+    Rng2F32 window_rect = wm_window_facts(ws->os)->client_rect;
     
     //- rjf: unpack settings
     F32 rounded_corner_amount = rd_setting_f32_from_name(str8_lit("rounded_corner_amount"));
@@ -10361,7 +10359,7 @@ rd_window_frame(void)
     // Thin outlines need a one-backing-pixel antialiasing transition. Keep
     // background softness independent: using its two-point transition for a
     // one-point stroke spreads both edges together and weakens the border.
-    F32 stroke_softness = 0.5f/Max(1.f, wm_backing_scale_from_window(ws->os));
+    F32 stroke_softness = 0.5f/Max(1.f, wm_window_facts(ws->os)->backing_scale);
     // `liquid` draws as `blur` until the lens lands.
     B32 do_background_blur = (glass.glass >= RD_Glass_Blur);
     B32 do_drop_shadows = 
@@ -10377,7 +10375,7 @@ rd_window_frame(void)
     U64 heatmap_bucket_count = 0;
     if(DEV_draw_ui_box_heatmap)
     {
-      Rng2F32 rect = wm_client_rect_from_window(ws->os);
+      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
       Vec2F32 size = dim_2f32(rect);
       Vec2S32 buckets_dim = v2s32((S32)(size.x/heatmap_bucket_size), (S32)(size.y/heatmap_bucket_size));
       heatmap_bucket_pitch = buckets_dim.x;
@@ -10388,12 +10386,9 @@ rd_window_frame(void)
     //- rjf: draw background color
     // The border follows the corners the OS rounds the window to: square, it
     // runs off where they curve and the window is clipped.
-    F32 window_corner_radius = 0.f;
-#if OS_MAC
-    window_corner_radius = mac_wm_window_corner_radius(ws->os);
-#endif
+    F32 window_corner_radius = wm_window_facts(ws->os)->corner_radius;
     {
-      dr_rect(wm_client_rect_from_window(ws->os), base_background_color, window_corner_radius, 0, 0);
+      dr_rect(wm_window_facts(ws->os)->client_rect, base_background_color, window_corner_radius, 0, 0);
     }
     
     //- rjf: draw window border
@@ -10401,7 +10396,7 @@ rd_window_frame(void)
     // own just inside it doubles the edge.
     if(window_corner_radius == 0.f)
     {
-      dr_rect(wm_client_rect_from_window(ws->os), base_border_color, 0, 1.f, border_softness*0.5f);
+      dr_rect(wm_window_facts(ws->os)->client_rect, base_border_color, 0, 1.f, border_softness*0.5f);
     }
     
     //- rjf: recurse & draw
@@ -10997,7 +10992,7 @@ rd_window_frame(void)
                                           full_dim.y*(content_uv.y1 - content_uv.y0));
               if(content_dim.x > 1 && content_dim.y > 1)
               {
-                F32 backing_scale = wm_backing_scale_from_window(ws->os);
+                F32 backing_scale = wm_window_facts(ws->os)->backing_scale;
                 F32 mini_w_pt = rd_workspace_preview_demand_width(ws, ws_entry->workspace_id);
                 F32 mini_h_pt = floor_f32(mini_w_pt*content_dim.y/content_dim.x);
                 Vec2S32 mini_px = v2s32((S32)ceil_f32(mini_w_pt*backing_scale),
@@ -11263,7 +11258,7 @@ rd_window_frame(void)
     {
       Vec4F32 color = ui_color_from_name(str8_lit("text"));
       color.w *= ws->error_t;
-      Rng2F32 rect = wm_client_rect_from_window(ws->os);
+      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
       dr_rect(pad_2f32(rect, 24.f), color, 0, 16.f, 12.f);
       dr_rect(rect, v4f32(color.x, color.y, color.z, color.w*0.025f), 0, 0, 0);
     }
@@ -11272,7 +11267,7 @@ rd_window_frame(void)
     if(rd_state->bind_change_active) UI_TagF("pop")
     {
       Vec4F32 color = ui_color_from_name(str8_lit("background"));
-      Rng2F32 rect = wm_client_rect_from_window(ws->os);
+      Rng2F32 rect = wm_window_facts(ws->os)->client_rect;
       dr_rect(pad_2f32(rect, 24.f), color, 0, 16.f, 12.f);
       dr_rect(rect, v4f32(color.x, color.y, color.z, color.w*0.025f), 0, 0, 0);
     }
@@ -11284,7 +11279,7 @@ rd_window_frame(void)
   //- rjf: @window_frame_part update per-window frame counters/info
   //
   ws->frames_alive += 1;
-  ws->last_window_rect = wm_client_rect_from_window(ws->os);
+  ws->last_window_rect = wm_window_facts(ws->os)->client_rect;
   uishell_sidebar_store_frame_end(ws);
 
   ProfEnd();
@@ -12006,7 +12001,7 @@ rd_wm_set_main_menu(void)
   B32 native = wm_application_menu_bar_is_native();
   RD_WindowState *menu_ws = &rd_nil_window_state;
   for(RD_WindowState *ws = rd_state->first_window_state; ws && ws != &rd_nil_window_state; ws = ws->order_next)
-  { if(wm_window_is_focused(ws->os)) { menu_ws = ws; break; } }
+  { if(wm_window_facts(ws->os)->focused) { menu_ws = ws; break; } }
   RD_AppMenuSpecList specs = rd_app_menu_specs();
   WM_MenuArray menu_array = {0};
   menu_array.count = specs.count;
@@ -12778,7 +12773,7 @@ rd_frame(void)
     B32 any_window_is_focused = 0;
     for(RD_WindowState *w = rd_state->first_window_state; w != &rd_nil_window_state; w = w->order_next)
     {
-      if(wm_window_is_focused(w->os))
+      if(wm_window_facts(w->os)->focused)
       {
         any_window_is_focused = 1;
         break;
@@ -13455,13 +13450,13 @@ rd_frame(void)
     {
       CFG_Node *window = n->v;
       RD_WindowState *w = rd_window_state_from_cfg(window);
-      Rng2F32 client_rect = wm_client_rect_from_window(w->os);
+      Rng2F32 client_rect = wm_window_facts(w->os)->client_rect;
       B32 geometry_changed = client_rect.x1 != w->last_window_rect.x1 || client_rect.y1 != w->last_window_rect.y1;
       if(rd_state->num_frames_requested != 0 || DEV_always_refresh || events.count != 0 || w->frames_alive == 0 || geometry_changed)
       { w->render_pending = 1; }
       r_window_request_frame(w->os, w->r, w->render_pending);
       w->render_ready = w->render_pending && !rd_state->frame_replay.no_presentation && r_window_frame_ready(w->os, w->r);
-      B32 window_is_focused = wm_window_is_focused(w->os);
+      B32 window_is_focused = wm_window_facts(w->os)->focused;
       if(window_is_focused)
       {
         rd_state->last_focused_window = w->cfg_id;

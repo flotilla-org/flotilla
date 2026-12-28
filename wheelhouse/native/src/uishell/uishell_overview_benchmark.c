@@ -182,9 +182,9 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
 #if OS_MAC
       if(phase >= 4)
       {
-        MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
-        NSSize restored = (b->restore_wide || phase == 6) ? NSMakeSize(1540, 980) : NSMakeSize(1200, 800);
-        [window->ns_window setContentSize:phase == 4 ? NSMakeSize(900, 600) : restored];
+        Vec2F32 restored = (b->restore_wide || phase == 6) ? v2f32(1540, 980) : v2f32(1200, 800);
+        Vec2F32 size = phase == 4 ? v2f32(900, 600) : restored;
+        mac_wm_test_set_content_size(ws->os, size.x, size.y);
       }
 #endif
     }
@@ -249,8 +249,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
 #if OS_MAC
     if(phase == 5 || phase == 6)
     {
-      MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
-      [window->ns_window setContentSize:NSMakeSize(phase == 5 ? 900 : 1200, phase == 5 ? 600 : 800)];
+      mac_wm_test_set_content_size(ws->os, phase == 5 ? 900 : 1200, phase == 5 ? 600 : 800);
     }
 #endif
   }
@@ -539,7 +538,7 @@ uishell_overview_benchmark_end(void)
   U64 pixels=0;
   for(RD_SurfaceCacheNode *n=ws->first_surface_cache_node; n; n=n->next)
   { pixels += (U64)n->size.x*n->size.y; }
-  Vec2F32 dim=dim_2f32(wm_client_rect_from_window(ws->os));
+  Vec2F32 dim=dim_2f32(wm_window_facts(ws->os)->client_rect);
   U32 phase=b->live ? (b->live_transitions ? b->live_phase : 0) : b->frame/b->phase_frames;
   // How far open the overview is. The cover flow eases workspace_zoom_t; the
   // camera overview leaves it alone and writes its open state back into

@@ -125,8 +125,7 @@ internal B32
 uishell_edit_command_diagnostics(B32 native)
 {
 #if OS_MAC
-  B32 saved_reentrant = mac_wm_state ? mac_wm_state->suppress_reentrant_frame : 0;
-  if(native) { mac_wm_state->suppress_reentrant_frame = 1; }
+  B32 saved_reentrant = native ? mac_wm_test_suppress_reentrant_frame(1) : 0;
 #endif
   RD_State *saved_rd = rd_state;
   CFG_Ctx *saved_cfg = cfg_ctx;
@@ -648,8 +647,8 @@ uishell_edit_command_diagnostics(B32 native)
 
 #if OS_WINDOWS
   // Zero-scan IME/synthetic WM_CHAR must not acquire a physical chord owner.
-  EditCheck(w32_wm_source_key_from_char_lparam(0) == WM_Key_Null);
-  EditCheck(w32_wm_source_key_from_char_lparam(bit24|bit29|1) == WM_Key_Null);
+  EditCheck(w32_wm_test_source_key(0) == WM_Key_Null);
+  EditCheck(w32_wm_test_source_key(bit24|bit29|1) == WM_Key_Null);
 #endif
 
   // All menu representations read the same command metadata and disabled-state model.
@@ -682,9 +681,9 @@ uishell_edit_command_diagnostics(B32 native)
         uishell_terminal_register_edit_owner(key, &t->fixture.tv, rd_view_address_from_cfg(views[0][0]));
         uishell_cmd("select_all"); uishell_edit_drain_commands();
       }
-      MAC_WM_Window *target = mac_wm_window_from_handle(ws->os);
-      [target->ns_window makeKeyAndOrderFront:0];
-      mac_wm_set_focused_window(target);
+      NSWindow *target = mac_wm_test_ns_window(ws->os);
+      [target makeKeyAndOrderFront:0];
+      mac_wm_test_focus(ws->os);
       wm_get_events(arena, 0);
       WM_MenuItem items[9] = {0};
       for(U64 i = 0; i < edit_spec->item_count; i++)
@@ -696,23 +695,23 @@ uishell_edit_command_diagnostics(B32 native)
       EditCheck([copy isEnabled] && ![[edit_menu itemAtIndex:0] isEnabled]);
       // A disabled native item is ineffective even when its target is called directly.
       U64 writes = clip.writes;
-      [mac_wm_state->menu_target menuItemSelected:[edit_menu itemAtIndex:0]];
+      [mac_wm_test_menu_target() menuItemSelected:[edit_menu itemAtIndex:0]];
       WM_EventList disabled_events = wm_get_events(arena, 0);
       for(WM_Event *e = disabled_events.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_MenuCommand); }
       NSEvent *press = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:rebound ? NSEventModifierFlagOption : NSEventModifierFlagCommand
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target->ns_window windowNumber]
+        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:rebound ? @"k" : @"c" charactersIgnoringModifiers:rebound ? @"k" : @"c"
         isARepeat:NO keyCode:rebound ? 40 : 8];
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
-      [mac_wm_state->menu_target menuWillOpen:edit_menu];
+      [mac_wm_test_menu_target() menuWillOpen:edit_menu];
       // Tracking snapshots the invoking window, so another focused window cannot steal Copy.
-      mac_wm_set_focused_window(mac_wm_window_from_handle(windows[1].os));
+      mac_wm_test_focus(windows[1].os);
       [NSApp postEvent:press atStart:NO];
       NSEvent *repeat = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
         modifierFlags:[press modifierFlags] timestamp:[[NSProcessInfo processInfo] systemUptime]
-        windowNumber:[target->ns_window windowNumber] context:0 characters:[press characters]
+        windowNumber:[target windowNumber] context:0 characters:[press characters]
         charactersIgnoringModifiers:[press charactersIgnoringModifiers] isARepeat:YES keyCode:[press keyCode]];
       [NSApp postEvent:repeat atStart:NO];
       WM_EventList tracked = wm_get_events(arena, 0);
@@ -733,7 +732,7 @@ uishell_edit_command_diagnostics(B32 native)
       EditCheck(str8_match(str8(clip.bytes, clip.size), editor ? str8_lit("native field") : str8_lit("abcdef\nghijkl\nmnopqr"), 0));
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidEndTrackingNotification object:[NSApp mainMenu]];
       NSEvent *release = [NSEvent keyEventWithType:NSEventTypeKeyUp location:NSZeroPoint modifierFlags:0
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target->ns_window windowNumber]
+        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:rebound ? @"k" : @"c" charactersIgnoringModifiers:rebound ? @"k" : @"c"
         isARepeat:NO keyCode:rebound ? 40 : 8];
       [NSApp postEvent:release atStart:NO];
@@ -741,7 +740,7 @@ uishell_edit_command_diagnostics(B32 native)
       for(WM_Event *e = released.first; e; e = e->next)
       { EditCheck(e->kind != WM_EventKind_Release && e->kind != WM_EventKind_Text); }
       // Clicking the item reaches the same semantic consumer and writes once.
-      mac_wm_set_focused_window(target);
+      mac_wm_test_focus(ws->os);
       writes = clip.writes;
       [[NSNotificationCenter defaultCenter] postNotificationName:NSMenuDidBeginTrackingNotification object:[NSApp mainMenu]];
       [edit_menu performActionForItemAtIndex:4];
@@ -759,18 +758,18 @@ uishell_edit_command_diagnostics(B32 native)
     }
     // A missed tracking key-up cannot swallow a fresh press after focus loss.
     {
-      MAC_WM_Window *target = mac_wm_window_from_handle(windows[0].os);
-      mac_wm_state->menu_key_held[WM_Key_K] = 1;
-      [target->delegate windowDidResignKey:0];
+      NSWindow *target = mac_wm_test_ns_window(windows[0].os);
+      *mac_wm_test_menu_key_held(WM_Key_K) = 1;
+      [(MAC_WM_WindowDelegate *)target.delegate windowDidResignKey:0];
       NSEvent *fresh = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
-        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target->ns_window windowNumber]
+        timestamp:[[NSProcessInfo processInfo] systemUptime] windowNumber:[target windowNumber]
         context:0 characters:@"k" charactersIgnoringModifiers:@"k" isARepeat:NO keyCode:40];
       [NSApp postEvent:fresh atStart:NO];
       WM_EventList events = wm_get_events(arena, 0);
       U64 presses = 0;
       for(WM_Event *event = events.first; event; event = event->next)
       { if(event->kind == WM_EventKind_Press && event->key == WM_Key_K) { presses++; } }
-      EditCheck(presses == 1 && !mac_wm_state->menu_key_held[WM_Key_K]);
+      EditCheck(presses == 1 && !*mac_wm_test_menu_key_held(WM_Key_K));
     }
     // Real Cocoa clipboard bytes go through the structured paste consumer too.
     RD_WindowState *ws = &windows[0];
@@ -803,7 +802,7 @@ uishell_edit_command_diagnostics(B32 native)
   arena_release(arena);
   rd_state = saved_rd; cfg_ctx_select(saved_cfg); ui_select_state(saved_ui); wm_clipboard_io = saved_clip;
 #if OS_MAC
-  if(native) { mac_wm_state->suppress_reentrant_frame = saved_reentrant; }
+  if(native) { mac_wm_test_suppress_reentrant_frame(saved_reentrant); }
 #endif
   fprintf(stderr, "semantic Edit command/focus/clipboard traces %s\n", ok ? "passed" : "failed");
 #undef EditCheck
@@ -909,7 +908,9 @@ uishell_edit_x11_text_diagnostics(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
   wm_get_events(scratch.arena, 0);
-  LNX_WM_Window *window = (LNX_WM_Window *)ws->os.u64[0];
+  WM_NativeSurface native = wm_native_surface(ws->os);
+  Display *display = (Display *)native.x11.display;
+  Window window = (Window)native.x11.window;
   KeySym symbols[] = {XK_a, XK_b};
   unsigned int modifiers[] = {0, ShiftMask};
   for(U64 i = 0; i < ArrayCount(symbols); i++)
@@ -917,15 +918,15 @@ uishell_edit_x11_text_diagnostics(RD_WindowState *ws)
   {
     XEvent event = {0};
     event.xkey.type = release ? KeyRelease : KeyPress;
-    event.xkey.display = lnx_wm_state->display;
-    event.xkey.window = window->window;
-    event.xkey.root = DefaultRootWindow(lnx_wm_state->display);
+    event.xkey.display = display;
+    event.xkey.window = window;
+    event.xkey.root = DefaultRootWindow(display);
     event.xkey.same_screen = True;
-    event.xkey.keycode = XKeysymToKeycode(lnx_wm_state->display, symbols[i]);
+    event.xkey.keycode = XKeysymToKeycode(display, symbols[i]);
     event.xkey.state = modifiers[i];
-    XSendEvent(lnx_wm_state->display, window->window, False, release ? KeyReleaseMask : KeyPressMask, &event);
+    XSendEvent(display, window, False, release ? KeyReleaseMask : KeyPressMask, &event);
   }
-  XSync(lnx_wm_state->display, False);
+  XSync(display, False);
   WM_EventList events = wm_get_events(scratch.arena, 0);
   UI_State *saved_ui = ui_state, *test = ui_state_alloc();
   ui_select_state(test); UI_InitStacks(test);

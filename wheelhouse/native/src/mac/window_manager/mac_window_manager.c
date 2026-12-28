@@ -16,6 +16,7 @@
      !(mac_wm_state != 0 && mac_wm_state->suppress_reentrant_frame))
   {
     live_resize_update_in_progress = 1;
+    mac_wm_read_facts();
     update();
     live_resize_update_in_progress = 0;
   }
@@ -56,6 +57,7 @@
   [self macLiveResizeStopDisplayLink];
   if(window != 0 && !(mac_wm_state != 0 && mac_wm_state->suppress_reentrant_frame))
   {
+    mac_wm_read_facts();
     update();
   }
 }
@@ -180,7 +182,7 @@
 // Wheelhouse refused a logout, and NSTerminateLater waits in a nested run loop
 // that never runs Wheelhouse's frames, so Exit could not finish. Instead the
 // event is left unanswered while Exit tears down, as the Quit menu item does,
-// and answered once teardown is done (mac_wm_quit_finished). The system waits
+// and answered once teardown is done (wm_quit_finished). The system waits
 // for that answer and sees Wheelhouse agree to quit.
 - (void)handleQuitEvent:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply
 {
@@ -275,6 +277,90 @@ mac_wm_window_is_live(MAC_WM_Window *window)
     }
   }
   return result;
+}
+
+internal B32
+mac_wm_window_is_fullscreen(MAC_WM_Window *window)
+{
+  return !!([window->ns_window styleMask] & NSWindowStyleMaskFullScreen);
+}
+
+internal B32
+mac_wm_window_in_live_resize(MAC_WM_Window *window)
+{
+  return window != 0 && window->delegate != 0 && window->delegate->live_resize_display_link != 0;
+}
+
+// The radius macOS rounds the window's corners to, in points; 0 when its
+// corners are square (full screen) or AppKit doesn't say. AppKit keeps it
+// private (`_cornerRadius`; 16 on macOS 26 for a titled window), so ask
+// only if the window answers.
+internal F32
+mac_wm_window_corner_radius(MAC_WM_Window *window)
+{
+  if(mac_wm_window_is_fullscreen(window)) { return 0.f; }
+  SEL selector = NSSelectorFromString(@"_cornerRadius");
+  if(![window->ns_window respondsToSelector:selector]) { return 0.f; }
+  CGFloat (*corner_radius)(id, SEL) = (CGFloat (*)(id, SEL))objc_msgSend;
+  CGFloat radius = corner_radius(window->ns_window, selector);
+  return (radius > 0 && radius < 64) ? (F32)radius : 0.f;
+}
+
+internal F32
+mac_wm_window_title_bar_left_padding(MAC_WM_Window *window)
+{
+  F32 result = 0;
+  if(window->custom_border &&
+     window->chrome_mode == MAC_WM_ChromeMode_Integrated &&
+     !mac_wm_window_is_fullscreen(window))
+  {
+    NSButton *close_button = [window->ns_window standardWindowButton:NSWindowCloseButton];
+    NSButton *zoom_button = [window->ns_window standardWindowButton:NSWindowZoomButton];
+    if(close_button != 0 && zoom_button != 0)
+    {
+      result = (F32)Max(NSMaxX([close_button frame]), NSMaxX([zoom_button frame])) + 16.f;
+    }
+    result = Max(result, 88.f);
+  }
+  return result;
+}
+
+internal void
+mac_wm_read_window_facts(MAC_WM_Window *window)
+{
+  NSWindow *ns_window = window->ns_window;
+  NSScreen *screen = [ns_window screen];
+  WM_WindowFacts *facts = &window->facts;
+  facts->client_rect = mac_wm_rect_from_ns_rect([[ns_window contentView] bounds]);
+  facts->window_rect = mac_wm_rect_from_ns_rect([ns_window frame]);
+  facts->layout_scale = 1.f;
+  facts->backing_scale = ClampBot(1.f, (F32)[ns_window backingScaleFactor]);
+  facts->monitor.u64[0] = (U64)screen;
+  facts->refresh_hz = (F32)[screen maximumFramesPerSecond];
+  facts->draw_title_bar_controls = !(window->custom_border && mac_wm_chrome_mode_has_native_controls(window->chrome_mode));
+  facts->focused = [ns_window isKeyWindow];
+  facts->minimized = [ns_window isMiniaturized];
+  facts->shown = [ns_window isVisible];
+  facts->visible = !!([ns_window occlusionState] & NSWindowOcclusionStateVisible);
+  if(window->owner == 0)
+  {
+    facts->corner_radius = mac_wm_window_corner_radius(window);
+    facts->title_bar_left_padding = mac_wm_window_title_bar_left_padding(window);
+    facts->fullscreen = mac_wm_window_is_fullscreen(window);
+    facts->maximized = [ns_window isZoomed];
+    facts->live_resize = mac_wm_window_in_live_resize(window);
+  }
+}
+
+internal void
+mac_wm_read_facts(void)
+{
+  if(mac_wm_state == 0) { return; }
+  for(MAC_WM_Window *window = mac_wm_state->first_window; window != 0; window = window->next)
+  {
+    mac_wm_read_window_facts(window);
+    for(MAC_WM_Window *popup = window->first_popup; popup != 0; popup = popup->next_popup) { mac_wm_read_window_facts(popup); }
+  }
 }
 
 internal void
@@ -442,17 +528,6 @@ mac_wm_push_menu_command_for_window(MAC_WM_Window *window, String8 command_name)
 }
 
 internal void
-mac_wm_quit_finished(void)
-{
-  if(mac_wm_state != 0 && mac_wm_state->quit_suspension != 0)
-  {
-    // Sends the suspended quit event's reply now; no event pump is needed.
-    [[NSAppleEventManager sharedAppleEventManager] resumeWithSuspensionID:mac_wm_state->quit_suspension];
-    mac_wm_state->quit_suspension = 0;
-  }
-}
-
-internal void
 mac_wm_push_menu_command(String8 command_name)
 {
   mac_wm_push_menu_command_for_window(mac_wm_menu_command_target_window(), command_name);
@@ -539,7 +614,7 @@ mac_wm_window_pos_is_native_title_bar_control_area(MAC_WM_Window *window, Vec2F3
   if(window != 0 &&
      window->custom_border &&
      window->chrome_mode == MAC_WM_ChromeMode_Integrated &&
-     !wm_window_is_fullscreen(mac_wm_handle_from_window(window)) &&
+     !mac_wm_window_is_fullscreen(window) &&
      0 <= pos.y && pos.y <= window->custom_border_title_thickness)
   {
     F32 width = 88.f;
@@ -839,6 +914,7 @@ mac_wm_popup_release(MAC_WM_Window *popup)
   [popup->ns_window release];
   popup->ns_window = 0;
   popup->owner = 0;
+  popup->facts = wm_window_facts_nil;
   SLLStackPush(mac_wm_state->free_window, popup);
 }
 
@@ -863,8 +939,10 @@ mac_wm_window_release(MAC_WM_Window *window)
   [window->ns_window close];
   window->ns_window = 0;
   window->delegate = 0;
+  window->facts = wm_window_facts_nil;
   SLLStackPush(mac_wm_state->free_window, window);
   mac_wm_activate_window(focus_after_close);
+  mac_wm_read_facts();
 }
 
 ////////////////////////////////
@@ -1038,6 +1116,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   }
   mac_wm_apply_chrome_mode_to_window(window, chrome_mode);
   wm_window_set_title(mac_wm_handle_from_window(window), title);
+  mac_wm_read_window_facts(window);
   return mac_wm_handle_from_window(window);
 }
 
@@ -1077,10 +1156,11 @@ wm_window_first_paint(WM_Window handle)
     mac_wm_set_focused_window(window);
     [window->ns_window makeKeyAndOrderFront:0];
     [NSApp activateIgnoringOtherApps:YES];
+    mac_wm_read_facts();
   }
 }
 
-internal void
+internal B32
 wm_window_focus(WM_Window handle)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
@@ -1088,50 +1168,16 @@ wm_window_focus(WM_Window handle)
   {
     mac_wm_set_focused_window(window);
     [window->ns_window makeKeyAndOrderFront:0];
+    mac_wm_read_facts();
   }
+  return window != 0;
 }
 
 internal B32
-wm_window_is_focused(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  B32 result = (window != 0 && [window->ns_window isKeyWindow]);
-  return result;
-}
-
-internal B32
-wm_window_is_fullscreen(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  B32 result = 0;
-  if(window != 0)
-  {
-    result = !!([window->ns_window styleMask] & NSWindowStyleMaskFullScreen);
-  }
-  return result;
-}
-
-// The radius macOS rounds the window's corners to, in points; 0 when its
-// corners are square (full screen) or AppKit doesn't say. AppKit keeps it
-// private (`_cornerRadius`; 16 on macOS 26 for a titled window), so ask
-// only if the window answers.
-internal F32
-mac_wm_window_corner_radius(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  if(window == 0 || wm_window_is_fullscreen(handle)) { return 0.f; }
-  SEL selector = NSSelectorFromString(@"_cornerRadius");
-  if(![window->ns_window respondsToSelector:selector]) { return 0.f; }
-  CGFloat (*corner_radius)(id, SEL) = (CGFloat (*)(id, SEL))objc_msgSend;
-  CGFloat radius = corner_radius(window->ns_window, selector);
-  return (radius > 0 && radius < 64) ? (F32)radius : 0.f;
-}
-
-internal void
 wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  if(window != 0 && wm_window_is_fullscreen(handle) != fullscreen)
+  if(window != 0 && mac_wm_window_is_fullscreen(window) != fullscreen)
   {
     // NOTE: -[NSWindow toggleFullScreen:] drives the enter/exit transition
     // synchronously and posts NSWindowDidEndLiveResizeNotification before it
@@ -1146,36 +1192,24 @@ wm_window_set_fullscreen(WM_Window handle, B32 fullscreen)
     mac_wm_state->suppress_reentrant_frame = 1;
     [window->ns_window toggleFullScreen:0];
     mac_wm_state->suppress_reentrant_frame = prev_suppress;
+    mac_wm_read_facts();
   }
+  return window != 0;
 }
 
 internal B32
-wm_window_is_maximized(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  B32 result = (window != 0 && [window->ns_window isZoomed]);
-  return result;
-}
-
-internal void
 wm_window_set_maximized(WM_Window handle, B32 maximized)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
   if(window != 0 && [window->ns_window isZoomed] != maximized)
   {
     [window->ns_window zoom:0];
+    mac_wm_read_facts();
   }
+  return window != 0;
 }
 
 internal B32
-wm_window_is_minimized(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  B32 result = (window != 0 && [window->ns_window isMiniaturized]);
-  return result;
-}
-
-internal void
 wm_window_set_minimized(WM_Window handle, B32 minimized)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
@@ -1183,31 +1217,28 @@ wm_window_set_minimized(WM_Window handle, B32 minimized)
   {
     if(minimized) { [window->ns_window miniaturize:0]; }
     else { [window->ns_window deminiaturize:0]; }
+    mac_wm_read_facts();
   }
+  return window != 0;
 }
 
-internal void
-wm_window_bring_to_front(WM_Window handle)
-{
-  wm_window_focus(handle);
-}
-
-internal void
+internal B32
 wm_window_set_monitor(WM_Window handle, WM_Monitor monitor)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
   NSScreen *screen = (NSScreen *)monitor.u64[0];
   if(window != 0 && screen != 0)
   {
-    Rng2F32 existing_rect = wm_rect_from_window(handle);
-    Vec2F32 window_size = dim_2f32(existing_rect);
+    Vec2F32 window_size = dim_2f32(mac_wm_rect_from_ns_rect([window->ns_window frame]));
     NSRect work_area = [screen visibleFrame];
     NSRect frame = NSMakeRect(work_area.origin.x + work_area.size.width/2 - window_size.x/2,
                               work_area.origin.y + work_area.size.height/2 - window_size.y/2,
                               window_size.x,
                               window_size.y);
     [window->ns_window setFrame:frame display:YES];
+    mac_wm_read_facts();
   }
+  return window != 0 && screen != 0;
 }
 
 internal void
@@ -1253,91 +1284,28 @@ wm_window_push_custom_title_bar_client_area(WM_Window handle, Rng2F32 rect)
   }
 }
 
-internal B32
-wm_window_should_draw_custom_title_bar_controls(WM_Window handle)
+internal WM_WindowFacts *
+wm_window_facts(WM_Window handle)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  B32 result = 1;
-  if(window != 0 && window->custom_border && mac_wm_chrome_mode_has_native_controls(window->chrome_mode))
-  {
-    result = 0;
-  }
-  return result;
+  return window != 0 ? &window->facts : &wm_window_facts_nil;
 }
 
-internal F32
-wm_window_native_title_bar_left_padding(WM_Window handle)
+// A window's view is its content view, a MAC_WM_ContentView, which AccessKit
+// subclasses to answer for the window (docs/accessibility.md). Nothing may
+// observe the view with key-value observing before AccessKit subclasses it:
+// its adapter panics on a view so observed, which aborts the app across the
+// FFI.
+internal WM_NativeSurface
+wm_native_surface(WM_Window handle)
 {
+  WM_NativeSurface result = {WM_NativeSurfaceKind_Cocoa};
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  F32 result = 0;
-  if(window != 0 &&
-     window->custom_border &&
-     window->chrome_mode == MAC_WM_ChromeMode_Integrated &&
-     !wm_window_is_fullscreen(handle))
-  {
-    NSButton *close_button = [window->ns_window standardWindowButton:NSWindowCloseButton];
-    NSButton *zoom_button = [window->ns_window standardWindowButton:NSWindowZoomButton];
-    if(close_button != 0 && zoom_button != 0)
-    {
-      result = (F32)Max(NSMaxX([close_button frame]), NSMaxX([zoom_button frame])) + 16.f;
-    }
-    result = Max(result, 88.f);
-  }
-  return result;
-}
-
-internal Rng2F32
-wm_rect_from_window(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  Rng2F32 result = {0};
   if(window != 0)
   {
-    result = mac_wm_rect_from_ns_rect([window->ns_window frame]);
+    result.cocoa.view = window->popup_view != 0 ? (void *)window->popup_view : (void *)[window->ns_window contentView];
+    result.cocoa.popup = window->owner != 0;
   }
-  return result;
-}
-
-internal Rng2F32
-wm_client_rect_from_window(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  Rng2F32 result = {0};
-  if(window != 0)
-  {
-    result = mac_wm_rect_from_ns_rect([[window->ns_window contentView] bounds]);
-  }
-  return result;
-}
-
-internal F32
-wm_dpi_from_window(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  F32 result = 96.f;
-  if(window != 0)
-  {
-    result = 96.f * (F32)[window->ns_window backingScaleFactor];
-  }
-  return result;
-}
-
-internal F32
-wm_layout_scale_from_window(WM_Window handle)
-{
-  return 1.f;
-}
-
-internal F32
-wm_backing_scale_from_window(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  F32 result = 1.f;
-  if(window != 0)
-  {
-    result = (F32)[window->ns_window backingScaleFactor];
-  }
-  result = ClampBot(1.f, result);
   return result;
 }
 
@@ -1345,23 +1313,6 @@ wm_backing_scale_from_window(WM_Window handle)
 internal void
 wm_window_presented(WM_Window handle)
 {
-}
-
-// The window's MAC_WM_ContentView, which AccessKit subclasses to answer
-// for the window (docs/accessibility.md). Nothing may observe the view with
-// key-value observing before AccessKit subclasses it: its adapter panics on
-// a view so observed, which aborts the app across the FFI.
-internal void *
-mac_wm_content_view(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  return window != 0 ? (void *)[window->ns_window contentView] : 0;
-}
-
-internal NSView *
-mac_wm_render_view(MAC_WM_Window *window)
-{
-  return window->popup_view != 0 ? (NSView *)window->popup_view : [window->ns_window contentView];
 }
 
 // Masks the popup's blur view to its blurred shape, in the popup's own
@@ -1505,17 +1456,18 @@ wm_window_popup_open(WM_Window owner_handle, U32 layer)
   popup->popup_view = content_view;
   popup->ns_window = panel;
   mac_wm_popup_apply_blur(popup);
+  mac_wm_read_window_facts(popup);
   return mac_wm_handle_from_window(popup);
 }
 
-internal void
+internal B32
 wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 anchor, U32 adjust)
 {
   // The UI places popups inside wm_window_popup_bounds itself, so the rect
   // is taken as is: the anchor and adjustments are for window managers that
   // place popups themselves (Wayland).
   MAC_WM_Window *popup = mac_wm_window_from_handle(popup_handle);
-  if(popup == 0 || popup->owner == 0) { return; }
+  if(popup == 0 || popup->owner == 0) { return 0; }
   MAC_WM_Window *owner = popup->owner;
   NSWindow *ns_popup = popup->ns_window;
   if(shown)
@@ -1544,6 +1496,8 @@ wm_window_popup_place(WM_Window popup_handle, B32 shown, Rng2F32 rect, Rng2F32 a
     [owner->ns_window removeChildWindow:ns_popup];
     [ns_popup orderOut:0];
   }
+  mac_wm_read_window_facts(popup);
+  return 1;
 }
 
 internal Rng2F32
@@ -1553,11 +1507,11 @@ wm_window_popup_rect(WM_Window popup_handle)
   return popup != 0 ? popup->popup_rect : r2f32p(0, 0, 0, 0);
 }
 
-internal void
+internal B32
 wm_window_popup_blur(WM_Window popup_handle, Rng2F32 rect, F32 radius, F32 opacity)
 {
   MAC_WM_Window *popup = mac_wm_window_from_handle(popup_handle);
-  if(popup == 0 || popup->owner == 0) { return; }
+  if(popup == 0 || popup->owner == 0) { return 0; }
   if(popup->popup_blur_rect.x0 != rect.x0 || popup->popup_blur_rect.y0 != rect.y0 ||
      popup->popup_blur_rect.x1 != rect.x1 || popup->popup_blur_rect.y1 != rect.y1 ||
      popup->popup_blur_radius != radius)
@@ -1567,13 +1521,14 @@ wm_window_popup_blur(WM_Window popup_handle, Rng2F32 rect, F32 radius, F32 opaci
     mac_wm_popup_apply_blur(popup);
   }
   if([popup->popup_blur alphaValue] != opacity) { [popup->popup_blur setAlphaValue:opacity]; }
+  return 1;
 }
 
-internal void
+internal B32
 wm_window_popup_input(WM_Window popup_handle, Rng2F32 *rects, U64 count)
 {
   MAC_WM_Window *popup = mac_wm_window_from_handle(popup_handle);
-  if(popup == 0 || popup->owner == 0) { return; }
+  if(popup == 0 || popup->owner == 0) { return 0; }
   popup->popup_input_count = Min(count, (U64)MAC_WM_POPUP_INPUT_CAP);
   for(U64 i = 0; i < count; i++)
   {
@@ -1582,6 +1537,7 @@ wm_window_popup_input(WM_Window popup_handle, Rng2F32 *rects, U64 count)
   }
   // The parts may have moved under a pointer that hasn't.
   if(popup->popup_layer != WM_PopupLayer_Tooltip) { mac_wm_popup_follow_pointer(popup, [NSEvent mouseLocation]); }
+  return 1;
 }
 
 internal Rng2F32
@@ -1592,7 +1548,7 @@ wm_window_popup_bounds(WM_Window owner_handle)
   // The owner's screen only (the one holding most of it): a popup doesn't
   // reach onto a neighbouring display, as a system menu doesn't.
   NSScreen *screen = [owner->ns_window screen];
-  if(screen == 0) { return wm_client_rect_from_window(owner_handle); }
+  if(screen == 0) { return mac_wm_rect_from_ns_rect([[owner->ns_window contentView] bounds]); }
   NSRect visible = [owner->ns_window convertRectFromScreen:[screen visibleFrame]];
   F32 owner_h = (F32)[[owner->ns_window contentView] bounds].size.height;
   Rng2F32 result = r2f32p((F32)visible.origin.x,
@@ -1600,21 +1556,6 @@ wm_window_popup_bounds(WM_Window owner_handle)
                           (F32)(visible.origin.x + visible.size.width),
                           owner_h - (F32)visible.origin.y);
   return result;
-}
-
-////////////////////////////////
-//~ @os_hooks External Windows (Implemented Per-OS)
-
-internal WM_ExtWindow
-wm_focused_external_window(void)
-{
-  WM_ExtWindow result = {0};
-  return result;
-}
-
-internal void
-wm_focus_external_window(WM_ExtWindow handle)
-{
 }
 
 ////////////////////////////////
@@ -1638,18 +1579,6 @@ internal WM_Monitor
 wm_primary_monitor(void)
 {
   WM_Monitor result = {(U64)[NSScreen mainScreen]};
-  return result;
-}
-
-internal WM_Monitor
-wm_monitor_from_window(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  WM_Monitor result = {0};
-  if(window != 0)
-  {
-    result.u64[0] = (U64)[window->ns_window screen];
-  }
   return result;
 }
 
@@ -1687,29 +1616,21 @@ wm_dpi_from_monitor(WM_Monitor monitor)
 // different display clocks continually dirty one another, even while idle.
 #define MAC_WM_FRAME_READY_SUBTYPE 1
 
-// AppKit's resize tracking loop owns the run loop: frames are driven from the
-// live resize tick, and the window's size moves between any two of them.
 internal B32
-mac_wm_window_in_live_resize(WM_Window handle)
+wm_send_frame_ready_event(WM_Window handle)
 {
   MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  return window != 0 && window->delegate != 0 && window->delegate->live_resize_display_link != 0;
-}
-
-internal void
-mac_wm_send_frame_ready_event(WM_Window handle)
-{
-  MAC_WM_Window *window = mac_wm_window_from_handle(handle);
-  if(mac_wm_window_in_live_resize(handle))
+  if(mac_wm_window_in_live_resize(window))
   {
     [window->delegate macLiveResizeTick:0];
-    return;
+    return 1;
   }
   NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
                                     location:NSZeroPoint modifierFlags:0 timestamp:0
                                 windowNumber:0 context:0 subtype:MAC_WM_FRAME_READY_SUBTYPE
                                        data1:0 data2:0];
   [NSApp postEvent:event atStart:NO];
+  return 1;
 }
 
 internal void
@@ -2071,6 +1992,7 @@ wm_get_events(Arena *arena, B32 wait)
   mac_wm_state->first_pending_file_drop = 0;
   mac_wm_state->last_pending_file_drop = 0;
   arena_clear(mac_wm_state->file_drop_arena);
+  mac_wm_read_facts();
   return result;
 }
 
@@ -2172,7 +2094,7 @@ mac_wm_menu_item(WM_MenuItem *item)
   return result;
 }
 
-internal void
+internal B32
 wm_set_main_menu(WM_MenuArray menu_array)
 {
   @autoreleasepool
@@ -2248,6 +2170,7 @@ wm_set_main_menu(WM_MenuArray menu_array)
       [NSApp setMainMenu:main_menu];
     }
   }
+  return 1;
 }
 
 internal B32
@@ -2257,12 +2180,13 @@ wm_application_menu_bar_is_native(void)
   return result;
 }
 
-internal void
+internal B32
 wm_set_application_icon(Vec2S32 dim, U8 *rgba)
 {
+  return 0;
 }
 
-internal void
+internal B32
 wm_set_preferred_window_decorations(B32 enabled)
 {
   if(mac_wm_state != 0)
@@ -2275,11 +2199,13 @@ wm_set_preferred_window_decorations(B32 enabled)
       {
         mac_wm_apply_chrome_mode_to_window(window, mode);
       }
+      mac_wm_read_facts();
     }
   }
+  return 1;
 }
 
-internal void
+internal B32
 wm_set_preferred_native_menu_bar(B32 enabled)
 {
   if(mac_wm_state != 0)
@@ -2290,6 +2216,7 @@ wm_set_preferred_native_menu_bar(B32 enabled)
       mac_wm_apply_menu_mode(mode);
     }
   }
+  return 1;
 }
 
 ////////////////////////////////
@@ -2326,6 +2253,7 @@ wm_graphical_message(B32 error, String8 title, String8 message)
   [alert setMessageText:mac_wm_ns_string_from_string8(scratch.arena, title)];
   [alert setInformativeText:mac_wm_ns_string_from_string8(scratch.arena, message)];
   [alert runModal];
+  mac_wm_read_facts();
   scratch_end(scratch);
 }
 
@@ -2343,7 +2271,9 @@ wm_graphical_pick_file(Arena *arena, String8 initial_path)
     [panel setDirectoryURL:[NSURL fileURLWithPath:ns_path]];
   }
   String8 result = str8_zero();
-  if([panel runModal] == NSModalResponseOK)
+  NSModalResponse response = [panel runModal];
+  mac_wm_read_facts();
+  if(response == NSModalResponseOK)
   {
     NSURL *url = [panel URL];
     NSString *path = [url path];
@@ -2360,7 +2290,7 @@ wm_graphical_pick_file(Arena *arena, String8 initial_path)
 ////////////////////////////////
 //~ @os_hooks Shell Operations
 
-internal void
+internal B32
 wm_show_in_filesystem_ui(String8 path)
 {
   Temp scratch = scratch_begin(0, 0);
@@ -2368,9 +2298,10 @@ wm_show_in_filesystem_ui(String8 path)
   NSURL *url = [NSURL fileURLWithPath:ns_path];
   [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
   scratch_end(scratch);
+  return 1;
 }
 
-internal void
+internal B32
 wm_open_in_browser(String8 url)
 {
   Temp scratch = scratch_begin(0, 0);
@@ -2378,6 +2309,19 @@ wm_open_in_browser(String8 url)
   NSURL *destination = [NSURL URLWithString:ns_url];
   if(destination != 0) { [[NSWorkspace sharedWorkspace] openURL:destination]; }
   scratch_end(scratch);
+  return 1;
+}
+
+internal B32
+wm_quit_finished(void)
+{
+  if(mac_wm_state != 0 && mac_wm_state->quit_suspension != 0)
+  {
+    // Sends the suspended quit event's reply now; no event pump is needed.
+    [[NSAppleEventManager sharedAppleEventManager] resumeWithSuspensionID:mac_wm_state->quit_suspension];
+    mac_wm_state->quit_suspension = 0;
+  }
+  return 1;
 }
 
 internal B32
