@@ -580,7 +580,7 @@ pub unsafe extern "C" fn wheelhouse_workspace_sync(
         let seen = slice(seen, seen_count)?.iter().map(|key| key.read()).collect::<Result<_, _>>()?;
         let doc = read_workspace_doc(doc.as_ref().ok_or("null document")?)?;
         let sync = WorkspaceSync { tabs, seen, doc, expected: (has_expected != 0).then_some(expected_generation) };
-        let synced = h.sidebar.sync_workspace(workspace.into(), &sync, &binding_socket)?;
+        let synced = h.sidebar.sync_workspace(workspace.into(), &sync)?;
         let mut errors = synced.errors;
         let tried = synced.commit.is_some();
         let committed = match synced.commit {

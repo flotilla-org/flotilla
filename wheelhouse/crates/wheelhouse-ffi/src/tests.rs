@@ -2017,6 +2017,19 @@ fn host_documents_reach_c_and_pin() {
         );
         wheelhouse_slot_plan_free(plan);
 
+        // A published thread is named by its publication, which reads back as one.
+        let mut published = chat;
+        published.agent_transport = text("tender");
+        published.endpoint = text("vessel/v1:agent/p1");
+        assert_eq!(wheelhouse_slot_set(h, id.into(), text("u:published"), &published, WHEELHOUSE_REBIND_REPLACE, &mut error), 1);
+        let plan = wheelhouse_slot_plan(h, id.into(), text("u:published"), text(""), &mut error);
+        assert_eq!((*plan).recipe.content, WHEELHOUSE_SLOT_AGENT_SESSION);
+        assert_eq!(
+            [&(*plan).recipe.endpoint, &(*plan).recipe.agent_thread, &(*plan).recipe.agent_transport].map(|t| t.read().unwrap()),
+            ["vessel/v1:agent/p1", "t1", "tender"]
+        );
+        wheelhouse_slot_plan_free(plan);
+
         // A relative spec set from C reads back as set.
         let mut relative: ViewSpecView = std::mem::zeroed();
         relative.content = WHEELHOUSE_SLOT_HOST_DOCUMENT;

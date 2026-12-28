@@ -7,9 +7,12 @@
 #[cfg(unix)]
 use flotilla_address::{Address, Kind};
 use flotilla_client::address_context::convoy_reference;
-#[cfg(unix)]
-use flotilla_client::crew_verbs::{self, read_outcome};
 use flotilla_client::crew_verbs::{Ask, Seat};
+#[cfg(unix)]
+use flotilla_client::{
+    crew_verbs::{self, read_outcome},
+    DaemonEndpoint,
+};
 use flotilla_commands::commands::{
     convoy::{ConvoyResumeArgs, ConvoyVerb},
     crew::CrewRequest,
@@ -35,11 +38,11 @@ pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<In
     invoke_at(&super::connection::answering(cli).await?, verb, invocation).await
 }
 
-/// Invokes `verb` with `invocation` on the daemon at `socket`.
+/// Invokes `verb` with `invocation` on `daemon`.
 #[cfg(unix)]
-async fn invoke_at(socket: &std::path::Path, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
+async fn invoke_at(daemon: &DaemonEndpoint, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
     let body = serde_json::to_value(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
-    let answer = super::daemon_http::post_json(socket, &format!("/verbs/{verb}"), &body, verb).await?;
+    let answer = super::daemon_http::post_json(daemon, &format!("/verbs/{verb}"), &body, verb).await?;
     serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
 }
 
@@ -79,8 +82,8 @@ pub async fn listing(cli: &Cli) -> Result<Value, String> {
     if crew_seat().is_some() {
         return crew_verbs::verbs(crew_stream(cli).await?, &claims()).await;
     }
-    let socket = super::connection::answering(cli).await?;
-    super::daemon_http::request_json(&socket, super::daemon_http::Method::GET, "/verbs", "verb list").await
+    let daemon = super::connection::answering(cli).await?;
+    super::daemon_http::request_json(&daemon, super::daemon_http::Method::GET, "/verbs", "verb list").await
 }
 
 /// `seat` with its convoy's project, as its own crew list reads it.
@@ -182,7 +185,7 @@ pub async fn run_domain_command(cli: &Cli, command: &DomainCommand, format: Outp
             Err(message) => Err(message),
         }
     } else {
-        let verbs_served = cli.daemon_endpoint().map_err(Report::msg)?.local_endpoint().is_some();
+        let verbs_served = cli.daemon_endpoint().map_err(Report::msg)?.http().is_some();
         let crew_role = std::env::var("FLOTILLA_CREW_ROLE").ok();
         let environment_socket = std::env::var_os("FLOTILLA_DAEMON_SOCKET").is_some();
         if !operator_calls_verbs(verbs_served, crew_role.as_deref(), environment_socket) {
@@ -237,18 +240,18 @@ pub async fn person_inbox(cli: &Cli) -> Result<PersonInboxResponse, String> {
     inbox_at(&super::connection::answering(cli).await?).await
 }
 
-/// The waiting rows of the `inbox` table that the daemon at `socket` serves its caller.
+/// The waiting rows of the `inbox` table that `daemon` serves its caller.
 #[cfg(unix)]
-async fn inbox_at(socket: &std::path::Path) -> Result<PersonInboxResponse, String> {
+async fn inbox_at(daemon: &DaemonEndpoint) -> Result<PersonInboxResponse, String> {
     use super::daemon_http::{request_json, request_lines, Method};
-    let root = request_json(socket, Method::GET, "/", "the daemon's root document").await?;
+    let root = request_json(daemon, Method::GET, "/", "the daemon's root document").await?;
     let person = root["person"].as_str().ok_or("the daemon names no person for this caller")?;
     let waiting = format!("to == {} && state == \"waiting\"", json!(person));
     let url = reqwest::Url::parse_with_params("http://flotilla.local/tables/inbox/rows", [("where", waiting.as_str()), ("limit", "10000")])
         .map_err(|error| error.to_string())?;
     let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
     let mut items = Vec::new();
-    for message in request_lines(socket, Method::GET, &path, "the inbox").await? {
+    for message in request_lines(daemon, Method::GET, &path, "the inbox").await? {
         match serde_json::from_value(message).map_err(|error| format!("the inbox: {error}"))? {
             table::Message::Rows { rows, .. } => items.extend(rows.iter().filter_map(PersonInboxItem::of_row)),
             table::Message::Resync { reason } => return Err(format!("the inbox: {reason}")),
@@ -443,7 +446,7 @@ mod tests {
         let _serving = daemon.serve_socket(&socket);
 
         let rows = daemon.rows("inbox", r#"to == "operator" && state == "waiting""#).await;
-        let listed = inbox_at(&socket).await.expect("the inbox").items;
+        let listed = inbox_at(&DaemonEndpoint::Local(socket)).await.expect("the inbox").items;
         assert_eq!(listed.len(), 2, "{listed:?}");
         assert_eq!(listed, rows.iter().filter_map(PersonInboxItem::of_row).collect::<Vec<_>>());
 
@@ -469,7 +472,7 @@ mod tests {
             let Some(SubCommand::Domain(command)) = cli.command.take() else { panic!("a convoy command") };
             let ask = ask_of(&command, false)?.expect("a verb")?;
             let call = ask.from(&Seat::default())?;
-            invoke_at(&socket, call.verb, &call.invocation()).await.map(|invoked| ask.value(invoked))
+            invoke_at(&DaemonEndpoint::Local(socket.clone()), call.verb, &call.invocation()).await.map(|invoked| ask.value(invoked))
         };
         let launch = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
         assert!(launch.contains('#'), "{launch}");

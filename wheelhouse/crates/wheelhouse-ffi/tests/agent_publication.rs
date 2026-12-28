@@ -1,11 +1,15 @@
-//! An agent session published through Tender opens at its Binding socket:
-//! the real `fearnought` server, listening where Tender would bind the
-//! publication, is watched and posted to through the planned slot.
+//! An agent session published through Tender is opened by its publication: the
+//! real `fearnought` server, listening where Tender would bind the
+//! publication, is watched and posted to through the planned slot. A stand-in
+//! for Tender's control API says that the Binding is there.
 #![cfg(all(any(unix, windows), feature = "json"))]
 use std::ptr;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use tender_types::api::BindingEntry;
+use tender_types::{paths, BindingState, Fingerprint, Label, PublicationId, Route};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use wheelhouse_ffi::*;
 
 fn text(s: &str) -> Text {
@@ -53,6 +57,46 @@ fn threads_served(socket: &std::path::Path) -> String {
     String::from_utf8_lossy(&reply).into_owned()
 }
 
+/// Answers every request on Tender's control API with the one Binding.
+async fn control(path: std::path::PathBuf) {
+    let binding = BindingEntry {
+        publication: PublicationId::new("vessel/worker", "agent/p1"),
+        label: Label("agent-view".into()),
+        display: String::new(),
+        local_endpoint: std::path::PathBuf::new(),
+        state: BindingState::Available { route: Route { instance: Fingerprint("ab12".into()), via: None } },
+        protection: None,
+    };
+    let body = serde_json::to_string(&[binding]).unwrap();
+    async fn answer(mut conn: impl AsyncRead + AsyncWrite + Unpin, body: String) {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let Ok(byte) = conn.read_u8().await else { return };
+            head.push(byte);
+        }
+        let head =
+            format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+        let _ = conn.write_all((head + &body).as_bytes()).await;
+        let _ = conn.flush().await;
+    }
+    #[cfg(unix)]
+    {
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        while let Ok((conn, _)) = listener.accept().await {
+            tokio::spawn(answer(conn, body.clone()));
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::net::windows::named_pipe::ServerOptions;
+        let mut server = ServerOptions::new().first_pipe_instance(true).create(&path).unwrap();
+        while server.connect().await.is_ok() {
+            let next = ServerOptions::new().create(&path).unwrap();
+            tokio::spawn(answer(std::mem::replace(&mut server, next), body.clone()));
+        }
+    }
+}
+
 unsafe fn conversation_until(watch: *mut WheelhouseAgentWatch, rich: *mut WheelhouseRichText, subscription: u64, wanted: &str) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -70,7 +114,7 @@ unsafe fn conversation_until(watch: *mut WheelhouseAgentWatch, rich: *mut Wheelh
 }
 
 #[test]
-fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
+fn a_published_agent_session_is_watched_and_answered_by_its_publication() {
     // Under /tmp, not the per-user temp directory: a Binding's socket path must fit sun_path. The root is
     // process-wide, so this stays the only test in the file. On Windows the Binding is a pipe named for this
     // account, whatever the root.
@@ -87,8 +131,8 @@ fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
     let _ = std::fs::remove_dir_all(&root);
     let _root = Removed(root.clone());
     std::env::set_var("TENDER_ROOT", &root);
-    let runtime = tender_types::paths::runtime_dir_from_env().unwrap();
-    let binding = tender_types::paths::binding_path(&runtime, &tender_types::PublicationId::new("vessel/worker", "agent/p1"));
+    let runtime = paths::runtime_dir_from_env().unwrap();
+    let binding = paths::binding_path(&runtime, &PublicationId::new("vessel/worker", "agent/p1"));
     #[cfg(unix)]
     {
         std::fs::create_dir_all(binding.parent().unwrap()).unwrap();
@@ -98,9 +142,11 @@ fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
     }
     let python = if cfg!(windows) { "python" } else { "python3" };
     let server = {
-        let binding = binding.clone();
+        let (binding, tender) = (binding.clone(), paths::control_socket(&runtime));
         std::thread::spawn(move || {
-            tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(fearnought::serve(
+            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+            runtime.spawn(control(tender));
+            runtime.block_on(fearnought::serve(
                 &binding,
                 None,
                 fearnought::Options::default(),
@@ -171,9 +217,10 @@ fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
         let recipe = &(*plan).recipe;
         assert_eq!(recipe.content, WHEELHOUSE_SLOT_AGENT_SESSION);
         let endpoint = read(recipe.endpoint);
-        assert_eq!(endpoint, binding.to_str().unwrap());
+        assert_eq!(endpoint, "vessel/worker:agent/p1");
         let thread = read(recipe.agent_thread);
         let transport = read(recipe.agent_transport);
+        assert_eq!(transport, "tender");
         wheelhouse_slot_plan_free(plan);
 
         let watch = wheelhouse_agent_watch_open(text(&transport), text(""), text(&endpoint), text(&thread), None, &mut error);

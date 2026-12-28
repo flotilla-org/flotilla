@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use conversation_events::TaskOutput;
 use reqwest::{StatusCode, Url};
+use rigging_http_client::ReqwestHttpClient;
 use tokio::sync::Notify;
 use tokio::time::sleep;
 
-use crate::{get, on_endpoint, retry_after, Endpoint, Link, Wake};
+use crate::{get, on_endpoint, retry_after, Endpoint, Wake};
 
 /// How often a running task's output is read again.
 pub const TAIL_EVERY: Duration = Duration::from_millis(200);
@@ -147,8 +148,8 @@ impl Output {
 
     fn fetch(endpoint: &Endpoint, url: Url, running: bool, wake: Wake) -> Output {
         let shared = Output::shared(running, wake);
-        let (link, fetching) = (endpoint.0.link.clone(), shared.clone());
-        endpoint.0.runtime.spawn(async move { fetch(&link, url, &fetching).await });
+        let (client, fetching) = (endpoint.0.client.clone(), shared.clone());
+        endpoint.0.runtime.spawn(async move { fetch(&client, url, &fetching).await });
         Output { shared, tail: None, _endpoint: Some(endpoint.clone()) }
     }
 
@@ -219,7 +220,7 @@ fn tail(path: &PathBuf, shared: &Shared) {
     }
 }
 
-async fn fetch(link: &Link, url: Url, shared: &Shared) {
+async fn fetch(client: &ReqwestHttpClient, url: Url, shared: &Shared) {
     // The producer answers with all of the output it keeps, which its own
     // buffer bounds; reading only what is new is #780.
     let mut shown: Vec<u8> = vec![];
@@ -229,7 +230,7 @@ async fn fetch(link: &Link, url: Url, shared: &Shared) {
         if shared.gone() {
             return;
         }
-        match get(link, url.clone(), "*/*").await {
+        match get(client, url.clone(), "*/*").await {
             Ok(body) => {
                 // A body that doesn't start with what was shown, as when the
                 // producer's buffer rolls over, starts again.
@@ -243,7 +244,7 @@ async fn fetch(link: &Link, url: Url, shared: &Shared) {
             Err((Some(StatusCode::NOT_FOUND), _)) if !finished => {}
             Err((Some(status), why)) if status.is_client_error() => return shared.end(Err(why)),
             Err((_, why)) if finished => return shared.end(Err(why)),
-            // A producer that is down, or an ssh forward that dropped, is
+            // A producer that is down, or a publication that closed, is
             // asked again less and less often.
             Err(_) => failures += 1,
         }
