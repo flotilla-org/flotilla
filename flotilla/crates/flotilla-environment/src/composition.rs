@@ -310,7 +310,7 @@ fn overlaps(left: &str, right: &str, containing: bool) -> bool {
 
 /// The install path a library resolves to from `install` through an
 /// origin-relative runpath entry.
-pub(crate) fn resolve_library(install: &str, runpath: &str, library: &str) -> Option<String> {
+fn resolve_library(install: &str, runpath: &str, library: &str) -> Option<String> {
     let relative = runpath.strip_prefix("$ORIGIN")?;
     let mut resolved: Vec<&str> = Path::new(install).parent()?.iter().filter_map(|part| part.to_str()).collect();
     for part in relative.split('/').filter(|part| !part.is_empty() && *part != ".") {
@@ -322,94 +322,6 @@ pub(crate) fn resolve_library(install: &str, runpath: &str, library: &str) -> Op
     }
     resolved.push(library);
     Some(resolved.join("/"))
-}
-
-/// The ELF machine number a guest platform's natives carry.
-pub fn elf_machine(architecture: &str) -> Option<u16> {
-    match architecture {
-        "amd64" => Some(62),
-        "arm64" => Some(183),
-        _ => None,
-    }
-}
-
-/// Verify a native member: an ELF64 little-endian object for `machine` and,
-/// when it loads libraries, those libraries and the origin-relative runpath in
-/// its dynamic section. Guest bytes are inspected, never executed.
-pub fn validate_elf(bytes: &[u8], artifact: &str, machine: u16, loads: Option<&Loads>) -> Result<(), String> {
-    if bytes.len() < 64 || !bytes.starts_with(b"\x7fELF\x02\x01") || bytes[18..20] != machine.to_le_bytes() {
-        return Err(format!("invalid ELF64 little-endian machine {machine} artifact {artifact}"));
-    }
-    let Some(loads) = loads else { return Ok(()) };
-    let invalid = || format!("incompatible native loader layout: {artifact}");
-    let number = |offset: usize, size: usize| -> Result<u64, String> {
-        let part = bytes.get(offset..offset.checked_add(size).ok_or_else(invalid)?).ok_or_else(invalid)?;
-        Ok(part.iter().enumerate().fold(0u64, |n, (i, b)| n | (u64::from(*b) << (8 * i))))
-    };
-    let index = |offset: usize, size: usize| -> Result<usize, String> { usize::try_from(number(offset, size)?).map_err(|_| invalid()) };
-    let table = index(32, 8)?;
-    let stride = index(54, 2)?;
-    let count = index(56, 2)?;
-    if stride < 56 || table.checked_add(stride.checked_mul(count).ok_or_else(invalid)?).is_none_or(|end| end > bytes.len()) {
-        return Err(invalid());
-    }
-    let mut segments = Vec::new();
-    let mut dynamic = None;
-    for index in 0..count {
-        let start = table + stride * index;
-        let segment = (number(start + 8, 8)?, number(start + 16, 8)?, number(start + 32, 8)?);
-        match number(start, 4)? {
-            1 => segments.push(segment),
-            2 => dynamic = Some(segment),
-            _ => {}
-        }
-    }
-    let (offset, _, size) = dynamic.ok_or_else(invalid)?;
-    let offset = usize::try_from(offset).map_err(|_| invalid())?;
-    let end = offset.checked_add(usize::try_from(size).map_err(|_| invalid())?).ok_or_else(invalid)?;
-    if end > bytes.len() || size % 16 != 0 {
-        return Err(invalid());
-    }
-    let mut tags = Vec::new();
-    for start in (offset..end).step_by(16) {
-        let tag = number(start, 8)?;
-        if tag == 0 {
-            break;
-        }
-        tags.push((tag, number(start + 8, 8)?));
-    }
-    let strings = tags.iter().find_map(|(tag, value)| (*tag == 5).then_some(*value)).ok_or_else(invalid)?;
-    let (offset, address, _) =
-        segments.into_iter().find(|(_, address, size)| strings >= *address && strings - address < *size).ok_or_else(invalid)?;
-    let base = offset.checked_add(strings - address).ok_or_else(invalid)?;
-    let mut needed = BTreeSet::new();
-    let mut relative = false;
-    for (tag, value) in tags {
-        if !matches!(tag, 1 | 15 | 29) {
-            continue;
-        }
-        let start = usize::try_from(base.checked_add(value).ok_or_else(invalid)?).map_err(|_| invalid())?;
-        let tail = bytes.get(start..).ok_or_else(invalid)?;
-        let string = &tail[..tail.iter().position(|b| *b == 0).ok_or_else(invalid)?];
-        if tag == 1 {
-            needed.insert(string.to_vec());
-        } else if string.split(|b| *b == b':').any(|part| part == loads.runpath.as_bytes()) {
-            relative = true;
-        }
-    }
-    if !relative || !loads.libraries.iter().all(|library| needed.contains(library.as_bytes())) {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-/// A compiled terminfo entry: legacy or extended-number magic.
-pub fn validate_terminfo(bytes: &[u8], artifact: &str) -> Result<(), String> {
-    if bytes.starts_with(&[0x1a, 1]) || bytes.starts_with(&[0x1e, 2]) {
-        Ok(())
-    } else {
-        Err(format!("invalid compiled terminfo {artifact}"))
-    }
 }
 
 #[cfg(test)]

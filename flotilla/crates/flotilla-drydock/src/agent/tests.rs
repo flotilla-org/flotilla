@@ -732,19 +732,7 @@ async fn pushes_complete_generations_and_retains_old_cleat_files(memory: Arc<dyn
     let guest = tempfile::tempdir().unwrap();
     let runner = runner_for(&memory, guest.path());
     let sources = host.path().join("source");
-    std::fs::create_dir(&sources).unwrap();
     let composition = flotilla_environment::composition::flotilla_tools();
-    let cli = sources.join("bin/flotilla-vessel");
-    let table = sources.join("bin/flotilla-table");
-    let cleat = sources.join("bin/cleat");
-    let library = sources.join("lib/libghostty-vt.so.0");
-    let terminfo = sources.join("share/terminfo");
-    for path in [&cli, &table, &cleat, &library] {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    }
-    std::fs::create_dir_all(terminfo.join("x")).unwrap();
-    std::fs::write(terminfo.join("x/xterm-ghostty"), b"terminfo").unwrap();
-    std::fs::write(terminfo.join("LICENSE"), b"license").unwrap();
     let fleet = host.path().join("fleet");
     let destination = guest.path().join("fleet");
     let mut tool = EnvironmentTool::new("fleet", destination.join("bin/flotilla"));
@@ -758,12 +746,17 @@ async fn pushes_complete_generations_and_retains_old_cleat_files(memory: Arc<dyn
         ));
     }
     let mut previous = None;
-    for bytes in [b"generation one".as_slice(), b"generation two"] {
-        for path in [&cli, &table, &cleat, &library] {
-            std::fs::write(path, bytes).unwrap();
-        }
-        let generation =
-            flotilla_environment::tools::publish(&fleet, flotilla_environment::tools::Payload { composition, root: &sources }).unwrap();
+    let installed = ["bin/flotilla", "bin/flotilla-table", "bin/cleat", "lib/libghostty-vt.so.0", "share/terminfo/x/xterm-ghostty"];
+    for bytes in ["generation one", "generation two"] {
+        let files = installed.map(|path| {
+            let source = sources.join(path);
+            std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+            std::fs::write(&source, bytes).unwrap();
+            (path.into(), source, bytes.to_owned())
+        });
+        let version = flotilla_environment::tools::Version::new(composition, files);
+        let generation = flotilla_environment::tools::publish(&fleet, &version).unwrap();
+        let bytes = bytes.as_bytes();
         runner.push_tools(std::slice::from_ref(&tool)).await.unwrap();
         assert_eq!(std::fs::read(destination.join("bin/flotilla")).unwrap(), bytes);
         // The vessel's `flotilla` finds its table sibling beside it, through the same `tools/current`.
@@ -853,10 +846,7 @@ async fn failed_forward_registration_cleans_path_and_can_retry() {
 async fn connector_caches_generation_bytes_after_first_read() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("agent");
-    let mut executable = vec![0; 64];
-    executable[..6].copy_from_slice(b"\x7fELF\x02\x01");
-    executable[18] = 62;
-    std::fs::write(&file, executable).unwrap();
+    std::fs::write(&file, b"agent").unwrap();
     let connector = UnixAgentConnector::new(
         link(),
         directory.path().join("absent.sock"),
@@ -867,53 +857,6 @@ async fn connector_caches_generation_bytes_after_first_read() {
     assert!(connector.connect().await.is_err());
     std::fs::remove_file(file).unwrap();
     assert!(!connector.connect().await.err().unwrap().contains("read current drydock agent"));
-}
-
-struct ChangingSourceConnector {
-    memory: Arc<MemoryAgent>,
-    source: PathBuf,
-}
-#[async_trait]
-impl AgentConnector for ChangingSourceConnector {
-    async fn connect(&self) -> Result<Arc<dyn AgentClient>, String> {
-        std::fs::write(&self.source, b"changed after snapshot").unwrap();
-        self.memory.connect().await
-    }
-}
-// Publication and the identity cache share a single immutable byte snapshot;
-// changing a source during connection cannot poison the duplicate-layer cache.
-#[tokio::test]
-async fn layer_hash_and_published_bytes_use_the_same_snapshot() {
-    use flotilla_environment::environment::{EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind};
-    let directory = tempfile::tempdir().unwrap();
-    let source = directory.path().join("source");
-    let target = directory.path().join("guest/cli");
-    std::fs::write(&source, b"original snapshot").unwrap();
-    let runner = Arc::new(AgentRunner::new(
-        Arc::new(ChangingSourceConnector { memory: MemoryAgent::new(false), source: source.clone() }),
-        directory.path().into(),
-    ));
-    let first_source = directory.path().join("first-source");
-    std::fs::write(&first_source, b"first file opens the connection").unwrap();
-    let tools = [EnvironmentTool::new("cli", &target)
-        .with_asset(EnvironmentToolAsset::new(
-            &source,
-            &target,
-            EnvironmentToolAssetKind::File,
-            EnvironmentToolAssetAccess::ReadOnly,
-            "cli",
-        ))
-        .with_asset(EnvironmentToolAsset::new(
-            &first_source,
-            directory.path().join("guest/0-first"),
-            EnvironmentToolAssetKind::File,
-            EnvironmentToolAssetAccess::ReadOnly,
-            "first",
-        ))];
-    runner.push_tools(&tools).await.unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), b"original snapshot");
-    runner.push_tools(&tools).await.unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), b"changed after snapshot");
 }
 
 // #3792: a guest forward is how a crew reaches its daemon. Guest connections

@@ -225,7 +225,7 @@ fn guest_build(
         let published = tools
             .as_ref()
             .map_err(String::clone)
-            .and_then(|tools| flotilla_environment::tools::publish(tools_root, tools.into()).map_err(|error| error.to_string()));
+            .and_then(|tools| flotilla_environment::tools::publish(tools_root, tools.version()).map_err(|error| error.to_string()));
         if let Err(error) = published {
             errors.push(format!("publish vessel tools: {error}"));
         }

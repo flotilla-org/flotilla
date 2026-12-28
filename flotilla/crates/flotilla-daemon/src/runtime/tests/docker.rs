@@ -87,40 +87,38 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         crew_git_identity_environment(&[]),
         "tool environment belongs to the tool description; crew Git identity is a container baseline"
     );
-    assert_eq!(
-        opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
-        vec!["flotilla", "cleat", "rust-build-limits", "fourth"]
-    );
+    assert_eq!(opts.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(), vec!["flotilla", "rust-build-limits", "fourth"]);
     // The contained tool delivers both the workspace default and dependency profile shim.
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
         "CARGO_PROFILE_DEV_DEBUG",
         "line-tables-only",
         "the Rust workspace debug profile"
     )));
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::prepend_path("PATH", CONTAINED_CARGO_SHIM_DIRECTORY)));
-    assert!(opts.tools[2].assets.iter().any(|asset| asset.environment_path.as_path() == Path::new(CONTAINED_CARGO_SHIM_PATH)));
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::prepend_path("PATH", CONTAINED_RUST_BUILD_LIMITS)));
     assert_eq!(opts.cpu_limit, None);
     let jobs = 32;
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
         "CARGO_BUILD_JOBS",
         jobs.to_string(),
         "the Rust build share"
     )));
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
         "FLOTILLA_LINKER_THREADS",
         jobs.to_string(),
         "the Rust linker cap"
     )));
-    assert!(opts.tools[2].environment.contains(&EnvironmentVariableUpdate::set(
+    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::set(
         "RUSTC_WORKSPACE_WRAPPER",
-        CONTAINED_RUSTC_WRAPPER_PATH,
+        format!("{CONTAINED_RUST_BUILD_LIMITS}/rustc-wrapper"),
         "the Rust linker cap"
     )));
-    assert_eq!(opts.tools[0].executable.as_path(), Path::new(ENVIRONMENT_FLOTILLA_PATH));
+    assert_eq!(opts.tools[0].executable.as_path(), Path::new("/opt/flotilla/bin/flotilla"));
+    let asset = |path: &str| {
+        opts.tools[0].assets.iter().find(|asset| asset.environment_path.as_path() == Path::new(path)).unwrap_or_else(|| panic!("no {path}"))
+    };
     // #3270: the mount source is an isolated per-environment directory,
     // containing only its socket; the host's main run directory is absent.
-    let socket_mount = &opts.tools[0].assets[2];
-    assert_eq!(socket_mount.environment_path.as_path(), Path::new("/run/flotilla-daemon"));
+    let socket_mount = asset("/run/flotilla-daemon");
     assert_eq!(socket_mount.kind, EnvironmentToolAssetKind::Directory);
     assert_ne!(socket_mount.host_path.as_path(), config.state_dir().as_path());
     assert!(opts.tools[0].environment.contains(&EnvironmentVariableUpdate::set(
@@ -128,20 +126,16 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
         "1",
         "the contained host-daemon requirement",
     )));
-    assert_eq!(opts.tools[1].executable.as_path(), Path::new(ENVIRONMENT_CLEAT_PATH));
-    assert_eq!(opts.tools[1].assets[1].environment_path.as_path(), Path::new(ENVIRONMENT_CLEAT_GHOSTTY_LIBRARY_PATH));
-    assert_eq!(opts.tools[1].assets[2].host_path.as_path(), cleat_state.as_path());
-    assert_eq!(opts.tools[1].assets[2].environment_path.as_path(), Path::new(ENVIRONMENT_CLEAT_RUNTIME_DIR));
-    assert!(opts.tools[1].environment.contains(&EnvironmentVariableUpdate::prepend_path("LD_LIBRARY_PATH", ENVIRONMENT_CLEAT_LIBRARY_DIR)));
+    assert_eq!(asset(ENVIRONMENT_CLEAT_RUNTIME_DIR).host_path.as_path(), cleat_state.as_path());
     assert!(cleat_state.as_path().is_dir(), "durable tool state must exist before the provider delivers it");
 }
 
 #[tokio::test(start_paused = true)]
-async fn docker_provisioning_fails_loudly_without_interior_cleat_assets() {
+async fn docker_provisioning_fails_loudly_without_guest_tools() {
     let temp = TempDir::new().expect("tempdir");
     let config_base = temp.path().join("config");
     fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"missing-cleat-test\"\n").expect("daemon config");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"missing-tools-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
     let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
@@ -162,10 +156,10 @@ async fn docker_provisioning_fails_loudly_without_interior_cleat_assets() {
             "host-test".to_string(),
             "host-direct-host-test".to_string(),
         )
-        .with_environment_tools(EnvironmentToolProvisioner::with_unavailable_cleat(
-            DaemonHostPath::new("/opt/flotilla/bin/flotilla"),
+        .with_environment_tools(EnvironmentToolProvisioner::from_release(
+            temp.path().join("no-release"),
             config.state_dir().join("flotilla.sock"),
-            "binary unavailable for contained environment delivery",
+            config.state_dir().as_path(),
         )),
     );
     let spec = flotilla_resources::DockerEnvironmentSpec {
@@ -183,9 +177,9 @@ async fn docker_provisioning_fails_loudly_without_interior_cleat_assets() {
     let error = DockerControllerRuntime { state }
         .provision_docker("contained-work", &spec)
         .await
-        .expect_err("provisioning without cleat must fail before creating a container");
+        .expect_err("provisioning without tools must fail before creating a container");
 
-    assert_eq!(error.to_string(), "cleat unavailable for environment provisioning: binary unavailable for contained environment delivery");
+    assert!(error.to_string().contains("installed generation has no compatible guest catalog"), "{error}");
     assert!(provider.create_opts.lock().await.is_none(), "the incomplete container must not be created");
 }
 
@@ -635,55 +629,6 @@ async fn docker_orphan_cleanup_without_persisted_status_reaps_backing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn docker_provisioning_reports_unavailable_flotilla_cli() {
-    let temp = TempDir::new().expect("tempdir");
-    let config_base = temp.path().join("config");
-    fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"cli-unavailable-test\"\n").expect("daemon config");
-    let config = Arc::new(ConfigStore::with_base(config_base));
-    let discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new());
-    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("dinghy")).await;
-    engine_environments(&daemon);
-    let state = Arc::new(ControllerRuntimeState::new(
-        daemon,
-        config,
-        {
-            // Host tools are prepared for the selected Docker instance.
-            let mut registry = ProviderRegistry::new();
-            registry.environment_providers.insert(
-                "docker",
-                flotilla_discovery_api::ProviderDescriptor::named(flotilla_discovery_api::ProviderCategory::EnvironmentProvider, "docker"),
-                Arc::new(CapturingFailingEnvironmentProvider { create_opts: Mutex::new(None), prepared_auth: Mutex::new(None) })
-                    as Arc<dyn EnvironmentProvider>,
-            );
-            Arc::new(registry)
-        },
-        Some(DaemonHostPath::new("/tmp/flotilla.sock")),
-        "host-test".to_string(),
-        "host-direct-host-test".to_string(),
-    ));
-    let spec = flotilla_resources::DockerEnvironmentSpec {
-        image_build_ref: None,
-        host_ref: "host-test".to_string(),
-        image: "contained-image".to_string(),
-        declared_agent_adapters: BTreeSet::new(),
-        required_agent_adapters: BTreeSet::new(),
-        pull_policy: Default::default(),
-        mounts: Vec::new(),
-        env: BTreeMap::new(),
-        devices: Vec::new(),
-    };
-
-    let error =
-        DockerControllerRuntime { state }.provision_docker("contained-work", &spec).await.expect_err("missing CLI should fail provision");
-
-    assert!(
-        error.to_string().starts_with("flotilla CLI unavailable for environment provisioning: "),
-        "unavailable CLI resolution should retain its clear provisioning context: {error}",
-    );
-}
-
-#[tokio::test(start_paused = true)]
 async fn docker_provisioning_rejects_mounts_targeting_reserved_tool_assets() {
     let temp = TempDir::new().expect("tempdir");
     let config_base = temp.path().join("config");
@@ -739,7 +684,7 @@ async fn docker_provisioning_rejects_mounts_targeting_reserved_tool_assets() {
         image_build_ref: None,
         mounts: vec![flotilla_resources::EnvironmentMount {
             source_path: "/host/replacement-flotilla".to_string(),
-            target_path: "/opt/flotilla/crew-bin/flotilla".to_string(),
+            target_path: "/opt/flotilla/tools".to_string(),
             mode: flotilla_resources::EnvironmentMountMode::Ro,
         }],
         ..spec
@@ -747,9 +692,9 @@ async fn docker_provisioning_rejects_mounts_targeting_reserved_tool_assets() {
     let error = DockerControllerRuntime { state }
         .provision_docker("contained-work", &cli_collision_spec)
         .await
-        .expect_err("reserved CLI mount should fail provision");
+        .expect_err("reserved tools mount should fail provision");
 
-    assert_eq!(error.to_string(), "mount target /opt/flotilla/crew-bin/flotilla is reserved for the flotilla CLI");
+    assert_eq!(error.to_string(), "mount target /opt/flotilla/tools is reserved for generation tools");
     assert!(provider.create_opts.lock().await.is_none(), "reserved mount collisions should fail before invoking the provider");
 }
 

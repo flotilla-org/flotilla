@@ -1,8 +1,7 @@
-//! Resolve a complete guest build from the installed, verified generation.
-//! Controller-native binaries never participate in this lookup. What the build
-//! must contain comes from this release's composition declaration
-//! ([`crate::composition`]), never from the payload being checked.
-//! [Workload and invalidation choices](../../../docs/implementation-choices/guest-tools.md).
+//! Find the guest build of an installed release by its catalog. The installer verified every
+//! file against that catalog, so nothing here reads one. Controller-native binaries never
+//! participate in this lookup. What the build must contain comes from this release's
+//! composition declaration ([`crate::composition`]), never from the catalog.
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -11,9 +10,11 @@ use std::{
 
 use crate::platform::Platform;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
-use crate::composition::{self, Composition, FileFormat, Source};
+use crate::{
+    composition::{self, Composition, Source},
+    tools::Version,
+};
 
 const PREFIX: &str = "share/flotilla/guest-tools";
 const TREE: &str = "share/flotilla/guest-tools/linux-amd64";
@@ -37,14 +38,13 @@ struct Entry {
 struct File {
     path: String,
     sha256: String,
-    size_bytes: u64,
 }
 
-/// All members have been validated together before any connection or guest push.
 #[derive(Clone)]
 pub struct GuestTools {
     root: PathBuf,
     composition: &'static Composition,
+    version: Version,
     /// The drydock tools image the agent came from: a vessel that starts from
     /// it already holds the agent's bytes.
     tools_image: Option<String>,
@@ -55,7 +55,6 @@ impl GuestTools {
             return Err(format!("guest platform {platform}: NoPlatformBuild: only linux/amd64 is admitted"));
         }
         // Installed generations are immutable; a fleet roll restarts the daemon.
-        // Verify the complete payload once, retaining only its paths per process.
         static INSTALLED: std::sync::OnceLock<Result<GuestTools, String>> = std::sync::OnceLock::new();
         INSTALLED.get_or_init(|| Self::select(&installed_generation()?, &Platform::current(), platform)).clone()
     }
@@ -75,13 +74,12 @@ impl GuestTools {
     pub fn resolve(generation: &Path, platform: &Platform) -> Result<Self, String> {
         Self::resolve_with(generation, platform, composition::flotilla_tools())
     }
-    /// Verify `generation`'s guest build against `composition`.
+    /// `generation`'s guest build, whose catalog must hold what `composition` declares.
     pub fn resolve_with(generation: &Path, platform: &Platform, composition: &'static Composition) -> Result<Self, String> {
         let refuse = |message: String| format!("guest platform {platform}: {message}");
         if platform != &linux_amd64() {
             return Err(refuse("NoPlatformBuild: only linux/amd64 is admitted".into()));
         }
-        let machine = composition::elf_machine(&platform.architecture).ok_or_else(|| refuse("NoPlatformBuild: no native format".into()))?;
         let read = |path: &Path| fs::read(path).map_err(|e| refuse(format!("missing or unreadable artifact {}: {e}", path.display())));
         let catalog_path = generation.join(PREFIX).join("catalog.json");
         if !catalog_path.is_file() {
@@ -110,50 +108,21 @@ impl GuestTools {
         if entry.root != TREE {
             return Err(refuse("incompatible guest library layout".into()));
         }
-        if entry.files.len() > 16384 {
-            return Err(refuse("guest catalog exceeds artifact limit".into()));
-        }
         let root = generation.join(&entry.root);
         let mut declared = BTreeSet::new();
+        let mut published = Vec::new();
         for file in &entry.files {
             let path = Path::new(&file.path);
             if path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) || !declared.insert(file.path.clone()) {
                 return Err(refuse(format!("unsafe or duplicate artifact {}", file.path)));
             }
             let member = owner(composition, &file.path).ok_or_else(|| refuse(format!("undeclared artifact {}", file.path)))?;
-            let path = root.join(path);
-            if !path.canonicalize().map_err(|e| refuse(e.to_string()))?.starts_with(root.canonicalize().map_err(|e| refuse(e.to_string()))?)
-            {
-                return Err(refuse(format!("artifact escapes guest tree: {}", file.path)));
-            }
-            let metadata = fs::metadata(&path).map_err(|e| refuse(format!("invalid artifact {}: {e}", file.path)))?;
-            if !metadata.is_file() || metadata.len() > 128 * 1024 * 1024 {
-                return Err(refuse(format!("invalid artifact type or size: {}", file.path)));
-            }
-            let content = read(&path)?;
-            if content.len() as u64 != file.size_bytes || format!("{:x}", Sha256::digest(&content)) != file.sha256 {
-                return Err(refuse(format!("digest/size mismatch: {}", file.path)));
-            }
-            match (&member.source, member.format) {
-                (Source::File(_), Some(FileFormat::Elf)) => {
-                    composition::validate_elf(&content, &file.path, machine, member.loads.as_ref()).map_err(refuse)?;
-                    use std::os::unix::fs::PermissionsExt;
-                    if metadata.permissions().mode() & 0o111 == 0 {
-                        return Err(refuse(format!("native artifact is not executable: {}", file.path)));
-                    }
-                }
-                (Source::File(_), Some(FileFormat::Terminfo)) => composition::validate_terminfo(&content, &file.path).map_err(refuse)?,
-                (Source::Tree(tree), _) => {
-                    let entry = file.path.strip_prefix(tree).map(|rest| rest.trim_start_matches('/'));
-                    if member
-                        .requires
-                        .iter()
-                        .any(|required| Some(required.path.as_str()) == entry && required.format == Some(FileFormat::Terminfo))
-                    {
-                        composition::validate_terminfo(&content, &file.path).map_err(refuse)?;
-                    }
-                }
-                (Source::File(_), None) => {}
+            if let Some(install) = &member.install {
+                let install = match &member.source {
+                    Source::File(_) => PathBuf::from(install),
+                    Source::Tree(tree) => Path::new(install).join(path.strip_prefix(tree).expect("a tree's member lies in it")),
+                };
+                published.push((install, root.join(path), file.sha256.clone()));
             }
         }
         for member in &composition.members {
@@ -165,39 +134,16 @@ impl GuestTools {
                 return Err(refuse(format!("missing {} artifact {missing}", member.role)));
             }
         }
-        fn inventory(root: &Path, relative: &Path, files: &mut BTreeSet<String>) -> Result<(), String> {
-            if relative.components().count() > 16 || files.len() > 16384 {
-                return Err("guest tree exceeds inventory limit".into());
-            }
-            for entry in fs::read_dir(root.join(relative)).map_err(|e| e.to_string())? {
-                let entry = entry.map_err(|e| e.to_string())?;
-                let path = relative.join(entry.file_name());
-                let kind = entry.file_type().map_err(|e| e.to_string())?;
-                if kind.is_dir() {
-                    inventory(root, &path, files)?;
-                } else if kind.is_file() || (kind.is_symlink() && entry.path().is_file()) {
-                    files.insert(path.to_string_lossy().into_owned());
-                } else {
-                    return Err(format!("unsupported guest artifact {}", path.display()));
-                }
-            }
-            Ok(())
-        }
-        let mut actual = BTreeSet::new();
-        inventory(&root, Path::new(""), &mut actual).map_err(refuse)?;
-        if actual != declared {
-            return Err(refuse("unindexed or missing guest artifacts".into()));
-        }
-        Ok(Self { root, composition, tools_image: catalog.tools_image })
+        Ok(Self { root, composition, version: Version::new(composition, published), tools_image: catalog.tools_image })
     }
-    /// The verified file a typed caller needs, by its declared role.
+    /// The file a typed caller needs, by its declared role.
     pub fn file(&self, role: &str) -> PathBuf {
         match self.composition.member(role).map(|member| &member.source) {
             Some(Source::File(file)) => self.root.join(file),
             _ => unreachable!("the composition declares file role `{role}`"),
         }
     }
-    /// Every verified file member, by role.
+    /// Every file member, by role.
     pub fn files(&self) -> std::collections::BTreeMap<String, PathBuf> {
         self.composition
             .members
@@ -211,9 +157,9 @@ impl GuestTools {
     pub fn composition(&self) -> &'static Composition {
         self.composition
     }
-    /// The verified tree, laid out by the members' generation paths.
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// What vessels are given of it, and the name that says so.
+    pub fn version(&self) -> &Version {
+        &self.version
     }
     pub fn agent(&self) -> PathBuf {
         self.file(composition::role::AGENT)
@@ -248,20 +194,10 @@ pub fn linux_amd64() -> Platform {
     Platform::new("linux", "amd64")
 }
 
-/// Verify bytes read for `role` against this release's declaration, for
-/// callers that read a member themselves (the agent bootstrap).
-pub fn validate_native(bytes: &[u8], role: &str, platform: &Platform) -> Result<(), String> {
-    let member = composition::flotilla_tools().member(role).ok_or_else(|| format!("no guest member `{role}`"))?;
-    let machine = composition::elf_machine(&platform.architecture).ok_or_else(|| format!("guest platform {platform}: no native format"))?;
-    let name = match &member.source {
-        Source::File(file) | Source::Tree(file) => file,
-    };
-    composition::validate_elf(bytes, name, machine, member.loads.as_ref())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
     include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/fleet-candidates/fixtures/guest_tools.rs"));
 
     // Both admitted controller platforms resolve the same Linux guest cohort;
@@ -271,31 +207,23 @@ mod tests {
     fn controller_identity_cannot_replace_guest_build(tc: hegel::TestCase) {
         use hegel::generators as gs;
         let controller = tc.draw(gs::integers::<usize>().min_value(0).max_value(1));
-        let fault = tc.draw(gs::integers::<usize>().min_value(0).max_value(13));
+        let fault = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
         let temporary = tempfile::tempdir().expect("generation");
         let root = temporary.path();
         let files = write_guest_fixture(root);
         let mut manifest: serde_json::Value = serde_json::from_slice(&files["manifest.json"]).expect("manifest");
         manifest["platform"] = ["linux-x86_64-gnu2.36", "darwin-aarch64"][controller].into();
         fs::write(root.join("manifest.json"), serde_json::to_vec(&manifest).expect("manifest")).expect("manifest");
-        let native = root.join(TREE).join("bin/cleat");
-        let rewrite_catalog = |path: &str, bytes: &[u8]| {
-            let mut catalog: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join(PREFIX).join("catalog.json")).expect("catalog")).expect("catalog");
-            let record = catalog["platforms"]["linux/amd64"]["files"]
-                .as_array_mut()
-                .expect("records")
-                .iter_mut()
-                .find(|record| record["path"] == path)
-                .expect("record");
-            record["sha256"] = format!("{:x}", Sha256::digest(bytes)).into();
-            record["size_bytes"] = bytes.len().into();
-            fs::write(root.join(PREFIX).join("catalog.json"), serde_json::to_vec(&catalog).expect("catalog")).expect("catalog mutation");
+        let edit_files = |edit: &dyn Fn(&mut Vec<serde_json::Value>)| {
+            let path = root.join(PREFIX).join("catalog.json");
+            let mut catalog: serde_json::Value = serde_json::from_slice(&fs::read(&path).expect("catalog")).expect("catalog");
+            edit(catalog["platforms"]["linux/amd64"]["files"].as_array_mut().expect("records"));
+            fs::write(path, serde_json::to_vec(&catalog).expect("catalog")).expect("catalog mutation");
         };
         match fault {
             0 => {}
-            1 => fs::remove_file(root.join(TREE).join("bin/drydock-agent")).expect("remove member"),
-            2 => fs::write(&native, b"controller native bytes").expect("tamper"),
+            1 => edit_files(&|files| files.retain(|file| file["path"] != "bin/drydock-agent")),
+            2 => edit_files(&|files| files.retain(|file| file["path"] != "share/terminfo/x/xterm-ghostty")),
             3 => {
                 manifest["sources"]["cleat"] = "0".repeat(40).into();
                 fs::write(root.join("manifest.json"), serde_json::to_vec(&manifest).expect("manifest")).expect("manifest");
@@ -306,42 +234,8 @@ mod tests {
                 outer["source_run"]["api_run_id"] = 43.into();
                 fs::write(root.join(".generation.json"), serde_json::to_vec(&outer).expect("outer")).expect("outer");
             }
-            6 => fs::remove_file(root.join(TREE).join("lib/libghostty-vt.so.0")).expect("library"),
-            7 => fs::remove_file(root.join(TREE).join("share/terminfo/x/xterm-ghostty-alias")).expect("alias"),
-            8 | 9 | 12 | 13 => {
-                let mut bytes = fs::read(&native).expect("native fixture");
-                let field =
-                    |bytes: &[u8], at: usize, size: usize| bytes[at..at + size].iter().rev().fold(0, |n, b| n << 8 | usize::from(*b));
-                match fault {
-                    8 => bytes[18] = 183,
-                    9 => {
-                        let start = bytes.windows(b"$ORIGIN/../lib".len()).position(|part| part == b"$ORIGIN/../lib").expect("rpath");
-                        bytes[start] = b'/';
-                    }
-                    // Program headers past the end of the file.
-                    12 => bytes.truncate(field(&bytes, 32, 8) + 8),
-                    // A dynamic section that is not a whole number of entries.
-                    _ => {
-                        let (table, stride) = (field(&bytes, 32, 8), field(&bytes, 54, 2));
-                        let dynamic =
-                            (0..field(&bytes, 56, 2)).map(|i| table + stride * i).find(|&at| field(&bytes, at, 4) == 2).expect("dynamic");
-                        bytes[dynamic + 32] ^= 8;
-                    }
-                }
-                fs::write(&native, &bytes).expect("native mutation");
-                rewrite_catalog("bin/cleat", &bytes);
-            }
-            10 => fs::write(root.join(TREE).join("share/terminfo/unindexed"), b"unverified").expect("extra artifact"),
-            11 => {
-                // An undeclared member indexed by the catalog cannot validate itself.
-                fs::write(root.join(TREE).join("bin/extra"), b"extra").expect("extra member");
-                let mut catalog: serde_json::Value =
-                    serde_json::from_slice(&fs::read(root.join(PREFIX).join("catalog.json")).expect("catalog")).expect("catalog");
-                catalog["platforms"]["linux/amd64"]["files"].as_array_mut().expect("records").push(serde_json::json!({
-                    "path": "bin/extra", "sha256": format!("{:x}", Sha256::digest(b"extra")), "size_bytes": 5
-                }));
-                fs::write(root.join(PREFIX).join("catalog.json"), serde_json::to_vec(&catalog).expect("catalog")).expect("catalog");
-            }
+            // A member this release does not declare, though its catalog lists it.
+            6 => edit_files(&|files| files.push(serde_json::json!({"path": "bin/extra", "sha256": "0".repeat(64)}))),
             _ => unreachable!(),
         }
         let controller = [linux_amd64(), Platform::new("darwin", "arm64")][controller].clone();

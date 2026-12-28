@@ -143,6 +143,8 @@ pub trait AgentClient: Send + Sync {
     async fn run_with_input(&self, exec: Exec, input: Vec<u8>, limit: usize) -> io::Result<Output>;
     async fn exec(&self, exec: Exec) -> io::Result<ExecEvents>;
     async fn stat(&self, path: &Path) -> io::Result<EntryKind>;
+    /// What the link at `path` names; an error for anything else there.
+    async fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     async fn create_dir(&self, path: &Path, options: &FileOptions) -> io::Result<()>;
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>>;
     /// The entries of the directory at `path`.
