@@ -492,10 +492,10 @@ async fn an_ended_convoy_retires_once_its_holds_release() {
         EngineConvoyRecords::new(HOME, Arc::clone(&fixture.service), Arc::default(), OpenAwaiting::open(&fixture.service).expect("open"))
             .expect("records");
 
-    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(3_000_000), false), Ok(Retirement::NotEnded));
+    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(3_000_000)), Ok(Retirement::NotEnded));
     fixture.abandon();
     assert_eq!(
-        fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000), false),
+        fixture.convoys.retire(&fixture.launch, Timestamp(5_000_000)),
         Ok(Retirement::Held([format!("checkout:{checkout}")].into()))
     );
     assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
@@ -503,7 +503,7 @@ async fn an_ended_convoy_retires_once_its_holds_release() {
     assert!(records.get(&fixture.launch, None).expect("read").is_some(), "an ended, held convoy still reads");
 
     checkouts.step(&checkout, &Step::Released, Timestamp(6_000_000)).expect("released");
-    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000), false), Ok(Retirement::Retired));
+    assert_eq!(fixture.convoys.retire(&fixture.launch, Timestamp(7_000_000)), Ok(Retirement::Retired));
     assert_eq!(fixture.label(), ConvoyLabel::Retired);
     // Read by name, a retired convoy still says how and when it ended, from its end's log entry;
     // a listing leaves it out.

@@ -302,7 +302,7 @@ impl StandingReconciler {
         }
         // A role whose convoy ended stays ended while git says the same of it.
         let last = held.iter().filter(|convoy| convoy.standing()).max_by(|a, b| a.standing_order().cmp(&b.standing_order()));
-        if last.and_then(|convoy| last_declared(convoy)) == Some(configuration) {
+        if last.and_then(|convoy| self.last_declared(convoy)) == Some(configuration) {
             return Ok(None);
         }
         let name = self.engine.open_standing(&OpenStanding { project: project.to_owned(), declared: declared.clone() }).await?;
@@ -325,14 +325,15 @@ impl StandingReconciler {
         self.teardown.withdraw(namespace, &convoy.name, &format!("project {project} no longer declares standing role {role}")).await?;
         Ok(convoy.ended.is_none().then(|| format!("{role}@{project}: closed convoy {}, no longer declared", convoy.name)))
     }
-}
 
-/// What git declared of ended convoy `convoy`'s role as far as its convoy says: none once the role
-/// was withdrawn, so declaring it again opens another.
-fn last_declared(convoy: &ConvoyRecord) -> Option<&StandingConfiguration> {
-    match &convoy.ended {
-        Some(Ending::Held(ConvoyEnd::NotDeclared { .. }, _)) => None,
-        _ => convoy.wanted.as_deref().or_else(|| convoy.configuration()),
+    /// What git declared of ended convoy `convoy`'s role as far as its home knows: none once the
+    /// role was withdrawn, so declaring it again opens another.
+    fn last_declared<'a>(&self, convoy: &'a ConvoyRecord) -> Option<&'a StandingConfiguration> {
+        match &convoy.ended {
+            Some(Ending::Held(ConvoyEnd::NotDeclared { .. }, _)) => None,
+            _ if self.engine.withdrawn(convoy) => None,
+            _ => convoy.wanted.as_deref().or_else(|| convoy.configuration()),
+        }
     }
 }
 
@@ -950,7 +951,7 @@ impl StandingReconciler {
         if let Some(open) = self.of_role(role)?.iter().find(|convoy| !convoy.is_over()) {
             return Err(format!("{name}@{project} is held by open convoy {}", open.name()));
         }
-        last_declared(&ended.launch)
+        self.last_declared(&ended.launch)
             .cloned()
             .ok_or_else(|| format!("{name}@{project} cannot be opened again: its project does not declare it"))
     }

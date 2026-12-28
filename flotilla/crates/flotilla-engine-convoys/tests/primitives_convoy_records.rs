@@ -337,7 +337,7 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
         authority: Ref::new("granted"),
     };
     let ended = convoys.apply("fix-it", abandon, Timestamp(2_000_000)).expect("abandoned").0;
-    assert_eq!(convoys.retire(launch, Timestamp(3_000_000), false), Ok(Retirement::Retired));
+    assert_eq!(convoys.retire(launch, Timestamp(3_000_000)), Ok(Retirement::Retired));
     ended
 }
 

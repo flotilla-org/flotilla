@@ -168,7 +168,7 @@ async fn try_retire(convoys: &Arc<Convoys>, clock: &Arc<dyn Clock>, names: BTree
 
 /// Tries to retire each of `names`.
 fn retire_each(convoys: &Convoys, now: Timestamp, names: BTreeSet<String>) -> Vec<(Result<Retirement, String>, String)> {
-    names.into_iter().map(|name| (convoys.retire(&name, now, false), name)).collect()
+    names.into_iter().map(|name| (convoys.retire(&name, now), name)).collect()
 }
 
 /// What `followed` may have retired: each convoy homed here that was written, and each held one

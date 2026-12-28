@@ -199,3 +199,25 @@ async fn a_failed_run_leaves_once_its_role_is_no_longer_declared() {
     declare_roles(&fleet, "fleet", Vec::new()).await;
     gone(&fleet, &run).await;
 }
+
+// Behaviour: a role removed from git while the run a person ended is still releasing stays removed.
+// The run leaves once its last checkout does, and the same entry declared again before then opens
+// another.
+#[tokio::test(start_paused = true)]
+async fn an_ended_run_still_releasing_leaves_once_its_role_is_no_longer_declared() {
+    for again in [false, true] {
+        let fleet = TestDaemon::builder().agent(LONG_TURNS).vcs("failed_removals = 3").start().await;
+        standing_workflow(&fleet, WORKFLOW).await;
+        declare(&fleet, WORKFLOW).await;
+        let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
+        let ended = abandon(&fleet, &run.0).await;
+        assert!(!matches!(ended, CommandValue::Error { .. }), "{ended:?}");
+        declare_roles(&fleet, "fleet", Vec::new()).await;
+        assert_eq!(listed(&fleet), [(run.clone(), ConvoyPhase::Abandoned)], "its checkout still holds it");
+        if again {
+            declare(&fleet, WORKFLOW).await;
+            assert_ne!(run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, run.0);
+        }
+        gone(&fleet, &run).await;
+    }
+}

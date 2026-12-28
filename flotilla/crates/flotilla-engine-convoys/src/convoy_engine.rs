@@ -260,11 +260,11 @@ impl ConvoyEngine {
     /// after the delete does not still list it, and returns what still holds it; one still held
     /// is left to the home's retirement follower ([`super::retire`]), which tries it again as its
     /// holds release. A failed try is left to the follower too, and returns no holds: the end has
-    /// been written. The standing role of one that is `withdrawn` does not hold it.
-    async fn retire(&self, convoy: &ConvoyRecord, withdrawn: bool) -> BTreeSet<String> {
+    /// been written.
+    async fn retire(&self, convoy: &ConvoyRecord) -> BTreeSet<String> {
         let name = convoy.name.clone();
         let (convoys, now, named) = (Arc::clone(&self.convoys), self.now(), name.clone());
-        match tokio::task::spawn_blocking(carry(move || convoys.retire(&named, now, withdrawn))).await {
+        match tokio::task::spawn_blocking(carry(move || convoys.retire(&named, now))).await {
             Ok(Ok(Retirement::Held(holds))) => holds,
             Ok(Ok(Retirement::NotEnded | Retirement::Retired | Retirement::Gone)) => BTreeSet::new(),
             Ok(Err(error)) => {
@@ -602,7 +602,7 @@ impl EngineConvoys for ConvoyEngine {
 
     async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String> {
         self.end(convoy, principal, "deleted", AbandonCause::Operator).await?;
-        Ok(self.retire(convoy, false).await)
+        Ok(self.retire(convoy).await)
     }
 
     async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
@@ -800,7 +800,12 @@ impl EngineConvoys for ConvoyEngine {
 
     async fn withdraw(&self, convoy: &ConvoyRecord, reason: &str) -> Result<BTreeSet<String>, String> {
         self.end(convoy, "standing", reason, AbandonCause::NotDeclared).await?;
-        Ok(self.retire(convoy, true).await)
+        self.convoys.withdraw(&convoy.name);
+        Ok(self.retire(convoy).await)
+    }
+
+    fn withdrawn(&self, convoy: &ConvoyRecord) -> bool {
+        convoy.home == self.convoys.home() && self.convoys.withdrawn(&convoy.name)
     }
 
     fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {

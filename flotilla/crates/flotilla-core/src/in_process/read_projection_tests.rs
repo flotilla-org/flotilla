@@ -1371,7 +1371,7 @@ mod tests {
             }
             .expect("end the launch");
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
-            let retired = fixture.home.convoys.convoys().retire(&newest, now, false).expect("retire");
+            let retired = fixture.home.convoys.convoys().retire(&newest, now).expect("retire");
             assert_eq!(retired, flotilla_engine_convoys::convoys::Retirement::Retired);
         }
 
@@ -1434,8 +1434,7 @@ mod tests {
         flotilla_engine_convoys_testkit::land(&fixture.convoy_engine, &fixture.home.convoy(&launch).launch).await;
         assert_eq!(held_by().await, Some(ExplainedHolds::Ended { holds: Vec::new() }), "nothing holds it");
 
-        let retired =
-            fixture.home.convoys.convoys().retire(&launch, flotilla_schema::Timestamp::from_datetime(&now), false).expect("retire");
+        let retired = fixture.home.convoys.convoys().retire(&launch, flotilla_schema::Timestamp::from_datetime(&now)).expect("retire");
         assert_eq!(retired, flotilla_engine_convoys::convoys::Retirement::Retired);
         assert_eq!(held_by().await, Some(ExplainedHolds::Retired));
     }

@@ -19,10 +19,10 @@
 //! session lives in it, so they hold the convoy through that environment.
 //!
 //! A standing role's open run is its current one, so it replaces every ended run; of the ended runs,
-//! the one admitted last is kept until another is admitted. Only runs are compared, so a run
+//! the one that ended last is kept until another replaces it. Only runs are compared, so a run
 //! retires whichever home admitted the one that replaced it. A role its project no longer declares
 //! will have no newer run: its open one ends for that cause, which holds nothing, and its ended one
-//! is retired by the refresh that finds the role gone ([`super::convoys::Convoys::retire`]).
+//! is withdrawn by the refresh that finds the role gone ([`super::convoys::Convoys::withdraw`]).
 //!
 //! A change request linked with no pr promise holds nothing, and the change request's own record
 //! is never read: the forge observer collects it once nothing demands it. The holds name each

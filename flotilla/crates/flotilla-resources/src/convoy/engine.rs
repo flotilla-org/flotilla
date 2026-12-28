@@ -295,6 +295,12 @@ pub trait EngineConvoys: Send + Sync {
         Err(format!("convoy `{}`: this engine withdraws no standing convoy", convoy.name))
     }
 
+    /// Whether `convoy`, homed here, was withdrawn and has not retired yet: its role is not declared,
+    /// whatever its own record last said.
+    fn withdrawn(&self, _convoy: &ConvoyRecord) -> bool {
+        false
+    }
+
     /// The relaunches of `convoy`'s crew its log records, oldest first, at its home: keyed reads of one convoy (explain), never listings. An engine that keeps no log has
     /// none.
     fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {
