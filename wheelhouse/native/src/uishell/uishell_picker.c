@@ -10,6 +10,15 @@ typedef enum UIShell_PickerMake
 }
 UIShell_PickerMake;
 
+// A message as last typed, so it outlives the View it was typed in.
+typedef struct UIShell_PickerText UIShell_PickerText;
+struct UIShell_PickerText
+{
+  Arena *arena;
+  String8 v;
+  U64 revision; // of the text field, as copied
+};
+
 // A picker's workspace. Its layout changes between frames, never while its
 // View is built: a local kind is made, and a started convoy adopted, by
 // uishell_picker_tick.
@@ -20,8 +29,7 @@ struct UIShell_Picker
   UIShell_WorkspaceId id;
   UIShell_PickerMake make;
   B32 waiting;                      // for a convoy it started
-  U8 text[sizeof(((UIShell_TextBox *)0)->text)];  // its message, a draft when left
-  U64 size;
+  UIShell_PickerText text;          // its message, a draft when left
 };
 
 // Bounded: past it a picker just doesn't vanish when left.
@@ -33,10 +41,27 @@ typedef struct UIShell_PickerDraft UIShell_PickerDraft;
 struct UIShell_PickerDraft
 {
   CFG_ID window;
-  U8 text[sizeof(((UIShell_TextBox *)0)->text)];
-  U64 size;
+  UIShell_PickerText text;
 };
 global UIShell_PickerDraft uishell_picker_drafts[8];
+
+internal void
+uishell_picker_text_release(UIShell_PickerText *text)
+{
+  if(text->arena) { arena_release(text->arena); }
+  MemoryZeroStruct(text);
+}
+
+internal void
+uishell_picker_text_keep(UIShell_PickerText *text, UIShell_TextField *message)
+{
+  U64 revision = wh_text_field_revision(message->field);
+  if(text->arena && text->revision == revision) { return; }
+  if(!text->arena) { text->arena = arena_alloc(.reserve_size = UISHELL_TEXT_FIELD_LIMIT + KB(4), .commit_size = KB(4)); }
+  arena_clear(text->arena);
+  text->v = push_str8_copy(text->arena, uishell_text_field_text(message));
+  text->revision = revision;
+}
 
 internal UIShell_PickerDraft *
 uishell_picker_draft(CFG_ID window, B32 make)
@@ -48,7 +73,7 @@ uishell_picker_draft(CFG_ID window, B32 make)
     if(draft->window == window) { return draft; }
     if(!free_draft && !draft->window) { free_draft = draft; }
   }
-  if(make && free_draft) { free_draft->window = window; free_draft->size = 0; }
+  if(make && free_draft) { free_draft->window = window; }
   return make ? free_draft : 0;
 }
 
@@ -156,14 +181,23 @@ uishell_picker_tick(void)
       else if(picker->waiting) { picker->waiting = 0; rd_request_frame(); }
       else if(!uishell_picker_selected(window, picker->id))
       {
-        UIShell_PickerDraft *draft = picker->size ? uishell_picker_draft(picker->window, 1) : 0;
-        if(draft) { draft->size = picker->size; MemoryCopy(draft->text, picker->text, picker->size); }
+        UIShell_PickerDraft *draft = picker->text.v.size ? uishell_picker_draft(picker->window, 1) : 0;
+        if(draft)
+        {
+          uishell_picker_text_release(&draft->text);
+          draft->text = picker->text;
+          MemoryZeroStruct(&picker->text);
+        }
         uishell_workspace_close(window, picker->id, 0);
         done = 1;
       }
     }
     if(done && state && state->core) { wheelhouse_picker_close(state->core, uishell_sidebar_workspace(picker->id)); }
-    if(done) { uishell_pickers[i] = uishell_pickers[--uishell_picker_count]; }
+    if(done)
+    {
+      uishell_picker_text_release(&picker->text);
+      uishell_pickers[i] = uishell_pickers[--uishell_picker_count];
+    }
     else { i++; }
   }
 }
@@ -389,7 +423,7 @@ uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown)
     UI_Parent(list) if(uishell_button_quiet(l, r2f32p(l->space_xs, y, l->space_xs + copy_w, y + l->control_h), copy, str8_lit("picker_copy")))
     {
       WheelhouseText command = {0};
-      if(wheelhouse_picker_command(p->core, p->workspace, uishell_sidebar_text(uishell_text_box_text(&v->message)), &command))
+      if(wheelhouse_picker_command(p->core, p->workspace, uishell_sidebar_text(uishell_text_field_text(&v->message)), &command))
       {
         wm_set_clipboard_text(uishell_sidebar_string(command));
         v->copied = 1;
@@ -411,7 +445,7 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   UIShell_Look *l = &p->look;
   F32 w = p->x1 - p->x0;
   p->y += l->space_m;
-  UIShell_TextBoxParams params = {
+  UIShell_TextFieldParams params = {
     .id = str8_lit("picker_message"),
     .focus = p->root->key,
     .width = w - 2*l->space_m,
@@ -419,8 +453,8 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
     .placeholder = uishell_sidebar_string(shown->prompt),
     .page = &v->focus,
   };
-  UIShell_TextBoxFrame field = uishell_text_box_keys(l, &v->message, &params, p->scratch);
-  B32 ready = shown->ready && str8_skip_chop_whitespace(uishell_text_box_text(&v->message)).size != 0;
+  UIShell_TextFieldFrame field = uishell_text_field_keys(l, &v->message, &params);
+  B32 ready = shown->ready && str8_skip_chop_whitespace(uishell_text_field_text(&v->message)).size != 0;
 
   // Two lines at the least, so it reads as a place to write.
   F32 text_h = Max(field.height, 2*l->line), go = l->control_h, room = w - 2*l->space_s;
@@ -455,7 +489,7 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   B32 start = field.enter;
   UI_Parent(card)
   {
-    uishell_text_box_build(l, &v->message, &field, r2f32p(l->space_m, l->space_m, l->space_m + params.width, l->space_m + text_h));
+    uishell_text_field_build(l, &v->message, &field, r2f32p(l->space_m, l->space_m, l->space_m + params.width, l->space_m + text_h));
     WheelhouseText none = {0};
     for(U64 i = 0; i < shown->chip_count; i += 1)
     {
@@ -567,6 +601,11 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
       uishell_picker_trouble(p, (WheelhousePickerTrouble *)&shown.troubles[i], shown.unreachable && i == 0,
                              push_str8f(scratch.arena, "picker_trouble_%llu", (unsigned long long)i));
     }
+    if(v->message.refused)
+    {
+      uishell_picker_said(p, push_str8f(scratch.arena, "That would make the message too long, so none of it was put in. It can hold %llu KB.",
+                                        (unsigned long long)(UISHELL_TEXT_FIELD_LIMIT/KB(1))), l->refusal, str8_zero(), str8_lit("picker_too_long"));
+    }
     WheelhouseText refused = {0};
     if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("picker_refused")); }
     else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
@@ -575,6 +614,12 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
   uishell_page_end(l, p->root, &v->focus, p->y + l->space_l);
   scratch_end(scratch);
   return make;
+}
+
+internal void
+uishell_picker_release(void *user_data)
+{
+  uishell_text_field_release(&((UIShell_PickerViewState *)user_data)->message);
 }
 
 WH_VIEW_UI_FUNCTION_DEF(picker)
@@ -595,22 +640,23 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
   {
     v->initialized = 1;
     v->arena = rd_push_view_arena();
-    uishell_text_box_clear(&v->message);
+    if(picker) { picker->text.revision = max_U64; }  // another field's
+    rd_view_state_from_view(ctx->settings.view)->release_user_data = uishell_picker_release;
     UIShell_PickerDraft *draft = uishell_picker_draft(window->id, 0);
     if(draft)
     {
-      uishell_text_box_set(&v->message, str8(draft->text, draft->size));
+      uishell_text_field_set(&v->message, draft->text.v);
+      uishell_picker_text_release(&draft->text);
       draft->window = 0;
     }
   }
   B32 start = 0;
   UIShell_PickerMake make = uishell_picker_page(v, state->core, workspace, dim_2f32(ctx->rect), wm_send_wakeup_event, &start);
-  String8 message = uishell_text_box_text(&v->message);
+  String8 message = uishell_text_field_text(&v->message);
   if(picker && !picker->make)
   {
     picker->make = make;
-    picker->size = message.size;
-    MemoryCopy(picker->text, message.str, message.size);
+    uishell_picker_text_keep(&picker->text, &v->message);
     if(make) { rd_request_frame(); }
   }
   if(start)

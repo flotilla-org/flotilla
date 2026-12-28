@@ -182,6 +182,54 @@ struct UIShell_TextBoxFrame
   B32 pressed;
 };
 
+// The text box to come (uishell_text_field.c): the core's text field, which the
+// system's text input writes in where the window manager has one. It looks as
+// UIShell_TextBox does, which goes once the boxes left on it have moved. Zero
+// is an empty one; uishell_text_field_release frees it.
+#define UISHELL_TEXT_FIELD_LIMIT KB(256)
+
+typedef struct UIShell_TextField UIShell_TextField;
+struct UIShell_TextField
+{
+  WhTextField *field;
+  // The last insertion would have passed the limit, and none of it went in.
+  B32 refused;
+  // The first line it shows, past its most.
+  U64 first_line;
+  // When the text or the caret last changed: it stays lit a moment, then blinks.
+  U64 moved_us;
+  U64 revision;
+  U64 caret;
+  // Where it was built, for the system's questions between frames.
+  UI_State *ui;
+  UI_Key key;
+  F32 line;
+};
+
+typedef struct UIShell_TextFieldParams UIShell_TextFieldParams;
+struct UIShell_TextFieldParams
+{
+  // As in UIShell_TextBoxParams.
+  String8 id;
+  UI_Key focus;
+  F32 width;
+  U64 max_lines;
+  String8 placeholder;
+  UIShell_PageFocus *page;
+};
+
+// As UIShell_TextBoxFrame.
+typedef struct UIShell_TextFieldFrame UIShell_TextFieldFrame;
+struct UIShell_TextFieldFrame
+{
+  UIShell_TextFieldParams p;
+  WhTextFieldFrame text;
+  U64 shown;
+  F32 height;
+  B32 active;
+  B32 enter;
+};
+
 // A value a person can change: what it is, what it is now and where that
 // comes from.
 typedef struct UIShell_Setting UIShell_Setting;

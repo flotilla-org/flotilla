@@ -125,6 +125,8 @@ enum
   UI_EventFlag_Reorder             = (1<<8),
   UI_EventFlag_Secondary           = (1<<9),
   UI_EventFlag_SkipDefaultFocusNav = (1<<10),
+  UI_EventFlag_Undo                = (1<<11),
+  UI_EventFlag_Redo                = (1<<12),
 };
 
 typedef enum UI_EventDeltaUnit
@@ -762,6 +764,8 @@ struct UI_State
   UI_Key edit_owner_key;
   U64 edit_owner_build;
   B32 edit_owner_selection;
+  B32 edit_owner_undo;
+  B32 edit_owner_redo;
   B32 edit_owner_terminal;
   void *edit_owner_user;
   B32 (*edit_owner_enabled)(void *user, String8 command);
