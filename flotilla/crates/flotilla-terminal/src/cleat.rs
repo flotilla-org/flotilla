@@ -24,6 +24,9 @@ const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(1);
 const EMPTY_COMPOSER: &str = "composer[value='']";
 const RECORDING_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// `$1`/`$2` name the daemon; the rest are the session directories cleat lists for it.
+/// Cleat does not list a session that ended normally, but leaves an `ended` file in its
+/// directory until the session is launched again. A recording marked under an older cleat,
+/// which did list those, may be one.
 ///
 /// Shim `cleat-numbered-daemons`: a daemon named with an `@` is one dead generation, whose
 /// registered PID must still be dead.
@@ -34,6 +37,11 @@ case "$2" in *@*)
 esac
 sessions="$1/$2/sessions/"
 shift 2
+if [ -z "$pid" ]; then
+  for ended in "$sessions"*/ended; do
+    [ ! -f "$ended" ] || set -- "$@" "${ended%/ended}"
+  done
+fi
 for session in "$@"; do
   case "$session" in "$sessions"*) ;; *) continue ;; esac
   marker="$session/.flotilla-recovered"
@@ -212,7 +220,7 @@ impl CleatTerminalPool {
     async fn prune_retained_recordings_with(runner: &dyn CommandRunner, binary: &str) -> Result<(), String> {
         for (daemon, sessions) in Self::recording_daemons(runner, binary).await? {
             let directories = sessions.iter().filter_map(retained_directory).collect::<Vec<_>>();
-            if directories.is_empty() {
+            if directories.is_empty() && daemon.name.contains('@') {
                 continue;
             }
             let mut args = vec!["-c", RECORDING_PRUNE_SCRIPT, "flotilla-prune-cleat-recordings", &daemon.runtime_root, &daemon.name];
@@ -646,13 +654,17 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let daemon = temp.path().join("default");
         let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        for id in ["expired", "unmarked", "recent"] {
+        // Cleat lists neither of the last two: one ended normally, the other runs again.
+        for id in ["expired", "unmarked", "recent", "~ended%231", "running"] {
             let session = daemon.join("sessions").join(id);
             std::fs::create_dir_all(&session).expect("session directory");
+            if id == "~ended%231" {
+                std::fs::write(session.join("ended"), "").expect("cleat's note");
+            }
             std::fs::write(session.join("session.cast"), "recovery evidence").expect("recording");
             if id != "unmarked" {
                 let marker = std::fs::File::create(session.join(".flotilla-recovered")).expect("retention marker");
-                if id == "expired" {
+                if id != "recent" {
                     marker.set_modified(old).expect("age marker");
                 }
             }
@@ -667,6 +679,8 @@ mod tests {
             .expect("run prune script");
         assert!(output.status.success());
         assert!(!daemon.join("sessions/expired").exists());
+        assert!(!daemon.join("sessions/~ended%231").exists());
+        assert!(daemon.join("sessions/running/session.cast").exists());
         assert!(daemon.join("sessions/unmarked/session.cast").exists());
         assert!(daemon.join("sessions/recent/session.cast").exists());
     }

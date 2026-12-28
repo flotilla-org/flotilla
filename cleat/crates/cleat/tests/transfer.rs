@@ -754,6 +754,52 @@ fn every_lookup_during_an_update_finds_the_session() {
     });
 }
 
+// Flotilla takes a session listed with an error for lost, and recovers it.
+#[test]
+fn an_ended_session_stays_ended_across_updates_and_a_lost_one_stays_lost() {
+    let root = Root::new();
+    root.start_source(PREVIOUS_BUILD);
+    root.launch_shell("cut");
+    root.kill_source();
+    let sessions = || -> Vec<(String, bool)> {
+        let listed: Vec<serde_json::Value> = serde_json::from_str(&root.ok(&["list", "--json"])).unwrap();
+        listed.iter().map(|session| (session["id"].as_str().unwrap().into(), session["error"].is_string())).collect()
+    };
+    assert_eq!(sessions(), [("cut".to_string(), true)]);
+    root.start_source(PREVIOUS_BUILD);
+    let ended = ["exited", "failed", "killed", "removed"];
+    for id in ended.iter().chain(&["running"]) {
+        root.launch_shell(id);
+    }
+    root.ok(&["send", "exited", "exit 0"]);
+    root.ok(&["send", "failed", "exit 7"]);
+    root.ok(&["send", "killed", "kill -9 $$"]);
+    root.ok(&["kill", "removed"]);
+    let expected = [("cut", true), ("running", false)].map(|(id, lost)| (id.to_string(), lost));
+    wait_until("the sessions to end", Duration::from_secs(10), || sessions() == expected);
+    for update in 0..3 {
+        let process = root
+            .command(&["--server", "default", "serve", "--replace"], &[])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        root.daemons.lock().unwrap().push(process);
+        wait_until("the process before to exit", Duration::from_secs(20), || {
+            root.daemons.lock().unwrap()[update].try_wait().unwrap().is_some()
+        });
+        assert_eq!(sessions(), expected);
+    }
+    for id in ended {
+        assert!(root.cast("default", id).is_file(), "{id} keeps its recording");
+    }
+    // With no process left, the one that ran is lost too, and still no other.
+    let mut last = root.daemons.lock().unwrap().pop().unwrap();
+    last.kill().unwrap();
+    last.wait().unwrap();
+    assert_eq!(sessions(), [("cut", true), ("running", true)].map(|(id, lost)| (id.to_string(), lost)));
+}
+
 // What Flotilla does: it runs `cleat list` and takes a session that is not in it
 // for gone, which ends the crew's program (flotilla-org/flotilla#5614).
 #[test]

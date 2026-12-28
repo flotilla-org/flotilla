@@ -584,7 +584,8 @@ impl SessionService {
         let mut sessions = Vec::new();
         for layout in earlier {
             if daemon_control_is_unavailable(&layout) {
-                sessions.extend(recordings(&layout).unwrap_or_default().into_iter().map(|(id, path)| lost_session(id, path)));
+                let lost = recordings(&layout).unwrap_or_default().into_iter().filter(|(_, path)| !crate::numbered_layout::has_ended(path));
+                sessions.extend(lost.map(|(id, path)| lost_session(id, path)));
             } else {
                 sessions.extend(Self::new(layout).list_hosted()?);
             }
@@ -630,16 +631,15 @@ impl SessionService {
             let listed = numbered.list_hosted().unwrap_or_default();
             sessions.extend(listed.into_iter().filter(|session| hosted.insert(session.id.clone())));
         }
-        // A session that ended while its process ran on is over. One without
-        // a process, or whose process has gone since, is reported as lost.
-        let runs = |pid| try_connect_session_stream(&self.layout.process_socket_path(pid)).is_ok();
+        // A session that ended is over. One whose process died under it is
+        // reported as lost.
         let lost = found.into_iter().map(|(id, path)| {
             // It may have been moved into the root since.
             let path = if path.is_dir() { path } else { self.layout.session_dir(&id) };
             (id, path)
         });
         let lost = lost.filter(|(id, path)| {
-            !hosted.contains(id) && crate::recreate::session_is_recreatable(path) && !crate::recreate::ended_in(path).is_some_and(runs)
+            !hosted.contains(id) && crate::recreate::session_is_recreatable(path) && !crate::numbered_layout::has_ended(path)
         });
         sessions.extend(lost.map(|(id, path)| lost_session(id, path)));
         Ok(sessions)
@@ -1363,8 +1363,8 @@ fn session_directories(layout: &RuntimeLayout) -> Result<Vec<(String, std::path:
     Ok(found)
 }
 
-/// Clean up after a daemon none of whose processes run, and list what it
-/// recorded. `None` when one does run after all.
+/// Clean up after a daemon none of whose processes run, and list the sessions
+/// they died under. `None` when one does run after all.
 fn sweep_dead_daemon_sessions(layout: &RuntimeLayout) -> Result<Option<Vec<SessionInfo>>, String> {
     // No process of this daemon can start while its leftovers are removed.
     let _takeover = layout.lock_takeover()?;
@@ -1382,7 +1382,9 @@ fn sweep_dead_daemon_sessions(layout: &RuntimeLayout) -> Result<Option<Vec<Sessi
             continue;
         }
         let _ = std::fs::remove_file(layout.foreground_path(&id));
-        sessions.push(lost_session(id, path));
+        if !crate::numbered_layout::has_ended(&path) {
+            sessions.push(lost_session(id, path));
+        }
     }
     remove_stale_daemon_file(layout.socket_path(), "socket")?;
     remove_stale_daemon_file(layout.daemon_pid_path(), "pid")?;

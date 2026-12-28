@@ -280,6 +280,50 @@ pub(crate) fn set_aside(layout: &RuntimeLayout, path: &Path, id: &str) -> Result
     unreachable!("the counter does not end")
 }
 
+/// Whether the session at `path` ended, rather than its process under it. The
+/// previous release left no note of that, only the recorded exit. The import
+/// adds the note; this also reads what is still in a numbered directory.
+pub(crate) fn has_ended(path: &Path) -> bool {
+    let numbered = || {
+        let path = fs::canonicalize(path).ok()?;
+        let daemon = path.parent()?.parent()?.file_name()?.to_str()?;
+        daemon.split_once('@')?.1.parse::<u64>().ok()
+    };
+    crate::recreate::has_ended(path) || (numbered().is_some() && recorded_exit(path))
+}
+
+/// Whether the recording's last activation has an exit. Output the program left
+/// behind may follow it, so it need not be the last event.
+fn recorded_exit(session_dir: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+
+    use crate::asciicast::{decode_event, EventCode};
+    const TAIL: u64 = 1024 * 1024;
+    let tail = || {
+        let mut file = fs::File::open(session_dir.join(crate::recording::CAST_FILE_NAME))?;
+        let start = file.metadata()?.len().saturating_sub(TAIL);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        std::io::Result::Ok(bytes)
+    };
+    let bytes = tail().unwrap_or_default();
+    let events = bytes.rsplit(|byte| *byte == b'\n').filter_map(|line| {
+        let line = std::str::from_utf8(line).ok()?;
+        decode_event(line, &mut std::time::Duration::default()).ok()
+    });
+    for event in events {
+        match event.code {
+            EventCode::Exit => return true,
+            // An exit whose status is unknown.
+            EventCode::Marker if event.data.contains(r#""event":"exit""#) => return true,
+            EventCode::Custom('g') if event.data.contains("session-recreated") => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Move what dead numbered processes left into the one root, newest first, so
 /// the newest recording of an id keeps it. Then drop what is empty. Returns
 /// what could not be moved; it is tried again on the next start or update.
@@ -335,6 +379,9 @@ fn absorb(layout: &RuntimeLayout, directory: &Path) -> Result<(), String> {
                 if crate::embedded_transfer::held_elsewhere(&source) {
                     held.push(id);
                     continue;
+                }
+                if has_ended(&source) {
+                    crate::recreate::note_end(&source).map_err(|err| failed("note a session's end", err))?;
                 }
                 unlink_session(layout, &id);
                 let destination = layout.sessions_dir().join(entry.file_name());
@@ -455,6 +502,30 @@ mod tests {
         adopt_root(&layout).unwrap();
         assert!(absorb_dead(&layout).is_empty());
         assert_eq!(names(temp.path()), ["default", "default@legacy", "other@1"]);
+    }
+
+    // The previous release noted an exit only in the recording.
+    #[test]
+    fn an_import_tells_ended_sessions_from_lost_ones() {
+        let exit = "{}\n[0.1, \"o\", \"a\"]\n[0.1, \"x\", \"7\"]\n";
+        let unknown = "{}\n[0.1, \"m\", \"{\\\"event\\\":\\\"exit\\\",\\\"status\\\":\\\"unknown\\\"}\"]\n";
+        let trailing = format!("{exit}[0.0, \"o\", \"left over\"]\n");
+        let again = format!("{exit}[0.0, \"g\", \"{{\\\"reason\\\":\\\"session-recreated\\\"}}\"]\n[0.1, \"o\", \"b\"]\n");
+        let printed = "{}\n[0.1, \"o\", \"[0.1, \\\"x\\\", \\\"0\\\"]\"]\n";
+        let sessions =
+            [("exit", exit), ("unknown", unknown), ("trailing", &trailing), ("again", &again), ("printed", printed), ("cut", "{}\n")];
+        let (_temp, layout) = previous_release(&[&sessions]);
+        let expected = ["again", "cut", "printed"];
+        let lost = || {
+            let listed = crate::server::SessionService::new(layout.clone()).list().unwrap();
+            listed.into_iter().filter(|session| session.error.is_some()).map(|session| session.id).collect::<Vec<_>>()
+        };
+        assert_eq!(lost(), expected, "before the import");
+        adopt_root(&layout).unwrap();
+        assert!(absorb_dead(&layout).is_empty());
+        let noted = |id: &&str| layout.session_dir(id).join("ended").is_file();
+        assert_eq!(sessions.map(|(id, _)| id).iter().copied().filter(|id| !noted(id)).collect::<Vec<_>>(), ["again", "printed", "cut"]);
+        assert_eq!(lost(), expected, "after it");
     }
 
     // A session on its way out of a process that lives on is found by its one

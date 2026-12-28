@@ -32,13 +32,18 @@ fn listens(socket: &Path) -> bool {
 impl Root {
     /// `default@1` to `default@{generations}`, each still running and hosting
     /// the session of its number, as after that many updates that left a
-    /// session behind; and one recording, `early`, of a process that is gone.
+    /// session behind; and two recordings: `early`, which ended normally, and
+    /// `cut`, whose process died under it.
     fn after_updates(generations: usize) -> Option<Self> {
         let Some(previous) = std::env::var_os("CLEAT_TEST_PREVIOUS_RELEASE") else {
             eprintln!("skipped: CLEAT_TEST_PREVIOUS_RELEASE names no binary");
             return None;
         };
         let root = Self { temp: tempfile::Builder::new().prefix("cleat-up-").tempdir_in("/tmp").unwrap(), previous };
+        root.launch("default@9", "cut");
+        let pid = std::fs::read_to_string(root.path("default@9/daemon.pid")).unwrap().trim().parse().unwrap();
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        wait_until("its process to die", || !listens(&root.path("default@9/socket")));
         for generation in 1..=generations {
             let name = format!("default@{generation}");
             root.launch(&name, &format!("s{generation}"));
@@ -138,7 +143,7 @@ fn an_update_brings_every_generation_under_one_root() {
         root.answers(&format!("s{generation}"));
     }
     wait_until("the numbered directories to go", || root.entries() == ["default"]);
-    let expected: Vec<(String, bool)> = [("early", true), ("s1", false), ("s2", false), ("s3", false), ("s4", false), ("s5", false)]
+    let expected: Vec<(String, bool)> = [("cut", true), ("s1", false), ("s2", false), ("s3", false), ("s4", false), ("s5", false)]
         .map(|(id, lost)| (id.into(), lost))
         .into();
     assert_eq!(root.sessions(), expected);
@@ -159,8 +164,11 @@ fn a_session_that_refuses_to_move_is_reached_at_the_one_address() {
     }
     assert!(root.path("default@2/sessions/s2").is_dir());
     root.new_cleat(&["send", "s2", "exit 0"]);
+    // Its process, of the previous release, still runs or has just gone.
+    wait_until("the end of s2", || root.sessions().iter().all(|(id, _)| id != "s2"));
     wait_until("the last numbered directory to go", || root.entries() == ["default"]);
     assert!(root.path("default/sessions/s2/session.cast").is_file());
+    assert_eq!(root.sessions(), [("cut", true), ("s1", false), ("s3", false)].map(|(id, lost)| (id.into(), lost)));
 }
 
 // The older release serves an updated root as one from before generations, and
@@ -181,7 +189,7 @@ fn going_back_to_the_previous_release_and_forward_again_keeps_every_session() {
     assert!(root.entries().iter().any(|name| name.contains('@')), "{:?}", root.entries());
 
     let expected: Vec<(String, bool)> =
-        [("early", true), ("meanwhile", false), ("s1", false), ("s2", false)].map(|(id, lost)| (id.into(), lost)).into();
+        [("cut", true), ("meanwhile", false), ("s1", false), ("s2", false)].map(|(id, lost)| (id.into(), lost)).into();
     assert_eq!(root.sessions(), expected);
     root.answers("meanwhile");
     let report: serde_json::Value = serde_json::from_str(&root.new_cleat(&["server", "handover", "--json"])).unwrap();
@@ -225,7 +233,7 @@ fn finish_an_import_cut_after(delay: u64) {
     // Nothing is missing: a session runs, or is listed as lost with its
     // recording. This listing already finishes an import that had begun.
     let sessions = root.sessions();
-    assert_eq!(sessions.iter().filter(|(id, _)| id != "early").count(), 14, "after {delay} ms: {sessions:?}");
+    assert_eq!(sessions.iter().filter(|(id, _)| id != "cut").count(), 14, "after {delay} ms: {sessions:?}");
     let running: Vec<_> = sessions.into_iter().filter(|(_, lost)| !lost).map(|(id, _)| id).collect();
     for id in running.iter().take(3) {
         root.answers(id);
@@ -239,5 +247,5 @@ fn finish_an_import_cut_after(delay: u64) {
     let mut kept = sessions.iter().filter(|(_, lost)| !lost);
     assert!(kept.all(|(id, _)| running.contains(id)), "after {delay} ms: {sessions:?} of {running:?}");
     assert!(listens(&root.path("default/socket")));
-    assert_eq!(std::fs::read_dir(root.path("default/sessions")).unwrap().count(), 15);
+    assert_eq!(std::fs::read_dir(root.path("default/sessions")).unwrap().count(), 16);
 }
