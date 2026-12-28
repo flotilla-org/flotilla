@@ -2,19 +2,23 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Address, IndexQuery, Kind, Labelled, Ref, State, Timestamp};
+use flotilla_schema::{Address, Identity, IndexQuery, Kind, Labelled, Ref, State, Timestamp, Value};
 use flotilla_schema_sqlite::{Cursor, Page, ResourceId, Store, StoreError, MAX_PAGE};
-use flotilla_state_machines::machines::{
-    awaiting_reply::{AwaitingReplySpec, AwaitingReplyState},
-    convoy::{ConvoySpec, ConvoyState},
-    lifecycle::LifecycleState,
-    message::{MessageLabel, MessageSpec, MessageState},
+use flotilla_state_machines::{
+    machines::{
+        awaiting_reply::{AwaitingReplySpec, AwaitingReplyState},
+        convoy::{ConvoySpec, ConvoyState, Priority, VesselClass},
+        lifecycle::LifecycleState,
+        message::{MessageLabel, MessageSpec, MessageState},
+        vessel::VesselSpec,
+    },
+    placement::Host,
 };
 use hegel::{generators as gs, TestCase};
 
 use crate::fixtures::{
-    awaiting_reply, convoy, message, origin, registry, store, terminal, terminal::TerminalRequest, AgentSession, AwaitingReply, Convoy,
-    Fixture, Message, Pick, Referral, Resource, TerminalSession, Vessel, LOCAL,
+    awaiting_reply, convoy, engine, message, origin, registry, restarted, store, terminal, terminal::TerminalRequest, AgentSession,
+    AwaitingReply, Convoy, Fixture, Message, Pick, Referral, Resource, TerminalSession, Vessel, LOCAL,
 };
 
 /// Every id of `query`, page by page with `limit`. Each page holds at most `limit` ids, a page
@@ -474,6 +478,54 @@ fn rows_tied_on_delivered_at_page_across_the_boundary_pages_match() {
     let want = ids.clone();
     for limit in [1, 2, 3] {
         pages_match(&mut store, &MessageSpec::delivered_by_inbox(&project("inbox")), limit, want.clone(), &format!("tied, limit {limit}"));
+    }
+}
+
+// Behaviour (DESIGN queries): an index read by its first `eq` column alone gives its rows in the order
+// of the values after it, whatever those hold: text orders by its bytes, a text before any that
+// continues it, a zero byte included; and `eq` selects its own rows, not those of a longer value
+// that begins with it. Pages of every size continue one another.
+#[test]
+fn text_orders_by_its_bytes_and_eq_matches_whole_values() {
+    let mut store = store();
+    let names = ["b", "a\0b", "ab", "", "a", "\0", "a\0", "a\u{1}", "é", "a\0\0", "a\u{ff}"];
+    let (mut model, mut n) = (BTreeMap::new(), 0);
+    let mut write = store.write().expect("write");
+    for convoy in ["c", "c\0", "c\0c", ""] {
+        for launch_of in names {
+            for launch in [300, 2] {
+                let spec = VesselSpec {
+                    launch_of: launch_of.into(),
+                    launch,
+                    convoy: Ref::new(convoy, LOCAL),
+                    class: VesselClass::new("crew"),
+                    units: BTreeMap::new(),
+                    priority: Priority(0),
+                    host: Host::new("h"),
+                    realisation: None,
+                };
+                let vessel = engine::resource(spec, State::new(LifecycleState::requested(), Timestamp(0)));
+                let id = write.insert::<Resource<Vessel>>(&format!("v{n}"), &vessel, &origin()).expect("insert").id;
+                model.insert(id, (convoy, launch_of, launch));
+                n += 1;
+            }
+        }
+    }
+    write.commit().expect("commit");
+    let mut store = restarted(store);
+    let stored: BTreeMap<ResourceId, _> = {
+        // A restart numbers the records again.
+        let mut read = store.read().expect("read");
+        let ids = read.scan::<Resource<Vessel>>(LOCAL, None, MAX_PAGE).expect("scan").ids;
+        ids.into_iter().zip(model.into_values()).collect()
+    };
+    for convoy in ["c", "c\0", "c\0c", "", "c\0\0"] {
+        let want = expected(&stored, |(of, ..)| *of == convoy, |(_, launch_of, launch)| (*launch_of, *launch));
+        let reference = Value::Ref(Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.into(), home: LOCAL.into() });
+        let query = IndexQuery::<VesselSpec>::new(<Resource<Vessel> as Kind>::CODE, "by_launch", Ok(vec![reference]));
+        for limit in [1, 2, 7, 100] {
+            pages_match(&mut store, &query, limit, want.clone(), &format!("by_launch of {convoy:?} by {limit}"));
+        }
     }
 }
 

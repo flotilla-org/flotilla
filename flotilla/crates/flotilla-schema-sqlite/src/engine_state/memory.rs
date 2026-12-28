@@ -1,27 +1,35 @@
 //! The state in memory: each log's records as rows moved by the same lowering the store's tables
 //! are moved by ([`Lowering`]). Rows name documents by hash; the bytes stay in the log.
 //!
+//! Each record is held once, packed ([`Flat`]); it is opened into rows for the write that changes it
+//! and for what leaves the state. A record's name is one string its record, its id, the references
+//! to it and the changes naming it share, and each of its index keys one its index shares.
+//!
 //! The state is made of persistent maps, so a clone costs a handful of reference counts whatever it
 //! holds: a write works on a clone, a savepoint is a clone, and a reader keeps the clone it took
 //! while later writes move on.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     ops::Bound,
     sync::{Arc, OnceLock},
 };
 
 use flotilla_schema::{
     engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
-    Cause, ChangeHeader, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, Row, Value,
+    Cause, ChangeHeader, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, Value,
 };
 use imbl::{OrdMap, OrdSet};
 
-use super::codec::{row_documents, Codec, Held, RecordExtras};
+use super::{
+    codec::{Codec, Held, RecordExtras},
+    flat::{Cell, Flat, Named, Reason},
+    names::Names,
+};
 use crate::{
     checks::check_rows,
     error::{Malformed, StoreError},
-    index::{Keys, Plans},
+    index::{IndexKey, Plans},
     memory::{Lowered, Lowering},
     record::ResourceId,
 };
@@ -36,6 +44,24 @@ pub(crate) struct Schema {
     pub plans: Plans,
 }
 
+impl Schema {
+    /// `held` as the state keeps it, not yet given its id.
+    fn pack(&self, held: Held) -> Placed {
+        let Held { record, marked, extras } = held;
+        let flat = Flat::pack(record.why.as_ref().map(Reason::from), &record.rows);
+        Placed {
+            keys: self.plans.packed(record.kind, &flat),
+            flat,
+            extras: (!extras.is_empty()).then(|| Box::new(extras)),
+            id: 0,
+            position: record.position,
+            created: record.created,
+            change: OnceLock::new(),
+            marked,
+        }
+    }
+}
+
 /// The engine's state held in memory.
 #[derive(Clone)]
 pub struct MemoryState {
@@ -44,15 +70,22 @@ pub struct MemoryState {
     own: Option<Arc<str>>,
     logs: OrdMap<Arc<str>, LogState>,
     /// Each held or deleted record by its local id.
-    ids: OrdMap<i64, Arc<Identity>>,
+    ids: OrdMap<i64, (Arc<Place>, Arc<str>)>,
     next_id: i64,
     /// Each kind's index rows: which index, its key, and the record.
     indexes: OrdMap<KindCode, OrdSet<IndexRow>>,
     /// How many held records' rows name each record.
-    references: OrdMap<Identity, usize>,
+    references: Names<usize>,
 }
 
-pub(crate) type IndexRow = (usize, Vec<Value>, i64);
+/// A record's key in an index, and its id.
+pub(crate) type IndexRow = (IndexKey, i64);
+
+/// Where a kind's records of one home are.
+struct Place {
+    home: Arc<str>,
+    kind: KindCode,
+}
 
 #[derive(Clone, Default)]
 struct LogState {
@@ -63,11 +96,18 @@ struct LogState {
     /// Its newest changes, by position.
     changes: OrdMap<u64, Arc<ChangeHeader>>,
     /// The newest change naming each record; kept for this host's own log.
-    naming: OrdMap<Identity, Arc<ChangeHeader>>,
+    naming: Names<Arc<Noted>>,
 }
 
-#[derive(Clone, Default)]
+/// A change of this host's own log, kept by the records it names.
+struct Noted {
+    seq: u64,
+    why: Flat,
+}
+
+#[derive(Clone)]
 struct KindState {
+    place: Arc<Place>,
     records: OrdMap<Arc<str>, Arc<Placed>>,
     /// Deleted and not yet expunged.
     deleted: OrdMap<Arc<str>, Gone>,
@@ -76,12 +116,47 @@ struct KindState {
 }
 
 /// A held record, with its place in the state.
+#[derive(Clone)]
 pub(crate) struct Placed {
-    pub held: Held,
+    /// Its rows, and why they are as they are.
+    pub flat: Flat,
+    /// Its keys in its kind's indexes, which the index rows share.
+    keys: Box<[IndexKey]>,
+    /// What of it this build does not declare, when there is any.
+    extras: Option<Box<RecordExtras>>,
     pub id: i64,
+    /// The position of its last write.
+    pub position: u64,
+    pub created: Option<CreatedAt>,
     /// The position of the change that last wrote it, once known: a snapshot does not say.
     pub change: OnceLock<u64>,
-    keys: Keys,
+    /// Whether an entry or the snapshot read marked it unread.
+    marked: bool,
+}
+
+impl Placed {
+    /// Whether a reader finds the record unread: see [`Held::seen`].
+    pub(crate) fn unread(&self, closed: bool) -> bool {
+        self.marked || closed && self.extras.as_ref().is_some_and(|extras| extras.holds_values())
+    }
+
+    /// The record in its row form.
+    fn open(&self, kind: KindCode, name: &str) -> Held {
+        let record = StateRecord {
+            kind,
+            name: name.to_owned(),
+            position: self.position,
+            created: self.created,
+            why: self.flat.why(),
+            rows: self.flat.open(),
+            unread: false,
+        };
+        Held { record, marked: self.marked, extras: self.extras() }
+    }
+
+    fn extras(&self) -> RecordExtras {
+        self.extras.as_deref().cloned().unwrap_or_default()
+    }
 }
 
 /// A deleted record: its delete's position, and its id.
@@ -110,20 +185,11 @@ impl Found<'_> {
     /// The position of the record's last entry; 0 when it has none.
     pub(crate) fn position(&self) -> u64 {
         match self {
-            Found::Held(placed) => placed.held.record.position,
+            Found::Held(placed) => placed.position,
             Found::Gone(gone) => gone.position,
             Found::Unknown => 0,
         }
     }
-}
-
-/// The records `placed`'s rows name.
-fn referenced(placed: &Placed) -> impl Iterator<Item = &Identity> {
-    let rows = placed.held.record.rows.tables.iter().flatten();
-    rows.flat_map(|Row { key, values }| key.iter().chain(values)).filter_map(|value| match value {
-        Value::Ref(identity) => Some(identity),
-        _ => None,
-    })
 }
 
 impl MemoryState {
@@ -137,7 +203,7 @@ impl MemoryState {
             ids: OrdMap::new(),
             next_id: 1,
             indexes: OrdMap::new(),
-            references: OrdMap::new(),
+            references: Names::default(),
         }
     }
 
@@ -159,8 +225,9 @@ impl MemoryState {
         self.logs.get(log)?.kinds.get(&kind)
     }
 
-    pub(crate) fn find(&self, identity: &Identity) -> Found<'_> {
-        self.find_at(&identity.home, identity.kind, &identity.name)
+    pub(crate) fn find<'n>(&self, record: impl Into<Named<'n>>) -> Found<'_> {
+        let Named { kind, name, home } = record.into();
+        self.find_at(home, kind, name)
     }
 
     pub(crate) fn find_at(&self, home: &str, kind: KindCode, name: &str) -> Found<'_> {
@@ -172,12 +239,12 @@ impl MemoryState {
         }
     }
 
-    pub(crate) fn identity(&self, id: ResourceId) -> Option<&Arc<Identity>> {
-        self.ids.get(&id.0)
+    pub(crate) fn identity(&self, id: ResourceId) -> Option<Named<'_>> {
+        self.ids.get(&id.0).map(|(place, name)| Named { kind: place.kind, name, home: &place.home })
     }
 
     /// The held record `id` is, with its identity.
-    pub(crate) fn placed(&self, id: ResourceId) -> Option<(&Arc<Identity>, &Arc<Placed>)> {
+    pub(crate) fn placed(&self, id: ResourceId) -> Option<(Named<'_>, &Arc<Placed>)> {
         let identity = self.identity(id)?;
         match self.find(identity) {
             Found::Held(placed) => Some((identity, placed)),
@@ -190,16 +257,13 @@ impl MemoryState {
     pub(crate) fn lacks(&self, home: &str, kinds: &KindRegistry) -> bool {
         self.logs.get(home).into_iter().flat_map(|log| &log.kinds).any(|(kind, state)| {
             let set = kinds.get(*kind);
-            state
-                .records
-                .values()
-                .any(|placed| !placed.held.marked && set.is_some_and(|set| check_rows(set, &placed.held.record.rows).is_err()))
+            state.records.values().any(|placed| !placed.marked && set.is_some_and(|set| check_rows(set, &placed.flat).is_err()))
         })
     }
 
-    /// The record `name` as held, and a deleted one's position.
-    pub(crate) fn held(&self, home: &str, kind: KindCode, name: &str) -> Option<&Held> {
-        self.kind(home, kind)?.records.get(name).map(|placed| &placed.held)
+    /// The record `name` in its row form, and a deleted one's position.
+    pub(crate) fn held(&self, home: &str, kind: KindCode, name: &str) -> Option<Held> {
+        self.kind(home, kind)?.records.get(name).map(|placed| placed.open(kind, name))
     }
 
     pub(crate) fn gone(&self, home: &str, kind: KindCode, name: &str) -> Option<u64> {
@@ -213,7 +277,7 @@ impl MemoryState {
     }
 
     pub(crate) fn is_referenced(&self, identity: &Identity) -> bool {
-        self.references.contains_key(identity)
+        self.references.get(identity.into()).is_some()
     }
 
     /// Up to `limit` ids of `home`'s records of `kind` after `after`, held or deleted.
@@ -228,12 +292,17 @@ impl MemoryState {
         &'a self,
         kind: KindCode,
         at: usize,
-        eq: &'a [Value],
-        after: Option<IndexRow>,
+        eq: &[Value],
+        after: Option<(Vec<Value>, i64)>,
     ) -> impl Iterator<Item = &'a IndexRow> + 'a {
-        let from = after.map_or_else(|| Bound::Included((at, eq.to_vec(), i64::MIN)), Bound::Excluded);
+        let key = |values: &[Value]| IndexKey::of(at, values.iter().map(Cell::from));
+        let eq = key(eq);
+        let from = match after {
+            Some((after, id)) => Bound::Excluded((key(&after), id)),
+            None => Bound::Included((eq.clone(), i64::MIN)),
+        };
         let rows = self.indexes.get(&kind).map(|rows| rows.range((from, Bound::Unbounded)));
-        rows.into_iter().flatten().take_while(move |(index, key, _)| *index == at && key.starts_with(eq))
+        rows.into_iter().flatten().take_while(move |(key, _)| key.starts_with(&eq))
     }
 
     /// The change at `seq` of `log`, when it is one of its newest.
@@ -242,21 +311,20 @@ impl MemoryState {
     }
 
     /// The newest change of this host's own naming `record`.
-    pub(crate) fn naming(&self, record: &Identity) -> Option<&Arc<ChangeHeader>> {
-        self.logs.get(self.own.as_deref()?)?.naming.get(record)
+    pub(crate) fn naming(&self, record: &Identity) -> Option<ChangeHeader> {
+        let own = self.own.as_deref()?;
+        let Noted { seq, why } = &**self.logs.get(own)?.naming.get(record.into())?;
+        let Why { writer, at, items } = why.why()?;
+        Some(ChangeHeader { home: own.to_owned(), seq: *seq, writer, at, items })
     }
 
     /// Keeps `change` for the entries that name it.
     pub(crate) fn note_change(&mut self, change: Arc<ChangeHeader>) {
-        let own = self.own.as_deref() == Some(change.home.as_str());
-        let log = self.log_mut(&change.home);
-        if own {
-            for item in &change.items {
-                if log.naming.get(&item.record).is_none_or(|held| held.seq < change.seq) {
-                    log.naming.insert(item.record.clone(), Arc::clone(&change));
-                }
-            }
+        if self.own.as_deref() == Some(change.home.as_str()) && !change.items.is_empty() {
+            let why = Flat::reason(Reason { writer: &change.writer, at: change.at, items: &change.items });
+            self.note_naming(&Arc::new(Noted { seq: change.seq, why }));
         }
+        let log = self.log_mut(&change.home);
         log.changes.insert(change.seq, change);
         if log.changes.len() > CHANGES_KEPT {
             if let Some(oldest) = log.changes.get_min().map(|(seq, _)| *seq) {
@@ -265,11 +333,44 @@ impl MemoryState {
         }
     }
 
+    /// Keeps `noted`, of this host's own log, by each record it names no newer change names.
+    fn note_naming(&mut self, noted: &Arc<Noted>) {
+        let Some(own) = self.own.clone() else { return };
+        for record in noted.why.items() {
+            let newest = self.logs.get(&own).and_then(|log| log.naming.get(record));
+            if newest.is_none_or(|held| held.seq < noted.seq) {
+                let name = self.name(record);
+                self.log_mut(&own).naming.insert(record.kind, record.home, name, Arc::clone(noted));
+            }
+        }
+    }
+
+    /// `record`'s name: the one string it is held by already, wherever that is, or a new one.
+    fn name(&self, record: Named<'_>) -> Arc<str> {
+        let of_kind = self.kind(record.home, record.kind).and_then(|kind| {
+            let held = kind.records.get_key_value(record.name).map(|(name, _)| name);
+            held.or_else(|| kind.deleted.get_key_value(record.name).map(|(name, _)| name))
+        });
+        let named = of_kind.or_else(|| self.references.name(record)).or_else(|| self.logs.get(self.own.as_deref()?)?.naming.name(record));
+        named.map_or_else(|| Arc::from(record.name), Arc::clone)
+    }
+
     fn log_mut(&mut self, log: &str) -> &mut LogState {
         if !self.logs.contains_key(log) {
             self.logs.insert(Arc::from(log), LogState::default());
         }
         self.logs.get_mut(log).expect("a log just held")
+    }
+
+    fn kind_mut(&mut self, home: &str, kind: KindCode) -> &mut KindState {
+        self.hold_log(home);
+        let home = self.logs.get_key_value(home).map(|(name, _)| Arc::clone(name)).expect("a log just held");
+        self.log_mut(&home).kinds.entry(kind).or_insert_with(|| KindState {
+            place: Arc::new(Place { home: Arc::clone(&home), kind }),
+            records: OrdMap::new(),
+            deleted: OrdMap::new(),
+            ids: OrdSet::new(),
+        })
     }
 
     /// Holds `log`, empty, if it is not held yet.
@@ -284,66 +385,100 @@ impl MemoryState {
         Ok(())
     }
 
-    fn take_id(&mut self, identity: Identity) -> i64 {
+    /// The id of the record `name`, taking the next for one that has none.
+    fn id_of(&mut self, home: &str, kind: KindCode, name: &Arc<str>) -> i64 {
+        if let Some(id) = self.find_at(home, kind, name).id() {
+            return id.0;
+        }
+        let place = Arc::clone(&self.kind_mut(home, kind).place);
+        self.take_id(place, Arc::clone(name))
+    }
+
+    fn take_id(&mut self, place: Arc<Place>, name: Arc<str>) -> i64 {
         let id = self.next_id;
         self.next_id += 1;
-        self.ids.insert(id, Arc::new(identity));
+        self.ids.insert(id, (place, name));
         id
     }
 
-    /// Places `held`, replacing the record of its name; `change` is the change that last wrote it.
-    fn place(&mut self, home: &str, held: Held, change: Option<u64>) {
-        let (kind, name) = (held.record.kind, Arc::<str>::from(held.record.name.as_str()));
-        let id = match self.find_at(home, kind, &name).id() {
-            Some(id) => id.0,
-            None => self.take_id(Identity { kind, name: name.to_string(), home: home.to_owned() }),
-        };
-        self.unplace(home, kind, &name);
-        let keys = self.schema.plans.keys(kind, &held.record.rows);
-        let change = change.map_or_else(OnceLock::new, OnceLock::from);
-        let placed = Arc::new(Placed { held, id, change, keys: Arc::clone(&keys) });
-        if !keys.is_empty() {
-            let rows = self.indexes.entry(kind).or_default();
-            for (at, key) in keys.iter() {
-                rows.insert((*at, key.clone(), id));
+    /// Places `placed` as the record `name`, replacing the one held.
+    fn place(&mut self, home: &str, kind: KindCode, name: &str, mut placed: Placed) {
+        let name = self.name(Named { kind, name, home });
+        placed.id = self.id_of(home, kind, &name);
+        let before = self.kind(home, kind).and_then(|kind| kind.records.get(&name)).cloned();
+        if let Some(before) = &before {
+            // A key it keeps stays the one its index row shares.
+            for key in &mut placed.keys {
+                if let Some(held) = before.keys.iter().find(|held| *held == key) {
+                    *key = held.clone();
+                }
             }
         }
-        for identity in referenced(&placed) {
-            *self.references.entry(identity.clone()).or_default() += 1;
-        }
-        let state = self.log_mut(home).kinds.entry(kind).or_default();
+        self.move_named(kind, before.as_deref(), Some(&placed));
+        let state = self.kind_mut(home, kind);
         state.deleted.remove(&name);
-        state.ids.insert(id);
-        state.records.insert(name, placed);
+        state.ids.insert(placed.id);
+        state.records.insert(name, Arc::new(placed));
+    }
+
+    /// Moves what else names a record of `kind` from `before` to `after`: its index rows, and the
+    /// counts of the records its rows name.
+    fn move_named(&mut self, kind: KindCode, before: Option<&Placed>, after: Option<&Placed>) {
+        let keys = |placed: Option<&Placed>| placed.map_or(0, |placed| placed.keys.len());
+        if keys(before) + keys(after) > 0 {
+            let without = |key: &IndexKey, other: Option<&Placed>| other.is_none_or(|other| !other.keys.contains(key));
+            let rows = self.indexes.entry(kind).or_default();
+            if let Some(placed) = before {
+                for key in placed.keys.iter().filter(|key| without(key, after)) {
+                    rows.remove(&(key.clone(), placed.id));
+                }
+            }
+            if let Some(placed) = after {
+                for key in placed.keys.iter().filter(|key| without(key, before)) {
+                    rows.insert((key.clone(), placed.id));
+                }
+            }
+        }
+        let same = match (before, after) {
+            (Some(before), Some(after)) => before.flat.references().eq(after.flat.references()),
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        for record in after.into_iter().flat_map(|placed| placed.flat.references()) {
+            match self.references.get_mut(record) {
+                Some(count) => *count += 1,
+                None => {
+                    let name = self.name(record);
+                    self.references.insert(record.kind, record.home, name, 1);
+                }
+            }
+        }
+        for record in before.into_iter().flat_map(|placed| placed.flat.references()) {
+            match self.references.get_mut(record) {
+                Some(count) if *count > 1 => *count -= 1,
+                _ => self.references.remove(record),
+            }
+        }
     }
 
     /// Takes the held record `name` out, leaving its id.
-    fn unplace(&mut self, home: &str, kind: KindCode, name: &str) -> Option<Arc<Placed>> {
-        let placed = self.logs.get_mut(home)?.kinds.get_mut(&kind)?.records.remove(name)?;
-        if let Some(rows) = self.indexes.get_mut(&kind).filter(|_| !placed.keys.is_empty()) {
-            for (at, key) in placed.keys.iter() {
-                rows.remove(&(*at, key.clone(), placed.id));
-            }
+    fn unplace(&mut self, home: &str, kind: KindCode, name: &str) {
+        let state = self.logs.get_mut(home).and_then(|log| log.kinds.get_mut(&kind));
+        if let Some(placed) = state.and_then(|state| state.records.remove(name)) {
+            self.move_named(kind, Some(&placed), None);
         }
-        for identity in referenced(&placed) {
-            match self.references.get_mut(identity) {
-                Some(count) if *count > 1 => *count -= 1,
-                _ => drop(self.references.remove(identity)),
-            }
-        }
-        Some(placed)
     }
 
     /// Keeps `name` as deleted at `position`.
     fn delete(&mut self, home: &str, kind: KindCode, name: &str, position: u64) {
-        let id = match self.find_at(home, kind, name).id() {
-            Some(id) => id.0,
-            None => self.take_id(Identity { kind, name: name.to_owned(), home: home.to_owned() }),
-        };
-        self.unplace(home, kind, name);
-        let state = self.log_mut(home).kinds.entry(kind).or_default();
+        let name = self.name(Named { kind, name, home });
+        let id = self.id_of(home, kind, &name);
+        self.unplace(home, kind, &name);
+        let state = self.kind_mut(home, kind);
         state.ids.insert(id);
-        state.deleted.insert(Arc::from(name), Gone { position, id });
+        state.deleted.insert(name, Gone { position, id });
     }
 
     /// Forgets the record `identity`, held or deleted.
@@ -356,7 +491,7 @@ impl MemoryState {
         }
         self.ids.remove(&id.0);
         if self.own.as_deref() == Some(identity.home.as_str()) {
-            self.log_mut(&identity.home).naming.remove(identity);
+            self.log_mut(&identity.home).naming.remove(identity.into());
         }
     }
 
@@ -375,13 +510,13 @@ impl MemoryState {
             Found::Held(placed) => Some(Arc::clone(placed)),
             _ => None,
         };
-        let rows = held.as_ref().map(|placed| placed.held.record.rows.clone());
+        let rows = held.as_ref().map(|placed| placed.flat.open());
         match self.schema.lowering.move_rows(rows, event)? {
             None => self.delete(&event.home, kind, &event.name, event.home_seq),
             Some(Lowered { mut rows, unread }) => {
                 rows.sort();
                 let (created, marked, extras) = match held.filter(|_| !create) {
-                    Some(placed) => (placed.held.record.created, placed.held.marked, placed.held.extras.clone()),
+                    Some(placed) => (placed.created, placed.marked, placed.extras()),
                     None => (Some(event.effect.created.unwrap_or_else(|| CreatedAt::from(change.at))), false, RecordExtras::default()),
                 };
                 let record = StateRecord {
@@ -393,7 +528,9 @@ impl MemoryState {
                     rows,
                     unread: false,
                 };
-                self.place(&event.home, Held { record, marked: marked || unread, extras }, Some(event.change));
+                let mut placed = self.schema.pack(Held { record, marked: marked || unread, extras });
+                placed.change = OnceLock::from(event.change);
+                self.place(&event.home, kind, &event.name, placed);
             }
         }
         Ok(())
@@ -429,62 +566,45 @@ impl MemoryState {
         let mut order = Vec::new();
         for (home, log) in &self.logs {
             for (kind, state) in &log.kinds {
-                let held = state.records.values().map(|placed| {
-                    let record = &placed.held.record;
-                    (record.created.map_or(0, CreatedAt::nanos), record.position, *kind, Arc::<str>::from(record.name.as_str()))
+                let held = state.records.iter().map(|(name, placed)| {
+                    let created = placed.created.map_or(0, CreatedAt::nanos);
+                    (created, placed.position, Arc::clone(home), *kind, Arc::clone(name))
                 });
-                let gone = state.deleted.iter().map(|(name, gone)| (i64::MAX, gone.position, *kind, Arc::clone(name)));
-                order.extend(held.chain(gone).map(|(created, position, kind, name)| (created, position, Arc::clone(home), kind, name)));
+                let gone = state.deleted.iter().map(|(name, gone)| (i64::MAX, gone.position, Arc::clone(home), *kind, Arc::clone(name)));
+                order.extend(held.chain(gone));
             }
         }
         order.sort();
         (self.ids, self.next_id, self.indexes) = (OrdMap::new(), 1, OrdMap::new());
-        let mut naming: OrdMap<Identity, Arc<ChangeHeader>> = OrdMap::new();
+        for (home, kind) in order.iter().map(|(_, _, home, kind, _)| (home, *kind)).collect::<BTreeSet<_>>() {
+            self.kind_mut(home, kind).ids = OrdSet::new();
+        }
+        if let Some(own) = self.own.clone() {
+            self.log_mut(&own).naming = Names::default();
+        }
+        // One change can have written several records.
+        let mut noted: HashMap<u64, Arc<Noted>> = HashMap::new();
         for (_, _, home, kind, name) in order {
-            let id = self.take_id(Identity { kind, name: name.to_string(), home: home.to_string() });
+            let place = Arc::clone(&self.kind_mut(&home, kind).place);
+            let id = self.take_id(place, Arc::clone(&name));
             let own = self.own.as_ref() == Some(&home);
-            let state = self.logs.get_mut(&home).and_then(|log| log.kinds.get_mut(&kind)).expect("a kind just listed");
+            let state = self.kind_mut(&home, kind);
             state.ids.insert(id);
             if let Some(gone) = state.deleted.get_mut(&name) {
                 gone.id = id;
                 continue;
             }
             let Some(slot) = state.records.get_mut(&name) else { continue };
-            let placed = &**slot;
-            let renumbered = Placed { held: placed.held.clone(), id, change: placed.change.clone(), keys: Arc::clone(&placed.keys) };
-            let rows = self.indexes.entry(kind).or_default();
-            for (at, key) in renumbered.keys.iter() {
-                rows.insert((*at, key.clone(), id));
+            Arc::make_mut(slot).id = id;
+            let placed = Arc::clone(slot);
+            if !placed.keys.is_empty() {
+                self.indexes.entry(kind).or_default().extend(placed.keys.iter().map(|key| (key.clone(), id)));
             }
-            if let Some(why) = renumbered.held.record.why.as_ref().filter(|why| own && !why.items.is_empty()) {
-                let seq = renumbered.change.get().copied().unwrap_or(renumbered.held.record.position);
-                let change = Arc::new(ChangeHeader {
-                    home: home.to_string(),
-                    seq,
-                    writer: why.writer.clone(),
-                    at: why.at,
-                    items: why.items.clone(),
-                });
-                for item in &change.items {
-                    if naming.get(&item.record).is_none_or(|held| held.seq < seq) {
-                        naming.insert(item.record.clone(), Arc::clone(&change));
-                    }
-                }
+            if own && placed.flat.items().next().is_some() {
+                let seq = placed.change.get().copied().unwrap_or(placed.position);
+                let change = noted.entry(seq).or_insert_with(|| Arc::new(Noted { seq, why: placed.flat.reason_alone() }));
+                self.note_naming(change);
             }
-            *slot = Arc::new(renumbered);
-        }
-        let kinds: Vec<_> = self.logs.iter().flat_map(|(home, log)| log.kinds.keys().map(|kind| (Arc::clone(home), *kind))).collect();
-        for (home, kind) in kinds {
-            let live: OrdSet<i64> = {
-                let state = self.kind(&home, kind).expect("a kind just listed");
-                state.records.values().map(|placed| placed.id).chain(state.deleted.values().map(|gone| gone.id)).collect()
-            };
-            if let Some(state) = self.logs.get_mut(&home).and_then(|log| log.kinds.get_mut(&kind)) {
-                state.ids = live;
-            }
-        }
-        if let Some(own) = self.own.clone() {
-            self.log_mut(&own).naming = naming;
         }
     }
 
@@ -497,8 +617,8 @@ impl MemoryState {
     pub(crate) fn named_documents(&self, log: &str, named: &mut BTreeSet<Hash>) {
         let kinds = self.logs.get(log).into_iter().flat_map(|log| log.kinds.values());
         for placed in kinds.flat_map(|kind| kind.records.values()) {
-            row_documents(&placed.held.record.rows, named);
-            placed.held.extras.documents(named);
+            placed.flat.documents(named);
+            placed.extras.iter().for_each(|extras| extras.documents(named));
         }
     }
 
@@ -510,7 +630,7 @@ impl MemoryState {
             if kind_state.records.is_empty() && kind_state.deleted.is_empty() {
                 continue;
             }
-            let records = kind_state.records.values().map(|placed| &placed.held);
+            let records = kind_state.records.iter().map(|(name, placed)| placed.open(*kind, name));
             let deleted = kind_state.deleted.iter().map(|(name, gone)| (&**name, gone.position));
             parts.push(self.schema.codec.write(*kind, records, deleted)?);
         }
@@ -528,7 +648,7 @@ impl MemoryState {
             let second = match self.schema.codec.knows(&part.kind) {
                 Some(kind) => {
                     let second = known.iter().any(|(held, _)| *held == kind);
-                    known.push((kind, self.schema.codec.read(log, kind, part)?));
+                    known.push((kind, self.schema.codec.read(log, kind, part, |held| self.schema.pack(held))?));
                     second
                 }
                 None => unknown.insert(part.kind.clone(), Arc::new(part.body.clone())).is_some(),
@@ -549,12 +669,12 @@ impl MemoryState {
         {
             let state = self.log_mut(log);
             (state.position, state.unknown) = (position, unknown);
-            (state.changes, state.naming) = (OrdMap::new(), OrdMap::new());
+            (state.changes, state.naming) = (OrdMap::new(), Names::default());
         }
         let mut held = BTreeSet::new();
         for (kind, part) in known {
             for (name, record) in part.records {
-                self.place(log, record, None);
+                self.place(log, kind, &name, record);
                 held.insert((kind, name));
             }
             for (name, position) in part.deleted {
@@ -605,15 +725,15 @@ impl EngineState for MemoryState {
     fn record(&mut self, log: &str, kind: KindCode, name: &str) -> Result<Option<StateRecord>, StateError> {
         let closed = self.schema.codec.closed(kind);
         Ok(match self.find_at(log, kind, name) {
-            Found::Held(placed) => Some(placed.held.seen(closed)),
+            Found::Held(placed) => Some(placed.open(kind, name).seen(closed)),
             _ => None,
         })
     }
 
     fn records(&mut self, log: &str, kind: KindCode) -> Result<Vec<StateRecord>, StateError> {
         let closed = self.schema.codec.closed(kind);
-        let records = self.kind(log, kind).into_iter().flat_map(|kind| kind.records.values());
-        Ok(records.map(|placed| placed.held.seen(closed)).collect())
+        let records = self.kind(log, kind).into_iter().flat_map(|state| &state.records);
+        Ok(records.map(|(name, placed)| placed.open(kind, name).seen(closed)).collect())
     }
 
     fn deleted(&mut self, log: &str, kind: KindCode) -> Result<Vec<(String, u64)>, StateError> {
