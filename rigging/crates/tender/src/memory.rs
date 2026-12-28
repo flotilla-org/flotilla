@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     Availability, Binding, BindingState, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId,
-    PublishRequest, Published, Route, Scope, Session, Tender, UnavailableReason, Watch,
+    PublishRequest, Published, Route, Scope, Session, Tender, UnavailableReason, Unnamed, Watch,
     protection::Carried,
     runtime::{Clock, ClockReading, Store},
 };
@@ -288,10 +288,12 @@ impl MemoryTender {
 
     /// Claim an identity without a route yet: the publication is recorded
     /// unavailable, as one whose publisher has dropped, and publishing it
-    /// once the endpoint answers takes the next generation.
-    pub fn reserve(&self, session: &Session, request: PublishRequest) -> Result<Lease, Error> {
+    /// once the endpoint answers takes the next generation. `unnamed` says why
+    /// it is refused though its endpoint answers.
+    pub fn reserve(&self, session: &Session, request: PublishRequest, unnamed: Option<Unnamed>) -> Result<Lease, Error> {
         let mut state = self.state()?;
         let lease = state.claim(session, request, None)?;
+        state.records.get_mut(&lease.id).expect("claimed").publication.unnamed = unnamed;
         state.notify()?;
         Ok(lease)
     }
@@ -461,6 +463,7 @@ fn retire(record: &mut Record, abort: bool, now: u64) {
     }
     if record.publication.availability != Availability::Withdrawn {
         record.publication.availability = Availability::Withdrawn;
+        record.publication.unnamed = None;
         record.withdrawn_at = Some(now);
         record.sender = None;
     }
@@ -579,6 +582,7 @@ impl Stored {
                 audience: old.audience,
                 generation,
                 availability: old.availability,
+                unnamed: None,
             };
             by_identity.insert(
                 id,
@@ -769,6 +773,7 @@ impl State {
             audience,
             generation,
             availability,
+            unnamed: None,
         };
         // Nothing carries into the new generation. Streams the previous one
         // still has (expiry lets them run to close) stay on their old route.

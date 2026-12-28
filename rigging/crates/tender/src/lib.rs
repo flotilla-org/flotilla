@@ -16,8 +16,8 @@ use async_trait::async_trait;
 pub use rigging_stream::{ByteStream, RawStream};
 use serde::{Deserialize, Serialize};
 pub use tender_types::{
-    Availability, BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Route, Scope, UnavailableReason, api, paths,
-    protection,
+    Availability, BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId, Route, Scope, UnavailableReason, Unnamed, api,
+    paths, protection,
 };
 use tokio::sync::mpsc;
 

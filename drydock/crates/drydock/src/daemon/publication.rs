@@ -8,7 +8,10 @@ use crate::config::Publication;
 use drydock_protocol::{Caller, OwnPublication, PublicationState};
 use std::path::{Path, PathBuf};
 use tender_client::{ControlError, TenderControl, TenderWatch};
-use tender_types::{Availability, Label, PublicationId, Scope, api::PublishEndpoint};
+use tender_types::{
+    Availability, Label, PublicationId, Scope, Unnamed,
+    api::{PublicationEntry, PublishEndpoint},
+};
 use tokio::sync::watch;
 
 /// Who connects from `socket`, a name the client bound for its own end:
@@ -48,9 +51,15 @@ impl Publisher {
             // Before the look, so that no start of Tender falls between the two.
             watch.arm();
             match self.publish(published, &mut scope).await {
-                Ok(()) => {
+                Ok(None) => {
                     published = true;
                     self.stands(&scope, PublicationState::Published);
+                }
+                Ok(Some(cause)) => {
+                    published = true;
+                    let reason = format!("Tender refuses every connection to it, as it can't name their callers: {cause}");
+                    tracing::warn!(%reason, "the drydock API is published to nobody");
+                    self.stands(&scope, PublicationState::Failed { reason });
                 }
                 Err(reason) => {
                     tracing::warn!(%reason, "the drydock API is not published until Tender's control socket changes");
@@ -63,15 +72,16 @@ impl Publisher {
             while woken.try_recv().is_ok() {}
         }
     }
-    /// Publishes, unless what this has published already is live still, and says under which scope.
-    async fn publish(&self, published: bool, scope: &mut Option<String>) -> Result<(), String> {
+    /// Publishes, unless what this has published already is live still, and says under which scope,
+    /// and why Tender refuses its callers if it does.
+    async fn publish(&self, published: bool, scope: &mut Option<String>) -> Result<Option<Unnamed>, String> {
         let control = TenderControl::open(&self.tender)?;
         let said = |error: ControlError| error.to_string();
         let id = self.id(&control).await.map_err(said)?;
         *scope = Some(id.scope.0.clone());
         let live = self.live(&control, &id).await.map_err(said)?;
-        if published && live.as_ref() == Some(&self.socket) {
-            return Ok(());
+        if let Some(entry) = live.as_ref().filter(|entry| published && entry.endpoint.as_ref() == Some(&self.socket)) {
+            return Ok(entry.publication.unnamed);
         }
         // Tender keeps a live publication's socket and audience, and does not
         // tell the audience: one an earlier drydockd left is replaced.
@@ -84,10 +94,12 @@ impl Publisher {
             display: "drydock provider API".into(),
             endpoint: self.socket.clone(),
             audience: Some(self.publication.audience.clone()),
+            // A connection with no caller is taken for this machine's own.
+            needs_caller: true,
         };
         let publication = control.publish(&request).await.map_err(said)?;
         tracing::info!(publication = %publication.id, audience = self.publication.audience.len(), "published the drydock API");
-        Ok(())
+        Ok(publication.unnamed)
     }
     /// Withdraws the publication, unless it is of another socket by now.
     pub(super) async fn withdraw(&self) {
@@ -95,7 +107,7 @@ impl Publisher {
             let control = TenderControl::open(&self.tender)?;
             let said = |error: ControlError| error.to_string();
             let id = self.id(&control).await.map_err(said)?;
-            if self.live(&control, &id).await.map_err(said)?.as_ref() == Some(&self.socket) {
+            if self.live(&control, &id).await.map_err(said)?.is_some_and(|entry| entry.endpoint.as_ref() == Some(&self.socket)) {
                 control.withdraw(&id).await.map_err(said)?;
             }
             Ok::<_, String>(())
@@ -111,10 +123,10 @@ impl Publisher {
         };
         Ok(PublicationId { scope, name: self.publication.name.clone() })
     }
-    /// The socket this instance publishes as `id` now.
-    async fn live(&self, control: &TenderControl, id: &PublicationId) -> Result<Option<PathBuf>, ControlError> {
+    /// What this instance publishes as `id` now.
+    async fn live(&self, control: &TenderControl, id: &PublicationId) -> Result<Option<PublicationEntry>, ControlError> {
         let listed = control.publications().await?.publications.into_iter();
         let mut live = listed.filter(|entry| entry.publication.id == *id && entry.publication.availability != Availability::Withdrawn);
-        Ok(live.find_map(|entry| entry.endpoint))
+        Ok(live.find(|entry| entry.endpoint.is_some()))
     }
 }
