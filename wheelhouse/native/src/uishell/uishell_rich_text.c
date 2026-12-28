@@ -1986,6 +1986,7 @@ internal void
 uishell_rt_release(void *user_data)
 {
   UIShell_RichTextState *s = (UIShell_RichTextState *)user_data;
+  uishell_edit_owner_forget(s);
   uishell_rt_free_tables(s);
   uishell_rt_free_surfaces(s);
   s->codes = 0;
