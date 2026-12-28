@@ -815,7 +815,7 @@ pub struct SessionLogListing {
 
 /// A running crew whose session log its host is not saving (#5632), and why: what
 /// `flotilla session-log list` shows beside the logs the stores hold.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub struct SessionLogUnsaved {
     pub convoy: String,
     pub role: String,
