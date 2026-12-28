@@ -73,6 +73,17 @@ impl Seat {
         assert!(matches!(applied, CommandValue::ResourceObject(_)), "{name} is admitted: {applied:?}");
     }
 
+    /// Waits until `daemon`, just restarted, has taken up the worker's vessel, as the worker receiving a
+    /// message shows. Taking it up forwards the daemon's own socket there, which the crew calls through;
+    /// until then the crew's session is only the record the daemon before it left.
+    async fn taken_up(&self, daemon: &TestDaemon) {
+        self.tell(daemon, "after-the-restart").await;
+        let received = |row: &flotilla_protocol::table::Row| {
+            text(row, "resource.name").ends_with("/message:after-the-restart") && text(row, "receiver_id") == self.session
+        };
+        daemon.wait_row("the message received", "message", "", received).await;
+    }
+
     fn context(&self) -> CrewCommandContext {
         CrewCommandContext {
             namespace: Some(NAMESPACE.into()),
@@ -158,8 +169,9 @@ async fn a_supervising_crew_may_use_its_verbs_and_no_other_crew_may() {
         supervised_by_ruling(&daemon).await;
         let ruling = Seat::start(&daemon, "ruling", way).await;
         let other = Seat::start(&daemon, "other", way).await;
-        // A daemon taking up a vessel forwards its own socket there, which the crews call through.
         let daemon = daemon.restart().await;
+        ruling.taken_up(&daemon).await;
+        other.taken_up(&daemon).await;
 
         let supervisor = crew_on(&daemon, &ruling.convoy, "worker").await;
         supervisor.done("project.explain", &fleet, json!({})).await;
@@ -184,6 +196,7 @@ async fn a_supervisors_old_crew_id_is_refused_once_its_session_is_launched_again
         supervised_by_ruling(&daemon).await;
         let ruling = Seat::start(&daemon, "ruling", way).await;
         let daemon = daemon.restart().await;
+        ruling.taken_up(&daemon).await;
         let old = crew_on(&daemon, &ruling.convoy, "worker").await;
         old.done("project.explain", &fleet, json!({})).await;
 
