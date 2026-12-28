@@ -727,6 +727,22 @@ pub fn minimum_harness_version(adapter: &str) -> Option<&'static str> {
     }
 }
 
+/// What follows a brief given to its crew as a prompt, the brief being at `path` too.
+fn also_at(path: &str) -> String {
+    format!("\n\nThis is also at `{path}`; re-read that file after a context compaction.")
+}
+
+/// What a crew is given in place of a brief too long to be a prompt.
+fn read_at(path: &str) -> String {
+    format!("Read your crew brief at {path} and follow it. Re-read that file after a context compaction.")
+}
+
+/// Whether the prompt `text` is the brief at `path`, as [`AgentAdapter::deliver_brief`] gives it.
+pub fn is_delivered_brief(text: &str, path: &str) -> bool {
+    let text = text.trim();
+    text.ends_with(also_at(path).trim_start()) || text.starts_with(&read_at(path))
+}
+
 #[async_trait]
 pub trait AgentAdapter: Send + Sync {
     fn id(&self) -> &'static str;
@@ -790,7 +806,7 @@ pub trait AgentAdapter: Send + Sync {
         // Linux limits an individual exec argument to 128 KiB, including its NUL.
         // Both Claude and Codex receive the prompt as one argument. Leave room
         // for UTF-8, quoting and harness additions within a conservative 64 KiB.
-        let prompt = format!("{}\n\nThis is also at `{}`; re-read that file after a context compaction.", brief.content, brief.path);
+        let prompt = format!("{}{}", brief.content, also_at(&brief.path));
         if flotilla_protocol::arg::shell_quote(&prompt).len() <= 64 * 1024 {
             prompt
         } else {
@@ -799,12 +815,12 @@ pub trait AgentAdapter: Send + Sync {
                 .rsplit_once(CAPABILITIES_HEADING)
                 .map(|(_, card)| format!("{CAPABILITIES_HEADING}{card}"))
                 .unwrap_or_default();
-            let fallback =
-                format!("Read your crew brief at {} and follow it. Re-read that file after a context compaction.{}", brief.path, card);
+            let read = read_at(&brief.path);
+            let fallback = format!("{read}{card}");
             if flotilla_protocol::arg::shell_quote(&fallback).len() <= 64 * 1024 {
                 fallback
             } else {
-                format!("Read your crew brief at {} and follow it. Re-read that file after a context compaction. Run `flotilla crew capabilities` for your live capabilities card.", brief.path)
+                format!("{read} Run `flotilla crew capabilities` for your live capabilities card.")
             }
         }
     }
@@ -1763,6 +1779,7 @@ mod tests {
     use crate::adapter::build_convoy_crew_brief_with_options;
     use crate::adapter::build_crew_brief;
     use crate::adapter::build_crew_brief_with_options;
+    use crate::adapter::is_delivered_brief;
     use crate::adapter::AgentAdapterRegistry;
     use crate::adapter::AgentLaunchRequest;
     use crate::adapter::AgentRequirement;
@@ -2676,6 +2693,8 @@ mod tests {
             assert!(flotilla_protocol::arg::shell_quote(&prompt).len() <= 64 * 1024);
             assert!(prompt.contains(&brief.path));
             assert!(prompt.contains("context compaction"));
+            assert!(is_delivered_brief(&prompt, &brief.path) && is_delivered_brief(prompt.trim(), &brief.path));
+            assert!(!is_delivered_brief(&prompt, ".flotilla/briefs/reviewer.md"));
             let inline = format!("{}\n\nThis is also at `{}`; re-read that file after a context compaction.", brief.content, brief.path);
             if flotilla_protocol::arg::shell_quote(&inline).len() <= 64 * 1024 {
                 assert_eq!(prompt, inline);

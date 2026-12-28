@@ -645,6 +645,25 @@ impl Member {
     }
 }
 
+/// The crew that the finished sessions at `addresses` were: the last in each
+/// seat.
+pub(crate) fn finished(addresses: Vec<String>) -> Crew {
+    let subjects: Vec<Subject> = addresses.into_iter().map(|address| Subject { kind: SESSION_KIND.to_owned(), address }).collect();
+    let mut seats: BTreeMap<&str, Launch> = BTreeMap::new();
+    for subject in &subjects {
+        let launch = Launch::of(subject, Some(ENDED_STATES[0]));
+        let last = seats.entry(seat(&subject.address)).or_insert(launch);
+        *last = launch.max(*last);
+    }
+    let member = |launch: &Launch| Member::unlisted(launch.address);
+    Crew {
+        title: String::new(),
+        session: None,
+        newest: seats.values().max().and_then(member),
+        sessions: seats.values().filter_map(member).collect(),
+    }
+}
+
 /// A member's seat: its address without the launch that fills it, so a
 /// session's is its role's in its convoy (`…/convoy:c1/role:coder`), which
 /// each relaunch's new session fills in turn.

@@ -60,9 +60,19 @@ body {
   gap: 4px;
   min-height: 22px;
 }
+.row > :is(.caret, .status, .level-menu) {
+  flex: none;
+}
 .caret {
   width: 14px;
   color: var(--muted);
+}
+/* One line, whose whole text is its title. */
+.row > .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .label[data-state="catalog"],
 .label[data-state="latent"] {

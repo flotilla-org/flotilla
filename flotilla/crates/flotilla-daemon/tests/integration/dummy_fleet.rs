@@ -1179,7 +1179,8 @@ async fn a_session_whose_change_request_is_open_retires_once_it_closes() {
 // A convoy whose open change request holds it once it is abandoned stays in the `convoy` and
 // `convoy_subjects` tables, as a binnacle-described client watching them reads them. When the change
 // request closes the convoy retires: its rows leave both tables and the client's watches, and it
-// still reads by name.
+// still reads by name. A page opened from its address, as Wheelhouse's, still finds how it ended and
+// its crew's sessions.
 #[tokio::test(start_paused = true)]
 async fn a_retired_convoy_leaves_the_described_tables_and_their_watches() {
     let fleet = TestDaemon::builder().change_request("merge_after_ms = 300000\nclose_rate = 1.0").start().await;
@@ -1188,6 +1189,14 @@ async fn a_retired_convoy_leaves_the_described_tables_and_their_watches() {
     let mut subjects = Described::watch(&fleet, "convoy_subjects").await;
     assert_eq!(convoys.rows_of(&name), 1, "the held convoy is listed");
     assert!(subjects.rows_of(&name) > 0, "its change request is listed");
+    let read = |row: &flotilla_protocol::table::Row, column: &str| field(row, column).unwrap_or_default();
+    let of_convoy = |row: &flotilla_protocol::table::Row| read(row, "metadata.name") == name;
+    let address = read(fleet.rows("convoys", "").await.iter().find(|row| of_convoy(row)).expect("its row"), "address");
+    let crew = |rows: Vec<flotilla_protocol::table::Row>, session: &str| -> std::collections::BTreeSet<_> {
+        rows.iter().filter(|row| read(row, "convoy") == name).map(|row| (read(row, "role"), read(row, session))).collect()
+    };
+    let sessions = crew(fleet.rows("agent_session", "").await, "resource.name");
+    assert!(!sessions.is_empty(), "its crew has sessions");
 
     retired(&fleet, &name).await;
     convoys.until_none_of(&name).await;
@@ -1195,6 +1204,14 @@ async fn a_retired_convoy_leaves_the_described_tables_and_their_watches() {
     let listed = |rows: Vec<flotilla_protocol::table::Row>| rows.iter().any(|row| field(row, "resource.name").as_deref() == Some(&name));
     assert!(!listed(fleet.rows("convoy", "").await), "a retired convoy is not listed");
     assert!(!listed(fleet.rows("convoy_subjects", "").await), "nor are its subjects");
+    let left = fleet.rows("convoys", &format!("address == {address:?}")).await;
+    let [left] = &left[..] else { panic!("{left:?}") };
+    assert_eq!(
+        [read(left, "metadata.name"), read(left, "home"), read(left, "status.phase")],
+        [name.clone(), fleet.home(), "Abandoned".into()]
+    );
+    let worked = fleet.rows("terminal_session", &format!("convoy == {name:?}")).await;
+    assert_eq!(crew(worked, "agent_session"), sessions, "the launches of a retired convoy's sessions stay");
     let read = fleet.convoy(&name).expect("a retired convoy reads by name");
     assert_eq!(read.phase, ConvoyPhase::Abandoned);
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: name.clone() };

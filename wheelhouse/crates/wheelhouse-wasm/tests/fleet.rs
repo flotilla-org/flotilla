@@ -38,6 +38,8 @@ struct Server {
     crewed: bool,
     /// The browser signs in just as its next socket opens.
     signing_in: bool,
+    /// How the convoy it no longer lists ended, where it still says.
+    retired: Option<&'static str>,
     sockets: Vec<u64>,
     /// The subscribe message of each table's last watch.
     subscribed: BTreeMap<String, Json>,
@@ -76,7 +78,7 @@ fn described(table: &str) -> (Json, Vec<Json>) {
             vec![json!({"id": "m1", "subject": "Which berth?", "state": "waiting", "to": "person:me", "at": "1970-01-01T00:00:00Z"})],
         ),
         "convoys" => (
-            json!({"fields": [field("name", &["caption"]), field("project", &[]), field("address", &[])], "primaryKey": ["name"],
+            json!({"fields": [field("name", &["caption"]), field("project", &[]), field("state", &["state"]), field("address", &[])], "primaryKey": ["name"],
                 "subject": {"kind": "convoy", "field": "address"},
                 "foreignKeys": [{"fields": ["project"], "reference": {"resource": "projects", "fields": ["name"]}, "relation": "parent"}]}),
             vec![json!({"name": "Berths", "project": "p", "address": CONVOY})],
@@ -165,14 +167,33 @@ impl Page {
             (false, _) => (401, json!({"error": {"message": "no session"}})),
             (_, "/") => (200, json!({"person": "person:me"})),
             (_, "/tables") => {
-                let kinds = [("Project", "projects"), ("Convoy", "convoys"), ("AgentSession", "agent_session")];
-                let kinds = kinds.iter().take(if self.server.crewed { 3 } else { 1 });
+                let kinds = [
+                    ("Project", "projects"),
+                    ("Convoy", "convoys"),
+                    ("AgentSession", "agent_session"),
+                    ("TerminalSession", "terminal_session"),
+                ];
+                let kinds = kinds.iter().take(if self.server.crewed { 4 } else { 1 });
                 let kinds = kinds.map(|(kind, table)| json!({"kind": kind, "root": table, "tables": [table], "subjects": [table]}));
                 (200, json!({"kinds": kinds.collect::<Vec<_>>()}))
+            }
+            (_, path) if path.starts_with("/tables/convoys/rows?") => {
+                assert!(path.ends_with("&where=address%20%3D%3D%20%22project%3Ap%2Fconvoy%3Ac%22"), "{path}");
+                let row = |state: &&str| json!({"name": "Berths", "state": state, "home": "h", "metadata.name": "c"});
+                return self.found(call.number, "convoys", self.server.retired.iter().map(row).collect());
+            }
+            (_, path) if path.starts_with("/tables/terminal_session/rows?") => {
+                assert!(path.ends_with("&where=convoy%20%3D%3D%20%22c%22"), "{path}");
+                return self.found(call.number, "terminal_session", vec![json!({"role": "coder", "agent_session": "c#1"})]);
             }
             _ => return self.server.called.push(call),
         };
         self.fleet.hub.calls.answered(call.number, status, body.to_string().into_bytes(), self.now);
+    }
+
+    fn found(&mut self, call: u64, table: &str, rows: Vec<Json>) {
+        let lines = [json!({"type": "table", "schema": described(table).0}), json!({"type": "rows", "rows": rows})];
+        self.fleet.hub.calls.answered(call, 200, lines.map(|line| format!("{line}\n")).concat().into_bytes(), self.now);
     }
 
     /// Serves the page until it asks for nothing more at this time.
@@ -478,4 +499,38 @@ fn a_convoy_opens_its_crews_conversation_and_messages_them_once() {
     page.settle();
     let view = page.conversation.unwrap();
     assert!(!view.crew[0].running && view.reply.is_none(), "{view:?}");
+}
+
+// A finished crew has left every table: its convoy's own row still says what
+// it was and how it ended, and its launches who was in it. Without the row
+// nothing is known of it but its name.
+#[test]
+fn a_finished_crews_link_opens_its_conversation() {
+    for retired in [Some("Landed"), None] {
+        let mut page = Page::served(Server { admits: true, crewed: true, retired, ..Server::default() });
+        page.message("agent_session", json!({"type": "delete", "sequence": 2, "key": ["c#1"]}));
+        page.message("convoys", json!({"type": "delete", "sequence": 2, "key": ["Berths"]}));
+        page.settle();
+        page.fleet.converse(Some(CONVOY));
+        page.settle();
+        let view = page.conversation.clone().unwrap();
+        assert!(view.reply.is_none());
+        let Some(Follow { stream, session }) = page.follow.take() else {
+            assert_eq!((retired, view.title.as_str(), view.follows), (None, "c", Follows::Nobody));
+            assert!(view.says.starts_with("This crew isn't listed any more."), "{}", view.says);
+            continue;
+        };
+        assert_eq!((retired, session.as_str(), view.title.as_str()), (Some("Landed"), SESSION, "Berths"));
+        assert_eq!((view.role.as_str(), view.crew.len()), ("coder", 1));
+        page.fleet.conversation_mut().unwrap().opened(stream, page.now);
+        page.settle();
+        let view = page.conversation.clone().unwrap();
+        assert_eq!((view.follows, view.says.as_str()), (Follows::Finished, "This session has finished. The crew's work landed."));
+
+        // One of its sessions keeps what was read of the crew.
+        page.fleet.converse(Some(SESSION));
+        page.settle();
+        let view = page.conversation.unwrap();
+        assert_eq!((view.title.as_str(), view.session.as_deref(), view.crew.len()), ("Berths", Some(SESSION), 1));
+    }
 }

@@ -1034,6 +1034,23 @@ enum SubjectLifecycle {
 /// The states that say a subject is over.
 const ENDED_STATES: [&str; 5] = ["landed", "abandoned", "cancelled", "ended", "retired"];
 
+impl Outcome {
+    /// How a crew in `state` ended or failed, if that is one it does either
+    /// in: `Finished` where it doesn't say.
+    pub fn of(state: &str) -> Option<Outcome> {
+        let said = |outcome: &str| state.eq_ignore_ascii_case(outcome);
+        if said("landed") {
+            Some(Outcome::Landed)
+        } else if said("abandoned") {
+            Some(Outcome::Abandoned)
+        } else if said("failed") {
+            Some(Outcome::Failed)
+        } else {
+            ENDED_STATES.iter().any(|state| said(state)).then_some(Outcome::Finished)
+        }
+    }
+}
+
 /// How the crew `facts` are of ended or failed, if it is a crew that has:
 /// `Finished` where its last state doesn't say.
 pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
@@ -1050,17 +1067,8 @@ pub(crate) fn crew_outcome(facts: &FactMap) -> Option<Outcome> {
         return None;
     }
     let state = text(KEY_SUBJECT_STATE).or_else(|| text(KEY_CONVOY_PHASE)).unwrap_or_default();
-    let said = |outcome: &str| state.eq_ignore_ascii_case(outcome);
-    if said("landed") {
-        Some(Outcome::Landed)
-    } else if said("abandoned") {
-        Some(Outcome::Abandoned)
-    } else if said("failed") {
-        Some(Outcome::Failed)
-    } else {
-        let ended = matches!(facts.get(KEY_PRESENTATION_ENDED), Some(MetadataValue::Bool(true)));
-        (ended || ENDED_STATES.iter().any(|state| said(state))).then_some(Outcome::Finished)
-    }
+    let ended = matches!(facts.get(KEY_PRESENTATION_ENDED), Some(MetadataValue::Bool(true)));
+    Outcome::of(state).or(ended.then_some(Outcome::Finished))
 }
 
 /// Whether a producer publishes the subject `facts` are of.

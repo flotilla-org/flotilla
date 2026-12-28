@@ -18,7 +18,7 @@ use wheelhouse_tables::{
     first_layout, inbox, row_at, Ask, Came, Fed, Feed, Provider, Random, Replies, Standing as Admission, Subject, Ticket,
 };
 
-use crate::conversation::{Conversation, ConversationView, Follow};
+use crate::conversation::{Conversation, ConversationView, Follow, Unread};
 use crate::hub::{Hub, Reader};
 use crate::inbox::{Inbox, InboxView};
 
@@ -100,6 +100,8 @@ pub struct Fleet {
     settled: bool,
     /// The conversation streams asked for in all.
     streams: u64,
+    /// The reads of crews nothing lists, in all.
+    reads: u64,
     replies: Replies,
     seed: u64,
     utc_offset: i32,
@@ -132,6 +134,7 @@ impl Fleet {
             stale: false,
             settled: false,
             streams: 0,
+            reads: 0,
             replies: Replies::new(NAMESPACE, random),
             seed,
             utc_offset,
@@ -254,7 +257,8 @@ impl Fleet {
     pub fn converse(&mut self, address: Option<&str>) {
         self.conversed = None;
         self.stale = true;
-        self.conversation = address.map(|address| Conversation::open(address, self.streams, self.seed));
+        let last = self.conversation.take();
+        self.conversation = address.map(|address| Conversation::open(address, self.streams, self.seed).after(last));
     }
 
     /// The conversation shown, where it reads otherwise than it did.
@@ -263,10 +267,12 @@ impl Fleet {
             self.stale |= self.replies.pump();
         }
         let mut view = None;
+        if let Some(conversation) = self.conversation.as_mut().filter(|_| self.stale) {
+            conversation.staffed(self.provider.crew(conversation.address()), self.settled, now);
+        }
+        self.look_up(now);
         if let Some(conversation) = &mut self.conversation {
             if std::mem::take(&mut self.stale) {
-                let crew = self.provider.crew(conversation.address());
-                conversation.staffed(crew, self.settled, now);
                 let inbox = conversation.inbox();
                 inbox.into_iter().for_each(|inbox| self.replies.open(inbox));
                 let reply = inbox.and_then(|inbox| self.replies.reply(inbox));
@@ -278,6 +284,30 @@ impl Fleet {
             self.conversed.clone_from(&view);
         }
         view
+    }
+
+    /// Reads what is left of the crew shown once nothing lists it, and takes
+    /// in what came of that.
+    fn look_up(&mut self, now: Duration) {
+        let Some(conversation) = &mut self.conversation else { return };
+        loop {
+            for read in self.provider.states() {
+                conversation.outcome(read);
+                self.stale = true;
+            }
+            for read in self.provider.crews() {
+                conversation.worked(read, now);
+                self.stale = true;
+            }
+            let ticket = Ticket { window: 0, request: self.reads };
+            let Some(unread) = conversation.unread(ticket) else { break };
+            self.reads += 1;
+            match unread {
+                Unread::Outcome(address) => self.provider.read_state(ticket, &Subject { kind: "convoy".to_owned(), address }),
+                Unread::Crew(convoy) => self.provider.read_crew(ticket, &convoy),
+            }
+        }
+        self.hub.send(SIDEBAR, &mut self.provider, now);
     }
 
     /// The conversation shown, to say how its stream goes.
