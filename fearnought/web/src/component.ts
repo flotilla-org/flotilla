@@ -73,7 +73,7 @@ export class ConversationWidget {
   private finding = false;
   /** The scroller's place as of the last frame. */
   private at = 0;
-  /** The scroller's height. */
+  /** What `fit` last gave the scroller: 0 while its host hides it. */
   private height = 0;
   /**
    * How far the scroller is from the model's own place. Heights that were

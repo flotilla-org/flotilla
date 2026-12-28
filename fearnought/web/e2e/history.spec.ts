@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { copied, drawn, HELLO, message, open, scroller, scrollTo } from "./demo";
+import { append, copied, drawn, HELLO, message, open, scroller, scrollTo } from "./demo";
 
 test.use({ viewport: { width: 700, height: 420 } });
 
@@ -26,11 +26,6 @@ async function watch(page: Page) {
     });
     window.demo.widget = () => watching;
   });
-}
-
-async function append(page: Page, events: object[]) {
-  await page.evaluate((events) => window.demo.widget()!.append(window.demo.jsonl(events as Parameters<typeof window.demo.jsonl>[0])), events);
-  await drawn(page);
 }
 
 /** What a server sends first: its messages from `from` to `to`, of which there are more before. */

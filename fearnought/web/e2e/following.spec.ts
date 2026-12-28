@@ -1,15 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { drawn, HELLO, message, open, rest, scroller, top, wheel } from "./demo";
+import { append, drawn, HELLO, message, open, rest, scroller, top, wheel } from "./demo";
 
 test.use({ viewport: { width: 700, height: 420 } });
 
 const latest = (page: Page) => page.getByRole("button", { name: /Latest|new/ });
 const fromEnd = (page: Page) => scroller(page).evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
-
-async function append(page: Page, events: object[]) {
-  await page.evaluate((events) => window.demo.widget()!.append(window.demo.jsonl(events as Parameters<typeof window.demo.jsonl>[0])), events);
-  await drawn(page);
-}
 
 const messages = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => from + i).flatMap((n) => message(`m${n}`, 10 * n, `Message ${n}`));
