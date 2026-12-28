@@ -29,13 +29,17 @@ const closed = () => ports() + regions() + 1;
 /** Every group open: each shipment, and each group's Subtotal after it. */
 const nested = () => shipments.length + ports() + regions() + 1;
 
-/** Scrolls the grid back to its first row, a wheel turn at a time. */
+/**
+ * Scrolls the grid back to its top, a wheel turn at a time. An animated scroll shows the first
+ * row before it ends, while the rows are still a few px from where a click expects them.
+ */
 async function scrollToTop(page: Page) {
   await page.mouse.move(600, 300);
   await expect(async () => {
     await page.mouse.wheel(0, -20 * ROW);
-    await expect(status(page)).toContainText("rows 1 to", { timeout: 200 });
+    await expect(page.locator(".binnacle-scroller")).toHaveJSProperty("scrollTop", 0, { timeout: 200 });
   }).toPass();
+  await expect(status(page)).toContainText("rows 1 to");
 }
 
 /** Clicks the row band at screen row `row` (0 first), `x` CSS px in. */
@@ -113,6 +117,7 @@ test("the corner names each row level over its column; a click sorts by it, a ri
   await page.mouse.click(port.x, port.y);
   await page.mouse.click(port.x, port.y);
   // The sort keeps the top row in place: back to the top to see each region's last port first.
+  await expect(status(page)).not.toContainText("rows 1 to");
   await scrollToTop(page);
   if (browserName === "chromium") {
     await expect(page.locator(".grid-box")).toHaveScreenshot("header-form-corner-sorted.png", { scale: "device" });
