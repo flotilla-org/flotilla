@@ -1054,7 +1054,8 @@ async fn docker_readoption_restores_the_daemon_forward() {
 }
 
 // #5626: a restarted flotillad publishes its release's tools once, where the containers that
-// mount them see them, and sends them only to a container made before that mount existed.
+// mount them see them, and sends them only to a container made before that mount existed. One
+// made by a release with fewer directories is sent nothing either: it cannot write beside them.
 #[tokio::test(start_paused = true)]
 async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
     let temp = TempDir::new().expect("tempdir");
@@ -1072,8 +1073,8 @@ async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
     let published = temp.path().join("environment-tools/fleet");
     let directories = ["tools", "bin", "lib", "share/terminfo"];
     let guest = |directory| Path::new("/opt/flotilla").join(directory);
-    let vessels = [("mounts-a", true), ("mounts-b", true), ("made-before", false)].map(|(name, mounts)| {
-        let mount = |directory| {
+    let vessels = [("mounts-all", 4), ("mounts-fewer", 3), ("made-before", 0)].map(|(name, mounts)| {
+        let mount = |directory: &&str| {
             ProvisionedMount::new(published.join(directory), guest(directory), flotilla_environment::environment::ProvisionedMountMode::Ro)
         };
         Arc::new(CachedInterior {
@@ -1086,7 +1087,7 @@ async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
             },
             cache: Arc::default(),
             forwards: Arc::default(),
-            mounts: if mounts { directories.map(mount).to_vec() } else { Vec::new() },
+            mounts: directories[..mounts].iter().map(mount).collect(),
             sent: Arc::default(),
         })
     });
