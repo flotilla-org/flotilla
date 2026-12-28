@@ -3951,6 +3951,8 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -5063,6 +5065,7 @@ name = "flotilla-schema-sqlite"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "equivalent",
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-base",

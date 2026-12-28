@@ -366,7 +366,8 @@ impl TerminalRecords for EngineTerminals {
 
     fn of_environment(&self, environment: &str, home: &str) -> Result<Vec<TerminalRecord>, String> {
         // One environment's sessions may be of many convoys: one that does not read costs itself.
-        let query = TerminalSessionRequest::by_environment(&Ref::new(environment.to_owned(), home));
+        let environment_ref = Ref::new(environment.to_owned(), home);
+        let query = TerminalSessionRequest::by_environment(&environment_ref);
         self.scanned(&format!("in environment {environment}"), |read| {
             let held = read.views().select::<_, Resource<TerminalSession>>(&query)?;
             let mut records = Vec::with_capacity(held.found.len());

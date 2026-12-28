@@ -1,11 +1,11 @@
 //! A kind's declared indexes over rows held in memory: the keys a record takes in each, and where a
 //! query's arguments fall.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cmp::Ordering, collections::BTreeMap, sync::Arc};
 
-use flotilla_schema::{code_value, ColumnType, Condition, Hash, Identity, KindCode, KindRegistry, Row, Rows, TableSet, Value};
+use flotilla_schema::{held_code, Cell, Code, ColumnType, Condition, Hash, Identity, KindCode, KindRegistry, Row, Rows, TableSet, Value};
 
-use crate::engine_state::{kind_code, Cell, Flat, FlatRow};
+use crate::engine_state::{kind_code, CodeColumns, Flat, FlatRow, PackedCell};
 
 /// Where a column of an index lies in its table's rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +41,7 @@ pub struct Plan {
     /// How many of `columns` are its `eq` columns.
     pub eq: usize,
     /// Each column holds one of its values, or is present when none are named.
-    predicate: Vec<(Column, Option<Vec<Value>>)>,
+    predicate: Vec<(Column, Option<Vec<Code>>)>,
     /// It orders by one integer column.
     integer: bool,
 }
@@ -52,7 +52,10 @@ impl Plan {
         self.predicate.iter().all(|(column, codes)| match (cell(*column), codes) {
             (Cell::Null, _) => false,
             (_, None) => true,
-            (value, Some(codes)) => codes.iter().any(|code| value == *code),
+            (Cell::Code(tag), Some(codes)) => codes.iter().any(|code| code.tag() == tag),
+            // Rows not yet packed hold a code as its text.
+            (Cell::Text(text), Some(codes)) => codes.iter().any(|code| *code == text),
+            (_, Some(_)) => false,
         })
     }
 
@@ -80,24 +83,22 @@ pub(crate) struct IndexKey(Arc<[u8]>);
 impl IndexKey {
     pub(crate) fn of<'v>(index: usize, values: impl IntoIterator<Item = Cell<'v>>) -> IndexKey {
         let mut key = Vec::with_capacity(64);
-        key.extend_from_slice(&u16::try_from(index).expect("a kind has under 65,536 indexes").to_be_bytes());
-        for value in values {
-            key.push(value.tag());
-            match value {
-                Cell::Null => {}
-                // The sign bit turned over, so negative integers come first.
-                Cell::Int(value) => key.extend_from_slice(&(value ^ i64::MIN).to_be_bytes()),
-                Cell::Text(text) | Cell::Str(text) => ended(&mut key, text.as_bytes()),
-                Cell::Blob(bytes) => ended(&mut key, bytes),
-                Cell::Ref(named) => {
-                    for part in [named.kind.as_str(), named.name, named.home] {
-                        ended(&mut key, part.as_bytes());
-                    }
-                }
-                Cell::Object(hash) => key.extend_from_slice(&hash.0),
-            }
-        }
+        written(index, values, &mut |bytes| key.extend_from_slice(bytes));
         IndexKey(Arc::from(key))
+    }
+
+    /// How the key compares with every key of index `index` that begins with `values`: equal when it
+    /// is one of them. Nothing is built to compare with.
+    pub(crate) fn against<'v>(&self, index: usize, values: &[Cell<'v>]) -> Ordering {
+        let (mut rest, mut order) = (&self.0[..], Ordering::Equal);
+        written(index, values.iter().copied(), &mut |bytes| {
+            if order.is_eq() {
+                let (own, after) = rest.split_at(bytes.len().min(rest.len()));
+                order = own.cmp(bytes);
+                rest = after;
+            }
+        });
+        order
     }
 
     pub(crate) fn starts_with(&self, other: &IndexKey) -> bool {
@@ -128,16 +129,40 @@ impl IndexKey {
     }
 }
 
-/// Writes `bytes` with an end that sorts before any byte more: a zero in them is followed by 255,
-/// and the end is two zeros.
-fn ended(key: &mut Vec<u8>, bytes: &[u8]) {
-    for byte in bytes {
-        key.push(*byte);
-        if *byte == 0 {
-            key.push(u8::MAX);
+/// Hands `write` the bytes of a key of index `index` holding `values`, in order.
+fn written<'v>(index: usize, values: impl IntoIterator<Item = Cell<'v>>, write: &mut impl FnMut(&[u8])) {
+    write(&u16::try_from(index).expect("a kind has under 65,536 indexes").to_be_bytes());
+    for value in values {
+        // A code is keyed as the text it stands for, so a key's values are the store's.
+        let tag = if let Cell::Code(_) = value { Cell::Text("").tag() } else { value.tag() };
+        write(&[tag]);
+        match value {
+            Cell::Null => {}
+            // The sign bit turned over, so negative integers come first.
+            Cell::Int(value) => write(&(value ^ i64::MIN).to_be_bytes()),
+            Cell::Text(text) | Cell::Str(text) => ended(text.as_bytes(), write),
+            Cell::Code(tag) => ended(held_code(tag).as_str().as_bytes(), write),
+            Cell::Blob(bytes) => ended(bytes, write),
+            Cell::Ref(named) => {
+                for part in [named.kind.as_str(), named.name, named.home] {
+                    ended(part.as_bytes(), write);
+                }
+            }
+            Cell::Object(hash) => write(&hash.0),
         }
     }
-    key.extend_from_slice(&[0, 0]);
+}
+
+/// Writes `bytes` with an end that sorts before any byte more: a zero in them is followed by 255,
+/// and the end is two zeros.
+fn ended(bytes: &[u8], write: &mut impl FnMut(&[u8])) {
+    for (at, part) in bytes.split(|byte| *byte == 0).enumerate() {
+        if at > 0 {
+            write(&[0, u8::MAX]);
+        }
+        write(part);
+    }
+    write(&[0, 0]);
 }
 
 /// Takes what [`ended`] wrote off the front of `rest`.
@@ -169,16 +194,45 @@ fn taken<const N: usize>(rest: &mut &[u8]) -> [u8; N] {
 
 /// Every registered kind's declared indexes.
 #[derive(Debug, Default)]
-pub struct Plans(BTreeMap<KindCode, Vec<Plan>>);
+pub struct Plans {
+    indexes: BTreeMap<KindCode, Vec<Plan>>,
+    codes: BTreeMap<KindCode, KindCodes>,
+}
+
+/// Where a kind's records hold codes, and which of them its state may be.
+#[derive(Debug)]
+struct KindCodes {
+    columns: CodeColumns,
+    /// The root row's state: its label's column, and the codes this build declares.
+    state: Option<(usize, Vec<u64>)>,
+}
 
 impl Plans {
     pub fn of(kinds: &KindRegistry) -> Self {
-        Self(kinds.iter().map(|set| (set.code, plans(set))).collect())
+        Self {
+            indexes: kinds.iter().map(|set| (set.code, plans(set))).collect(),
+            codes: kinds.iter().map(|set| (set.code, KindCodes { columns: CodeColumns::of(set), state: state(set) })).collect(),
+        }
+    }
+
+    /// Which columns of `kind`'s tables hold codes.
+    pub(crate) fn code_columns(&self, kind: KindCode) -> Option<&CodeColumns> {
+        self.codes.get(&kind).map(|codes| &codes.columns)
+    }
+
+    /// Whether the state of `record`, of `kind`, is no code this build declares.
+    pub(crate) fn undeclared(&self, kind: KindCode, record: &Flat) -> bool {
+        let state = self.codes.get(&kind).and_then(|codes| codes.state.as_ref());
+        state.is_some_and(|(at, declared)| match record.rows(0).next().and_then(|row| row.value(*at)) {
+            Some(Cell::Code(tag)) => !declared.contains(&tag),
+            Some(Cell::Null) | None => false,
+            Some(_) => true,
+        })
     }
 
     /// The keys `rows`, a record of `kind`, takes in its kind's indexes.
     pub fn keys(&self, kind: KindCode, rows: &Rows) -> Keys {
-        let Some(plans) = self.0.get(&kind) else { return Arc::from(Vec::new()) };
+        let Some(plans) = self.indexes.get(&kind) else { return Arc::from(Vec::new()) };
         let mut keys = Vec::new();
         for (at, plan) in plans.iter().enumerate() {
             for row in rows.tables.get(plan.table).into_iter().flatten() {
@@ -194,7 +248,7 @@ impl Plans {
     /// [`Plans::keys`] of a packed record.
     pub(crate) fn packed(&self, kind: KindCode, record: &Flat) -> Box<[IndexKey]> {
         let mut keys = Vec::new();
-        for (at, plan) in self.0.get(&kind).into_iter().flatten().enumerate() {
+        for (at, plan) in self.indexes.get(&kind).into_iter().flatten().enumerate() {
             for row in record.rows(plan.table).filter(|row| plan.holds(|column| column.at(*row))) {
                 let key = IndexKey::of(at, plan.columns.iter().map(|column| column.at(row)));
                 if !keys.contains(&key) {
@@ -207,10 +261,15 @@ impl Plans {
 
     /// The index named `name` of `kind`: a root index before a nested one of the same name.
     pub fn find(&self, kind: KindCode, name: &str) -> Option<(usize, &Plan)> {
-        let plans = self.0.get(&kind)?;
+        let plans = self.indexes.get(&kind)?;
         let named = || plans.iter().enumerate().filter(|(_, plan)| plan.name == name);
         named().find(|(_, plan)| plan.table == 0).or_else(|| named().next())
     }
+}
+
+/// The state of `set`'s root row: its label's column, and the codes it may be.
+fn state(set: &TableSet) -> Option<(usize, Vec<u64>)> {
+    set.edge_state().map(|(field, codes)| (field.columns.start, codes.into_iter().map(Code::tag).collect()))
 }
 
 /// `set`'s declared indexes, each column placed in its table's rows.
@@ -230,7 +289,7 @@ fn plans(set: &TableSet) -> Vec<Plan> {
             .map(|condition| {
                 let column = place(condition.column())?;
                 Some(match condition {
-                    Condition::In { codes, .. } => (column, Some(codes.iter().map(|code| code_value(*code)).collect())),
+                    Condition::In { codes, .. } => (column, Some(codes.clone())),
                     Condition::NotNull { .. } => (column, None),
                 })
             })

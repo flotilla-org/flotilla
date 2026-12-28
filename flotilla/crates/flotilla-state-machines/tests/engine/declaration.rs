@@ -407,6 +407,7 @@ macro_rules! hand_coded {
 
         impl Columns for $name {
             const TABLES: usize = 0;
+            const COLUMNS: usize = 1;
 
             fn layout(layout: &mut Layout, name: &str, required: bool) {
                 String::layout(layout, name, required);
@@ -434,6 +435,10 @@ macro_rules! hand_coded {
         impl CodeEnum for $name {
             const CODES: &'static [Code] = &[$(Code::new($code)),+];
             const NAMES: &'static [&'static str] = &[$(stringify!($variant)),+];
+
+            fn from_tag(tag: u64) -> Option<Self> {
+                Self::ALL.iter().copied().find(|value| CodeEnum::code(value).tag() == tag)
+            }
 
             fn code(&self) -> Code {
                 match self {

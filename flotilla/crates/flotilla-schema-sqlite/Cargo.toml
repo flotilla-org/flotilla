@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 serde = {workspace = true, features = ["derive", "rc"]}
 flotilla-cbor = {workspace = true}
 flotilla-schema = {workspace = true}
+equivalent = {workspace = true}
 imbl = {workspace = true}
 rigging-condition = {workspace = true}
 rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}

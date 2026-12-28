@@ -1,6 +1,6 @@
 //! Derived indexes: the descriptor entry, its DDL and the typed query constructors.
 
-use flotilla_schema::{Code, Condition, EncodeError, Identity, Index, IndexQuery, Kind, KindCode, Ref, State, Stored, TableSet, Value};
+use flotilla_schema::{Cell, Code, Condition, EncodeError, Identity, Index, IndexQuery, Kind, KindCode, Ref, State, Stored, TableSet};
 use flotilla_schema_sqlite::render_ddl;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Stored)]
@@ -96,14 +96,16 @@ fn indexes_render_as_partial_indexes() {
 // field is optional) and carry logical values: identities and strings, never local ids.
 #[test]
 fn constructors_carry_logical_arguments() {
-    let query: IndexQuery<Ticket> = Ticket::open_by_desk(&Ref::new("front", "home-a"));
+    let front = Ref::new("front", "home-a");
+    let query: IndexQuery<'_, Ticket> = Ticket::open_by_desk(&front);
     assert_eq!(query.index(), "open_by_desk");
     let desk = Identity { kind: KindCode::new("k2"), name: "front".into(), home: "home-a".into() };
-    assert_eq!(query.eq(), Ok(&[Value::Ref(desk)][..]));
+    assert_eq!(query.eq(), Ok(&[Cell::Ref((&desk).into())][..]));
 
-    let query = Ticket::by_parent(&Ref::new("t", "h"), &Pool("blue".into()));
+    let (held, pool) = (Ref::new("t", "h"), Pool("blue".into()));
+    let query = Ticket::by_parent(&held, &pool);
     let parent = Identity { kind: KindCode::new("k1"), name: "t".into(), home: "h".into() };
-    assert_eq!(query.eq(), Ok(&[Value::Ref(parent), Value::Str("blue".into())][..]));
+    assert_eq!(query.eq(), Ok(&[Cell::Ref((&parent).into()), Cell::Str("blue")][..]));
 
     assert_eq!(Ticket::due().eq(), Ok(&[][..]));
     assert_eq!(Holder::<u8>::by_seq().index(), "by_seq");
@@ -120,5 +122,5 @@ struct Counter {
 #[test]
 fn unstorable_arguments_are_refused() {
     assert_eq!(Counter::by_count(&u64::MAX).eq(), Err(EncodeError::OutOfRange { column: String::new(), value: u64::MAX }));
-    assert_eq!(Counter::by_count(&5).eq(), Ok(&[Value::Int(5)][..]));
+    assert_eq!(Counter::by_count(&5).eq(), Ok(&[Cell::Int(5)][..]));
 }

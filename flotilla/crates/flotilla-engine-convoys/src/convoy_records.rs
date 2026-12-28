@@ -219,7 +219,7 @@ impl ConvoyRecords for EngineConvoyRecords {
     fn newest(&self, of: &str, project: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
         let home = home.unwrap_or(&self.home);
         let project = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        let query = ConvoySpec::by_launch(&project, &of.into());
+        let query = ConvoySpec::by_launch(&project, of);
         let newest = self.read()?.select_at(&query, home).and_then(newest_launch);
         let newest = newest.map_err(|error| format!("engine convoys newest launch of {of} at {home}: {error}"))?;
         newest.map_or(Ok(None), |launch| self.record(launch))
@@ -241,7 +241,7 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn launches_of(&self, of: &str, project: &str) -> Result<ConvoyListing, String> {
         let address = Address::project(project).map_err(|error| format!("project `{project}`: {error}"))?;
-        self.listing_of(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, &of.into()))?)
+        self.listing_of(self.indexed(&format!("launches of {of} in {project}"), &ConvoySpec::by_launch(&address, of))?)
     }
 
     fn open_of_role(&self, project: &str, role: &str) -> Result<ConvoyListing, String> {
@@ -249,7 +249,7 @@ impl ConvoyRecords for EngineConvoyRecords {
         let read = self.read()?;
         let what = format!("open {role} launches in {project}");
         let mut listing = self.listing_of(
-            read.select(&ConvoySpec::open_by_role(&address, &role.into())).map_err(|error| format!("engine convoys {what}: {error}"))?,
+            read.select(&ConvoySpec::open_by_role(&address, role)).map_err(|error| format!("engine convoys {what}: {error}"))?,
         )?;
         // Shim `convoy-unstored-role`: a launch admitted before its role was stored has none in the index.
         // While the views held one at the first ask, the project's open launches without one

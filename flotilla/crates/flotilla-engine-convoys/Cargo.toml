@@ -27,6 +27,8 @@ flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
 flotilla-messaging = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+flotilla-schema-sqlite-testkit = {workspace = true}
 flotilla-store-testkit = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 hegeltest = {workspace = true}

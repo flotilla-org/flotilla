@@ -106,7 +106,7 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     let mut vessels = Vec::new();
     for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
         let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(name), &work.name);
-        for vessel in read.query::<_, Resource<Vessel>>(&VesselSpec::by_launch(&id, &launch_of.into()))? {
+        for vessel in read.query::<_, Resource<Vessel>>(&VesselSpec::by_launch(&id, launch_of.as_str()))? {
             if vessel.value.state().live() {
                 holds.insert(format!("vessel:{}", vessel.name));
             }
@@ -121,7 +121,7 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
         }
     }
     for access in crew_accesses(convoy)? {
-        first::<_, AccessDeliverySpec>(read, &AccessDeliverySpec::by_access(&access.into()), &mut holds, "access-delivery")?;
+        first::<_, AccessDeliverySpec>(read, &AccessDeliverySpec::by_access(access.as_str()), &mut holds, "access-delivery")?;
     }
 
     let standing = admission
@@ -167,13 +167,13 @@ fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) 
         .map_err(|error| StoreError::Stream(format!("convoy {}'s standing role: {error}", convoy.name())))?;
     // Each home numbers its own launches, so the number only orders launches admitted at one instant.
     let admitted = |run: &Found<Resource<Convoy>>| (run.created_at, run.value.spec().launch, run.home.to_string());
-    let launches = read.select::<_, Resource<Convoy>>(&ConvoySpec::by_launch(project, &standing.into()))?;
+    let launches = read.select::<_, Resource<Convoy>>(&ConvoySpec::by_launch(project, standing.as_str()))?;
     if launches.found.iter().any(|run| admitted(run) > admitted(&this)) {
         return Ok(true);
     }
     // The open run may be the earlier, or adopted. An ad hoc convoy may hold the same role: only an
     // ensured one is the standing role's.
-    let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
+    let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, role))?;
     Ok(open.found.iter().any(|run| {
         let admission = run.value.admission(|bytes| AdmissionDocument::decode(&run.name, bytes));
         // One whose crew has not started is a standing role's: no other opens without one.
