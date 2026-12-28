@@ -341,7 +341,11 @@ impl Stage {
         m
     }
     fn adopt(&mut self) {
-        let Some(offer) = self.binding.as_mut().and_then(|b| b.due(self.tick)) else {
+        let Some(offer) = self
+            .binding
+            .as_mut()
+            .and_then(|b| b.due(admission::Boundary::Draw(self.tick)))
+        else {
             return;
         };
         if let Ok(candidate) = offer.change {

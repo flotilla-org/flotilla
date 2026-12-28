@@ -38,6 +38,7 @@ pub(super) struct Trial {
     movie: bool,
     retired: Option<display::Receipts>,
     close_ns: [u64; 2],
+    close_parts_ns: [u64; 4],
     epoch: Option<(Instant, u64)>,
     frame: usize,
     input: display::InputTrial,
@@ -136,6 +137,8 @@ impl Trial {
             if let Some(show) = &self.performance {
                 show.finish();
                 println!("close,{},{}", self.close_ns[0], self.close_ns[1]);
+                let [window, surface, poses, layer] = self.close_parts_ns;
+                println!("release,{window},{surface},{poses},{layer}");
             }
             el.exit();
             return;
@@ -245,8 +248,22 @@ impl Trial {
             stage.panel.release(peer.window.id());
             stage.renderer.retain_observer(SIZE);
             let releasing = display::now_ns();
-            drop(peer);
-            self.close_ns = [releasing - start, display::now_ns() - releasing];
+            // Preserve View field order and measure the original last-owner drops.
+            drop(peer.window);
+            let window = display::now_ns();
+            drop(peer.surface);
+            let surface = display::now_ns();
+            drop((peer.config, peer.poses, peer.recycled));
+            let poses = display::now_ns();
+            drop((peer.display, peer.readback, peer.pending));
+            let end = display::now_ns();
+            self.close_ns = [releasing - start, end - releasing];
+            self.close_parts_ns = [
+                window - releasing,
+                surface - window,
+                poses - surface,
+                end - poses,
+            ];
         }
         self.frame += 1;
         while !self.scheduled(self.frame).contains(&true) {

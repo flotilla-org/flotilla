@@ -205,8 +205,9 @@ null for withdrawal, or a JSON object with an integer `at` and a `recipe`
 holding either value. A bare value takes effect at the next observed
 boundary after preparation. In the six-second show `at` counts primary
 frames from zero, independently of seeks. In the unrestricted interactive
-window it refers to the source tick. A skipped deadline leaves the incumbent
-in place. Use a fresh cue to retry. The reader samples every 250 ms. It is
+window it means the first draw at or after the source tick. A scheduled
+frame missed in the scripted show leaves the incumbent in place. The reader
+watches for directory events and checks the file again after rehearsal. It is
 a latest-value mailbox, so intermediate changes may never be seen.
 
 The reader validates the mapping, projects the mesh over 360 ticks and
@@ -282,3 +283,15 @@ every run. Dropping the remaining native view still exceeded one frame
 at the median in every arm. Disabling animation did not resolve it.
 Trace drawable release, surface destruction and native window close
 separately before moving ownership between threads.
+
+### Following native close into its owners
+
+The release row splits the drop in declaration order. In four M4 runs
+(separate/shared/shared/separate), total median drop was 25.08 ms.
+Dropping the window handle took 25.01 ms, the wgpu surface 0.083 ms
+and the remaining groups each under 0.001 ms. Logical observer
+retirement took 0.072 ms. All four runs had a 30 ms display p99.
+This localises the synchronous delay to the window call. A trace inside
+the platform window implementation is still needed to distinguish AppKit
+work from a wait triggered by closing the window. Do not retain a hidden
+window indefinitely to move the delay outside the measurement.

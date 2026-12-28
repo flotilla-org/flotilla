@@ -21,6 +21,11 @@ for i,arms in enumerate(('abcd','dcba','badc','cdab')):
         r=run(root,binary,name,'process')
         data=list(csv.reader((root/(name+'.csv')).read_text().splitlines()))
         close,= (row for row in data if row[0]=='close')
+        parts,= (row for row in data if row[0]=='release')
+        durations=list(map(int,parts[1:]))
+        assert sum(durations)==int(close[2])
+        for phase,ns in zip(('window','surface','poses','layer'),durations,strict=True):
+            r[phase]=ns/1e6
         proposals=[row for row in data if row[0]=='proposal']
         r.update(name=name, shared=share, direct=direct,retire=int(close[1])/1e6,
                  drop=int(close[2])/1e6, first=int(proposals[0][3])/1e3,
@@ -30,7 +35,7 @@ for i,arms in enumerate(('abcd','dcba','badc','cdab')):
 for arm in 'abcd':
     group=[r for r in rows if r['name'].endswith(arm)]
     print(arm,{k:round(median(r[k] for r in group),2) for k in
-          ('drop','first','second','shown','p99','gaps25','latency','footprint','metal','recovery')})
+          ('drop','window','surface','poses','layer','first','second','shown','p99','gaps25','latency','footprint','metal','recovery')})
 bad=[r['name'] for r in rows if r['reversed_at'] or r['duplicates']]
 if bad:
     raise RuntimeError(f'Non-increasing display timestamps in {bad}')

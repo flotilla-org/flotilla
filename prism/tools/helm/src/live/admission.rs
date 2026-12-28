@@ -1,6 +1,6 @@
 //! The same CPU and GPU checks guard interactive edits and scheduled cues.
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use prism_world::rehearsal::Revision;
 use std::time::Duration;
 mod preview;
 pub(crate) struct Candidate {
@@ -112,27 +112,51 @@ fn unpack(source: &str) -> (Option<u64>, &str) {
 }
 
 pub(super) struct Offer {
-    generation: u64,
+    revision: Revision,
     pub at: Option<u64>,
     pub text: String,
     pub change: Result<Option<Candidate>, String>,
 }
 
+/// Scheduled replay visits every frame. Interactive clocks can skip source
+/// ticks between draws, so a cue is a threshold there.
+pub(super) enum Boundary {
+    Draw(u64),
+    Frame(u64),
+}
+
+impl Boundary {
+    fn decision(&self, at: Option<u64>) -> Option<Result<(), &'static str>> {
+        let Some(at) = at else { return Some(Ok(())) };
+        match *self {
+            Self::Draw(n) | Self::Frame(n) if n < at => None,
+            Self::Frame(n) if n > at => Some(Err("missed cue")),
+            _ => Some(Ok(())),
+        }
+    }
+}
+
+#[test]
+fn a_draw_can_cross_a_cue_but_a_script_cannot_retroactively_hit_one() {
+    assert_eq!(Boundary::Draw(59).decision(Some(60)), None);
+    assert_eq!(Boundary::Draw(61).decision(Some(60)), Some(Ok(())));
+    assert_eq!(Boundary::Frame(60).decision(Some(60)), Some(Ok(())));
+    assert_eq!(
+        Boundary::Frame(61).decision(Some(60)),
+        Some(Err("missed cue"))
+    );
+}
+
 pub(super) struct Inbox {
     source: Rehearsal<Offer>,
     pending: Option<Offer>,
-    generation: Arc<AtomicU64>,
 }
 
 impl Inbox {
     pub(super) fn open(stage: &Stage, limit: usize) -> Option<Self> {
         let path = PathBuf::from(std::env::var_os("HELM_BINDING")?);
         let mut check = checker(stage, limit);
-        let file = path.clone();
-        let generation = Arc::new(AtomicU64::new(0));
-        let latest = generation.clone();
-        let source = Rehearsal::watch(path, move |source| {
-            let generation = latest.fetch_add(1, Ordering::AcqRel) + 1;
+        let source = Rehearsal::watch_versioned(path, move |source, revision| {
             let (at, raw) = unpack(source);
             let text = raw.to_owned();
             let change = (|| {
@@ -140,22 +164,13 @@ impl Inbox {
                     return Ok(None);
                 }
                 let (candidate, _) = check(&text, true)?;
-                // An atomic rename during a long rehearsal supersedes its result.
-                use std::io::Read;
-                let mut bytes = Vec::new();
-                fs::File::open(&file)
-                    .and_then(|f| f.take(65537).read_to_end(&mut bytes))
-                    .map_err(|e| e.to_string())?;
-                if bytes != source.as_bytes() {
-                    return Err("superseded during preview".into());
-                }
                 Ok(Some(candidate))
             })();
             if let Err(reason) = &change {
                 eprintln!("Prism recipe rejected: {reason}");
             }
             Ok(Offer {
-                generation,
+                revision,
                 at,
                 text,
                 change,
@@ -166,21 +181,18 @@ impl Inbox {
         Some(Self {
             source,
             pending: None,
-            generation,
         })
     }
 
-    pub(super) fn due(&mut self, frame: u64) -> Option<Offer> {
+    pub(super) fn due(&mut self, boundary: Boundary) -> Option<Offer> {
         self.source.adopt(&mut self.pending);
         let offer = self.pending.as_ref()?;
-        if offer.at.is_some_and(|at| frame < at) {
-            return None;
-        }
+        let decision = boundary.decision(offer.at)?;
         let mut offer = self.pending.take()?;
-        if offer.generation != self.generation.load(Ordering::Acquire) {
+        if !offer.revision.is_current() {
             offer.change = Err("superseded while pending".into());
-        } else if offer.change.is_ok() && offer.at.is_some_and(|at| frame > at) {
-            offer.change = Err("missed cue".into());
+        } else if let Err(reason) = decision {
+            offer.change = offer.change.and_then(|_| Err(reason.into()));
         }
         Some(offer)
     }

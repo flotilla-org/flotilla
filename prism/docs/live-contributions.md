@@ -272,3 +272,30 @@ model and material vocabulary. No arbitrary shader or plugin crosses
 a process boundary. Shadow and reflection quality need dedicated image
 tests. Wheelhouse and Orbit exercise their own mappings. Neither imports
 Helm's scene or its scheduled director.
+
+## Intake and remaining work
+
+Record an experiment's consumer, replacement boundary and acceptance
+check before considering it integrated. These are separate decisions.
+
+| Consumer | Usable today on this branch | Next acceptance check |
+| --- | --- | --- |
+| Wheelhouse overview | Optional activity tint via a private file. The host supplies placement identity. | Hold a validated alternative until a named overview revision. Prove two different observers adopt together and stale taps stay invalid. |
+| Orbit Stage | The companion player has deck estimates, camera focus and a canvas mapping. Its next pin must explicitly enable the World rehearsal feature for native Stage. | In the redesigned signed player compare held and moving inputs. Check silence, seek and a real crossfade. Preserve the UI branch's placement of controls. |
+| Helm and Shot Viewer | Local rendering with replaceable geometry, private pose pipe and recorded decisions in the scheduled host. | Record unscripted interactive edits, replay without the author, and hold the same visible object across a source restart. |
+| Linked Nightbloom, Loom and Tide | Finished frames have their own delivery paths. Helm sends predictable pose blocks. | Feed unpredictable observations with source epoch and validity. Compare complete frames with local pose rendering under the same demand. |
+| Shared renderer | Companion pipeline reuse and native window teardown are measured separately. | Trace the native close, failed acquisitions and duplicate startup stamps. Repeat on a quiet host with a slow second observer and repeated replacements. |
+| Creative integration | Racing and the moth have separate authors. | Place a new moving object on either car by named anchor. Verify occlusion and reflected light from two lenses, then hand off one camera on sustained dominance. Exercise withdrawal mid-transition and loss of either input. |
+| Renderer programme | Prior scenes and isolated extensions remain available. | Try Fathom and Resonance through one pass contract. Document depth, sky, history and lighting ownership. Recheck the empty path and evaluate intentional changes in motion. |
+
+The shared worker now watches a directory and rechecks the candidate
+after preparation. A newer observed revision invalidates pending work,
+including when its replacement fails. Active state belongs to the host.
+An edit is a replacement request, not proof that a cue fired. Only the
+host can record that. Keep replayable decisions separate from file events.
+
+For a future spatial trial, first share just one epoch, a local transform,
+a stable occurrence and its validity. The producer owns motion and the host
+owns placement, input and optional camera direction. Request a richer
+representation only when the shot needs one. Do not make every background
+depend on a physics solver or every host on Prism.

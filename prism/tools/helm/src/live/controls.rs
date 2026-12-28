@@ -75,7 +75,7 @@ impl Panel {
                     if pose
                         .depth
                         .as_ref()
-                        .is_some_and(|d| d.visible(point, pose, q))
+                        .is_none_or(|d| d.visible(point, pose, q))
                     {
                         let i = shape.pad();
                         self.pads[i] = Some(if pose.observed_pads[i] > 0.5 { 0. } else { 1. });

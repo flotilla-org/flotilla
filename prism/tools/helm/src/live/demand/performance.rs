@@ -303,30 +303,32 @@ impl Performance {
             }
         });
         let requested = if let Some(inbox) = &mut self.inbox {
-            inbox.due(frame as u64).and_then(|offer| {
-                let route = match offer.change {
-                    Err(reason) => {
-                        self.recording.outcomes.push((frame, offer.at, reason));
-                        return None;
-                    }
-                    Ok(None) => Route::Original,
-                    Ok(Some(c)) => {
-                        let index = self.additions.len();
-                        self.details.push((
-                            frame,
-                            index,
-                            c.rehearsal_us,
-                            c.vertices,
-                            c.pipelines,
-                            c.bytes,
-                        ));
-                        self.recording.revisions.push(offer.text);
-                        self.additions.push(Some(c.relationship));
-                        Route::Revision(index)
-                    }
-                };
-                Some(route)
-            })
+            inbox
+                .due(admission::Boundary::Frame(frame as u64))
+                .and_then(|offer| {
+                    let route = match offer.change {
+                        Err(reason) => {
+                            self.recording.outcomes.push((frame, offer.at, reason));
+                            return None;
+                        }
+                        Ok(None) => Route::Original,
+                        Ok(Some(c)) => {
+                            let index = self.additions.len();
+                            self.details.push((
+                                frame,
+                                index,
+                                c.rehearsal_us,
+                                c.vertices,
+                                c.pipelines,
+                                c.bytes,
+                            ));
+                            self.recording.revisions.push(offer.text);
+                            self.additions.push(Some(c.relationship));
+                            Route::Revision(index)
+                        }
+                    };
+                    Some(route)
+                })
         } else {
             score
                 .requests
@@ -338,7 +340,7 @@ impl Performance {
             Some(Route::A) if self.routes[0].is_some() => Route::A,
             Some(Route::B) if self.routes[1].is_some() => Route::B,
             Some(Route::Original) => Route::Original,
-            Some(r @ Route::Revision(i)) if self.additions.get(i).is_some_and(Option::is_some) => r,
+            Some(r @ Route::Revision(_)) => r,
             _ => self.active,
         };
         let manual = score.operator_camera.contains(&frame);
