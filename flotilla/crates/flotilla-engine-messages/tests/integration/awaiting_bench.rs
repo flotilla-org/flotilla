@@ -55,9 +55,9 @@ fn peak_kib() -> u64 {
         .unwrap_or(0)
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "load benchmark; run explicitly with --ignored --nocapture"]
-fn awaiting_replies_at_the_ceiling() {
+async fn awaiting_replies_at_the_ceiling() {
     let total: usize = std::env::var("FLOTILLA_AWAITING_BENCH_N").ok().and_then(|value| value.parse().ok()).unwrap_or(10_000);
     let dir = tempfile::tempdir().expect("tempdir");
     let service = Arc::new(

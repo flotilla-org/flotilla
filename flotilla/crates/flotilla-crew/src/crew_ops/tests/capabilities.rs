@@ -318,6 +318,7 @@ async fn image_capabilities_follow_engine_builds() {
             pull_policy: Default::default(),
             mounts: mounts.clone(),
             env: Default::default(),
+            devices: Vec::new(),
         }),
         ..Default::default()
     };

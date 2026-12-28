@@ -398,11 +398,20 @@ struct UIShell_SidebarState
   // What's let go of while moving glides on, slowing.
 #if WH_PRISM
   void *prism;
+  void *chart;
+  U64 chart_revision;
+  R_Handle chart_vertices,chart_indices;
   U64 prism_timeout_us, prism_deadline_us, prism_after;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
-  WheelhouseSpatialPose world_pose;
   B32 lens_enabled, lens_init;
+  B32 nested_globe;
+  F32 lens_yaw, lens_pitch, lens_zoom;
+  Vec2F32 lens_drag;
+  B32 prism_disabled, prism_pool;
+#endif
+  B32 prism_requested, prism_trace;
+  WheelhouseSpatialPose world_pose;
   B32 adjust_open, adjust_init;
   B32 book_active, book_workspace;
   U32 book_menu;
@@ -410,16 +419,11 @@ struct UIShell_SidebarState
   U32 book_pending;
   U64 book_row, book_first, book_local;
   U64 adjust_group, book_page, group_page;
-  B32 nested_globe;
   B32 adjust_pinned;
-  F32 lens_yaw, lens_pitch, lens_zoom;
-  Vec2F32 lens_drag;
-  B32 prism_requested, prism_disabled, prism_trace, prism_pool;
   // Three decimal u64 IDs with two separators. Borrowed AccessKit text
   // expires before the next draw can check the occurrence.
   U8 mark_request[64];
   U64 mark_request_size;
-#endif
   WheelhouseOverviewCursor overview_cursor;
   F64 overview_clock_ms;
   U64 overview_clock_frame;
@@ -743,12 +747,32 @@ uishell_sidebar_store_frame_end(RD_WindowState *ws)
 internal void uishell_sidebar_catalog_follow(UIShell_SidebarState *state);
 internal void uishell_sidebar_catalog_clear(UIShell_SidebarState *state);
 
+#if WH_PRISM
+internal void
+wh_chart_retire(UIShell_SidebarState *s)
+{
+  if(!r_handle_match(s->chart_vertices,r_handle_zero())) {r_buffer_release(s->chart_vertices);}
+  if(!r_handle_match(s->chart_indices,r_handle_zero())) {r_buffer_release(s->chart_indices);}
+  s->chart_vertices=s->chart_indices=r_handle_zero();
+  s->chart_revision=0;
+}
+
+internal void
+wh_chart_close(UIShell_SidebarState *s)
+{
+  wh_chart_retire(s);
+  wheelhouse_chart_free(s->chart);
+  s->chart=0;
+}
+#endif
+
 internal void
 uishell_sidebar_release(UIShell_SidebarState *state)
 {
   if(state != 0)
   {
 #if WH_PRISM
+    wh_chart_close(state);
     if(!r_handle_match(state->lens_atlas,r_handle_zero())) { r_tex2d_release(state->lens_atlas); }
     if(state->prism)
     {
@@ -1744,9 +1768,8 @@ uishell_sidebar_init(RD_WindowState *ws)
     scratch_end(scratch);
     if(uishell_sidebar_result(state, state->core != 0, error))
     {
+      state->prism_trace = getenv("WHEELHOUSE_PRISM_TRACE") != 0;
 #if WH_PRISM
-      // Presentation availability belongs to this window. Worker loss
-      // changes its delivery state without discarding the user's draft.
       char *flag = getenv("WHEELHOUSE_PRISM");
       state->prism_requested = flag && flag[0]=='1';
       UIShell_OverviewBenchmark *replay = &uishell_overview_benchmark;

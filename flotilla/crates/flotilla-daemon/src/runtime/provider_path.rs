@@ -58,7 +58,17 @@ pub(super) async fn provision(
     let provider = state.provider_for_environment(name).await?;
     // A cloud vessel's composed image is read from the fleet image cache with its pull credential.
     let prepared_auth = match (&spec.cloud_sandbox, state.credential_store.as_deref()) {
-        (Some(cloud), Some(store)) => composed_image_pull_auth(state, store, &cloud.image, cloud.image_build_ref.as_deref()).await?,
+        (Some(cloud), Some(store)) => {
+            composed_image_pull_auth(
+                &state.daemon,
+                &state.namespace,
+                &state.local_host_ref,
+                store,
+                &cloud.image,
+                cloud.image_build_ref.as_deref(),
+            )
+            .await?
+        }
         (Some(cloud), None) if cloud.image_build_ref.is_some() => {
             return Err(format!("composed image {} needs a credential store for its pull credential", cloud.image).into())
         }
@@ -445,6 +455,8 @@ pub(super) async fn verify_cloud_image_needs(
             context: &observation,
             harnesses,
             pinned_harnesses: &BTreeMap::new(),
+            // A need its host must give is never left to the image to prove.
+            capabilities: &Default::default(),
         },
         true,
         &*handle.runner(),
@@ -453,8 +465,11 @@ pub(super) async fn verify_cloud_image_needs(
         &mut Default::default(),
     )
     .await?;
-    let missing =
-        needs.iter().filter(|need| !need.covered_by(&Default::default(), Some(&facts))).map(ToString::to_string).collect::<Vec<_>>();
+    let missing = needs
+        .iter()
+        .filter(|need| !need.covered_by(&Default::default(), &Default::default(), Some(&facts)))
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     if missing.is_empty() {
         Ok(())
     } else {

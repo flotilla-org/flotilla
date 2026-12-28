@@ -161,6 +161,7 @@ mod tests {
                 ("display-x11", ImageLayerTier::Shared),
                 ("fearnought", ImageLayerTier::AgentRuntime),
                 ("formal-modelling", ImageLayerTier::Shared),
+                ("gpu-vulkan", ImageLayerTier::Shared),
                 ("harness-claude-code", ImageLayerTier::AgentRuntime),
                 ("harness-codex", ImageLayerTier::AgentRuntime),
                 ("node", ImageLayerTier::Shared),
@@ -189,6 +190,9 @@ mod tests {
         let katzensteg = resolve_shipped(&catalogue, &["rust", "zig", "node"], &[]);
         assert_eq!(names(&katzensteg), image(&["node", "rust", "zig"]));
         assert_eq!(names(&resolve_shipped(&catalogue, &["rust"], &["display:x11"])), image(&["display-x11", "rust"]));
+
+        // Work that asks to draw gets the Vulkan layer; no other image has it.
+        assert_eq!(names(&resolve_shipped(&catalogue, &["rust"], &["gpu:vulkan"])), image(&["gpu-vulkan", "rust"]));
 
         // A Node project selects Postgres beside it for tests that need a database.
         assert_eq!(names(&resolve_shipped(&catalogue, &["node", "postgres"], &[])), image(&["node", "postgres"]));

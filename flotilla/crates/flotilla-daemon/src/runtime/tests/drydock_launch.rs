@@ -644,7 +644,7 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &stand_in.convoy).expect("convoy");
     daemon.convoy_engine_path().abandon(&convoy.launch, "operator", "abandoned").await.expect("abandoned");
     let requests = VesselRequests::new(
-        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads())),
+        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads(), Default::default())),
         daemon.lifecycle_reads(),
         flotilla_protocol::CanonicalHostId::resolved(daemon.local_host_id().expect("this host").as_str()),
         [],
@@ -785,10 +785,10 @@ async fn demand_image_build(stand_in: &StandIn) -> String {
 
 // #4401: a provisioned vessel's Cleat daemon is published from the inward exposure drydock keeps
 // for it on this machine, and the Binding computed from its identity reaches the daemon inside
-// the vessel.
+// the vessel, before and after an update of Cleat there.
 #[tokio::test(start_paused = true)]
 async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() {
-    use super::cleat_publications::{cleat_daemon, greets, launch, publication, TestTender};
+    use super::cleat_publications::{cleat_daemon, default_socket, greets, launch, publication, TestTender};
     use crate::runtime::{
         cleat_publications::{carried, CleatPublisher},
         health::RuntimeHealth,
@@ -800,8 +800,9 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
         .expect("provision");
     // The stand-in vessel is this host, so the daemon's guest socket is a path here.
     let guest_root = stand_in.root().join("cleat");
-    let guest = guest_root.join("default@1").join("socket");
-    let _daemon = cleat_daemon(&guest, b"cleat in the vessel");
+    let _daemon = cleat_daemon(&guest_root.join("default@1").join("socket"), b"cleat in the vessel");
+    let _next = cleat_daemon(&guest_root.join("default@2").join("socket"), b"cleat after its update");
+    let guest = default_socket(&guest_root, "default@1");
     let mut tender = TestTender::start(&stand_in.root().join("t")).await;
     let own = tender.scope().await.owner().expect("an instance").0;
     super::front_door_publication::designate(&stand_in.state.daemon, vec![own]).await;
@@ -813,8 +814,12 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     let endpoint = entry.expect("published").endpoint.expect("its own socket");
     assert_ne!(endpoint, guest, "published from drydock's exposure, not the guest path");
     assert_eq!(endpoint.file_name().and_then(|name| name.to_str()), Some("cleat-default.sock"), "the exposure named for the daemon");
-    held(greets(&tender.paths.runtime, &tender_types::paths::binding_path(&tender.paths.runtime, &publication()), b"cleat in the vessel"))
-        .await;
+    let binding = tender_types::paths::binding_path(&tender.paths.runtime, &publication());
+    held(greets(&tender.paths.runtime, &binding, b"cleat in the vessel")).await;
+    // A Cleat update in the vessel moves its sessions to the next generation (#4811): the same
+    // exposure reaches it, with nothing published again.
+    default_socket(&guest_root, "default@2");
+    held(greets(&tender.paths.runtime, &binding, b"cleat after its update")).await;
 
     tender.stop().await;
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");

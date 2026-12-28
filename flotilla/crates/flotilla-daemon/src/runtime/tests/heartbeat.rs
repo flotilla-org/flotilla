@@ -90,7 +90,9 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = manual_profile(&host_id, false);
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", &HostLimits::default())
+        .await
+        .expect("host registration");
     let kind_name = "host-direct-probe-task";
     daemon
         .resource_reads()
@@ -117,6 +119,7 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
         LocalHost::fixed(detection_registry(daemon.discovery_runtime().runner.clone()), profile),
+        None,
         None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
@@ -174,7 +177,9 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = manual_profile(&host_id, false);
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", &HostLimits::default())
+        .await
+        .expect("host registration");
     daemon
         .resource_reads()
         .keyed::<FulfilmentKind>()
@@ -208,12 +213,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
             FulfilmentProbeContext {
                 providers: &detection_registry(probe_runner.clone()),
                 images: None,
+                capability_images: None,
                 runner: probe_runner.as_ref(),
                 env: &TestEnvVars::new([("FLOTILLA_PROBE_MODELS", "")]),
                 scratch: Path::new("/tmp/flotilla-probe-test"),
                 observation: &Default::default(),
                 harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &Default::default(),
+                capabilities: &Default::default(),
                 listings: &mut ProbeListings::default(),
             },
             &mut ModelProbeState::default(),
@@ -289,12 +296,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         FulfilmentProbeContext {
             providers: &detection_registry(cache_runner.clone()),
             images: None,
+            capability_images: None,
             runner: cache_runner.as_ref(),
             env: &TestEnvVars::default(),
             scratch: Path::new("/tmp/flotilla-probe-test"),
             observation: &Default::default(),
             harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
             pinned_harnesses: &Default::default(),
+            capabilities: &Default::default(),
             listings: &mut ProbeListings::default(),
         },
         &mut model_probes,
@@ -321,12 +330,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         FulfilmentProbeContext {
             providers: &detection_registry(failing_runner.clone()),
             images: None,
+            capability_images: None,
             runner: failing_runner.as_ref(),
             env: &TestEnvVars::new([("FLOTILLA_PROBE_MODELS", "")]),
             scratch: Path::new("/tmp/flotilla-probe-test"),
             observation: &Default::default(),
             harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
             pinned_harnesses: &Default::default(),
+            capabilities: &Default::default(),
             listings: &mut ProbeListings::default(),
         },
         &mut model_probes,
@@ -407,7 +418,7 @@ async fn heartbeat_task_updates_host_status_without_socket_server() {
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let profile = own_host_profile(&daemon, false);
 
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, &profile.display_name, None)
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, &profile.display_name, &HostLimits::default())
         .await
         .expect("host registration should succeed");
     let hosts = daemon.resource_reads().listed::<Host>();
@@ -569,7 +580,7 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
             for prior in [false, true] {
                 for pool in [false, true] {
                     let surface = EngineReads::open_in("host", NAMESPACE);
-                    ensure_host_exists(&*surface.keyed::<Host>(), NAMESPACE, "host", "test", None).await.expect("host");
+                    ensure_host_exists(&*surface.keyed::<Host>(), NAMESPACE, "host", "test", &HostLimits::default()).await.expect("host");
                     let realisation = if docker {
                         FulfilmentRealisation::DockerPerVessel { image: Some("crew:test".into()) }
                     } else {
@@ -621,12 +632,14 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
                         FulfilmentProbeContext {
                             providers: &providers,
                             images: None,
+                            capability_images: None,
                             runner: runner.as_ref(),
                             env: &TestEnvVars::default(),
                             scratch: Path::new("/tmp/probe"),
                             observation: &Default::default(),
                             harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                             pinned_harnesses: &Default::default(),
+                            capabilities: &Default::default(),
                             listings: &mut ProbeListings::default(),
                         },
                         &mut model_probes,
@@ -656,7 +669,9 @@ async fn headless_host_is_not_granted_a_gui_session() {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"headless-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "b1", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "b1", &HostLimits::default())
+        .await
+        .expect("host registration");
     let mut stored = host_direct_kind_spec(&host_id, "linux");
     stored.grants.insert(FulfilmentGrant::gui_session());
     let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
@@ -673,12 +688,14 @@ async fn headless_host_is_not_granted_a_gui_session() {
             FulfilmentProbeContext {
                 providers: &detection_registry(runner.clone()),
                 images: None,
+                capability_images: None,
                 runner: runner.as_ref(),
                 env: &env,
                 scratch: Path::new("/tmp/flotilla-probe-test"),
                 observation: &Default::default(),
                 harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &Default::default(),
+                capabilities: &Default::default(),
                 listings: &mut ProbeListings::default(),
             },
             &mut ModelProbeState::default(),
@@ -699,7 +716,9 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"pinned-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "b1", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "b1", &HostLimits::default())
+        .await
+        .expect("host registration");
     let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
     kinds.create(NAMESPACE, &empty_meta("host-direct-b1"), host_direct_kind_spec(&host_id, "linux")).await.expect("stored kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
@@ -715,12 +734,14 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
             FulfilmentProbeContext {
                 providers: &detection_registry(runner.clone()),
                 images: None,
+                capability_images: None,
                 runner: runner.as_ref(),
                 env: &TestEnvVars::default(),
                 scratch: Path::new("/tmp/flotilla-probe-test"),
                 observation: &Default::default(),
                 harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                 pinned_harnesses: &pinned,
+                capabilities: &Default::default(),
                 listings: &mut ProbeListings::default(),
             },
             &mut ModelProbeState::default(),
@@ -747,7 +768,15 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
     // The host's vessels are counted from the engine's convoys.
     engine(&daemon);
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "feta", Some(2)).await.expect("host registration");
+    ensure_host_exists(
+        &*daemon.resource_reads().keyed::<Host>(),
+        NAMESPACE,
+        &host_id,
+        "feta",
+        &HostLimits { max_vessels: Some(2), ..Default::default() },
+    )
+    .await
+    .expect("host registration");
     daemon
         .resource_reads()
         .keyed::<FulfilmentKind>()
@@ -780,12 +809,14 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
                 FulfilmentProbeContext {
                     providers: &detection_registry(runner.clone()),
                     images: None,
+                    capability_images: None,
                     runner: runner.as_ref(),
                     env: &TestEnvVars::default(),
                     scratch: Path::new("/tmp/flotilla-probe-test"),
                     observation: &Default::default(),
                     harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
                     pinned_harnesses: &Default::default(),
+                    capabilities: &Default::default(),
                     listings: &mut ProbeListings::default(),
                 },
                 &mut ModelProbeState::default(),
@@ -819,7 +850,7 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         flotilla_resources::ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("missing".to_string()).build(),
         flotilla_engine_convoys_testkit::single_agent("coder"),
     );
-    convoy.admission.placement_decision = Some(decision);
+    Arc::make_mut(&mut convoy.admission).placement_decision = Some(decision);
     admit_convoy(&daemon, convoy).await;
     let reused = observe(first.clone()).await;
     assert_eq!(reused["docker-feta"].observed_at, first["docker-feta"].observed_at, "the recent probe is reused");
@@ -827,7 +858,9 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
 
     // Removing the cap from daemon.toml clears it from the Host on the next
     // registration, and the kind is unbounded again.
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "feta", None).await.expect("host re-registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "feta", &HostLimits::default())
+        .await
+        .expect("host re-registration");
     let host = daemon.resource_reads().keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host");
     assert_eq!(host.spec.max_vessels, None);
     assert_eq!(observe(reused).await["docker-feta"].free_vessel_slots, None);
@@ -841,7 +874,9 @@ async fn unknown_observation_keeps_a_gui_grant() {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"unknown-gui-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     let host_id = daemon.local_host_id().expect("local host id").to_string();
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", &HostLimits::default())
+        .await
+        .expect("host registration");
     let mut observed = host_direct_kind_spec(&host_id, "macos");
     observed.grants.insert(FulfilmentGrant::gui_session());
     let kinds = daemon.resource_reads().listed::<FulfilmentKind>();
@@ -856,12 +891,14 @@ async fn unknown_observation_keeps_a_gui_grant() {
         FulfilmentProbeContext {
             providers: &flotilla_discovery::registry::ProviderRegistry::new(),
             images: None,
+            capability_images: None,
             runner: runner.as_ref(),
             env: &TestEnvVars::default(),
             scratch: Path::new("/tmp/flotilla-probe-test"),
             observation: &Default::default(),
             harnesses: &flotilla_agent::adapter::built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
             pinned_harnesses: &Default::default(),
+            capabilities: &Default::default(),
             listings: &mut ProbeListings::default(),
         },
         &mut ModelProbeState::default(),
@@ -1132,6 +1169,7 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
         LocalHost::fixed(detection_registry(daemon.discovery_runtime().runner.clone()), profile),
+        None,
         None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),

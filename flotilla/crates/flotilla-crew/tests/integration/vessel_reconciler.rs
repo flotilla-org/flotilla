@@ -98,8 +98,8 @@ async fn admit_with(
     decide: impl FnOnce(&mut AdmissionDocument),
 ) -> String {
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    convoy.admission.placement_snapshot = Some(kind.to_owned());
-    decide(&mut convoy.admission);
+    Arc::make_mut(&mut convoy.admission).placement_snapshot = Some(kind.to_owned());
+    decide(Arc::make_mut(&mut convoy.admission));
     home.convoys.launch(convoy).await
 }
 
@@ -1819,6 +1819,7 @@ fn docker_worktree_environment(workspace_name: &str, required_agent_adapters: BT
             ),
         ],
         env: Default::default(),
+        devices: Vec::new(),
     }
 }
 
@@ -2525,6 +2526,7 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
         host: HOST_REF.to_owned(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     let session = || requested_terminals(lease_engine).into_iter().find(|terminal| terminal.vessel.as_deref() == Some(launch.as_str()));
 
@@ -2552,6 +2554,7 @@ async fn plan_launch(home: &EngineHome, convoy: &str, convoy_home: &str, work: &
         host: HOST_REF.to_owned(),
         realisation: None,
         cap: None,
+        units: Default::default(),
     });
     test_vessel_reconciler(home).planning.plan(&launch).await.expect("a plan")
 }

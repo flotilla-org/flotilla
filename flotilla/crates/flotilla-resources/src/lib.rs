@@ -15,6 +15,7 @@ pub mod address;
 pub mod artifact;
 pub mod artifact_records;
 pub mod attentions;
+pub mod capabilities;
 #[doc(hidden)]
 pub mod change_request;
 mod charter_store;
@@ -50,9 +51,9 @@ pub use image_layer::stdlib;
 pub mod builtins;
 pub use image_layer::{
     capability_satisfies, image_identity, parse_layer_directory, parse_layer_directory_with_executables, resolve_image,
-    validate_capability, EffectiveImageCatalogue, ImageCatalogue, ImageContextFile, ImageLayer, ImageLayerPin, ImageLayerSource,
-    ImageLayerSpec, ImageLayerTier, ImageRequest, ImageResolutionError, ImageSelection, PinArtifact, PinUnpack, ResolvedImage,
-    ShadowedImageLayer, ANY_ARCHITECTURE, LAYER_DEFINITION_FILE, LAYER_FRAGMENT_FILE, MAX_CONTEXT_FILE_BYTES,
+    unversioned_capability, validate_capability, EffectiveImageCatalogue, ImageCatalogue, ImageContextFile, ImageLayer, ImageLayerPin,
+    ImageLayerSource, ImageLayerSpec, ImageLayerTier, ImageRequest, ImageResolutionError, ImageSelection, PinArtifact, PinUnpack,
+    ResolvedImage, ShadowedImageLayer, ANY_ARCHITECTURE, LAYER_DEFINITION_FILE, LAYER_FRAGMENT_FILE, MAX_CONTEXT_FILE_BYTES,
 };
 pub mod delivery_hold;
 #[doc(hidden)]
@@ -178,12 +179,12 @@ pub use convoy_ensure::{
     ConvoyEnsureSpec, ConvoyEnsureStatus,
 };
 pub use credential::{
-    capped_github_app_permissions, permission_level_rank, validate_matching_grant_permissions, CloneCredentials, CredentialConsumer,
-    CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle, CredentialPlacementRequirements, CredentialSource,
-    CredentialSpec, CredentialSpecSpec, LandingCredentialScope, RepositoryTrust, CREDENTIAL_PERMISSIONS_ANNOTATION,
-    CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REFS_ANNOTATION, CREDENTIAL_REFS_ENV,
-    CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ANNOTATION, CREDENTIAL_SCOPES_ENV, CREDENTIAL_SCOPES_SESSION_TAG, CREW_SKILLS_ENV,
-    INITIAL_AUTHORIZATION_EPOCH, ISSUE_TRACKER_CREDENTIAL_SUFFIX, RESOLVED_SKILLS_ENV,
+    capped_github_app_permissions, permission_level_rank, read_only_github_app_permissions, validate_matching_grant_permissions,
+    CloneCredentials, CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
+    CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, LandingCredentialScope, RepositoryTrust,
+    CREDENTIAL_PERMISSIONS_ANNOTATION, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REFS_ANNOTATION,
+    CREDENTIAL_REFS_ENV, CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ANNOTATION, CREDENTIAL_SCOPES_ENV, CREDENTIAL_SCOPES_SESSION_TAG,
+    CREW_SKILLS_ENV, GITHUB_READ_PERMISSIONS, INITIAL_AUTHORIZATION_EPOCH, ISSUE_TRACKER_CREDENTIAL_SUFFIX, RESOLVED_SKILLS_ENV,
 };
 pub use environment::{
     host_direct_environment_name, validate_environment_provider_address, CloudSandboxEnvironmentSpec, CloudSandboxSize,
@@ -200,9 +201,9 @@ pub use forge::{Forge, ForgeKind, ForgeSpec};
 pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
 pub use host::{
-    acting_daemon_ref, canonical_host_id, drydock_driver, remote_condition_type, CachedModelProbe, CredentialExpiry, FreeSpace,
-    FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch, ModelFact,
-    ModelFactSource, ModelProbeState, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
+    acting_daemon_ref, canonical_host_id, drydock_driver, remote_condition_type, CachedModelProbe, CapabilityFinding, CredentialExpiry,
+    FreeSpace, FulfilmentFacts, FulfilmentImage, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, HostStatusPatch,
+    ModelFact, ModelFactSource, ModelProbeState, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, AMBIENT_CLAUDE_CREDENTIAL_SCOPE,
     CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, CREWS_CLOSED_CONDITION_TYPE, DRYDOCKD_CONDITION_PREFIX,
     ENVIRONMENT_PROVIDERS_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, HEARTBEAT_READY_TTL_SECS, HELD_CREDENTIALS_CAPABILITY,
     OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE, SSH_HOST_CAPABILITY,

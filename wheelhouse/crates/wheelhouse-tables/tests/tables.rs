@@ -2,6 +2,7 @@
 //! scroll, every Window the Grid asks for is filled; and the live table's
 //! clock only lists more tickers and always says when it changes next.
 use binnacle_core::{Action, Axis, Grid, Viewport};
+use binnacle_format::Timestamp;
 use std::time::Duration;
 use wheelhouse_tables::{Metrics, Table, NAMES};
 
@@ -43,7 +44,7 @@ fn the_live_clock_only_lists_more_and_says_when_it_next_changes(tc: hegel::TestC
     let mut count = grid.snapshot().count(Axis::Rows);
     for step in steps {
         now += Duration::from_micros(step);
-        let wake = table.tick(&mut grid, now).expect("live always changes again");
+        let wake = table.tick(&mut grid, now, Timestamp::from_unix_nanos(0)).expect("live always changes again");
         assert!(!wake.is_zero() && wake <= Duration::from_millis(250), "wake {wake:?}");
         table.pump(&mut grid, |_| {});
         table.fill(&mut grid, Viewport::new(800.0, 600.0));
@@ -60,11 +61,11 @@ fn a_long_gap_starts_the_live_clock_again(tc: hegel::TestCase) {
     use hegel::generators as gs;
     let (mut table, mut grid) = Table::open("live", METRICS).expect("live");
     let start = Duration::from_micros(tc.draw(gs::integers::<u64>().max_value(1_000_000)));
-    table.tick(&mut grid, start);
+    table.tick(&mut grid, start, Timestamp::from_unix_nanos(0));
     table.pump(&mut grid, |_| {});
     let count = grid.snapshot().count(Axis::Rows);
     let gap = Duration::from_secs(tc.draw(gs::integers::<u64>().min_value(10).max_value(36_000)));
-    table.tick(&mut grid, start + gap);
+    table.tick(&mut grid, start + gap, Timestamp::from_unix_nanos(0));
     table.pump(&mut grid, |_| {});
     let after = grid.snapshot().count(Axis::Rows);
     assert!(after <= count + 1, "{after} rows after a {gap:?} gap, from {count}");

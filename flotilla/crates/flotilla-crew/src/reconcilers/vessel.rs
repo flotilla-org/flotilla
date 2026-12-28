@@ -1209,6 +1209,7 @@ impl VesselPlanning {
                                         // The crew's skills and credential grants are composed at
                                         // launch ([`launch_env`]), never stored.
                                         env,
+                                        devices: Vec::new(),
                                     }),
                                 }
                             }
@@ -1488,7 +1489,7 @@ enum Composed {
 /// new; a brief written when a crew starts reads the convoy as it is then.
 #[derive(Debug, PartialEq)]
 struct PlanningFacts {
-    admission: AdmissionDocument,
+    admission: Arc<AdmissionDocument>,
     phase: flotilla_resources::ConvoyPhase,
     work: BTreeMap<String, flotilla_resources::WorkPhase>,
     crew: BTreeMap<String, BTreeMap<String, flotilla_resources::CrewWorkPhase>>,
@@ -2056,6 +2057,7 @@ mod tests {
                 host: "driver-host".into(),
                 realisation: None,
                 cap: None,
+                units: Default::default(),
             });
             let record = engine_reads.vessels().expect("vessels").get(&launch, None).expect("read").expect("held");
             let vessel = vessel_reads::of_launches(engine_reads.as_ref(), vec![record]).expect("read").remove(0);

@@ -192,7 +192,9 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                     spec(),
                     flotilla_engine_convoys_testkit::single_agent("governor"),
                 );
-                generation.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+                Arc::make_mut(&mut generation.admission)
+                    .provenance
+                    .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
                 let launch = home.convoys.launch(generation).await;
                 let standing = EnsureWake::Standing(NAMESPACE.into(), "governor".into());
                 assert_eq!(next_wake(&mut wakes, "a generation's admission").await, std::slice::from_ref(&standing));
@@ -385,7 +387,9 @@ async fn daemon_restart_publishes_and_logs_agent_adapter_regression() {
     let host_id = daemon.local_host_id().expect("local host id").to_string();
     let mut first_profile = manual_profile(&host_id, false);
     first_profile.available_agent_adapters = BTreeSet::from(["claude-code".to_string(), "codex".to_string()]);
-    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", None).await.expect("host registration");
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, "kiwi", &HostLimits::default())
+        .await
+        .expect("host registration");
     apply_host_heartbeat_with_credentials(
         &daemon,
         NAMESPACE,

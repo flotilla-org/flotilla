@@ -49,7 +49,7 @@ async fn admit(home: &EngineHome, name: &str, host: Option<&str>) -> String {
         .placement_policy("host-direct".to_owned())
         .build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    convoy.admission.placement_decision = host.map(decision);
+    Arc::make_mut(&mut convoy.admission).placement_decision = host.map(decision);
     home.launch(convoy).await
 }
 
@@ -64,7 +64,10 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
 
     let kiwi_vessels = VesselsFixture::at("kiwi");
     let kiwi_requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(kiwi.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(kiwi.convoys.reads()),
+            Default::default(),
+        )),
         kiwi_vessels.reads.clone(),
         CanonicalHostId::resolved("kiwi-host"),
         [],
@@ -73,7 +76,10 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
 
     let feta_vessels = VesselsFixture::at("feta");
     let feta_requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(feta.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(feta.convoys.reads()),
+            Default::default(),
+        )),
         feta_vessels.reads.clone(),
         CanonicalHostId::resolved("feta-host"),
         [],
@@ -99,7 +105,10 @@ async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
 
     let vessels = VesselsFixture::at("owner");
     let requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(owner.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(owner.convoys.reads()),
+            Default::default(),
+        )),
         vessels.reads.clone(),
         CanonicalHostId::resolved("owner-host"),
         [CanonicalHostId::resolved("ssh-host")],
@@ -117,7 +126,10 @@ async fn an_unplaced_local_work_runs_here_until_its_convoy_ends() {
     let convoy = admit(&home, "local", None).await;
     let vessels = VesselsFixture::at("home");
     let requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(home.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(home.convoys.reads()),
+            Default::default(),
+        )),
         Arc::clone(&vessels.reads),
         CanonicalHostId::resolved("home-host"),
         [],
@@ -187,6 +199,7 @@ fn placed(convoy: &str) -> WorkNeedingVessel {
         work: "work".into(),
         host: Some(CanonicalHostId::resolved("home-host")),
         kind: None,
+        units: Default::default(),
     }
 }
 
@@ -202,6 +215,7 @@ async fn the_requester_follows_its_convoys_through_the_port() {
         work: "work".into(),
         host: Some(CanonicalHostId::resolved("home-host")),
         kind: None,
+        units: Default::default(),
     };
     *held.works.lock().expect("works") = vec![work("c#3"), work("gone#1")];
     held.standing.lock().expect("standing").insert(("c#3".into(), "kiwi".into()), ConvoyStanding::Live);
@@ -342,7 +356,10 @@ async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
     let vessels = VesselsFixture::at("feta");
     let requests = |home: &EngineHome| {
         VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(home.convoys.reads()))),
+            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+                Arc::clone(home.convoys.reads()),
+                Default::default(),
+            )),
             Arc::clone(&vessels.reads),
             CanonicalHostId::resolved("feta-host"),
             [],

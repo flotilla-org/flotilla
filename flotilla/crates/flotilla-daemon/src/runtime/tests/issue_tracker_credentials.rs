@@ -187,6 +187,11 @@ impl TrackerDelivery {
     /// Admits a convoy dispatched for issue `number` of `tracker` (`owner/name` on github.com), its
     /// crew running on `env-a` with `github-app` scoped to flotilla-org/flotilla.
     async fn dispatch(&self, name: &str, tracker: &str, number: u64) {
+        self.dispatch_permitted(name, tracker, number, BTreeMap::new()).await;
+    }
+
+    /// [`Self::dispatch`] of a crew admitted with `permissions` on its credential.
+    async fn dispatch_permitted(&self, name: &str, tracker: &str, number: u64, permissions: BTreeMap<String, BTreeMap<String, String>>) {
         // As dispatch carries it: the issue as the tracker answered, its subject derived from it.
         let issue = flotilla_resources::ConvoyIssue {
             reference: IssueRef {
@@ -206,6 +211,7 @@ impl TrackerDelivery {
             .name("work".to_string())
             .credential_refs(BTreeSet::from([CREDENTIAL.to_string()]))
             .credential_scopes(BTreeMap::from([(CREDENTIAL.to_string(), BTreeSet::from([self.repository.clone()]))]))
+            .credential_permissions(permissions)
             .crew(vec![agent("coder")])
             .build();
         let spec = ConvoySpec::builder()
@@ -295,6 +301,37 @@ async fn a_crew_for_another_repositorys_issue_holds_an_issues_only_token_for_it(
         card[1].permissions,
         Some(BTreeMap::from([("issues".to_string(), "write".to_string()), ("metadata".to_string(), "read".to_string())]))
     );
+}
+
+// #5468: a crew admitted to read, for a wheelhouse issue, holds a code token and an issues-only
+// token which both only read, and is told so.
+#[tokio::test(start_paused = true)]
+async fn a_crew_that_only_reads_holds_no_token_that_writes() {
+    let code = CODE_MINT
+        .replace(
+            r#""repositories":["flotilla"]}'"#,
+            r#""repositories":["flotilla"],"permissions":{"contents":"read","issues":"read","metadata":"read"}}'"#,
+        )
+        .replace(
+            r#"{"contents":"write","issues":"write","metadata":"read","pull_requests":"write"}"#,
+            r#"{"contents":"read","issues":"read","metadata":"read"}"#,
+        );
+    let tracker = TRACKER_MINT.replace(r#""issues":"write""#, r#""issues":"read""#);
+    let fixture = TrackerDelivery::new("issue-tracker-reader", &[&code, &tracker]).await;
+    let reads = ["contents", "issues", "metadata"].map(|name| (name.to_string(), "read".to_string()));
+    let permissions = BTreeMap::from([(CREDENTIAL.to_string(), BTreeMap::from(reads))]);
+    fixture.dispatch_permitted("reader-918", "flotilla-org/wheelhouse", 918, permissions).await;
+    fixture.deliver().await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !fixture.credential_file("issues-repositories").exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the refresh pass mints the issues-only token");
+    fixture.session.assert_complete();
+    let card = flotilla_capability_contract::credential_card(&fixture.card().await);
+    assert!(card.contains("Your access to GitHub is read-only"), "{card}");
 }
 
 // A crew for an issue of the repository its code token already reaches is delivered exactly as

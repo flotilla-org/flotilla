@@ -2,14 +2,14 @@
 //! selected in it (docs/core/sidebar-design/inbox.md). The served row says
 //! which verb that is; none is named here.
 use binnacle_core::{Availability, AxisConfig, Grid, Key};
-use binnacle_described::{DescribedSource, HostRequest, Scope, Verbs};
-use binnacle_described_http::{Event, Unserved};
+use binnacle_described::{DescribedSource, Event, HostRequest, Scope, Unserved, Verbs};
 use binnacle_format::Value;
 use rigging_verbs::for_person;
 
-use crate::acts::{act, acting, buttons, confirm, Acting, Acts};
-use crate::described::invocation_of;
-use crate::{Kind, Table};
+use crate::acts::{act, acting, buttons, confirm, idle, Acting, Acts};
+use crate::described::row_at;
+use crate::feed::invocation_of;
+use crate::{Kind, Random, Table};
 
 /// The table with a row for each agent messages can go to.
 const TABLE: &str = "crew";
@@ -30,11 +30,11 @@ pub(crate) struct Addressee {
 }
 
 impl Addressee {
-    pub(crate) fn open(address: String, namespace: &str, verbs: Verbs) -> Addressee {
-        let scope = Scope::new(namespace).with_where(format!("address == {}", serde_json::json!(address)));
+    pub(crate) fn open(address: String, namespace: &str, verbs: Verbs, random: Random) -> Addressee {
+        let scope = Scope::new(namespace).with_where(row_at(&address));
         Addressee {
             address,
-            source: DescribedSource::new(TABLE, scope).verbs(verbs),
+            source: DescribedSource::new(TABLE, scope).verbs(verbs).random(random),
             marks: Grid::new(AxisConfig::new(0, 1.0), AxisConfig::new(0, 1.0)),
             sent: None,
             revision: 0,
@@ -112,18 +112,22 @@ impl Table {
     /// none.
     pub fn message(&mut self) -> Option<(&str, &Acts)> {
         let Kind::Described(d) = &mut self.kind else { return None };
-        let addressee = d.addressee.as_mut()?;
-        addressee.read(&d.verbs, d.catalogue);
+        let addressee = d.feed.addressee.as_mut()?;
+        addressee.read(&d.feed.verbs, d.feed.catalogue);
         (!addressee.acts.buttons.is_empty()).then_some((addressee.address.as_str(), &addressee.acts))
     }
 
-    /// Runs button `button` of [`Table::message`] with `text`.
+    /// Runs button `button` of [`Table::message`] with `text`: refused while
+    /// the last message sent has no answer.
     pub fn send(&mut self, button: usize, text: &str) -> Result<(), String> {
         const GONE: &str = "messages can't be sent to them now";
         let (act, given) = self.message().ok_or(GONE)?.1.pressed(button, text)?;
         let Kind::Described(d) = &mut self.kind else { return Err(GONE.to_owned()) };
-        let addressee = d.addressee.as_mut().ok_or(GONE)?;
+        let addressee = d.feed.addressee.as_mut().ok_or(GONE)?;
         let (row, ..) = addressee.of.ok_or(GONE)?;
+        if let Some(sent) = addressee.sent {
+            idle(acting(&mut addressee.marks, sent))?;
+        }
         let act = &addressee.acts.acts[act];
         let values = act.values(&given)?;
         if !addressee.source.invoke(&mut addressee.marks, &act.verb, &[row], &values) {
@@ -137,7 +141,7 @@ impl Table {
     /// How the last message sent stands, though its box is no longer offered.
     pub fn sending(&mut self) -> Acting<'_> {
         let Kind::Described(d) = &mut self.kind else { return Acting::Idle };
-        let addressee = d.addressee.as_mut().and_then(|addressee| Some((addressee.sent?, addressee)));
+        let addressee = d.feed.addressee.as_mut().and_then(|addressee| Some((addressee.sent?, addressee)));
         addressee.map_or(Acting::Idle, |(row, addressee)| acting(&mut addressee.marks, row))
     }
 }

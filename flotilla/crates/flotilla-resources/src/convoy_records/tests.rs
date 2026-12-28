@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, TimeZone, Utc};
 use flotilla_protocol::PrincipalRef;
@@ -63,7 +64,7 @@ fn record(coder: PromiseState) -> ConvoyRecord {
         launch: 7,
         project: "flotilla".into(),
         workflow_ref: "single".into(),
-        admission: AdmissionDocument {
+        admission: Arc::new(AdmissionDocument {
             workflow_snapshot: snapshot(),
             placement_decision: None,
             placement_policy: None,
@@ -84,7 +85,7 @@ fn record(coder: PromiseState) -> ConvoyRecord {
             brief_artifacts: false,
             adopted_checkout: None,
             provenance: BTreeMap::new(),
-        },
+        }),
         admitted_at: at(100),
         ended: None,
         retired: false,

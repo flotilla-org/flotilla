@@ -7,9 +7,11 @@ use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND},
     CrewScript,
 };
-use flotilla_protocol::{CommandAction, CommandValue, CrewCommandContext};
+use flotilla_protocol::{CommandAction, CommandValue, ConvoyAutoAttach, ConvoyStartIntent, CrewCommandContext, IssueSelector};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::ConvoyPhase;
+
+use crate::branch_freshness::Lab;
 
 /// Starts convoy `name` of the lone coder's workflow as the operator, titled `title`.
 async fn start_titled(fleet: &TestDaemon, name: &str, title: &str) {
@@ -147,4 +149,58 @@ async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
         .await;
     fleet.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the message sent before the rename reached the crew");
+}
+
+/// Starts a convoy on `issues` in the lab's project with `brief`, titled `title` if one is given,
+/// through the `convoy.start` verb if `verb`, else as `flotilla convoy start` does: the title it
+/// is listed under.
+async fn listed_title(lab: &Lab, socket: &std::path::Path, verb: bool, issues: &[u64], brief: &str, title: Option<&str>) -> String {
+    let name = format!("titled-{}", lab.daemon.every_convoy().await.len());
+    let intent = ConvoyStartIntent::builder()
+        .project_ref("app".into())
+        .name(name.clone())
+        .issues(issues.iter().map(|issue| IssueSelector::Id(issue.to_string())).collect())
+        .workflow_ref(CrewMix::Coder.workflow_name().into())
+        .placement_policy(DUMMY_FULFILMENT_KIND.into())
+        .instruction(brief.into())
+        .maybe_title(title.map(str::to_owned))
+        .auto_attach(ConvoyAutoAttach::Never)
+        .build();
+    if verb {
+        let params = serde_json::json!({ "brief": brief, "intent": intent });
+        let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(socket, "convoy.start", "project:app", params).await;
+        assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.start: {answer}");
+    } else {
+        let started = lab.daemon.execute(CommandAction::ConvoyStart { intent: Box::new(intent) }).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "start {name}: {started:?}");
+    }
+    let role = name.as_str();
+    let row = lab.daemon.wait_row("the started convoy", "convoys", "", |row| row["spec.role"] == role).await;
+    row["spec.title"].as_str().unwrap_or_default().to_owned()
+}
+
+// Behaviour: a convoy started on an issue with no title is listed under the issue's title and
+// number, the title shortened to keep the number whole; on several, under the first's and how many
+// more. A title given wins. With no issue, the brief's link is shortened to its number. The
+// command line's start and the verb's, which people and crews use, title alike.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_started_without_a_title_is_titled_from_its_issue_else_its_brief() {
+    let lab = Lab::start().await;
+    let directory = tempfile::Builder::new().prefix("ft-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("flotilla.sock");
+    let _serving = lab.daemon.serve_socket(&socket);
+    let short = lab.create_issue("Crew starts without its brief");
+    let long = lab.create_issue("A convoy's title is cut to almost nothing when its brief starts with a link");
+    let brief = format!("Fix https://lab.example/lab/acme/app/issues/{short} in one pull request");
+    for verb in [false, true] {
+        let title = |issues: Vec<u64>, title: Option<&'static str>| {
+            let (lab, socket, brief) = (&lab, &socket, &brief);
+            async move { listed_title(lab, socket, verb, &issues, brief, title).await }
+        };
+        assert_eq!(title(vec![short], None).await, format!("Crew starts without its brief (#{short})"));
+        assert_eq!(title(vec![long], None).await, format!("A convoy's title is cut to almost nothing… (#{long})"));
+        assert_eq!(title(vec![short, long], None).await, format!("Crew starts without its brief (#{short} and 1 more)"));
+        assert_eq!(title(vec![short], Some("Briefless")).await, "Briefless");
+        assert_eq!(title(vec![], None).await, format!("Fix #{short} in one pull request"));
+    }
 }

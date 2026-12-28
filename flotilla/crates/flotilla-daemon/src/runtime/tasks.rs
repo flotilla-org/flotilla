@@ -45,6 +45,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn, Instrument};
 
+use super::capability_images::{CapabilityImages, ImageFetches};
 use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings, SshHostProfile};
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
@@ -624,11 +625,12 @@ pub(super) fn spawn_local_fulfilment_probe_task(
     namespace: String,
     host: LocalHostReads,
     images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
+    credentials: Option<Arc<CredentialStore>>,
     scratch: PathBuf,
     observations: HostObservations,
     interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, images, scratch, observations));
+    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, images, credentials, scratch, observations));
     spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
         let probe = Arc::clone(&probe);
         async move { probe.tick().await }
@@ -641,6 +643,7 @@ pub(super) struct LocalFulfilmentProbe {
     namespace: String,
     host: LocalHostReads,
     images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
+    capability_images: Option<CapabilityImages>,
     scratch: PathBuf,
     observations: HostObservations,
     local_observation: StdMutex<super::discovery::LocalObservation>,
@@ -653,14 +656,31 @@ impl LocalFulfilmentProbe {
         namespace: String,
         host: LocalHostReads,
         images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
+        credentials: Option<Arc<CredentialStore>>,
         scratch: PathBuf,
         observations: HostObservations,
     ) -> Self {
-        Self { daemon, namespace, host, images, scratch, observations, local_observation: StdMutex::default(), listings: Mutex::default() }
+        let capability_images = images.clone().map(|images| CapabilityImages {
+            daemon: Arc::clone(&daemon),
+            namespace: namespace.clone(),
+            images: ImageFetches::new(images),
+            credentials,
+        });
+        Self {
+            daemon,
+            namespace,
+            host,
+            images,
+            capability_images,
+            scratch,
+            observations,
+            local_observation: StdMutex::default(),
+            listings: Mutex::default(),
+        }
     }
 
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, images, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, host, images, capability_images, scratch, observations, local_observation, listings } = self;
         let host = Arc::clone(&host.borrow());
         let (profile, providers) = (&host.profile, &host.registry);
         observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
@@ -693,12 +713,14 @@ impl LocalFulfilmentProbe {
             FulfilmentProbeContext {
                 providers,
                 images: images.as_deref(),
+                capability_images: capability_images.as_ref(),
                 runner: discovery.runner.as_ref(),
                 env: discovery.env.as_ref(),
                 scratch,
                 observation: &observation,
                 harnesses: &harnesses,
                 pinned_harnesses: &Default::default(),
+                capabilities: &discovery.capabilities,
                 listings: &mut *listings.lock().await,
             },
             &mut model_probes,
@@ -792,12 +814,14 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
                     providers: &providers,
                     // An SSH host's probes run only host-direct kinds, which name no image.
                     images: None,
+                    capability_images: None,
                     runner: ssh.runner.as_ref(),
                     env: &BagEnvVars(&ssh.env_bag),
                     scratch: &scratch,
                     observation: &observation,
                     harnesses: &harnesses,
                     pinned_harnesses,
+                    capabilities: &daemon.discovery_runtime().capabilities,
                     listings: &mut *listings.lock().await,
                 },
                 &mut model_probes,

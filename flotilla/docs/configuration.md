@@ -901,6 +901,50 @@ capped, though their vessels count in the free-slot figure. Without a cap
 placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
 
+#### Units of what a host has few of
+
+Some work holds a share of something its host has few of for as long as its vessel lives. Each such
+thing is a unit, named by the capability it gives, and a host lets its vessels hold **one** of each
+at a time unless its settings say how many. In a daemon's own `~/.config/flotilla/daemon.toml`:
+
+```toml
+[units]
+"hardware:gpu" = 2
+```
+
+and for an SSH host, in its owning daemon's `hosts.toml`:
+
+```toml
+[hosts.b1.units]
+"hardware:gpu" = 2
+```
+
+The host's home counts the units its live leases hold as it places each one. Where too few are free
+nothing is written, and the convoy waits until a lease there ends or the host's units change. Work
+that asks for no unit is never held for one. `0` lets no vessel hold any. The daemon reads the key at
+startup, and a lowered count leaves the leases already placed.
+
+#### Work that needs a graphics card
+
+Work that draws says so with the need `gpu:vulkan`: the issue label `needs:gpu:vulkan`, `--need
+gpu:vulkan`, or a workflow role's needs. `gpu` alone asks for a card, whether or not it can draw.
+Either is placed only on a host where a card that can draw was found, and holds the unit
+`hardware:gpu` there.
+
+No one declares a card. Each host looks for one (`/dev/nvidiactl`), and where there is one it runs
+`vulkaninfo` in a crew container that has the card. A Vulkan device that isn't software is a card
+that can draw. The image for that is the installation's default with the `gpu-vulkan` layer, which
+the host builds by itself, once for each version of its layers. Until it is built, work that needs
+the card is refused with that reason. `flotilla convoy preview --need gpu:vulkan` says why each
+environment was ruled out, and `flotilla convoy <name> explain` what a waiting vessel waits for.
+
+The card reaches a container only when its vessel's lease holds the unit. The host's Docker needs
+the CDI specification of the NVIDIA container toolkit, which names the card `nvidia.com/gpu=0`: only
+the first card of a host is lent. A drydock kind says nothing of a card yet, so it takes no such work.
+
+What gives a capability, how it is found and what it takes is declared in
+`stdlib/capabilities.yaml`, shipped with the build.
+
 #### A host that takes no crews
 
 A fleet's home may run no crews of its own while its crews run on other machines. Say so in that
@@ -1752,6 +1796,43 @@ repository scopes re-resolve during refresh. Spec edits are read during fresh
 credential preparation, while periodic token refresh retains the snapshot or
 prepared request's permissions.
 
+### A task crew's access to GitHub
+
+A convoy of the `task` workflow delivers a report, so its crew, role `worker`,
+reads GitHub and cannot write to it. Admission lowers what its grants give to
+`actions`, `checks`, `contents`, `issues`, `metadata`, `pull_requests` and
+`statuses`, each at `read`. A `gh` login, or a Git token for github.com, cannot be
+lowered and is withheld. A start that promises a pull request (`--promise pr:LABEL`)
+keeps what its grants give, as every other workflow does.
+
+A grant still has to cover the crew. One without `roles` covers `worker` already;
+where a project's grants name roles, add one for it with the credential its other
+crews use:
+
+```yaml
+apiVersion: flotilla.work/v1
+kind: CredentialGrant
+metadata:
+  name: github-task-read
+spec:
+  selector:
+    projects: [my-project]
+    roles: [worker]
+  credentials: [github-app]
+  permissions:
+    github-app:
+      checks: read
+      contents: read
+      issues: read
+      metadata: read
+      pull_requests: read
+      statuses: read
+```
+
+A crew no grant covers is told in its brief that it has no access to GitHub. Crews
+that share one environment need the same permissions on a credential, so a task crew
+and a crew that writes cannot share one with the same App credential.
+
 ## Dependencies
 
 Flotilla auto-detects available tools. Nothing is strictly required beyond git, but more tools unlock more features.
@@ -1803,7 +1884,8 @@ A crew's issue can live in a GitHub repository its code token does not reach: a
 convoy dispatched with `--issue-scope flotilla-org/wheelhouse` for a project whose
 code is in `flotilla-org/flotilla`. Beside the code token, such a crew then holds
 an issues-only token: minted by the same App installation for those trackers
-alone, with `issues: write` and nothing else (GitHub adds `metadata: read`). It
+alone, with `issues` at the level the code token holds it, `write` or `read`, and
+nothing else (GitHub adds `metadata: read`). It
 is written as `issues-token` next to the code token, with the trackers it reaches
 listed in `issues-repositories`, and refreshed and withdrawn with it. The crew's
 `gh` wrapper uses it for a call that names one of those repositories (`-R`,
@@ -1811,7 +1893,7 @@ listed in `issues-repositories`, and refreshed and withdrawn with it. The crew's
 code token for every other call; Git only ever has the code token. The tracker
 comes from the convoy's issue, so a convoy with no issue, or whose issue's
 repository the code token already reaches, gets nothing extra. None is minted
-when the credential's permissions leave out `issues: write`, when the tracker
+when the credential's permissions leave out `issues`, when the tracker
 belongs to another account than the code repositories (one installation token
 names only its own account's repositories), or for a vessel whose credentials an
 egress proxy holds. Forgejo credentials are user tokens that flotilla does not

@@ -464,6 +464,7 @@ async fn create_returns_handle() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let id = EnvironmentId::new("test-env-1");
@@ -519,6 +520,7 @@ async fn create_runs_container_as_the_host_user() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("host-user"), &image, opts).await.expect("create environment as host user");
@@ -548,6 +550,7 @@ async fn create_removes_container_when_local_image_id_cannot_be_resolved() {
         image_pull_policy: ImagePullPolicy::Always,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let error = match provider.create(EnvironmentId::new("invalid-digest"), &image, opts).await {
@@ -581,6 +584,7 @@ async fn create_translates_image_pull_policy_and_crew_limits_to_docker_run() {
             image_pull_policy: policy,
             prepared_auth: Default::default(),
             cpu_limit: None,
+            devices: Vec::new(),
         };
 
         provider.create(EnvironmentId::new(docker_value), &image, opts).await.expect("image policy should create an environment");
@@ -612,6 +616,7 @@ async fn create_uses_the_credential_scoped_docker_config_for_pull_on_run() {
         image_pull_policy: ImagePullPolicy::Always,
         prepared_auth: test_registry_auth("/run/flotilla/registry-auth"),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("private-registry"), &image, opts).await.expect("create authenticated environment");
@@ -639,6 +644,7 @@ async fn create_reports_infrastructure_and_requested_mount_metadata() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let id = EnvironmentId::new("test-env-metadata");
@@ -679,6 +685,7 @@ async fn create_rejects_a_mount_targeting_the_reserved_daemon_socket_directory()
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let error = provider
@@ -713,6 +720,7 @@ async fn create_rejects_a_mount_targeting_a_reserved_tool_file() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let error = provider
@@ -757,6 +765,7 @@ async fn create_delivers_tool_assets_and_applies_tool_environment() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("tool-delivery"), &image, opts).await.expect("Docker should lower provider-neutral tool assets");
@@ -782,6 +791,7 @@ fn path_prepending_opts(image_pull_policy: ImagePullPolicy) -> CreateOpts {
         image_pull_policy,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     }
 }
 
@@ -964,6 +974,7 @@ async fn create_mounts_the_flotilla_binary_directory_so_atomic_replacements_stay
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("upgrade-visible"), &image, opts).await.expect("create environment");
@@ -1004,6 +1015,7 @@ fn create_uses_requested_mount_modes_in_docker_arguments(tc: hegel::TestCase) {
             image_pull_policy: ImagePullPolicy::IfNotPresent,
             prepared_auth: Default::default(),
             cpu_limit: None,
+            devices: Vec::new(),
         };
 
         for own in 0..own_count {
@@ -1052,6 +1064,7 @@ async fn protected_git_mount_rejects_a_comma_in_its_path() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
     let error = provider.create(EnvironmentId::new("comma"), &ImageId::new("ubuntu:22.04"), opts).await.err().expect("unsafe mount syntax");
     assert!(error.contains("comma"), "{error}");
@@ -1084,6 +1097,7 @@ async fn list_preserves_provisioned_mount_metadata() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("test-env-list"), &image, opts).await.expect("create");
@@ -1135,6 +1149,7 @@ async fn list_fails_on_malformed_reference_repo_mount_metadata() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("test-env-list-malformed"), &image, opts).await.expect("create");
@@ -1162,6 +1177,7 @@ async fn list_rejects_missing_reference_repo_mount_metadata() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     provider.create(EnvironmentId::new("test-env-list-missing"), &image, opts).await.expect("create");
@@ -1185,6 +1201,7 @@ async fn provisioned_handle_returns_its_initialized_runner() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let handle = provider.create(EnvironmentId::new("test-env-runner"), &image, opts).await.expect("create");
@@ -1212,6 +1229,7 @@ async fn status_returns_running() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let id = EnvironmentId::new("test-env-status");
@@ -1292,6 +1310,7 @@ async fn env_vars_reads_configured_container_environment() {
             image_pull_policy: ImagePullPolicy::IfNotPresent,
             prepared_auth: Default::default(),
             cpu_limit: None,
+            devices: Vec::new(),
         };
 
         let id = EnvironmentId::new("test-env-vars");
@@ -1341,6 +1360,7 @@ async fn destroy_calls_docker_rm() {
         image_pull_policy: ImagePullPolicy::IfNotPresent,
         prepared_auth: Default::default(),
         cpu_limit: None,
+        devices: Vec::new(),
     };
 
     let id = EnvironmentId::new("test-env-destroy");

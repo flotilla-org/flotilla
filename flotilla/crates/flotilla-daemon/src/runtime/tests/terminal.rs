@@ -56,8 +56,8 @@ async fn agent_launch_reads_grants_from_its_own_vessel_pin() {
         ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".to_string()).build(),
         single_agent("coder"),
     );
-    convoy.admission.placement_decision = Some(decision("broad"));
-    convoy.admission.vessel_placements = pins;
+    Arc::make_mut(&mut convoy.admission).placement_decision = Some(decision("broad"));
+    Arc::make_mut(&mut convoy.admission).vessel_placements = pins;
     let launch = home.convoys.launch(convoy).await;
     let vessel = home.engine.engine.vessels.request(&launch, "ops", "host");
     let context = flotilla_resources::TerminalCrewContext { namespace: NAMESPACE.to_string(), convoy: launch.clone(), vessel_ref: vessel };

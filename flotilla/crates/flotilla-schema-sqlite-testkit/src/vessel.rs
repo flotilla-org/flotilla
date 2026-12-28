@@ -34,7 +34,7 @@ fn shape(tc: &TestCase, pick: Pick) -> BTreeMap<Dimension, u32> {
                 Pick::Draw => tc.draw(gs::integers::<u32>().max_value(3)),
                 Pick::Cover(_) => u32::try_from(n).expect("small fixture"),
             };
-            (Dimension(dimension), tc.draw(gs::integers::<u32>()))
+            (Dimension::new(format!("test:{dimension}")), tc.draw(gs::integers::<u32>()))
         })
         .collect()
 }
@@ -47,7 +47,7 @@ pub fn spec(tc: &TestCase, pick: Pick) -> VesselSpec {
         launch: tc.draw(gs::integers::<u64>().max_value(i64::MAX as u64)),
         convoy: reference(tc),
         class: VesselClass::new(name(tc)),
-        shape: shape(tc, pick.nth(2)),
+        units: shape(tc, pick.nth(2)),
         priority: Priority(tc.draw(gs::integers::<u32>())),
         host: Host::new(format!("host-{}", tc.draw(gs::integers::<u32>().max_value(3)))),
         realisation: pick
