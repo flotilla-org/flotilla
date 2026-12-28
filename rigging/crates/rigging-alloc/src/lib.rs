@@ -160,7 +160,7 @@ thread_local! {
 }
 
 impl Local {
-    #[inline]
+    #[inline(always)]
     fn count(&self, field: impl Fn(&Counters) -> (&AtomicU64, &AtomicU64), bytes: usize) {
         // SAFETY: the pointer is null or to one half of a slot of `TABLE`, which is static.
         match unsafe { self.counters.get().as_ref() } {
@@ -315,21 +315,24 @@ pub fn process() -> Totals {
 /// The system allocator, counting: see the crate's documentation.
 pub struct CountingAllocator;
 
-#[inline]
+#[inline(always)]
 fn allocated(block: *mut u8, bytes: usize) {
     if !block.is_null() {
         LOCAL.with(|local| local.count(|counters| (&counters.allocations, &counters.allocated_bytes), bytes));
     }
 }
 
-#[inline]
+#[inline(always)]
 fn freed(bytes: usize) {
     LOCAL.with(|local| local.count(|counters| (&counters.frees, &counters.freed_bytes), bytes));
 }
 
+// Never inlined, so that each is one call into this crate however the program is optimized: a
+// program built for size would otherwise make a call of every step in here.
+//
 // SAFETY: every call goes to `System` as it came, and counting neither allocates nor unwinds.
 unsafe impl GlobalAlloc for CountingAllocator {
-    #[inline]
+    #[inline(never)]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: the caller's obligations are `System`'s.
         let block = unsafe { System.alloc(layout) };
@@ -337,7 +340,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
         block
     }
 
-    #[inline]
+    #[inline(never)]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: as in `alloc`.
         let block = unsafe { System.alloc_zeroed(layout) };
@@ -345,14 +348,14 @@ unsafe impl GlobalAlloc for CountingAllocator {
         block
     }
 
-    #[inline]
+    #[inline(never)]
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         // SAFETY: as in `alloc`.
         unsafe { System.dealloc(block, layout) };
         freed(layout.size());
     }
 
-    #[inline]
+    #[inline(never)]
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
         // SAFETY: as in `alloc`.
         let resized = unsafe { System.realloc(block, layout, size) };

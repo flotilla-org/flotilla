@@ -149,10 +149,12 @@ impl CallerReads {
     }
 
     /// The span one scope of this caller runs in, under the span current here; none where the
-    /// caller names no operation of its own.
+    /// caller names no operation of its own, or the scope is in one of that name already: the
+    /// spans opened since say more closely what the work is.
     fn span(&self) -> Span {
+        let again = || CURRENT.with(|current| current.borrow().as_ref().is_some_and(|caller| caller.name == self.name));
         match self.name.as_deref() {
-            Some(name) if !self.measure && name != UNATTRIBUTED => operation(name),
+            Some(name) if !self.measure && name != UNATTRIBUTED && !again() => operation(name),
             _ => Span::none(),
         }
     }
