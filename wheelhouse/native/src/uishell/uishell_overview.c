@@ -785,10 +785,8 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
             wh_lens_reset(o->state,lens);
             o->state->nested_globe=fitted;
             o->state->lens_init=1;
-            if(lens==2 && fitted){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
           }
           spatial=lens!=0;
-          if(spatial){wh_lens_frame(o);}
         }
       }
       else {o->state->lens_mode=0;}
