@@ -63,11 +63,9 @@ impl Crew {
         removed.expect("the home is removed");
     }
 
+    /// Its session has ended. It may have retired since, which leaves only its log to say so.
     async fn ended(&self, at: &TestDaemon) {
-        at.wait_row("the session ended", "agent_session", "", |row| {
-            text(row, "resource.name") == self.session && text(row, "state") == "Ended"
-        })
-        .await;
+        at.wait_logged("agent_session", &self.session, "Ended").await;
     }
 }
 
@@ -298,6 +296,8 @@ async fn a_crews_conversation_is_followed_resumed_paged_and_read_once_it_has_fin
     );
     crew.ended(&daemon).await;
 
+    // Its record retires once nothing holds it, and it is read all the same.
+    daemon.wait_logged("agent_session", &crew.session, "Retired").await;
     let mut finished = Viewer::open(&door, &crew, "").await;
     let all = whole(&door, &crew, &mut finished, "answer-41", 7).await;
     let live: Vec<_> = before.into_iter().chain(items(&after)).collect();

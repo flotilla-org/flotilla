@@ -18,7 +18,7 @@ closes when the session has ended. Any other end is an error in the body: ask ag
 | Status | `code` | |
 |---|---|---|
 | 404 | `no_conversation` | The session has started no conversation yet: ask again while it runs |
-| 404 | `unknown_session` | No such session is known here |
+| 404 | `unknown_session` | No such session is known here, or it ended more than a week ago and its record is archived |
 | 501 | `not_served` | A Codex or Fearnought crew's, or a session Flotilla did not start |
 | 503 | `unavailable` | It cannot be read now, as while its host is out of reach |
 | 500 | `not_saved` | The crew has ended and nothing of its conversation was kept |
