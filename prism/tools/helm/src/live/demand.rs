@@ -1,5 +1,6 @@
 //! Opt-in display receipts for the Swell demand replay. See demand.md.
 use super::*;
+mod observation;
 mod performance;
 use std::time::Duration;
 use winit::event_loop::ControlFlow;
@@ -36,8 +37,11 @@ struct Draw {
 pub(super) struct Trial {
     performance: Option<performance::Performance>,
     movie: bool,
+    stress: bool,
+    delay: bool,
     retired: Option<display::Receipts>,
     close_ns: [u64; 2],
+    window_start: u64,
     close_parts_ns: [u64; 4],
     epoch: Option<(Instant, u64)>,
     frame: usize,
@@ -50,6 +54,8 @@ impl Trial {
     pub(super) fn new(stage: &Stage) -> Self {
         Self {
             performance: performance::Performance::open(stage),
+            delay: std::env::var("HELM_OBSERVER_TRIAL").as_deref() == Ok("delay"),
+            stress: std::env::var("HELM_OBSERVER_TRIAL").as_deref() == Ok("1"),
             movie: std::env::var_os("HELM_MOVIE").is_some(),
             draws: Vec::with_capacity(440),
             spans: Vec::with_capacity(440),
@@ -108,7 +114,7 @@ impl Trial {
                     value,
                 } = d;
                 let stamp = if let Some(v) = views.get(*view) {
-                    v.display.trace(*frame, *view, *serial);
+                    display::trace(&v.display, *frame, *view, *serial);
                     v.display.stamp(*serial)
                 } else {
                     self.retired.as_ref().unwrap().stamp(*serial)
@@ -139,6 +145,14 @@ impl Trial {
                 println!("close,{},{}", self.close_ns[0], self.close_ns[1]);
                 let [window, surface, poses, layer] = self.close_parts_ns;
                 println!("release,{window},{surface},{poses},{layer}");
+                if std::env::var_os("HELM_TRACE").is_some() {
+                    if let Some(peer) = &self.retired {
+                        let [will_close, peer_nil] = peer.window_trace();
+                        let [_, main_nil] = views[0].display.receipts().window_trace();
+                        let start = self.window_start;
+                        println!("window,{start},{will_close},{},{main_nil},{peer_nil}", start + window);
+                    }
+                }
             }
             el.exit();
             return;
@@ -181,7 +195,26 @@ impl Trial {
                 })
                 .map(|dir| dir.join(format!("{frame}-{view}.rgba")));
             let start = Instant::now();
-            assert!(stage.draw(v, proof));
+            let serial = v.serial;
+            let drawn = stage.draw_with(v, proof, |surface| {
+                if view == 1 && self.delay && matches!(frame, 66 | 102 | 252 | 306) {
+                    // Two 60 Hz periods, then the actual surface acquisition.
+                    std::thread::sleep(Duration::from_nanos(1_000_000_000 / 30));
+                }
+                match (view, self.stress, frame) {
+                    (1, true, 54 | 60 | 240 | 246) => CurrentSurfaceTexture::Timeout,
+                    (1, true, 114 | 270) => CurrentSurfaceTexture::Occluded,
+                    (1, true, 132 | 282) => CurrentSurfaceTexture::Outdated,
+                    _ => surface.get_current_texture(),
+                }
+            });
+            if !drawn {
+                assert_eq!(serial, v.serial);
+                assert_eq!(writes, stage.renderer.dynamic_mesh_bytes());
+                assert_eq!(preps, stage.renderer.prepare_count());
+                println!("miss,{frame},{view},{serial}");
+                continue;
+            }
             let submit = start.elapsed();
             let renderer = &mut stage.renderer;
             renderer.tag_budget(1 + (frame * 2 + view) as u64);
@@ -257,6 +290,7 @@ impl Trial {
             let poses = display::now_ns();
             drop((peer.display, peer.readback, peer.pending));
             let end = display::now_ns();
+            self.window_start = releasing;
             self.close_ns = [releasing - start, end - releasing];
             self.close_parts_ns = [
                 window - releasing,
