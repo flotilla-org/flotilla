@@ -80,9 +80,9 @@ pub(crate) struct KindSql {
     pub unread: Option<(String, String)>,
     /// The kind's declared indexes, each root one before a nested one of its name.
     pub indexes: Vec<IndexSql>,
-    /// The records whose state is a code its label's column does not declare, by id. Over the
-    /// kind's rows: no declared index holds them.
-    pub undeclared: Option<String>,
+    /// The records whose state is a code its label's column does not declare: every one, over the
+    /// kind's rows as no declared index holds them, and record `(id)` if it is one.
+    pub undeclared: Option<(String, String)>,
     /// The records of one name (`?1`, its string's id), by home.
     pub named: String,
     /// One held record of the kind at a home: `(home)`.
@@ -188,7 +188,9 @@ impl KindSql {
             undeclared: set.edge_state().map(|(field, codes)| {
                 let label = quote_ident(&set.tables[0].columns[field.columns.start].name);
                 let codes: Vec<String> = codes.into_iter().map(code_literal).collect();
-                format!("SELECT \"id\" FROM {root} WHERE {label} NOT IN ({}) ORDER BY \"id\"", codes.join(", "))
+                let every = format!("SELECT \"id\" FROM {root} WHERE {label} NOT IN ({})", codes.join(", "));
+                let one = format!("{every} AND \"id\" = ?1");
+                (every, one)
             }),
             named: format!(
                 "SELECT \"i\".\"id\" FROM \"resource_identity\" AS \"i\" JOIN {root} ON {root}.\"id\" = \"i\".\"id\" \

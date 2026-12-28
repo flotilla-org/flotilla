@@ -35,8 +35,6 @@ impl MemoryState {
 pub struct MemoryHeld<'s> {
     name: RecordName<'s>,
     placed: &'s Placed,
-    /// Whether its kind refuses what this build would leave out of a record.
-    closed: bool,
 }
 
 impl HeldRecord for MemoryHeld<'_> {
@@ -46,10 +44,6 @@ impl HeldRecord for MemoryHeld<'_> {
 
     fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         Ok(self.placed.created)
-    }
-
-    fn unread(&self) -> Result<bool, ReadError> {
-        Ok(self.placed.unread(self.closed))
     }
 
     fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError> {
@@ -64,7 +58,7 @@ impl MemoryReading<'_> {
 
     fn held(&self, id: i64) -> Option<MemoryHeld<'_>> {
         let (name, placed) = self.state.placed(ResourceId(id))?;
-        Some(MemoryHeld { name, placed, closed: self.state.schema.codec.closed(name.kind) })
+        Some(MemoryHeld { name, placed })
     }
 }
 

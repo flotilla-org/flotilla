@@ -135,9 +135,6 @@ pub trait RowCells<'a>: Copy {
 pub trait HeldRecord {
     fn name(&self) -> RecordName<'_>;
     fn created(&self) -> Result<Option<CreatedAt>, ReadError>;
-    /// Whether what wrote it held something of it this build may not leave out: of a kind so
-    /// declared, it reads as unreadable whole.
-    fn unread(&self) -> Result<bool, ReadError>;
     /// The rows of the kind's table `table`, in key order.
     fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError>;
 }
@@ -229,11 +226,6 @@ impl<K, H: HeldRecord> Record<K, H> {
 
     pub fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         self.held.created()
-    }
-
-    /// Whether this build cannot read the record whole: see [`HeldRecord::unread`].
-    pub fn unread(&self) -> Result<bool, ReadError> {
-        self.held.unread()
     }
 
     /// The field's value.

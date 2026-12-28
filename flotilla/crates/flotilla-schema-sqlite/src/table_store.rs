@@ -185,10 +185,10 @@ impl Read<'_> {
         self.ctx().indexed(kind, index, eq)
     }
 
-    /// The records of `kind` whose state is a code it does not declare.
+    /// The records of `kind` whose state is a code it does not declare: a scan of its table.
     pub(crate) fn undeclared(&mut self, kind: KindCode) -> Result<Vec<ResourceId>, StoreError> {
         let ctx = self.ctx();
-        ctx.sql(kind)?.undeclared.as_ref().map_or(Ok(Vec::new()), |sql| ctx.ids(sql, Vec::new()))
+        ctx.sql(kind)?.undeclared.as_ref().map_or(Ok(Vec::new()), |(every, _)| ctx.ids(every, Vec::new()))
     }
 
     /// The held records of `kind` called `name`, by home.
@@ -210,10 +210,6 @@ impl Read<'_> {
     /// See [`Ctx::table_rows`].
     pub(crate) fn table_rows(&mut self, kind: KindCode, id: ResourceId, table: usize) -> Result<Vec<Row>, StoreError> {
         self.ctx().table_rows(kind, id, table)
-    }
-
-    pub(crate) fn marked(&mut self, kind: KindCode, id: ResourceId) -> Result<bool, StoreError> {
-        self.ctx().marked(kind, id)
     }
 
     pub(crate) fn object(&mut self, hash: Hash) -> Result<Option<Vec<u8>>, StoreError> {
@@ -428,6 +424,16 @@ impl Write<'_> {
     /// an entry at or past the version are already here.
     pub(crate) fn restore(&mut self, snapshot: &Snapshot) -> Result<Stamp, StoreError> {
         self.guarded(|ctx| ctx.restore(snapshot))
+    }
+
+    /// Whether `record` is held in a state its kind does not declare. None of a kind this build does
+    /// not register is.
+    pub(crate) fn is_undeclared(&mut self, record: &Identity) -> Result<bool, StoreError> {
+        self.guarded(|ctx| {
+            let Some((_, one)) = ctx.runtime.sql.get(&record.kind).and_then(|sql| sql.undeclared.clone()) else { return Ok(false) };
+            let Some(id) = ctx.resolve(record)? else { return Ok(false) };
+            Ok(!ctx.ids(&one, vec![SqlValue::Integer(id.0)])?.is_empty())
+        })
     }
 
     pub(crate) fn commit(self) -> Result<(), StoreError> {

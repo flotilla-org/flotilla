@@ -3,10 +3,11 @@
 use std::collections::BTreeMap;
 
 use flotilla_schema::{
+    engine::EngineState,
     read::{EngineRead, HeldRecord, RowCells},
-    Cell, Condition, EqCells, Index, KindCode, KindRegistry, ReadError, RecordName, Row, State, Stored, Table, Timestamp, Value,
+    Cell, Condition, EqCells, Index, Kind, KindCode, KindRegistry, ReadError, RecordName, Row, State, Stored, Table, Timestamp, Value,
 };
-use flotilla_schema_sqlite::Store;
+use flotilla_schema_sqlite::{SqliteState, Store};
 use flotilla_state_machines::{
     machines::{
         agent_session::StartedBy,
@@ -18,10 +19,15 @@ use flotilla_state_machines::{
     Resource,
 };
 use hegel::TestCase;
+use rusqlite::Connection;
 
 use crate::{
     engine_state::written,
-    fixtures::{on_both_states, origin, registry, states::BothStates, Convoy, Fixture, Message, Pick, Vessel, LOCAL},
+    fixtures::{
+        on_both_states, origin, registry,
+        states::{apply_all, changes_of, entries_of, BothStates, Documents},
+        Convoy, Fixture, Message, Pick, Vessel, LOCAL,
+    },
 };
 
 /// A record's rows, a table each, as `held` gives them.
@@ -297,4 +303,57 @@ fn a_state_a_later_build_wrote_is_kept_and_unreadable() {
         assert_eq!(dim.get(now::Lamp::PHASE), Err(refused), "{backend}");
         assert_eq!(read.get::<now::Lamp>("c", LOCAL).expect("get").expect("held").get(now::Lamp::PHASE), Ok(now::Phase::Off), "{backend}");
     });
+}
+
+/// The lamps `state` holds in a state this build does not declare.
+fn unknown(state: &mut SqliteState) -> Vec<String> {
+    let read = state.reading().expect("reading");
+    let lamps = read.undeclared::<now::Lamp>().expect("undeclared");
+    lamps.map(|lamp| lamp.expect("held").name().to_owned()).collect()
+}
+
+// Behaviour: which records are of a state a later build wrote follows what is written: a record
+// made anew in either state, a delete, a snapshot restored over them, and the state opened again.
+#[test]
+fn what_a_later_build_wrote_is_known_as_it_changes() {
+    let mut source = Store::in_memory(LOCAL, later::kinds()).expect("store");
+    // Makes `name` anew in `phase`, or only deletes it.
+    let set = |source: &mut Store, name: &str, phase: Option<later::Phase>| {
+        let mut write = source.write().expect("write");
+        if let Some(id) = write.resolve(later::Lamp::CODE, name, LOCAL).expect("resolve") {
+            let held = write.load::<later::Lamp>(id).expect("load").expect("held");
+            write.delete::<later::Lamp>(held.stamp(), &origin()).expect("delete");
+        }
+        if let Some(phase) = phase {
+            let lamp = later::Lamp { room: "den".into(), phase: State::new(phase, Timestamp(1)) };
+            write.insert(name, &lamp, &origin()).expect("insert");
+        }
+        write.commit().expect("commit");
+    };
+    let (on, dim) = (Some(later::Phase::On), Some(later::Phase::Dim));
+    for (name, phase) in [("lit", on), ("dimmed", on), ("mended", dim), ("gone", dim)] {
+        set(&mut source, name, phase);
+    }
+    let early = entries_of(&mut source, LOCAL);
+    for (name, phase) in [("dimmed", dim), ("mended", on), ("gone", None)] {
+        set(&mut source, name, phase);
+    }
+    let entries = entries_of(&mut source, LOCAL);
+    let changes = changes_of(&entries);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let open = || SqliteState::open(Connection::open(dir.path().join("state.sqlite")).expect("file"), now::kinds()).expect("opens");
+    let mut state = open();
+    apply_all(&mut state, &early, &changes);
+    assert_eq!(unknown(&mut state), ["gone", "mended"]);
+    let (position, before) = (state.position(LOCAL).expect("position"), state.snapshot(LOCAL).expect("snapshot"));
+
+    apply_all(&mut state, &entries[early.len()..], &changes);
+    assert_eq!(unknown(&mut state), ["dimmed"]);
+    drop(state);
+    let mut state = open();
+    assert_eq!(unknown(&mut state), ["dimmed"]);
+
+    state.restore(LOCAL, position, &before, &Documents::default()).expect("restore");
+    assert_eq!(unknown(&mut state), ["gone", "mended"]);
 }
