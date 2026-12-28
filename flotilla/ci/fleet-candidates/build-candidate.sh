@@ -151,6 +151,7 @@ fi
 
 source_root="$PWD/sources"
 output_root="$PWD/dist"
+symbols_root="$PWD/symbols"
 bundle_name="fleet-candidate-$platform"
 bundle="$output_root/$bundle_name"
 if [[ "$PWD" == / || "$output_root" != "$PWD/dist" ]]; then
@@ -244,7 +245,7 @@ zig_version="$(read_cleat_toolchain_value "$cleat_root/tools/ghostty-toolchain.t
 test "$(zig version)" = "$zig_version"
 fi
 
-rm -rf "$output_root"
+rm -rf "$output_root" "$symbols_root"
 mkdir -p "$bundle/bin" "$bundle/lib"
 
 skills_bundle="$bundle/share/flotilla/skills"
@@ -350,7 +351,9 @@ if [[ "$builder" == buck ]]; then
     # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
     # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
     # (stdlib/guest-layers), so it links Ghostty's shared library.
-    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true)
+    # Line tables are for the symbols kept beside the bundle; nothing in it ships them.
+    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true
+      -c flotilla.line_tables=true)
   fi
   # Each output's Cargo name, beside the target that builds it.
   outputs=(
@@ -530,6 +533,18 @@ for sibling in ${siblings[@]+"${siblings[@]}"}; do
   install -m 0755 "$target_dir/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
 done
 install -m 0755 "$cleat_binary" "$bundle/bin/cleat"
+if [[ "$builder" == buck && "$platform" == linux-* ]]; then
+  # The whole flotillad, whose line tables name what a recording of the daemon's allocations saw
+  # (`flotilla allocations stop --symbols`). Stripping keeps the build id that pairs the two.
+  mkdir -p "$symbols_root"
+  gzip -c "$target_dir/release/flotillad" >"$symbols_root/flotillad.gz"
+  for program in "$bundle"/bin/*; do
+    # The published agent ships as its image holds it.
+    [[ "$program" == */drydock-agent && -n "$tools_image" ]] && continue
+    [[ "$(head -c 4 "$program" | tail -c 3)" == ELF ]] || continue
+    strip --strip-debug "$program"
+  done
+fi
 package_cleat_terminfo "$cleat_terminfo" "$bundle"
 
 # Buck links libghostty-vt statically on Darwin: no library to ship or point the binary at.
