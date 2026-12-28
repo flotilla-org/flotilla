@@ -137,6 +137,8 @@ mod front_door_publication;
 mod health;
 mod heartbeat;
 mod issue_tracker_credentials;
+#[cfg(unix)]
+mod late_hosts;
 mod memory_tests;
 mod message;
 mod periodic;

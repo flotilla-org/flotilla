@@ -3,13 +3,15 @@
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use flotilla_discovery_api::detectors::ask;
+use flotilla_discovery_api::detectors::{ask, parse_first_dotted_version, CommandDetector};
 use flotilla_discovery_api::provider_config::ProviderConfigView;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_discovery_api::Factory;
 use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
+use flotilla_discovery_api::{EnvironmentAssertion, HostDetector, NoAnswer};
+use flotilla_provider_runtime::EnvVars;
 
 use crate::environment::docker::DockerEnvironmentProvider;
 use crate::environment::docker_vessels::DockerVessels;
@@ -18,6 +20,33 @@ use crate::environment::EnvironmentProvider;
 use crate::environment::{agent::client::AgentLink, docker::DockerAgentSettings};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::CommandRunner;
+
+/// Finds the Docker CLI.
+pub fn docker_detector() -> CommandDetector {
+    CommandDetector::new("docker", &["--version"], parse_first_dotted_version)
+}
+
+/// The name a host's facts hold the Docker CLI's Buildx plugin under.
+pub const BUILDX: &str = "docker-buildx";
+
+/// Finds the Docker CLI's Buildx plugin, which builds images.
+pub struct BuildxDetector;
+
+#[async_trait]
+impl HostDetector for BuildxDetector {
+    fn describe(&self) -> String {
+        "docker buildx version".into()
+    }
+
+    fn binary(&self) -> Option<&str> {
+        Some(BUILDX)
+    }
+
+    async fn detect(&self, runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
+        let found = ask(runner, "docker", &["buildx", "version"]).await?;
+        Ok(found.map(|_| EnvironmentAssertion::binary(BUILDX, BUILDX)).into_iter().collect())
+    }
+}
 
 #[derive(Default)]
 pub struct DockerEnvironmentFactory {
@@ -79,6 +108,10 @@ impl Factory for DockerEnvironmentFactory {
         };
         if env.find_binary("docker").is_some() {
             return Ok(build());
+        }
+        // Its detector is asking, and tells what it finds.
+        if env.is_unanswered("docker") {
+            return Err(vec![env.lacks_binary("docker")]);
         }
         match ask(runner.as_ref(), "docker", &["--version"]).await {
             Ok(Some(_)) => Ok(build()),
