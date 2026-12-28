@@ -192,6 +192,7 @@ WM_HookTable:
   {window_popup_blur                            `B32` `WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity` `popup, rect, radius, opacity`}
   {window_popup_input                           `B32` `WM_Window popup, Rng2F32 *rects, U64 count` `popup, rects, count`}
   {window_popup_bounds                          `Rng2F32` `WM_Window owner` `owner`}
+  {window_set_text_input                        `void` `WM_Window window, WM_TextInput *input` `window, input`}
   {push_monitors_array                          `WM_MonitorArray` `Arena *arena` `arena`}
   {primary_monitor                              `WM_Monitor` `void` ` `}
   {name_from_monitor                            `String8` `Arena *arena, WM_Monitor monitor` `arena, monitor`}

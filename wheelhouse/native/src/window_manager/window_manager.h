@@ -261,6 +261,41 @@ struct WM_Event
   String8List strings;
 };
 
+// Something the system's text input writes in: a text field's text, or a
+// terminal's cursor. The system asks and writes whenever it pumps events, not
+// only during a frame. Offsets count UTF-16 units; a range whose min is
+// max_U64 is none, and an empty text has a count of 0. Rects and points are in
+// the window's client coordinates.
+typedef struct WM_TextInputState WM_TextInputState;
+struct WM_TextInputState
+{
+  U64 count;
+  Rng1U64 selected;
+  Rng1U64 marked; // half-typed text
+};
+
+typedef struct WM_TextInput WM_TextInput;
+struct WM_TextInput
+{
+  void *user; // names it: another user is another input
+  Rng2F32 caret; // as last drawn
+  WM_TextInputState (*state)(void *user);
+  // The text of what there is of `range`, which `actual` says; good until the
+  // input next changes.
+  String8 (*text)(void *user, Rng1U64 range, Rng1U64 *actual);
+  // The first line of `range`, and how much of it that is.
+  Rng2F32 (*rect)(void *user, Rng1U64 range, Rng1U64 *actual);
+  U64 (*index_at)(void *user, Vec2F32 pos);
+  // Finished text, over `replace`, else over the marked text, else over the
+  // selection.
+  void (*insert)(void *user, String8 text, Rng1U64 replace);
+  // Half-typed text, over the same. `selected`, and the `clause` being
+  // converted, are within `text`; empty text ends it.
+  void (*mark)(void *user, String8 text, Rng1U64 selected, Rng1U64 clause, Rng1U64 replace);
+  // Keeps the marked text as it stands.
+  void (*finish)(void *user);
+};
+
 typedef struct WM_EventList WM_EventList;
 struct WM_EventList
 {
@@ -479,6 +514,11 @@ internal B32            wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U
 // owner: the UI then places popups without fitting them, and the window
 // manager fits them with their adjustments (wm_window_popup_place).
 internal Rng2F32        wm_window_popup_bounds(WM_Window owner);
+// Gives the window's keys to `input`, or with 0 takes them from it. Called
+// every frame. An input that loses them is told to finish, so it must still
+// be there; one that is going takes itself away first. Window managers with no
+// text input of this kind ignore it and type with WM_EventKind_Text.
+internal void           wm_window_set_text_input(WM_Window window, WM_TextInput *input);
 
 ////////////////////////////////
 //~ One System's Own Entries

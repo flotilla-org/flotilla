@@ -86,6 +86,7 @@
 {
   if(window != 0)
   {
+    mac_wm_text_input_finish(window);
     window->lose_focus_requested = 1;
   }
 }
@@ -931,6 +932,7 @@ mac_wm_window_release(MAC_WM_Window *window)
   }
   MAC_WM_ContentView *content_view = (MAC_WM_ContentView *)[window->ns_window contentView];
   content_view->window = 0;
+  window->text_input = (WM_TextInput){0};
   DLLRemove(mac_wm_state->first_window, mac_wm_state->last_window, window);
   if(mac_wm_state->focused_window == window)
   {
@@ -1707,7 +1709,12 @@ wm_get_events(Arena *arena, B32 wait)
   for(;;)
   {
     U64 wait_begin_us = blocking ? now_time_us() : 0;
-    NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+    NSEventMask mask = !mac_wm_state->keys_held_for_frame ? NSEventMaskAny :
+                       NSEventMaskAny & ~(NSEventMaskKeyDown|NSEventMaskKeyUp|NSEventMaskFlagsChanged|
+                                          NSEventMaskLeftMouseDown|NSEventMaskLeftMouseUp|NSEventMaskLeftMouseDragged|
+                                          NSEventMaskRightMouseDown|NSEventMaskRightMouseUp|NSEventMaskRightMouseDragged|
+                                          NSEventMaskOtherMouseDown|NSEventMaskOtherMouseUp|NSEventMaskOtherMouseDragged);
+    NSEvent *event = [NSApp nextEventMatchingMask:mask
                                         untilDate:limit
                                            inMode:NSDefaultRunLoopMode
                                           dequeue:YES];
@@ -1789,6 +1796,15 @@ wm_get_events(Arena *arena, B32 wait)
         B32 is_release = (type == NSEventTypeKeyUp);
         B32 right_sided = 0;
         WM_Key key = mac_wm_key_from_key_code([event keyCode], &right_sided);
+        B32 types = 1;
+        if(is_release && mac_wm_state->text_input_key_held[key]) { mac_wm_state->text_input_key_held[key] = 0; break; }
+        if(!is_release)
+        {
+          B32 taken = mac_wm_text_input_key(window, event, &types);
+          if(key != WM_Key_Null) { mac_wm_state->text_input_key_held[key] = taken && !mac_wm_state->key_is_down[key]; }
+          if(taken) { break; }
+          mac_wm_state->keys_held_for_frame = mac_wm_text_input(window) != 0;
+        }
         WM_Event *wm_event = mac_wm_push_event(arena, &result, is_release ? WM_EventKind_Release : WM_EventKind_Press, window);
         wm_event->modifiers = mac_wm_modifiers_from_ns_flags([event modifierFlags]);
         wm_event->key = key;
@@ -1803,7 +1819,7 @@ wm_get_events(Arena *arena, B32 wait)
         if(key == WM_Key_Ctrl  && (wm_event->modifiers & WM_Modifier_Ctrl))  { wm_event->modifiers &= ~WM_Modifier_Ctrl; }
         if(key == WM_Key_Shift && (wm_event->modifiers & WM_Modifier_Shift)) { wm_event->modifiers &= ~WM_Modifier_Shift; }
         // Shortcut key presses must not also insert text into newly focused inputs.
-        if(type == NSEventTypeKeyDown &&
+        if(type == NSEventTypeKeyDown && types &&
            !([event modifierFlags] & (NSEventModifierFlagCommand|NSEventModifierFlagControl)))
         {
           WM_Event *before_text = result.last;
@@ -1914,6 +1930,7 @@ wm_get_events(Arena *arena, B32 wait)
           wm_event->key = key;
           wm_event->pos = pos;
           mac_wm_state->key_is_down[key] = !is_release;
+          mac_wm_state->keys_held_for_frame |= !is_release && mac_wm_text_input(window) != 0;
         }
       }break;
       case NSEventTypeMouseMoved:
@@ -1997,6 +2014,7 @@ wm_get_events(Arena *arena, B32 wait)
     event->window = node->window;
     event->string = push_str8_copy(arena, node->command_name);
     event->pos = node->pos;
+    mac_wm_state->keys_held_for_frame |= mac_wm_text_input(mac_wm_window_from_handle(node->window)) != 0;
     SLLStackPush(mac_wm_state->free_menu_command_node, node);
   }
   mac_wm_state->first_pending_menu_command = 0;

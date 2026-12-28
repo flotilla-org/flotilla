@@ -17,12 +17,15 @@
 #import <Foundation/NSURL.h>
 #import <AppKit/NSAccessibility.h>
 #import <AppKit/NSAlert.h>
+#import <AppKit/NSAttributedString.h>
 #import <AppKit/NSApplication.h>
 #import <AppKit/NSColor.h>
 #import <AppKit/NSCursor.h>
 #import <AppKit/NSDragging.h>
 #import <AppKit/NSEvent.h>
 #import <AppKit/NSGestureRecognizer.h>
+#import <AppKit/NSTextInputClient.h>
+#import <AppKit/NSTextInputContext.h>
 #import <AppKit/NSTouch.h>
 #import <AppKit/NSScroller.h>
 #import <AppKit/NSMenu.h>
@@ -130,6 +133,10 @@ struct MAC_WM_Finger
 }
 @end
 
+// mac_text_input.c
+@interface MAC_WM_ContentView (TextInput)<NSTextInputClient>
+@end
+
 @interface MAC_WM_MenuTarget : NSObject<NSMenuDelegate, NSApplicationDelegate>
 - (void)menuItemSelected:(id)sender;
 - (void)finishMenuTracking;
@@ -154,6 +161,12 @@ struct MAC_WM_Window
   Rng2F32 title_bar_client_areas[MAC_WM_TITLE_BAR_CLIENT_AREA_CAP];
   B32 close_requested;
   B32 lose_focus_requested;
+  // What the system's text input writes in, if its user is set; whether an
+  // input method has half-typed text in it; and whether it handed the key it
+  // was offered back, as a command.
+  WM_TextInput text_input;
+  B32 text_input_marked;
+  B32 text_input_command;
   // Popups (wm_window_popup_open) are not in the window list: their events
   // and lookups resolve to their owner.
   MAC_WM_Window *first_popup;
@@ -202,6 +215,10 @@ struct MAC_WM_State
   U64 touch_count;
   B32 pumping; // in wm_get_events
   B32 key_is_down[WM_Key_COUNT];
+  B32 text_input_key_held[WM_Key_COUNT]; // the text input took its press, and so its release
+  // A text input is written in as events are pumped, but a press or a click
+  // acts in the next frame: later ones wait in the queue for it.
+  B32 keys_held_for_frame;
   B32 suppress_reentrant_frame; // set during toggleFullScreen: - its synchronous notifications must not re-enter the frame hook
   NSAppleEventManagerSuspensionID quit_suspension; // the quit Apple Event, answered once teardown is done
   B32 popup_pointer_monitored;
@@ -251,6 +268,9 @@ internal WM_Modifiers mac_wm_modifiers_from_ns_flags(NSEventModifierFlags flags)
 internal WM_Key mac_wm_key_from_key_code(unsigned short key_code, B32 *right_sided_out);
 internal B32 mac_wm_event_type_should_send_to_nsapp_after_translation(NSEventType type);
 internal void mac_wm_push_text_events_from_ns_string(Arena *arena, WM_EventList *events, MAC_WM_Window *window, NSString *string);
+internal WM_TextInput *mac_wm_text_input(MAC_WM_Window *window);
+internal void mac_wm_text_input_finish(MAC_WM_Window *window);
+internal B32 mac_wm_text_input_key(MAC_WM_Window *window, NSEvent *event, B32 *types_out);
 internal WM_Event *mac_wm_push_event(Arena *arena, WM_EventList *events, WM_EventKind kind, MAC_WM_Window *window);
 
 #endif // MAC_WINDOW_MANAGER_H

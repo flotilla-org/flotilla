@@ -188,6 +188,7 @@ WM_Key_COUNT,
 #define wm_window_popup_blur WM_HOOK_NAME(window_popup_blur)
 #define wm_window_popup_input WM_HOOK_NAME(window_popup_input)
 #define wm_window_popup_bounds WM_HOOK_NAME(window_popup_bounds)
+#define wm_window_set_text_input WM_HOOK_NAME(window_set_text_input)
 #define wm_push_monitors_array WM_HOOK_NAME(push_monitors_array)
 #define wm_primary_monitor WM_HOOK_NAME(primary_monitor)
 #define wm_name_from_monitor WM_HOOK_NAME(name_from_monitor)
@@ -246,6 +247,7 @@ internal Rng2F32 wm_window_popup_rect(WM_Window popup);\
 internal B32 wm_window_popup_blur(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
 internal B32 wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count);\
 internal Rng2F32 wm_window_popup_bounds(WM_Window owner);\
+internal void wm_window_set_text_input(WM_Window window, WM_TextInput *input);\
 internal WM_MonitorArray wm_push_monitors_array(Arena *arena);\
 internal WM_Monitor wm_primary_monitor(void);\
 internal String8 wm_name_from_monitor(Arena *arena, WM_Monitor monitor);\
@@ -304,6 +306,7 @@ Rng2F32 (*window_popup_rect)(WM_Window popup);\
 B32 (*window_popup_blur)(WM_Window popup, Rng2F32 rect, F32 radius, F32 opacity);\
 B32 (*window_popup_input)(WM_Window popup, Rng2F32 *rects, U64 count);\
 Rng2F32 (*window_popup_bounds)(WM_Window owner);\
+void (*window_set_text_input)(WM_Window window, WM_TextInput *input);\
 WM_MonitorArray (*push_monitors_array)(Arena *arena);\
 WM_Monitor (*primary_monitor)(void);\
 String8 (*name_from_monitor)(Arena *arena, WM_Monitor monitor);\
@@ -362,6 +365,7 @@ wm_##prefix##_window_popup_rect,\
 wm_##prefix##_window_popup_blur,\
 wm_##prefix##_window_popup_input,\
 wm_##prefix##_window_popup_bounds,\
+wm_##prefix##_window_set_text_input,\
 wm_##prefix##_push_monitors_array,\
 wm_##prefix##_primary_monitor,\
 wm_##prefix##_name_from_monitor,\

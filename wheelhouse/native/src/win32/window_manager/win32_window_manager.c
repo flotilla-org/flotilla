@@ -1781,6 +1781,11 @@ wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
   return 0;
 }
 
+internal void
+wm_window_set_text_input(WM_Window window, WM_TextInput *input)
+{
+}
+
 internal Rng2F32
 wm_window_popup_bounds(WM_Window owner_handle)
 {

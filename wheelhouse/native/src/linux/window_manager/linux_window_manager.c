@@ -1123,6 +1123,11 @@ wm_window_popup_input(WM_Window popup, Rng2F32 *rects, U64 count)
   return 0;
 }
 
+internal void
+wm_window_set_text_input(WM_Window window, WM_TextInput *input)
+{
+}
+
 internal B32
 lnx_wm_read_cardinals(Window window, Atom property, long offset, long count, unsigned long *out)
 {
