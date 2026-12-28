@@ -580,7 +580,11 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         Some(self)
     }
 
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String> {
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        _opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, super::EnvironmentProvisionError> {
         let image = match self.class {
             DummyEnvironmentClass::Container => {
                 &spec.docker.as_ref().filter(|_| spec.host_direct.is_none()).ok_or("dummy provider requires legacy image inputs")?.image
@@ -1561,7 +1565,8 @@ mod tests {
     }
 
     async fn provision(provider: &DummyEnvironmentProvider, id: &str) -> Result<EnvironmentHandle, String> {
-        let prepared = provider.prepare(&docker_spec("dummy/crew:latest"), &PrepareOpts::default()).await?;
+        let prepared =
+            provider.prepare(&docker_spec("dummy/crew:latest"), &PrepareOpts::default()).await.map_err(|error| error.to_string())?;
         provider
             .provision(
                 EnvironmentId::new(id),

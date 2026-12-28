@@ -6387,6 +6387,13 @@
             ],
             "description": "The configured [`ProviderConfiguration::storage_host`]."
           },
+          "time_limits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TimeLimit"
+            },
+            "description": "How long the declarer may take over an operation, where it says: see [`time_limit`]."
+          },
           "ways_in": {
             "type": [
               "array",
@@ -7386,6 +7393,24 @@
       },
       "String": {
         "type": "string"
+      },
+      "TimeLimit": {
+        "type": "object",
+        "description": "How long one `operation` of a provider may take. A module declares what its\nown settings allow; drydockd declares what it allows in all, its own steps\nincluded, and that is how long a client waits for the answer.",
+        "required": [
+          "operation",
+          "seconds"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "Timestamp": {
         "type": "string",

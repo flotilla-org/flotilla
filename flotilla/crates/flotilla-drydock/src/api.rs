@@ -44,7 +44,8 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
             let (kind, reason) = match &error {
                 ProtocolError::NotFound { reason, .. } => (ProtocolErrorKind::NotFound, reason.clone()),
                 ProtocolError::Refused { reason } => (ProtocolErrorKind::Refused, reason.clone()),
-                // Deliberately coarse: the adapter acts only on these two kinds. Any
+                ProtocolError::Unavailable { reason, .. } => (ProtocolErrorKind::Unavailable, reason.clone()),
+                // Deliberately coarse: the adapter acts only on these kinds. Any
                 // other error is reported by its description, never matched on.
                 _ => (ProtocolErrorKind::Other, String::new()),
             };
@@ -52,6 +53,8 @@ pub fn api_error(error: drydock::client::Error) -> ApiError {
         }
         Error::NotReady(readiness) => ApiError::NotReady(readiness.to_string()),
         Error::ReadinessTimeout(readiness) => ApiError::ReadinessTimeout(readiness.to_string()),
+        // The request may have reached drydockd, which may still be doing it.
+        Error::Timeout(_) | Error::Transport(_) => ApiError::Unanswered(error.to_string()),
         other => ApiError::Other(other.to_string()),
     }
 }

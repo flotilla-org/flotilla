@@ -365,6 +365,9 @@ pub struct ProviderDeclaration {
     pub capabilities: Capabilities,
     pub readiness: Readiness,
     pub rate_limits: Vec<RateLimit>,
+    /// How long the declarer may take over an operation, where it says: see [`time_limit`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub time_limits: Vec<TimeLimit>,
     pub ports: Ports,
     /// The ways the vendor offers to hear about environments; absent when
     /// the provider's host did not declare them.
@@ -478,6 +481,32 @@ pub struct RateLimit {
     pub operation: String,
     pub requests: u32,
     pub period_seconds: u64,
+}
+/// How long one `operation` of a provider may take. A module declares what its
+/// own settings allow; drydockd declares what it allows in all, its own steps
+/// included, and that is how long a client waits for the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct TimeLimit {
+    pub operation: String,
+    pub seconds: u64,
+}
+impl TimeLimit {
+    pub fn new(operation: &str, seconds: u64) -> Self {
+        Self { operation: operation.to_owned(), seconds }
+    }
+}
+/// The operations that make, move or stop something, and so may outlast a
+/// call that only reads state.
+pub const LONG_OPERATIONS: [&str; 8] = ["prepare", "provision", "reach", "suspend", "pause", "resume", "export", "files"];
+/// How long a long operation may take where nothing declares longer.
+pub const LONG_OPERATION_SECONDS: u64 = 600;
+/// How long `operation` may take at a declarer of `declared`: at least
+/// [`LONG_OPERATION_SECONDS`] for one of the [`LONG_OPERATIONS`]; none for an
+/// ordinary call nothing is declared of.
+pub fn time_limit(declared: &[TimeLimit], operation: &str) -> Option<std::time::Duration> {
+    let long = LONG_OPERATIONS.contains(&operation).then_some(LONG_OPERATION_SECONDS);
+    let declared = declared.iter().filter(|limit| limit.operation == operation).map(|limit| limit.seconds).max();
+    long.max(declared).map(std::time::Duration::from_secs)
 }
 /// `parent_not_ready`: the instance's parent is not ready, and `reason` is
 /// the parent's readiness; nothing reaches the instance's endpoint until it is.

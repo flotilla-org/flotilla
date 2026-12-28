@@ -1,8 +1,6 @@
 //! One configured provider: readiness, admission, credential rejection and budgets.
 use super::*;
 
-const LONG_CALL: std::time::Duration = std::time::Duration::from_secs(600);
-
 pub(super) struct Authentication {
     pub(super) credentials: Credentials,
     pub(super) generation: u64,
@@ -128,15 +126,6 @@ impl Gate {
             Self::Feed => "feed",
         }
     }
-    /// Long mutations keep the deadline the Daemon gave its POST routes.
-    fn deadline(self, ordinary: std::time::Duration) -> std::time::Duration {
-        match self {
-            Self::Prepare | Self::Provision | Self::Reach | Self::Suspend | Self::Pause | Self::Resume | Self::Export | Self::Files => {
-                LONG_CALL.max(ordinary)
-            }
-            _ => ordinary,
-        }
-    }
     /// Calls whose interruption can leave vendor side effects.
     fn mutates(self) -> bool {
         matches!(
@@ -214,6 +203,21 @@ impl Instance {
     async fn refresh_readiness_with(&self, credentials: &Credentials) {
         let _ = tokio::time::timeout(self.request_timeout, self.provider.refresh_readiness(credentials)).await;
     }
+    /// How long a call of `operation` may take. What the module declares is its
+    /// own long step's; an ordinary call's time is added for the rest.
+    fn deadline(&self, operation: &str) -> std::time::Duration {
+        let declared = self
+            .provider
+            .time_limits()
+            .into_iter()
+            .map(|limit| TimeLimit { seconds: limit.seconds.saturating_add(self.request_timeout.as_secs()), ..limit });
+        time_limit(&declared.collect::<Vec<_>>(), operation).map_or(self.request_timeout, |limit| limit.max(self.request_timeout))
+    }
+    /// The deadline of each operation a client must hear the end of, so that it
+    /// waits longer: the long ones, and a destroy.
+    pub(super) fn time_limits(&self) -> Vec<TimeLimit> {
+        LONG_OPERATIONS.iter().chain(&["destroy"]).map(|operation| TimeLimit::new(operation, self.deadline(operation).as_secs())).collect()
+    }
     /// An ordinary call ends at its deadline; the provider outcome is then unknown.
     /// Calls are never retried here: an `Unavailable` mutation may have happened.
     /// A `credential` is used instead of the held one, for this call only: it
@@ -226,7 +230,7 @@ impl Instance {
         Fut: std::future::Future<Output = std::result::Result<T, E>> + Send,
     {
         use tracing::Instrument;
-        let deadline = gate.deadline(self.request_timeout);
+        let deadline = self.deadline(gate.name());
         tokio::time::timeout(deadline, self.call_with_budget(gate, false, credential, f))
             .instrument(tracing::info_span!("provider_route", provider = %self.name, route = gate.name()))
             .await

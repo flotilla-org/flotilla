@@ -722,6 +722,14 @@ impl Provider for HyperV {
             ..Capabilities::default()
         }
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![
+            TimeLimit::new("prepare", self.settings.build_seconds),
+            TimeLimit::new("provision", self.settings.start_seconds),
+            TimeLimit::new("suspend", self.settings.save_seconds),
+            TimeLimit::new("resume", self.settings.start_seconds),
+        ]
+    }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
     }

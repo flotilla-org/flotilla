@@ -491,6 +491,9 @@ impl Provider for Runtime {
     fn operations(&self) -> Operations<'_> {
         Operations { exec: Some(self), files: Some(self), suspend_resume: Some(self), quota: Some(self), ..Operations::default() }
     }
+    fn time_limits(&self) -> Vec<TimeLimit> {
+        vec![TimeLimit::new("prepare", self.settings.build_poll_seconds.saturating_mul(self.settings.build_polls.into()))]
+    }
     fn rate_limits(&self) -> Vec<RateLimit> {
         self.settings.rate_limits.clone().unwrap_or_else(|| vec![RateLimit { operation: "*".into(), requests: 3000, period_seconds: 60 }])
     }

@@ -1739,7 +1739,7 @@ impl flotilla_environment::environment::EnvironmentProvider for GatedStartupEnvi
         &self,
         _spec: &flotilla_resources::EnvironmentSpec,
         _opts: &flotilla_environment::environment::PrepareOpts,
-    ) -> Result<flotilla_environment::environment::PreparedEnvironment, String> {
+    ) -> Result<flotilla_environment::environment::PreparedEnvironment, flotilla_environment::environment::EnvironmentProvisionError> {
         Err("unused".into())
     }
     async fn provision(

@@ -502,11 +502,14 @@ pub enum EnvironmentProvisionError {
     Failed(String),
     /// A retained backing needs another setup attempt, regardless of spec kind.
     RetryAdoption(String),
+    /// The provider gave no answer, or said it could not serve the request now. It may still
+    /// have made the environment: asking again under the same id finds that one.
+    Unanswered(String),
 }
 impl std::fmt::Display for EnvironmentProvisionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Failed(message) | Self::RetryAdoption(message) => f.write_str(message),
+            Self::Failed(message) | Self::RetryAdoption(message) | Self::Unanswered(message) => f.write_str(message),
         }
     }
 }
@@ -566,7 +569,11 @@ pub trait EnvironmentProvider: Send + Sync {
     fn agent_readiness(&self) -> Option<tokio::sync::broadcast::Receiver<EnvironmentId>> {
         None
     }
-    async fn prepare(&self, spec: &flotilla_resources::EnvironmentSpec, _opts: &PrepareOpts) -> Result<PreparedEnvironment, String>;
+    async fn prepare(
+        &self,
+        spec: &flotilla_resources::EnvironmentSpec,
+        _opts: &PrepareOpts,
+    ) -> Result<PreparedEnvironment, EnvironmentProvisionError>;
     async fn provision(
         &self,
         id: EnvironmentId,

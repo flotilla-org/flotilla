@@ -1837,7 +1837,7 @@ async fn preparation_pulls_only_pinned_registry_content() {
     let absent = super::contract_tests::docker_provider(Arc::new(QueuedRunner::new([Err("not held".into()), Err("not published".into())])));
     opts.prepared_auth = test_registry_auth("/private/operation-auth");
     let error = absent.prepare(&spec, &opts).await.err().expect("pull failed");
-    assert!(error.starts_with("pinned image pull failed:"));
+    assert!(error.to_string().starts_with("pinned image pull failed:"));
     let absent_after_pull = super::contract_tests::docker_provider(Arc::new(QueuedRunner::new([
         Err("not held".into()),
         Ok("pulled".into()),
@@ -1845,7 +1845,7 @@ async fn preparation_pulls_only_pinned_registry_content() {
     ])));
     opts.prepared_auth = test_registry_auth("/private/operation-auth");
     assert_eq!(
-        absent_after_pull.prepare(&spec, &opts).await.err().expect("verify failed"),
+        absent_after_pull.prepare(&spec, &opts).await.err().expect("verify failed").to_string(),
         "pinned image pull succeeded but digest is not present"
     );
 }
@@ -1931,7 +1931,7 @@ async fn docker_refuses_unsupported_requested_guest_before_execution() {
         let runner = Arc::new(RecordingRunner::new_ok("held"));
         let provider = super::contract_tests::docker_provider(runner.clone());
         let result = provider.prepare(&pinned_spec(), &super::PrepareOpts { platform: Some(platform.clone()), ..Default::default() }).await;
-        assert!(result.err().expect("unsupported target").contains(&format!("guest platform {platform}")));
+        assert!(result.err().expect("unsupported target").to_string().contains(&format!("guest platform {platform}")));
         assert!(runner.calls().is_empty());
     }
 }
@@ -1946,7 +1946,7 @@ async fn a_mutable_tag_is_refused_before_any_docker_call() {
     docker.image = "registry.example/crew:latest".into();
     docker.image_build_ref = None;
     let error = provider.prepare(&spec, &Default::default()).await.err().expect("mutable tag");
-    assert!(error.contains("mutable tags are unsupported"), "{error}");
+    assert!(error.to_string().contains("mutable tags are unsupported"), "{error}");
     assert!(runner.calls().is_empty());
 }
 
