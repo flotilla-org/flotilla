@@ -227,9 +227,13 @@ including quarantined records, prevent reclamation.
 Each environment provider is swept on its own: one that cannot list its
 environments stops no other's sweep. A drydockd also lists sandboxes the
 account's other clients made (a person's own `drydock` launches), under labels
-of their choosing, so on a drydock provider only an environment this home still
-records, ended, is reclaimed; any other label is left alone. Ended records stay
-for seven days.
+of their choosing. drydockd records them all as its local caller's, flotillad's
+included, so on a drydock provider only an environment this home recorded is
+reclaimed: one whose record has ended, or was since archived (seven days after
+it ended), which the home's log remembers for good. Any other label is left
+alone. A home whose store was lost, or restored from another home's snapshot,
+no longer knows what it archived before, and leaves those environments: remove
+them with `drydock`.
 
 Inventory failures appear every retry in the canonical structured log with
 `orphan environment sweep failed; will retry`, the host identity, and the error.
