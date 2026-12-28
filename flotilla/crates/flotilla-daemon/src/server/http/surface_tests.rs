@@ -947,6 +947,53 @@ impl flotilla_core::in_process::memory_tables::MemoryTable for Fragile {
     }
 }
 
+/// A table of the host's own with a row per store at one address.
+struct PerStore(tokio::sync::watch::Sender<u64>);
+
+const SHARED_ADDRESS: &str = "project:flotilla/convoy:shared";
+
+impl flotilla_core::in_process::memory_tables::MemoryTable for PerStore {
+    fn description(&self) -> flotilla_schema::TableSet {
+        let mut layout = flotilla_schema::Layout::description("per_store");
+        layout.key(|layout| {
+            layout.column("address", flotilla_schema::ColumnType::Text, true);
+            layout.address();
+            layout.column("store", flotilla_schema::ColumnType::Text, true);
+        });
+        layout.finish()
+    }
+    fn rows(&self) -> Result<(Vec<flotilla_protocol::table::Row>, u64), String> {
+        let row =
+            |store: &str| flotilla_protocol::table::Row::from([("address".into(), json!(SHARED_ADDRESS)), ("store".into(), json!(store))]);
+        Ok((vec![row("first"), row("second")], *self.0.borrow()))
+    }
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.subscribe()
+    }
+}
+
+// Behaviour: a read of one address answers with every row a table lists there.
+#[tokio::test]
+async fn a_read_of_one_address_keeps_every_row_listed_there() {
+    let daemon = Daemon::start().await;
+    daemon.daemon.install_memory_table(Arc::new(PerStore(tokio::sync::watch::Sender::new(1))));
+    for (also, stores) in [("", &["first", "second"][..]), ("%20%26%26%20store%20%3D%3D%20%22second%22", &["second"])] {
+        let path = format!("/tables/per_store/rows?where=address%20%3D%3D%20%22{SHARED_ADDRESS}%22{also}");
+        let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+        request.extensions_mut().insert(CallerAuth::Bearer);
+        let response = daemon.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+        let read: Vec<String> = (body.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()))
+            .map(|line| serde_json::from_slice::<Value>(line).unwrap())
+            .flat_map(|message| message["rows"].as_array().cloned().unwrap_or_default())
+            .map(|row| row["store"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(read, stores);
+    }
+}
+
 // Behaviour: a subscription whose source fails for good is ended aloud, after the
 // `resync` that says why, while the connection and its other subscriptions live on; the client may
 // then subscribe again.
