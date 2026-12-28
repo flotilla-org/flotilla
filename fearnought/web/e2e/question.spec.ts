@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { open } from "./demo";
+import { drawn, open } from "./demo";
 
 test("a question is answered through its form, and an approval by its button", async ({ page }) => {
   await open(page, "question");
@@ -44,6 +44,7 @@ test("a question is answered once, or again if the answer couldn't be sent", asy
   const submit = page.getByRole("button", { name: "Submit" });
   await letters.check();
   await other.fill("scripts");
+  await expect(submit).toBeEnabled();
   // Twice before a frame can disable it.
   await submit.evaluate((button: HTMLButtonElement) => {
     button.click();
@@ -62,4 +63,43 @@ test("a question is answered once, or again if the answer couldn't be sent", asy
   await submit.click();
   const [first, second, ...more] = await answers();
   expect([second, more]).toEqual([first, []]);
+});
+
+test("a question answered as the stream starts over takes no second answer", async ({ page }) => {
+  await open(page, "question");
+  const restart = () =>
+    page.evaluate(() => {
+      const { conversations, jsonl, widget } = window.demo;
+      const all = conversations.question();
+      const asked = all.slice(0, all.findIndex((event) => event.type === "RunFinished") + 1);
+      const { threadId } = asked.at(-1)!;
+      // The Hello apart, as it may be drawn before what it says is coming.
+      widget()!.append(jsonl([{ type: "Hello", contract: 2, threadId, snapshot: { earlierItems: 0, oldestSeq: 1 } }]));
+      return new Promise<void>((resolve) =>
+        requestAnimationFrame(() => {
+          widget()!.append(jsonl(asked.filter((event) => event.type !== "Hello")));
+          resolve();
+        }),
+      );
+    });
+  await page.evaluate(() => {
+    const answers: string[] = [];
+    Object.assign(window, { answers });
+    window.demo.widget()!.update({ onAnswer: (input) => answers.push(input) });
+  });
+  const answers = () => page.evaluate(() => (window as unknown as { answers: string[] }).answers);
+  const letters = page.getByRole("radio", { name: /Two letters/ });
+  await letters.check();
+  await page.getByRole("textbox", { name: "Other" }).last().fill("scripts");
+  await page.getByRole("button", { name: "Submit" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Answer sent" })).toBeVisible();
+
+  await restart();
+  await drawn(page);
+  await expect(letters).toBeDisabled();
+  await expect(page.getByRole("status").filter({ hasText: "Answer sent" })).toBeVisible();
+
+  await page.evaluate(([input]) => window.demo.widget()!.answerFailed(input!), await answers());
+  await expect(letters).toBeEnabled();
+  expect(await answers()).toHaveLength(1);
 });
