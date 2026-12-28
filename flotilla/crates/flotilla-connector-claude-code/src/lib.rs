@@ -204,7 +204,7 @@ impl SessionLog for Transcripts {
             "user" => (PromptFate::TakenUp { queued: line["promptSource"] == "queued" }, &line["message"]["content"]),
             _ => return None,
         };
-        let text = text_of(content).map(|text| unpasted(&text));
+        let text = text_of(content).map(|text| unpasted(&text).to_owned());
         // Without its text, a lone `remove` does not say which prompt left; `popAll` is of them all.
         if text.is_none() && (!queue_operation || line["operation"] == "remove") {
             return None;
@@ -245,12 +245,12 @@ fn text_of(content: &Value) -> Option<String> {
 
 /// `text` without the `pasted_content` tags put around a long paste, whose closing tag repeats the
 /// opening one's id.
-fn unpasted(text: &str) -> String {
+fn unpasted(text: &str) -> &str {
     let inner = || {
         let (id, rest) = text.trim().strip_prefix("<pasted_content id=\"")?.split_once("\">")?;
         rest.strip_suffix(&format!("</pasted_content id=\"{id}\">"))
     };
-    inner().unwrap_or(text).to_owned()
+    inner().unwrap_or(text)
 }
 
 #[cfg(test)]

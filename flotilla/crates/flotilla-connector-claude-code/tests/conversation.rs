@@ -196,6 +196,24 @@ fn a_turns_start_and_end_are_said() {
     );
 }
 
+// A prompt that is one paste is read without the tags Claude Code puts around it; one with a paste in
+// it, or tags that do not match, stays as written.
+#[test]
+fn a_pasted_prompt_is_read_without_its_tags() {
+    let said = |text: &str| {
+        let events = line(serde_json::json!({"type": "user", "uuid": "u", "message": {"content": text}}));
+        events.into_iter().find_map(|event| match event {
+            Event::TextMessageContent(content) => Some(content.delta),
+            _ => None,
+        })
+    };
+    let paste = "<pasted_content id=\"a1\">\nOne.\n\nTwo.\n</pasted_content id=\"a1\">";
+    assert_eq!(said(&format!("\n\n{paste}\n")).as_deref(), Some("One.\n\nTwo."));
+    for text in [format!("Look: {paste}"), paste.replace("</pasted_content id=\"a1\">", "</pasted_content id=\"b2\">")] {
+        assert_eq!(said(&text), Some(text));
+    }
+}
+
 // A call's result is sent though its call is further back, a shell's still as one; output past the
 // cap is cut at a character and says how much there was, and where.
 #[test]

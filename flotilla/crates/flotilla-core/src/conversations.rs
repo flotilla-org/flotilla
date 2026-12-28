@@ -24,7 +24,7 @@ pub struct Watched {
     pub events: BoxStream<'static, Result<Event, String>>,
 }
 
-/// Why a conversation is not served.
+/// Why a conversation is not served, said for the person reading it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unserved {
     UnknownSession(String),
@@ -34,6 +34,8 @@ pub enum Unserved {
     /// It could not be read now, and may be later.
     Unavailable(String),
     Unreadable(String),
+    /// It has ended, and nothing of it was kept.
+    NotSaved(String),
     /// Its crew runs at this home, which can serve it.
     At(String),
 }

@@ -281,7 +281,11 @@ impl Thread {
             let id = self.block_id(&message_id);
             let tag = leading_tag(text);
             match class {
-                Class::Prompt => self.message(Role::User, &id, text, None),
+                Class::Prompt => {
+                    let inner = crate::unpasted(text);
+                    let inner = if inner.len() < text.len() { inner.trim_matches('\n') } else { text };
+                    self.message(Role::User, &id, inner, None);
+                }
                 Class::Sdk => {
                     let origin = attribution(&json!({"kind": "sdk", "name": "Flotilla"}), []);
                     self.message(Role::System, &id, text, Some(origin));

@@ -12,7 +12,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_core::owner_calls::{Called, HomeAnswer, OwnerCalls};
+use flotilla_core::owner_calls::{Called, HomeAnswer, NoAnswer, OwnerCalls};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     result_set::{front_door_home, FLEET_HEADER},
@@ -72,16 +72,15 @@ impl OwnerCalls for FrontDoorCalls {
         }
     }
 
-    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, String> {
-        let daemon = self.daemon.upgrade().ok_or("the daemon is shutting down")?;
+    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, NoAnswer> {
+        let daemon = self.daemon.upgrade().ok_or_else(|| NoAnswer::Unreachable("the daemon is shutting down".into()))?;
+        let named = daemon.home_named(home).await;
         if let Some(theirs) = daemon.home_hosts_versions(home).await {
-            Interface::Hosts.agree(theirs, "this host", &daemon.home_named(home).await).map_err(|refusal| refusal.to_string())?;
+            Interface::Hosts.agree(theirs, "this host", &named).map_err(|refusal| NoAnswer::Incompatible(refusal.to_string()))?;
         }
-        let door = self.doors.door(home).await?;
-        match get(&door, target, accept, daemon.fleet_name()).await {
-            Ok(answer) => Ok(answer),
-            Err(reason) => Err(format!("{}: {reason}", door_of(&daemon.home_named(home).await, home))),
-        }
+        let door = self.doors.door(home).await.map_err(NoAnswer::Unreachable)?;
+        let answer = get(&door, target, accept, daemon.fleet_name()).await;
+        answer.map_err(|reason| NoAnswer::Unreachable(format!("{}: {reason}", door_of(&named, home))))
     }
 
     async fn name_of(&self, home: &str) -> Option<String> {

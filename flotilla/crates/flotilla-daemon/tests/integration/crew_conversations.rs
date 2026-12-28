@@ -340,7 +340,7 @@ async fn a_crew_on_another_host_is_followed_through_that_host() {
     assert!(broke.is_some(), "a stream cut off does not close as one that ended");
     let (status, why) = refused(&there, crew.address.as_str(), "").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{why}");
-    assert!(why.contains("here"), "{why}");
+    assert!(why.contains("Cannot reach here, where this crew runs.") && !why.contains(&hosts.here.home()), "{why}");
 }
 
 /// How long the store takes to refuse a crew's last lines, its session not yet ended.
@@ -427,6 +427,77 @@ async fn a_log_saved_in_part_is_read_whole_at_the_host_that_ran_it() {
     TestDaemon::cut(&hosts.here, &hosts.there).await;
     let (saved, broke) = Viewer::open(&there, &crew, "").await.rest().await;
     assert_eq!((texts(&items(&saved)), cut_short(&saved), broke), (said(0..3), true, None));
+}
+
+// Nothing is kept of a finished crew: its host has no store, and its vessel is gone. One that was
+// following, or comes back after what it had, is told the end is missing; any other is refused, in
+// words for a person.
+#[tokio::test(start_paused = true)]
+async fn a_conversation_that_was_not_saved_ends_for_who_had_it_and_is_refused_to_others() {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let door = Door::of(&daemon);
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let crew = Crew::of(&daemon, &daemon.home(), &convoy).await;
+    crew.writes(&daemon, &turn(0));
+    let mut viewer = Viewer::open(&door, &crew, "").await;
+    let last = viewer.until("answer-0").await.last().expect("an event").seq();
+    assert!(daemon.end_crew(&convoy, "coder"));
+    crew.ended(&daemon).await;
+    crew.loses_its_files(&daemon).await;
+
+    let back = Viewer::open(&door, &crew, &format!("?after={last}")).await;
+    assert_eq!(back.snapshot, None);
+    let (left, broke) = back.rest().await;
+    assert!(broke.is_none() && cut_short(&left) && left.len() == 2 && left[0].seq() > last, "{left:?}, {broke:?}");
+    let again = Viewer::open(&door, &crew, &format!("?after={}", left[1].seq())).await;
+    assert_eq!(again.rest().await, (Vec::new(), None), "it is told once");
+    for query in ["", "?before=99"] {
+        let (status, why) = refused(&door, crew.address.as_str(), query).await;
+        assert_eq!((status, why.contains("\"not_saved\"")), (StatusCode::INTERNAL_SERVER_ERROR, true), "{why}");
+        assert!(why.contains("The coder of ") && why.contains("has ended, and its conversation was not saved."), "{why}");
+        assert!(!why.contains(&crew.session) && !why.contains(&daemon.home()), "{why}");
+    }
+}
+
+// What flotilla delivers is told from what a person types, as Claude Code writes each: a prompt,
+// one it wraps as a paste, and one put into a turn under way.
+#[tokio::test(start_paused = true)]
+async fn a_delivered_message_is_shown_as_its_senders() {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let door = Door::of(&daemon);
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let crew = Crew::of(&daemon, &daemon.home(), &convoy).await;
+    let prompt = |id: &str, text: &str| json!({"type": "user", "uuid": id, "origin": {"kind": "human"}, "message": {"role": "user", "content": text}});
+    let paste = |text: &str| format!("\n\n<pasted_content id=\"d1\">\n{text}\n</pasted_content id=\"d1\">\n");
+    let queued = json!({"type": "attachment", "uuid": "queued", "attachment": {
+        "type": "queued_command", "origin": {"kind": "human"}, "prompt": paste("[from flotilla (system) · turn rules · re PR #7]\n\nLook.")}});
+    crew.writes(
+        &daemon,
+        &[
+            prompt("typed", "Mine."),
+            prompt("peer", "[from aide/aide (peer) · reply expected]\n\nDone."),
+            prompt("operator", &paste("[from the operator (supervisor)]\n\nGo on.")),
+            queued,
+        ],
+    );
+    let events = Viewer::open(&door, &crew, "").await.until("queued").await;
+    let said = |id: &str| {
+        let start = events.iter().find_map(|event| match event {
+            Event::TextMessageStart(start) if start.message_id == id => Some(json!([start.role, start.origin])),
+            _ => None,
+        });
+        let text = events.iter().find_map(|event| match event {
+            Event::TextMessageContent(content) if content.message_id == id => Some(content.delta.clone()),
+            _ => None,
+        });
+        (start.expect("a message"), text.expect("its text"))
+    };
+    assert_eq!(said("typed"), (json!(["user", null]), "Mine.".into()));
+    let peer = json!({"kind": "peer", "name": "aide/aide", "relation": "peer", "expects": "reply"});
+    assert_eq!(said("peer"), (json!(["system", peer]), "Done.".into()));
+    assert_eq!(said("operator"), (json!(["user", {"kind": "human", "relation": "supervisor"}]), "Go on.".into()));
+    let rules = json!({"kind": "orchestrator", "name": "flotilla", "relation": "system", "rule": "turn rules", "subject": "PR #7"});
+    assert_eq!(said("queued"), (json!(["system", rules]), "Look.".into()));
 }
 
 // What cannot be shown is refused with its reason: a session nobody has, one that has started no

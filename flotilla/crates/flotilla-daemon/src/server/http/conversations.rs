@@ -10,11 +10,12 @@ use axum::{
 };
 use conversation_events::Event;
 use flotilla_address::Address;
-use flotilla_core::{conversations::Unserved, in_process::InProcessDaemon};
+use flotilla_core::{conversations::Unserved, in_process::InProcessDaemon, owner_calls::NoAnswer};
 use flotilla_protocol::versions::{Interface, HEADER};
 use futures::{stream, StreamExt};
 use rigging_http_wire::{self as wire, Encoding};
 use std::{collections::HashMap, io};
+use tracing::info;
 
 use super::{fleet_refusal, CallerAuth, RouterState};
 
@@ -50,11 +51,16 @@ pub(super) async fn events(
     let Ok(after) = seq(query.get("after")) else { return refuse(StatusCode::BAD_REQUEST, "bad_request", "after takes a seq") };
     let address = match session.parse::<Address>() {
         Ok(address) => address,
-        Err(error) => return refuse(StatusCode::NOT_FOUND, "unknown_session", &format!("no session {session}: {error}")),
+        Err(error) => {
+            return refuse(StatusCode::NOT_FOUND, "unknown_session", {
+                info!(%session, %error, "a conversation was asked for by no address");
+                "There is no such crew here."
+            })
+        }
     };
     let reader = state.daemon.as_ref().and_then(|daemon| Some((daemon, daemon.conversations()?)));
     let Some((daemon, conversations)) = reader else {
-        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "this host reads no conversations yet");
+        return refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "This host is still starting. Try again in a moment.");
     };
     let target = uri.path_and_query().map_or(uri.path(), |target| target.as_str());
     let refused = match before {
@@ -86,9 +92,10 @@ pub(super) async fn events(
         Unserved::Unsupported(why) => refuse(StatusCode::NOT_IMPLEMENTED, "not_served", &why),
         Unserved::Unavailable(why) => refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &why),
         Unserved::Unreadable(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "unreadable", &why),
+        Unserved::NotSaved(why) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "not_saved", &why),
         // A host asks only the home it finds the session at, so none passes on what another asks.
-        Unserved::At(home) if matches!(caller, CallerAuth::Host(_)) => {
-            refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", &format!("the session is at home {home}"))
+        Unserved::At(_) if matches!(caller, CallerAuth::Host(_)) => {
+            refuse(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "This crew ran on another host.")
         }
         Unserved::At(home) => relayed(daemon, &home, target, &headers)
             .await
@@ -96,14 +103,31 @@ pub(super) async fn events(
     }
 }
 
-/// The answer of `home`, where the crew runs, to the same request.
+/// The answer of `home`, where the crew runs, to the same request; else why there is none, for the
+/// person asking.
 async fn relayed(daemon: &InProcessDaemon, home: &str, target: &str, headers: &HeaderMap) -> Result<Response, String> {
     let accept = wire::accept(headers).unwrap_or("*/*");
-    let answer = daemon.owner_calls()?.get(home, target, accept).await?;
+    let named = daemon.home_named(home).await;
+    // A home nothing here names is called by its id.
+    let host = if named == home { "the host this crew runs on" } else { named.as_str() };
+    let calls = daemon.owner_calls().map_err(|error| {
+        info!(%home, %error, "a conversation was not read at its home");
+        format!("This crew runs on {host}, which cannot be reached from here.")
+    })?;
+    let answer = calls.get(home, target, accept).await.map_err(|why| {
+        info!(%home, ?why, "a conversation was not read at its home");
+        match why {
+            NoAnswer::Unreachable(_) => format!("Cannot reach {host}, where this crew runs. Try again once it is back."),
+            NoAnswer::Incompatible(_) => {
+                format!("This crew runs on {host}, whose version of flotilla does not work with this host's. Update the older one.")
+            }
+        }
+    })?;
     let status = StatusCode::from_u16(answer.status).map_err(|error| error.to_string())?;
     // The caller was let in here: what that home refuses is this host, or a route its build lacks.
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::CONFLICT) {
-        return Err(format!("{} does not serve this host its conversations ({status})", daemon.home_named(home).await));
+        info!(%home, %status, "a conversation was refused to this host by its home");
+        return Err(format!("This crew runs on {host}, which does not let this host read it. Its flotilla may be older."));
     }
     let mut response = streamed(&answer.content_type, Body::from_stream(answer.body));
     *response.status_mut() = status;

@@ -39,6 +39,14 @@ pub struct HomeAnswer {
     pub body: BoxStream<'static, io::Result<Bytes>>,
 }
 
+/// Why another home gave no answer to a read, said for the log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoAnswer {
+    Unreachable(String),
+    /// The two hosts speak no common version.
+    Incompatible(String),
+}
+
 /// The way to another home.
 #[async_trait]
 pub trait OwnerCalls: Send + Sync {
@@ -48,7 +56,7 @@ pub trait OwnerCalls: Send + Sync {
 
     /// GETs `target`, a path and query, at `home`, accepting `accept`; an error says why there is no
     /// answer. Dropping its body ends the read there.
-    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, String>;
+    async fn get(&self, home: &str, target: &str, accept: &str) -> Result<HomeAnswer, NoAnswer>;
 
     /// The name this host's way there gives `home`, for when no Host record of it is held.
     async fn name_of(&self, _home: &str) -> Option<String> {
