@@ -57,8 +57,8 @@ use std::{
 use flotilla_address::Template;
 use flotilla_schema::{
     adapt::{Adapter, AsColumns, AsOptionalFrozen, AsOptionalInterned},
-    Address, ColumnOf, Described, Edge as StoredEdge, EdgeError, Freezable, Frozen, Part, Position, Records, RecordsFull, RecordsOf, Rule,
-    State, Stored, Text, Timestamp,
+    Address, Arg, Cell, ColumnOf, Described, Edge as StoredEdge, EdgeError, Freezable, Frozen, IndexQuery, KindSpec, Part, Position,
+    Records, RecordsFull, RecordsOf, Rule, State, Stored, Text, Timestamp,
 };
 use serde::{Deserialize, Serialize};
 
@@ -447,22 +447,19 @@ impl<'de> Deserialize<'de> for AdmissionBytes {
 impl ConvoySpec {
     /// Every launch in `project` at every home, ended or not: the leading column of `by_launch`,
     /// ordered by name launched, then launch.
-    pub fn of_project(project: &Address) -> flotilla_schema::IndexQuery<ConvoySpec> {
-        let values = || Ok(vec![flotilla_schema::key_value::<Address>(project)?]);
-        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "by_launch", values())
+    pub fn of_project<'q>(project: impl Arg<'q, Address>) -> IndexQuery<'q, ConvoySpec> {
+        IndexQuery::new(<Self as KindSpec>::CODE, "by_launch", project.cell().map(|project| [project].into()))
     }
 
     /// The convoys holding `branch` of `repository`: through [`HeldBranch`]'s `by_branch` index.
-    pub fn holding_branch(repository: &str, branch: &str) -> flotilla_schema::IndexQuery<ConvoySpec> {
-        let values = vec![flotilla_schema::interned_value(&Text::from(repository)), flotilla_schema::interned_value(&Text::from(branch))];
-        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "by_branch", Ok(values))
+    pub fn holding_branch<'q>(repository: &'q str, branch: &'q str) -> IndexQuery<'q, ConvoySpec> {
+        IndexQuery::new(<Self as KindSpec>::CODE, "by_branch", Ok([Cell::Str(repository), Cell::Str(branch)].into()))
     }
 
     /// The convoys holding a link of `subject`, an unlinked one included: through
     /// [`SubjectLink`]'s `by_subject` index, each convoy once.
-    pub fn linked_to(subject: &Address) -> flotilla_schema::IndexQuery<ConvoySpec> {
-        let values = || Ok(vec![flotilla_schema::key_value::<Address>(subject)?]);
-        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "by_subject", values())
+    pub fn linked_to<'q>(subject: impl Arg<'q, Address>) -> IndexQuery<'q, ConvoySpec> {
+        IndexQuery::new(<Self as KindSpec>::CODE, "by_subject", subject.cell().map(|subject| [subject].into()))
     }
 }
 

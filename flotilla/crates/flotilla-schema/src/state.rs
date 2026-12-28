@@ -14,6 +14,7 @@ use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
     history::Labelled,
     layout::Layout,
+    read::STATE_COLUMNS,
     time::Timestamp,
     traits::{Columns, StateData},
     value::{Hash, Row, Value},
@@ -49,6 +50,7 @@ impl<E: Labelled> Labelled for State<E> {
 /// each column datum as a state field of its own whose `datum_of` is the label field.
 impl<E: StateData> Columns for State<E> {
     const TABLES: usize = E::TABLES;
+    const COLUMNS: usize = STATE_COLUMNS + E::COLUMNS;
 
     fn layout(layout: &mut Layout, name: &str, required: bool) {
         layout.field(name, true, |layout| {

@@ -175,6 +175,16 @@ impl Codec {
         self.retired.iter().any(|code| code.as_str() == kind)
     }
 
+    /// What kind `kind` is called, when this build knows it.
+    pub(crate) fn name(&self, kind: KindCode) -> Option<&str> {
+        self.kinds.get(&kind).map(|sql| sql.kind.as_str())
+    }
+
+    /// How many tables `kind` has.
+    pub(crate) fn table_count(&self, kind: KindCode) -> usize {
+        self.kinds.get(&kind).map_or(0, |sql| sql.tables.len())
+    }
+
     pub(crate) fn closed(&self, kind: KindCode) -> bool {
         self.kinds.get(&kind).is_some_and(|sql| sql.unread.is_some())
     }

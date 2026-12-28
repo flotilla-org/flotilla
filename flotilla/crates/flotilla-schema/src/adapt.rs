@@ -23,6 +23,8 @@ use crate::{
 #[doc(hidden)]
 pub trait Adapter<F> {
     const TABLES: usize;
+    /// Columns the field declares on its owner's row.
+    const COLUMNS: usize;
     /// Explicit intern annotations supply their domain; other shapes use `None` and their
     /// type's own layout (including intrinsic domains on addresses and name-only references).
     fn layout(layout: &mut Layout, name: &str, required: bool, domain: Option<Code>);
@@ -38,6 +40,7 @@ pub struct AsColumns;
 
 impl<F: Columns> Adapter<F> for AsColumns {
     const TABLES: usize = F::TABLES;
+    const COLUMNS: usize = F::COLUMNS;
 
     fn layout(layout: &mut Layout, name: &str, required: bool, _domain: Option<Code>) {
         F::layout(layout, name, required);
@@ -66,6 +69,7 @@ pub struct AsInterned;
 
 impl<F: Intern> Adapter<F> for AsInterned {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, required: bool, domain: Option<Code>) {
         layout.column(name, ColumnType::Interned(domain.expect("interned columns declare a domain")), required);
@@ -100,6 +104,7 @@ pub struct AsOptionalInterned;
 
 impl<T: Intern> Adapter<Option<T>> for AsOptionalInterned {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, _required: bool, domain: Option<Code>) {
         layout.column(name, ColumnType::Interned(domain.expect("interned columns declare a domain")), false);
@@ -133,6 +138,7 @@ pub struct AsOptionalFlat;
 
 impl<T: Flat> Adapter<Option<T>> for AsOptionalFlat {
     const TABLES: usize = T::TABLES;
+    const COLUMNS: usize = T::COLUMNS;
 
     fn layout(layout: &mut Layout, name: &str, _required: bool, _domain: Option<Code>) {
         layout.optional(|layout| T::layout(layout, name, true));
@@ -172,6 +178,7 @@ pub struct AsFrozen;
 
 impl<T: Freezable> Adapter<Frozen<T>> for AsFrozen {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, required: bool, _domain: Option<Code>) {
         layout.column(name, ColumnType::Frozen, required);
@@ -206,6 +213,7 @@ pub struct AsOptionalFrozen;
 
 impl<T: Freezable> Adapter<Option<Frozen<T>>> for AsOptionalFrozen {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     // Always nullable: `None` is a stored NULL, whatever the enclosing field's requirement.
     fn layout(layout: &mut Layout, name: &str, _required: bool, _domain: Option<Code>) {
@@ -240,6 +248,7 @@ pub struct AsCbor;
 
 impl<T: Cbor> Adapter<T> for AsCbor {
     const TABLES: usize = 0;
+    const COLUMNS: usize = 1;
 
     fn layout(layout: &mut Layout, name: &str, required: bool, _domain: Option<Code>) {
         layout.column(name, ColumnType::Cbor, required);
@@ -281,6 +290,7 @@ pub struct AsChild;
 
 impl<T: Element> Adapter<Vec<T>> for AsChild {
     const TABLES: usize = 1 + T::TABLES;
+    const COLUMNS: usize = 0;
 
     fn layout(layout: &mut Layout, name: &str, _required: bool, _domain: Option<Code>) {
         layout_list::<T>(layout, name, TableRole::Child);
@@ -313,6 +323,7 @@ macro_rules! keyed_tables {
     ($adapter:ty, $role:expr) => {
         impl<K: KeyColumn + Ord, V: Element> Adapter<BTreeMap<K, V>> for $adapter {
             const TABLES: usize = 1 + V::TABLES;
+            const COLUMNS: usize = 0;
 
             fn layout(layout: &mut Layout, name: &str, _required: bool, _domain: Option<Code>) {
                 layout.table(name, $role, |layout| {
@@ -354,6 +365,7 @@ macro_rules! keyed_tables {
 
         impl<K: KeyColumn + Ord> Adapter<BTreeSet<K>> for $adapter {
             const TABLES: usize = 1;
+            const COLUMNS: usize = 0;
 
             fn layout(layout: &mut Layout, name: &str, _required: bool, _domain: Option<Code>) {
                 layout.table(name, $role, |layout| layout.key(|layout| K::layout(layout, "value", true)));
@@ -405,6 +417,7 @@ macro_rules! records_adapter {
     ($adapter:ty, $role:expr) => {
         impl<T: Element> Adapter<Records<T>> for $adapter {
             const TABLES: usize = 1 + T::TABLES;
+            const COLUMNS: usize = 0;
 
             fn layout(layout: &mut Layout, name: &str, _required: bool, _domain: Option<Code>) {
                 layout.table(name, $role, |layout| {

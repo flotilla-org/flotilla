@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_schema::{Described, Stored, Text};
+use flotilla_schema::{Arg, Cell, CodeEnum, Described, IndexQuery, KindSpec, Stored, Text};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -128,15 +128,19 @@ pub enum Realisation {
 impl VesselSpec {
     /// The live leases on `host`, of realisation `of` alone or of every realisation: through
     /// `live_by_host_realisation`, or its `host` prefix.
-    pub fn live_on(host: &Host, of: Option<Realisation>) -> flotilla_schema::IndexQuery<VesselSpec> {
-        let values = || {
-            let mut values = vec![flotilla_schema::interned_value(host)];
-            if let Some(of) = of {
-                values.push(flotilla_schema::key_value(&of)?);
-            }
-            Ok(values)
+    pub fn live_on(host: &Host, of: Option<Realisation>) -> IndexQuery<'_, VesselSpec> {
+        let host = Cell::Str(&host.0);
+        let eq = match of {
+            Some(of) => [host, Cell::Code(of.code().tag())].into(),
+            None => [host].into(),
         };
-        flotilla_schema::IndexQuery::new(<Self as flotilla_schema::KindSpec>::CODE, "live_by_host_realisation", values())
+        IndexQuery::new(<Self as KindSpec>::CODE, "live_by_host_realisation", Ok(eq))
+    }
+
+    /// Every launch of `convoy`'s works, a work's together in launch order: the leading column of
+    /// `by_launch`.
+    pub fn of_convoy<'q>(convoy: impl Arg<'q, ConvoyId>) -> IndexQuery<'q, VesselSpec> {
+        IndexQuery::new(<Self as KindSpec>::CODE, "by_launch", convoy.cell().map(|convoy| [convoy].into()))
     }
 
     /// The lease the vessel was created with.

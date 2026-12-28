@@ -23,7 +23,6 @@ use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHo
 use flotilla_engine_store::stream::{Service, Watermark};
 use flotilla_engine_store::{
     plain::{PendingChange, PlainLog},
-    views::Views,
     watch::EngineWatch,
     StoreLog,
 };
@@ -64,15 +63,17 @@ use flotilla_resources::{
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
     ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
-use flotilla_schema::{Address, Frozen, Kind, NewChange, Records, State, Timestamp};
+use flotilla_schema::{read::EngineRead, Address, Frozen, Kind, NewChange, Records, State, Timestamp};
+use flotilla_schema_sqlite_testkit::{engine::resource, on_both_states, states::BothStates};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
         agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason, StartedBy},
         awaiting_reply::{Awaited, AwaitingReplySpec},
         convoy::{
-            Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, Deliver, Keep,
-            Link, LinkSource, Priority, Progress, PromiseId, PromiseSource, Reject, Seat, SeatName, Submit, VesselClass,
+            Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, ConvoySpec,
+            ConvoyState, Deliver, Keep, Link, LinkSource, Priority, Progress, PromiseId, PromiseSource, Reject, Seat, SeatName, Submit,
+            VesselClass,
         },
         message::{DropReason, MessageRef, MessageState},
         vessel::{VesselKind, VesselSpec},
@@ -219,7 +220,8 @@ impl Fixture {
             world.projects.put(&Ref::new(project().as_str()), ());
             world.authority.put(&Ref::new("granted"), true);
         });
-        let launch = admit(&convoys, request(document), Timestamp(1_000_000));
+        let role = document.ensure_admission.as_ref().map_or_else(String::new, |ensure| ensure.role.clone());
+        let launch = admit(&convoys, ConvoyRequest { role, ..request(document) }, Timestamp(1_000_000));
         Fixture { service, convoys, launch }
     }
 
@@ -228,9 +230,15 @@ impl Fixture {
     }
 
     fn holds_of(&self, launch: &str) -> BTreeSet<String> {
-        let convoy = self.convoys.launch(launch).expect("the log reads").expect("launch");
-        let read = Views::of(&self.service.store()).and_then(|views| views.read()).expect("views");
-        holds(&read, &convoy, HOME).expect("holds")
+        let registry = stored::decided_registry().expect("registry");
+        let mut states = self.service.with_reader(|store| Ok(BothStates::of(store, &registry))).expect("the store reads");
+        let mut answers = Vec::new();
+        on_both_states!(&mut states, |_backend, read| {
+            let convoy = read.get::<ConvoySpec>(launch, HOME).expect("the convoy reads").expect("launch");
+            answers.push(holds(read, &convoy).expect("holds"));
+        });
+        assert_eq!(answers[0], answers[1], "both states answer alike");
+        answers.remove(0)
     }
 
     fn seat(&self) -> Address {
@@ -793,6 +801,39 @@ async fn a_role_with_no_open_run_holds_only_its_newest() {
     }
     let held: Vec<bool> = runs.iter().map(|run| fixture.holds_of(run).contains("standing-role:ensure-coder")).collect();
     assert_eq!(held, [false, false, true]);
+}
+
+// Behaviour: a standing role's open run replaces its ended one before its crew has started; until
+// then nothing holds it that its crew would.
+#[tokio::test]
+async fn an_open_run_whose_crew_has_not_started_replaces_the_ended_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::standing(&dir, "ensure-coder");
+    fixture.abandon();
+    assert_eq!(fixture.holds(), BTreeSet::from(["standing-role:ensure-coder".to_owned()]));
+
+    let ended = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch");
+    let spec = ConvoySpec {
+        launch_of: "convoy-waiting".into(),
+        role: Some("coder".into()),
+        workflow_ref: None,
+        kinds: None,
+        wanted: ended.spec().admission.clone(),
+        admission: None,
+        seats: Records::new(),
+        promises: Records::new(),
+        ..ended.spec().clone()
+    };
+    let waiting: Resource<Convoy> =
+        resource(spec, State::new(ConvoyState::Open { retired_duties: Default::default() }, Timestamp(5_000_000)));
+    let written = fixture.service.with_store(|store| {
+        let mut write = store.write()?;
+        write.insert("convoy-waiting#9", &waiting, &NewChange::new("test", Timestamp(5_000_000)))?;
+        write.commit()
+    });
+    written.expect("written");
+    assert_eq!(fixture.holds(), BTreeSet::new());
+    assert_eq!(fixture.holds_of("convoy-waiting#9"), BTreeSet::new());
 }
 
 // Behaviour (#5459, #5361): an ended standing run that owes its starter's session the news of its end

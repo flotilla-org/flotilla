@@ -536,9 +536,10 @@ impl ViewRead {
             .find(kind, query.index())
             .ok_or_else(|| flotilla_schema_sqlite::StoreError::UnknownIndex { kind, index: query.index().to_owned() })?;
         let eq = query.eq().map_err(|error| flotilla_schema_sqlite::StoreError::Stream(error.to_string()))?;
+        let eq: Vec<Value> = eq.iter().map(|cell| Value::from(*cell)).collect();
         let mut rows: Vec<(&IndexRow, &Arc<Partition>)> = Vec::new();
         for partition in partitions {
-            rows.extend(partition.index_rows(kind, index, eq).map(|row| (row, partition)));
+            rows.extend(partition.index_rows(kind, index, &eq).map(|row| (row, partition)));
         }
         rows.sort_by(|(left, _), (right, _)| (&left.key, left.arrival).cmp(&(&right.key, right.arrival)));
         let mut seen = std::collections::BTreeSet::new();
