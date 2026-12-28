@@ -372,4 +372,6 @@ internal void uishell_register_shell_cmd_packs(void);
 
 internal B32 uishell_is_edit_command(String8 name);
 internal B32 uishell_edit_command_enabled(String8 name, RD_WindowState *ws);
+// The edit commands no longer reach `user`, a View's state about to be freed.
+internal void uishell_edit_owner_forget(void *user);
 #endif // SHELL_COMMANDS_H

@@ -554,14 +554,7 @@ uishell_terminal_runtime_release(void *data)
   UIShell_TerminalViewState *tv = data;
   if(tv == 0) { return; }
   uishell_terminal_clipboard_unregister(tv);
-  for(RD_WindowState *ws = rd_state ? rd_state->first_window_state : &rd_nil_window_state;
-      ws && ws != &rd_nil_window_state; ws = ws->order_next)
-  {
-    if(ws->ui && ws->ui->edit_owner_user == tv)
-    {
-      ui_clear_edit_owner(ws->ui);
-    }
-  }
+  uishell_edit_owner_forget(tv);
   uishell_terminal_preview_dequeue(&uishell_terminal_preview_starts, &tv->preview_start);
   uishell_terminal_preview_dequeue(&uishell_terminal_preview_updates, &tv->preview_update);
   B32 owns_provider = !tv->daemon_backend;
