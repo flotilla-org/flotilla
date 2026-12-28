@@ -692,6 +692,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-stream",
  "serde_json",
  "tokio",
 ]
@@ -2442,6 +2443,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tender-client",
+ "tender-types",
  "tokio",
 ]
 
@@ -3132,9 +3135,9 @@ dependencies = [
  "insta",
  "libc",
  "reqwest 0.13.5",
+ "rigging-http-client",
  "rigging-process",
  "rigging-stream",
- "rigging-tls",
  "serde",
  "serde_json",
  "serde_yml",
@@ -12026,6 +12029,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
+ "tender-client",
  "tender-types",
  "tokio",
  "wheelhouse-core",

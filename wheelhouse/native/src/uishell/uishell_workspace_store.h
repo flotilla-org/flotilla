@@ -32,9 +32,10 @@ struct UIShell_ViewSpec
   // core opens those through a command.
   String8 cleat_scope, cleat_name, cleat_socket, cleat_session;
   String8 cleat_transport, cleat_host, cleat_runtime_root, cleat_daemon;
-  // An agent thread (WHEELHOUSE_SLOT_AGENT_SESSION), watched at `endpoint`,
-  // on this machine, or over ssh on `agent_host` when `agent_transport` is
-  // "ssh". A local one's transport and host are empty.
+  // An agent thread (WHEELHOUSE_SLOT_AGENT_SESSION), watched at `endpoint`: a
+  // socket on this machine, whose transport is empty, or a Tender publication
+  // when `agent_transport` is "tender". A View saved over ssh, which nothing
+  // reads any more, has "ssh" and `agent_host`.
   String8 agent_thread, agent_transport, agent_host;
   // A state document (#700): by key of the thread host Slot `relative_to`
   // shows (WHEELHOUSE_SLOT_HOST_DOCUMENT), or of the agent thread above

@@ -5,11 +5,12 @@ use std::env::var_os;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use fearnought_client::Route;
 use reqwest::header::ACCEPT;
 use reqwest::{Method, Request, Url};
 use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
 use serde_json::{from_slice, Map, Value};
-use tender_types::paths::{binding_path, runtime_dir_from_env};
+use tender_types::paths::runtime_dir_from_env;
 use tender_types::PublicationId;
 use tokio::runtime::Builder;
 
@@ -100,12 +101,12 @@ impl Crew {
         }
     }
 
-    /// Where its vessel's server is reached from here: Tender's Binding of its
-    /// publication, whichever host the vessel is on.
-    pub fn socket(&self) -> Result<PathBuf, String> {
-        let publication = self.publication.as_ref().ok_or_else(|| format!("{} names no publication", self.address()))?;
-        let runtime = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
-        Ok(binding_path(&runtime, publication))
+    /// Its vessel's server, whichever host the vessel is on: the publication it is
+    /// served as.
+    pub fn route(&self) -> Result<Route, String> {
+        let publication = self.publication.clone().ok_or_else(|| format!("{} names no publication", self.address()))?;
+        let tender = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
+        Ok(Route::Publication { tender, publication })
     }
 }
 

@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use crate::slots::{ArrangementCommit, ArrangementDoc, Panel, SlotInfo};
-use crate::suggested_layout::{CleatTransport, CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
+use crate::suggested_layout::{CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
 use crate::versioned::CommitError;
 use crate::workspace_id::WorkspaceId;
 use crate::Sidebar;
@@ -73,15 +73,7 @@ impl Sidebar {
     /// Commit `sync` for `workspace`: each tab's spec to its slot, the slots
     /// of tabs the user closed removed, then the document over a stale
     /// generation. Fails only for a workspace the core doesn't know.
-    /// `binding_socket` is the Local Endpoint of a Tender publication, a
-    /// scope and name, on this machine: a View shows a binding's slot as a
-    /// session there.
-    pub fn sync_workspace(
-        &mut self,
-        workspace: WorkspaceId,
-        sync: &WorkspaceSync,
-        binding_socket: BindingSocket<'_>,
-    ) -> Result<Synced, String> {
+    pub fn sync_workspace(&mut self, workspace: WorkspaceId, sync: &WorkspaceSync) -> Result<Synced, String> {
         let slots = self.slots(workspace)?;
         let stored = self.arrangement(workspace)?;
         let mut follows = vec![Follows::Unchanged; sync.tabs.len()];
@@ -90,7 +82,7 @@ impl Sidebar {
         for (tab, follows) in sync.tabs.iter().zip(&mut follows) {
             let Some(spec) = &tab.spec else { continue };
             let slot = slots.iter().find(|slot| slot.key == tab.key);
-            match edit(slot, tab, spec, binding_socket) {
+            match edit(slot, tab, spec) {
                 Edit::Pin => match self.pin_slot(workspace, &tab.key) {
                     Ok(_) => *follows = Follows::No,
                     Err(error) => errors.push(error),
@@ -142,9 +134,7 @@ enum Edit {
     Set(Result<ViewSpec, String>, RebindPolicy),
 }
 
-pub type BindingSocket<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
-
-fn edit(slot: Option<&SlotInfo>, tab: &SyncTab, spec: &Result<ViewSpec, String>, binding_socket: BindingSocket<'_>) -> Edit {
+fn edit(slot: Option<&SlotInfo>, tab: &SyncTab, spec: &Result<ViewSpec, String>) -> Edit {
     if let Some(slot) = slot {
         if matches!(slot.spec.content, Content::HostDocument { .. }) && !tab.docked {
             return Edit::Pin;
@@ -152,7 +142,7 @@ fn edit(slot: Option<&SlotInfo>, tab: &SyncTab, spec: &Result<ViewSpec, String>,
         if follows_provider(slot) && !tab.overridden {
             return Edit::Follow;
         }
-        if spec.as_ref().is_ok_and(|spec| shown(spec, binding_socket) == shown(&slot.spec, binding_socket)) {
+        if spec.as_ref().is_ok_and(|spec| shown(spec) == shown(&slot.spec)) {
             return Edit::Keep;
         }
     }
@@ -171,28 +161,13 @@ pub fn follows_provider(slot: &SlotInfo) -> bool {
         || matches!(slot.spec.content, Content::ProviderFacet { .. } | Content::HostDocument { .. } | Content::Selection { .. })
 }
 
-/// `spec` as a View shows it: a command as the line it runs, an agent's
-/// binding as a session at its socket here, with no role (a View has none)
-/// and no empty presentation.
-fn shown(spec: &ViewSpec, binding_socket: BindingSocket<'_>) -> ViewSpec {
-    let session = |scope: &str, name: &str| binding_socket(scope, name).unwrap_or_default();
+/// `spec` as a View shows it: a command as the line it runs, with no role (a
+/// View has none) and no empty presentation.
+fn shown(spec: &ViewSpec) -> ViewSpec {
     let content = match &spec.content {
         Content::Local(LocalRecipe::Command { line, cwd }) => {
             Content::Local(LocalRecipe::Command { line: CommandLine::Shell(line.shell_line()), cwd: cwd.clone() })
         }
-        Content::Local(LocalRecipe::AgentBinding { scope, name, thread }) => Content::Local(LocalRecipe::AgentSession {
-            transport: CleatTransport::Local,
-            host: String::new(),
-            endpoint: session(scope, name),
-            thread: thread.clone(),
-        }),
-        Content::Local(LocalRecipe::AgentBindingDocument { scope, name, thread, key }) => Content::Local(LocalRecipe::AgentDocument {
-            transport: CleatTransport::Local,
-            host: String::new(),
-            endpoint: session(scope, name),
-            thread: thread.clone(),
-            key: key.clone(),
-        }),
         content => content.clone(),
     };
     ViewSpec { content, presentation: spec.presentation.clone().filter(|p| !p.is_empty()), role: None }

@@ -268,7 +268,7 @@ fn refusal(why: String) -> String {
     match (body["error"].as_str(), body.get("by")) {
         (Some("answered"), Some(by)) => format!("it was already answered: {by}"),
         (Some(error), _) => error.to_owned(),
-        _ => format!("no answer from its server: {why}"),
+        _ => format!("its server gave nothing: {why}"),
     }
 }
 
@@ -278,8 +278,8 @@ fn socket(target: &str) -> Option<PathBuf> {
     (path.is_absolute() || target.starts_with(['.', '/', '\\'])).then_some(path)
 }
 
-fn open(socket: PathBuf) -> Result<Endpoint, String> {
-    Endpoint::open(&Route::Local(socket)).map_err(|error| error.to_string())
+fn open(route: Route) -> Result<Endpoint, String> {
+    Endpoint::open(&route).map_err(|error| error.to_string())
 }
 
 /// The running crews `target` names, or why there is none.
@@ -306,7 +306,7 @@ struct Conversation {
 impl Target {
     fn conversation(&self) -> Result<Conversation, String> {
         if let Some(socket) = socket(&self.target) {
-            let endpoint = open(socket)?;
+            let endpoint = open(Route::Local(socket))?;
             let thread = match &self.thread {
                 Some(thread) => thread.clone(),
                 None => sole(endpoint.threads().map_err(refusal)?)?,
@@ -320,7 +320,7 @@ impl Target {
         };
         let thread = self.thread.clone().or_else(|| crew.thread.clone());
         let thread = thread.ok_or_else(|| format!("{}'s conversation is still starting", crew.address()))?;
-        Ok(Conversation { endpoint: open(crew.socket()?)?, thread })
+        Ok(Conversation { endpoint: open(crew.route()?)?, thread })
     }
 
     fn tail(&self, items: u32) -> Result<(Conversation, Tail), String> {
@@ -455,7 +455,7 @@ fn listed(endpoint: &Endpoint, crew: Option<String>, threads: &[Thread], main: T
 
 fn list_crew(crew: &Crew, all: bool) -> Vec<Listed> {
     let mut main = Thread { thread_id: crew.thread.clone().unwrap_or_default(), ..Thread::default() };
-    let read = crew.socket().and_then(open).and_then(|endpoint| {
+    let read = crew.route().and_then(open).and_then(|endpoint| {
         crew.thread.as_ref().ok_or("its conversation is still starting")?;
         let threads = endpoint.threads().map_err(refusal)?;
         Ok((endpoint, threads))
@@ -472,7 +472,7 @@ fn list_crew(crew: &Crew, all: bool) -> Vec<Listed> {
 fn list(args: &List) -> Done {
     let found = match args.target.as_deref().and_then(socket) {
         Some(socket) => {
-            let endpoint = open(socket)?;
+            let endpoint = open(Route::Local(socket))?;
             let threads = endpoint.threads().map_err(refusal)?;
             let mains = threads.iter().filter(|thread| thread.parent.is_none()).cloned();
             mains.flat_map(|main| listed(&endpoint, None, &threads, main, args.all)).collect::<Vec<_>>()
