@@ -184,7 +184,7 @@ pub fn subscriber<W>(
     filter: tracing_subscriber::EnvFilter,
     traces: &SdkTracerProvider,
     log: W,
-) -> impl Subscriber + Send + Sync + for<'a> LookupSpan<'a>
+) -> impl for<'a> LookupSpan<'a> + Subscriber + Send + Sync
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
