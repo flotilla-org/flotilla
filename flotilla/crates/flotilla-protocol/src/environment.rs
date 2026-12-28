@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf, str::FromStr};
+use std::{borrow::Cow, fmt, path::PathBuf, str::FromStr};
 
 use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,13 @@ impl FromStr for EnvironmentId {
     }
 }
 
+flotilla_schema::shaped_as_text!(
+    EnvironmentId,
+    flotilla_schema::shape::Meaning::Plain,
+    |id| Cow::Owned(id.canonical_string()),
+    |text: String| text.parse::<EnvironmentId>()
+);
+
 /// Specification for how to provision a sandbox environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvironmentSpec {
@@ -176,7 +183,7 @@ impl<'de> Deserialize<'de> for ImageSource {
 }
 
 /// Identifier for a built container image.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Shaped)]
 #[serde(transparent)]
 pub struct ImageId(String);
 
@@ -197,7 +204,7 @@ impl fmt::Display for ImageId {
 }
 
 /// Lifecycle status of a sandbox environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped)]
 pub enum EnvironmentStatus {
     Building,
     Starting,
@@ -226,7 +233,7 @@ pub enum EnvironmentKind {
 }
 
 /// Runtime information about a visible managed environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, flotilla_schema::Shaped)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EnvironmentInfo {
     Direct {
@@ -429,14 +436,14 @@ token_env_vars: []
 }
 
 /// Hard limits in bytes; `swap_bytes` excludes RAM (unlike Docker's CLI flag).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 pub struct EnvironmentMemoryLimits {
     pub memory_bytes: u64,
     pub swap_bytes: u64,
 }
 
 /// Persisted evidence, shared by environment, vessel, convoy and explain.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Shaped, HeapBytes)]
 pub struct EnvironmentRuntimeObservation {
     /// Inspected CPU configuration; absent in previous-generation records (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -466,7 +473,7 @@ pub struct EnvironmentRuntimeObservation {
     pub exit_code: Option<i64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Shaped, HeapBytes)]
 pub struct EnvironmentTermination {
     pub exit_code: i32,
     /// Inferred from the conventional 128+signal exit status, not waitpid evidence.
@@ -478,7 +485,7 @@ pub struct EnvironmentTermination {
     pub evidence: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Shaped, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum EnvironmentExitCause {
     CgroupOom,

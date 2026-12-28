@@ -7,7 +7,7 @@
 //! order are frozen; evolution is additive only (new kinds, new optional
 //! `?key=value` parameters).
 
-use std::{collections::BTreeMap, fmt, str::FromStr};
+use std::{borrow::Cow, collections::BTreeMap, fmt, str::FromStr};
 
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS, NON_ALPHANUMERIC};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
@@ -301,6 +301,13 @@ impl<'de> Deserialize<'de> for ViewAddress {
         s.parse().map_err(de::Error::custom)
     }
 }
+
+flotilla_schema::shaped_as_text!(
+    ViewAddress,
+    flotilla_schema::shape::Meaning::Plain,
+    |address| Cow::Owned(address.to_string()),
+    |text: String| text.parse::<ViewAddress>()
+);
 
 #[cfg(test)]
 mod tests {
