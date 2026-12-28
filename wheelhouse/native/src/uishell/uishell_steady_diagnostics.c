@@ -163,7 +163,7 @@ uishell_steady_drag(UIShell_SteadyDiagnostic *d, char *name, UI_Key key, Axis2 a
   d->divider = key;
   d->mouse = center_2f32(divider->rect);
   d->mouse.v[axis] = floor_f32(mix_1f32(divider->rect.p0.v[axis], divider->rect.p1.v[axis]-1, at));
-  F32 start = d->mouse.v[axis];
+  F32 start = d->mouse.v[axis], from = center_2f32(divider->rect).v[axis];
   MemoryZeroArray(d->slots);
   uishell_steady_frames(d, 20);
   uishell_steady_note(d, 0, 0);
@@ -211,10 +211,50 @@ uishell_steady_drag(UIShell_SteadyDiagnostic *d, char *name, UI_Key key, Axis2 a
   uishell_steady_frame(d, UI_EventKind_Release);
   d->mouse = v2f32(-10000, -10000);
   uishell_steady_frames(d, 20);
+  F32 home = center_2f32(uishell_steady_box(d, key)->rect).v[axis] - from;
   if(shot) { write_data_list_to_file_path(push_str8f(scratch.arena, "%S/pointers.txt", uishell_steady_screenshots_dir), pointers); }
-  SteadyCheck(held && pressed == 0 && unsteady == 0 && moved == 0 && late == 0, "dragging %s from %.0f%% of its thickness: %s, %u boxes change as it is pressed, %u come and go, %u move under a still pointer, %u a frame late",
-              name, at*100, held ? "held" : "NOT HELD", pressed, unsteady, moved, late);
+  SteadyCheck(held && pressed == 0 && unsteady == 0 && moved == 0 && late == 0 && abs_f32(home) <= 1, "dragging %s from %.0f%% of its thickness: %s, %u boxes change as it is pressed, %u come and go, %u move under a still pointer, %u a frame late, back within %.1f px",
+              name, at*100, held ? "held" : "NOT HELD", pressed, unsteady, moved, late, home);
   scratch_end(scratch);
+}
+
+// Drags the divider `by` pixels a frame at a time and lets go: it stays where
+// its line showed it. Returns whether that was at the pointer in every frame,
+// as it is unless it met a limit.
+internal B32
+uishell_steady_let_go(UIShell_SteadyDiagnostic *d, char *name, UI_Key key, Axis2 axis, F32 by)
+{
+  UI_Box *divider = uishell_steady_box(d, key);
+  UI_Key line = ui_key_from_stringf(key, "highlight");
+  d->mouse = center_2f32(divider->rect);
+  uishell_steady_frames(d, 20);
+  F32 start = center_2f32(divider->rect).v[axis];
+  uishell_steady_frame(d, UI_EventKind_Press);
+  F32 off_line = 0, off_after = 0, line_at = start;
+  for(U32 i = 0; i < abs_f32(by); i += 1)
+  {
+    d->mouse.v[axis] += by > 0 ? 1 : -1;
+    uishell_steady_frame(d, UI_EventKind_Null);
+    UI_Box *shown = uishell_steady_box(d, line);
+    F32 held = start + (by > 0 ? 1.f : -1.f)*(i+1);
+    if(!ui_box_is_nil(shown)) { line_at = center_2f32(shown->rect).v[axis]; off_line = Max(off_line, abs_f32(center_2f32(shown->rect).v[axis] - held)); }
+  }
+  uishell_steady_frames(d, 3);
+  F32 at = center_2f32(divider->rect).v[axis], moved = at - start;
+  uishell_steady_frame(d, UI_EventKind_Release);
+  for(U32 i = 0; i < 20; i += 1)
+  {
+    divider = uishell_steady_box(d, key);
+    off_after = Max(off_after, abs_f32(center_2f32(divider->rect).v[axis] - at));
+    uishell_steady_frame(d, UI_EventKind_Null);
+  }
+  d->mouse = v2f32(-10000, -10000);
+  uishell_steady_frames(d, 20);
+  // Not every divider has a line.
+  B32 lined = !ui_box_is_nil(uishell_steady_box(d, line)) || line_at != start;
+  SteadyCheck((!lined || abs_f32(line_at-start-moved) <= 1.5f) && off_after <= 1, "%s let go %g px on: its line had moved %g and it %g, and it moves %.1f px once let go",
+              name, by, lined ? line_at-start : moved, moved, off_after);
+  return off_line <= 2 && abs_f32(moved-by) <= 2;
 }
 
 typedef enum UIShell_SteadyKind
@@ -378,6 +418,13 @@ uishell_steady_diagnostics(void)
     // moves; by its far edge, inside it.
     for(U32 at = 1; at <= 2; at += 1)
     { uishell_steady_drag(d, (char *)name.str, keys[i], axes[i], at*0.5f, 150, sections && at == 1 && i == 1 && uishell_steady_screenshots_dir.size); }
+  }
+  for(U64 i = 0; i < count; i += 1)
+  {
+    String8 name = push_str8f(arena, "%s %llu", uishell_steady_kind_names[kinds[i]], (unsigned long long)i);
+    U32 followed = 0;
+    for(U32 way = 0; way < 4; way += 1) { followed += uishell_steady_let_go(d, (char *)name.str, keys[i], axes[i], way%2 ? 24 : -24); }
+    SteadyCheck(followed >= 2, "%s follows the pointer where it has room to (%u of 4 ways)", (char *)name.str, followed);
   }
   // As a View narrows, its open dock narrows with it, never the other way,
   // until there is no room for it.

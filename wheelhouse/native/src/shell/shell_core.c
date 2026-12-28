@@ -6243,18 +6243,21 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             F32 min_pct__before      = resize->laid_out.v[0];
             F32 min_pixels__before   = min_pct__before * total_size;
             F32 min_pixels__after    = min_pixels__before + mouse_delta.v[split_axis];
-            if(min_pixels__after < 50.f)
+            // Neither side gets smaller than this, or than it began: one that
+            // is smaller already mustn't jump as the drag starts.
+            F32 floor_px = Min(50.f, Min(resize->laid_out.v[0], resize->laid_out.v[1])*total_size);
+            if(min_pixels__after < floor_px)
             {
-              min_pixels__after = 50.f;
+              min_pixels__after = floor_px;
             }
             F32 min_pct__after       = min_pixels__after / total_size;
             F32 pct_delta            = min_pct__after - min_pct__before;
             F32 max_pct__before      = resize->laid_out.v[1];
             F32 max_pct__after       = max_pct__before - pct_delta;
             F32 max_pixels__after    = max_pct__after * total_size;
-            if(max_pixels__after < 50.f)
+            if(max_pixels__after < floor_px)
             {
-              max_pixels__after = 50.f;
+              max_pixels__after = floor_px;
               max_pct__after = max_pixels__after / total_size;
               pct_delta = -(max_pct__after - max_pct__before);
               min_pct__after = min_pct__before + pct_delta;
@@ -6265,7 +6268,21 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             // later still shows its header. Later frames lay out from the
             // resized copy (rd_boundary_resize_show).
             if(sidebar_boundary && !resize->moved && mouse_delta.v[split_axis] != 0 && uishell_sidebar_boundary_moved(mount, min_child, max_child, total_size)) { resize->base = 0; }
-            rd_boundary_resize_move(pct_delta, 50.f/Max(1.f, total_size), mouse_delta.v[split_axis] != 0);
+            // A sidebar's absent section has a saved share, which the shown ones
+            // divide between them: of all the shares, the drag moves less.
+            F32 shown_share = 1;
+            if(sidebar_boundary)
+            {
+              F32 shown = 0, all = 0;
+              for(RD_PanelNode *p = panel->first; p != &rd_nil_panel_node; p = p->next)
+              {
+                F32 saved = Max(0.f, rd_arrangement_panel_from_id(rd_arrangement_live(mount->owner), p->address.id)->weight);
+                all += saved;
+                if(p->pct_of_parent > 0) { shown += saved; }
+              }
+              if(shown > 0) { shown_share = shown/all; }
+            }
+            rd_boundary_resize_move(pct_delta*shown_share, floor_px/Max(1.f, total_size)*shown_share, mouse_delta.v[split_axis] != 0);
             is_changing_panel_boundaries = 1;
           }
           else if(ui_released(sig) && resize != 0)
