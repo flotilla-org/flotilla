@@ -204,7 +204,11 @@ impl Playback {
         let before = self.typed().await.len();
         self.crew.send(name, "principal:operator", MessageRelation::Supervisor, body).await;
         self.settle().await;
-        assert_eq!(self.typed().await[before..], [format!("[from the operator (supervisor)]\n\n{body}")], "{name} is typed once");
+        assert_eq!(
+            self.typed().await[before..],
+            [format!("[from the operator (supervisor) · until end]\n\n{body}\n\n[end]")],
+            "{name} is typed once"
+        );
     }
 
     /// Flotilla nudges the crew with message `name`, and types it.
@@ -525,7 +529,7 @@ async fn messages_still_queued_across_a_daemon_restart_are_typed_once() {
     assert!(!crew.crew.delivered("new").await);
     let typed = crew.typed().await;
     assert_eq!(typed.len(), 3, "{typed:?}");
-    assert!(typed[2].ends_with("A message no daemon typed yet.") && !typed[2].contains("Waiting"), "{typed:?}");
+    assert!(typed[2].ends_with("A message no daemon typed yet.\n\n[end]") && !typed[2].contains("Waiting"), "{typed:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -961,7 +965,8 @@ async fn turns_an_ended_launch_did_not_take_up_stay_in_order() {
                 assert_eq!(after, "", "{case}: a message it cannot confirm is not typed again");
                 crew.assert_told(&crew.crew.launch, &["first", "second"], UNRECORDED, &case).await;
             } else {
-                let framed = ["1", "2"].map(|body| format!("[from the operator (supervisor)]\n\nWaiting message {body}."));
+                let framed =
+                    ["1", "2"].map(|body| format!("[from the operator (supervisor) · until end]\n\nWaiting message {body}.\n\n[end]"));
                 assert_eq!(after, framed.join("\n\n"), "{case}");
             }
         }

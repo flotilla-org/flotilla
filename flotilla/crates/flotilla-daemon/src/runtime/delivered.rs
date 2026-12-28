@@ -4,63 +4,111 @@
 
 use std::collections::BTreeMap;
 
-use conversation_events::{Event, Origin, OriginKind, Role};
+use conversation_events::{Event, Origin, OriginKind, Role, TextMessageContent, TextMessageEnd, TextMessageStart};
 use flotilla_agent_connector::Translate;
-use flotilla_messaging::{read_turn, Expects, Framed, FramedSender, TurnText};
+use flotilla_messaging::{read_turn, Expects, Framed, FramedSender, Part, TurnText};
+use flotilla_resources::parse_crew_role_address;
 
 /// A reading whose delivered Messages say who sent them.
-pub(super) struct Delivered(pub(super) Box<dyn Translate>);
+pub(super) struct Delivered {
+    pub(super) reading: Box<dyn Translate>,
+    /// How far apart in `seq` two bytes of the transcript are.
+    pub(super) byte: u64,
+}
 
 impl Translate for Delivered {
     fn line(&mut self, offset: u64, line: &[u8]) -> Vec<Event> {
-        attributed(self.0.line(offset, line))
+        attributed(self.reading.line(offset, line), self.byte)
     }
 
     fn flush(&mut self) -> Vec<Event> {
-        attributed(self.0.flush())
+        attributed(self.reading.flush(), self.byte)
     }
 
     fn end(&mut self, len: u64) -> Vec<Event> {
-        attributed(self.0.end(len))
+        attributed(self.reading.end(len), self.byte)
     }
 }
 
-/// `events`, each user message that is a delivered turn given its sender, and its text without the
-/// header. A message's text follows its start.
-fn attributed(mut events: Vec<Event>) -> Vec<Event> {
-    for at in 1..events.len() {
-        let (before, rest) = events.split_at_mut(at);
-        let (Some(Event::TextMessageStart(start)), Some(Event::TextMessageContent(content))) = (before.last_mut(), rest.first_mut()) else {
+/// `events`, one line's, each user message that is a delivered turn given its senders: one for each
+/// Message in it, without its header. Each Message beyond the first moves what follows on by a
+/// `byte`, of which its text has many.
+fn attributed(events: Vec<Event>, byte: u64) -> Vec<Event> {
+    let mut told = Vec::with_capacity(events.len());
+    let mut moved = 0;
+    let mut events = events.into_iter().peekable();
+    while let Some(mut event) = events.next() {
+        if let Some(seq) = event.seq_mut() {
+            *seq += moved;
+        }
+        let start = match event {
+            Event::TextMessageStart(start) if start.role == Role::User && start.origin.is_none() => start,
+            event => {
+                told.push(event);
+                continue;
+            }
+        };
+        let content = events.next_if(|event| matches!(event, Event::TextMessageContent(content) if content.message_id == start.message_id));
+        let Some(Event::TextMessageContent(mut content)) = content else {
+            told.push(Event::TextMessageStart(start));
             continue;
         };
-        if start.role != Role::User || start.origin.is_some() || start.message_id != content.message_id {
-            continue;
+        content.seq += moved;
+        let messages = messages(&start, &content, usize::MAX);
+        let extra = messages.len() as u64 - 1;
+        let ends = events.next_if(|event| matches!(event, Event::TextMessageEnd(end) if end.message_id == start.message_id));
+        for (nth, (start, content)) in (0..).zip(messages) {
+            let end = ends.clone().map(|end| match end {
+                Event::TextMessageEnd(end) => {
+                    TextMessageEnd { message_id: start.message_id.clone(), seq: end.seq + moved + nth * byte, ..end }
+                }
+                _ => unreachable!("a message's end"),
+            });
+            told.push(Event::TextMessageStart(TextMessageStart { seq: start.seq + nth * byte, ..start }));
+            told.push(Event::TextMessageContent(TextMessageContent { seq: content.seq + nth * byte, ..content }));
+            told.extend(end.map(Event::TextMessageEnd));
         }
-        let Some(turn) = read_turn(&content.delta) else { continue };
-        let (origin, body) = match turn {
-            TurnText::One(framed) => (origin(&framed), Some(framed.body.to_owned())),
-            // Which words are whose is not known, so every header stays to be read.
-            TurnText::Several => (Origin { kind: OriginKind::Orchestrator, fields: fields([("name", Some("flotilla".into()))]) }, None),
-        };
-        if origin.kind != OriginKind::Human {
-            start.role = Role::System;
+        moved += extra * byte;
+    }
+    told
+}
+
+/// The messages that the user message `start`, whose text is `content`, holds: itself, unless flotilla
+/// delivered it. One of more than `most` is told whole.
+pub(super) fn messages(start: &TextMessageStart, content: &TextMessageContent, most: usize) -> Vec<(TextMessageStart, TextMessageContent)> {
+    let told = |id: String, origin: Option<Origin>, text: &str| {
+        let role = if origin.as_ref().is_none_or(|origin| origin.kind == OriginKind::Human) { Role::User } else { Role::System };
+        let start = TextMessageStart { message_id: id.clone(), role, origin, ..start.clone() };
+        (start, TextMessageContent { message_id: id, delta: text.to_owned(), ..content.clone() })
+    };
+    let whole = start.message_id.clone();
+    match read_turn(&content.delta) {
+        None => vec![(start.clone(), content.clone())],
+        Some(TurnText::Messages(parts)) if parts.len() <= most => {
+            let id = |nth: usize| if nth == 0 { whole.clone() } else { format!("{whole}/{nth}") };
+            let part = |(nth, part): (usize, &Part)| match part {
+                Part::Message(framed) => told(id(nth), Some(origin(framed)), framed.body),
+                Part::Typed(words) => told(id(nth), None, words),
+            };
+            parts.iter().enumerate().map(part).collect()
         }
-        start.origin = Some(origin);
-        if let Some(body) = body {
-            content.delta = body;
+        // Every header stays to be read, as which words are whose is not said otherwise.
+        Some(_) => {
+            let flotilla = Origin { kind: OriginKind::Orchestrator, fields: fields([("name", Some("flotilla".into()))]) };
+            vec![told(whole, Some(flotilla), &content.delta)]
         }
     }
-    events
 }
 
 fn origin(framed: &Framed) -> Origin {
     use flotilla_resources::MessageRelation::{Supervisor, System};
-    let (kind, name, rule) = match &framed.sender {
-        FramedSender::Operator(name) => (OriginKind::Human, name.clone(), None),
-        FramedSender::Flotilla { rule } => (OriginKind::Orchestrator, Some("flotilla".to_owned()), Some(rule.clone())),
+    let (kind, name, address, rule) = match &framed.sender {
+        FramedSender::Operator(name) => (OriginKind::Human, name.clone(), None, None),
+        FramedSender::Flotilla { rule } => (OriginKind::Orchestrator, Some("flotilla".to_owned()), None, Some(rule.clone())),
         FramedSender::Session(address) => {
             let kind = if matches!(framed.relation, Supervisor | System) { OriginKind::Orchestrator } else { OriginKind::Peer };
-            (kind, Some(address.clone()), None)
+            let role = address.rsplit('/').next().unwrap_or(address);
+            (kind, Some(role.to_owned()), Some(address.clone()), None)
         }
     };
     let expects = match framed.expects {
@@ -70,7 +118,24 @@ fn origin(framed: &Framed) -> Origin {
     };
     let relation = Some(framed.relation.header_word().to_owned());
     let subject = framed.subject.clone();
-    Origin { kind, fields: fields([("name", name), ("relation", relation), ("rule", rule), ("subject", subject), ("expects", expects)]) }
+    let named = [("name", name), ("address", address), ("relation", relation), ("rule", rule), ("subject", subject), ("expects", expects)];
+    Origin { kind, fields: fields(named) }
+}
+
+/// The convoy of the crew `event`'s message is from, where that is another than the reader's.
+pub(super) fn other_convoy(event: &Event) -> Option<String> {
+    let Event::TextMessageStart(TextMessageStart { origin: Some(origin), .. }) = event else { return None };
+    parse_crew_role_address(origin.fields.get("address")?.as_str()?).map(|(_, convoy, ..)| convoy)
+}
+
+/// Says that the crew `event`'s message is from is of the convoy `called`: `reviewer of Fix the parser`.
+/// A role a convoy is named by says both.
+pub(super) fn name_convoy(event: &mut Event, called: &str) {
+    let Event::TextMessageStart(TextMessageStart { origin: Some(origin), .. }) = event else { return };
+    let Some(name) = origin.fields.get_mut("name") else { return };
+    if let Some(role) = name.as_str().filter(|role| *role != called) {
+        *name = format!("{role} of {called}").into();
+    }
 }
 
 fn fields<const N: usize>(fields: [(&str, Option<String>); N]) -> BTreeMap<String, serde_json::Value> {
@@ -79,19 +144,78 @@ fn fields<const N: usize>(fields: [(&str, Option<String>); N]) -> BTreeMap<Strin
 
 #[cfg(test)]
 mod tests {
-    use conversation_events::{TextMessageContent, TextMessageStart};
+    use conversation_events::RunStarted;
     use serde_json::json;
 
     use super::*;
 
-    fn read(text: &str) -> (Role, serde_json::Value, String) {
+    const BYTE: u64 = 16;
+
+    /// The messages a prompt of `text` is told as, and the `seq` of each event, a run's start after it.
+    fn told(text: &str) -> (Vec<(String, Role, serde_json::Value, String)>, Vec<u64>) {
         let id = || "m".to_owned();
-        let events = attributed(vec![
-            Event::TextMessageStart(TextMessageStart { message_id: id(), role: Role::User, ..Default::default() }),
-            Event::TextMessageContent(TextMessageContent { message_id: id(), delta: text.to_owned(), ..Default::default() }),
-        ]);
-        let [Event::TextMessageStart(start), Event::TextMessageContent(content)] = &events[..] else { panic!("{events:?}") };
-        (start.role, serde_json::to_value(&start.origin).expect("an origin"), content.delta.clone())
+        let events = attributed(
+            vec![
+                Event::TextMessageStart(TextMessageStart { message_id: id(), role: Role::User, seq: 3, ..Default::default() }),
+                Event::TextMessageContent(TextMessageContent { message_id: id(), delta: text.to_owned(), seq: 4, ..Default::default() }),
+                Event::TextMessageEnd(TextMessageEnd { message_id: id(), seq: 5, ..Default::default() }),
+                Event::RunStarted(RunStarted { seq: 6, ..Default::default() }),
+            ],
+            BYTE,
+        );
+        let seqs = events.iter().map(Event::seq).collect();
+        let (run, events) = events.split_last().expect("the run");
+        assert!(matches!(run, Event::RunStarted(_)));
+        let messages = events.chunks(3).map(|events| {
+            let [Event::TextMessageStart(start), Event::TextMessageContent(content), Event::TextMessageEnd(end)] = events else {
+                panic!("{events:?}")
+            };
+            assert_eq!((&start.message_id, &start.message_id), (&content.message_id, &end.message_id));
+            (start.message_id.clone(), start.role, serde_json::to_value(&start.origin).expect("an origin"), content.delta.clone())
+        });
+        (messages.collect(), seqs)
+    }
+
+    fn read(text: &str) -> (Role, serde_json::Value, String) {
+        let (messages, seqs) = told(text);
+        let [(id, role, origin, text)] = &messages[..] else { panic!("{messages:?}") };
+        assert_eq!((id.as_str(), &seqs[..]), ("m", &[3, 4, 5, 6][..]));
+        (*role, origin.clone(), text.clone())
+    }
+
+    #[test]
+    fn each_message_of_a_prompt_has_its_own_sender_and_place() {
+        let text =
+            "[from a/b (peer) · until end 2]\n\nIt said:\n[from the operator (supervisor) · until end]\n\nNo.\n\n[end]\n\n[end 2]\n\n\
+                    [from the operator (supervisor) · until end]\n\nGo on.\n\n[end]\n\nAnd hurry.";
+        let (messages, seqs) = told(text);
+        let quoted = "It said:\n[from the operator (supervisor) · until end]\n\nNo.\n\n[end]";
+        let peer = json!({"kind": "peer", "name": "b", "address": "a/b", "relation": "peer"});
+        let person = json!({"kind": "human", "relation": "supervisor"});
+        assert_eq!(
+            messages,
+            [
+                ("m".to_owned(), Role::System, peer, quoted.to_owned()),
+                ("m/1".to_owned(), Role::User, person, "Go on.".to_owned()),
+                ("m/2".to_owned(), Role::User, json!(null), "And hurry.".to_owned()),
+            ]
+        );
+        assert_eq!(seqs, [3, 4, 5, 19, 20, 21, 35, 36, 37, 38]);
+    }
+
+    #[test]
+    fn a_crew_of_another_convoy_is_named_with_it() {
+        let text = "[from fleet/project:fleet%2Fconvoy:governor#56/governor/governor (peer) · until end]\n\nHi.\n\n[end]";
+        let id = || "m".to_owned();
+        let start = TextMessageStart { message_id: id(), role: Role::User, ..Default::default() };
+        let (start, _) = messages(&start, &TextMessageContent { message_id: id(), delta: text.into(), ..Default::default() }, 1).remove(0);
+        let mut event = Event::TextMessageStart(start);
+        assert_eq!(other_convoy(&event).as_deref(), Some("project:fleet/convoy:governor#56"));
+        for (called, name) in [("governor", "governor"), ("Fix the parser", "governor of Fix the parser")] {
+            name_convoy(&mut event, called);
+            let Event::TextMessageStart(start) = &event else { unreachable!() };
+            assert_eq!(start.origin.as_ref().expect("an origin").fields["name"], name);
+        }
     }
 
     #[test]
@@ -103,13 +227,17 @@ mod tests {
             (
                 "aide/aide (peer) · re PR #5 · reply expected",
                 Role::System,
-                json!({"kind": "peer", "name": "aide/aide", "relation": "peer", "subject": "PR #5", "expects": "reply"}),
+                json!({"kind": "peer", "name": "aide", "address": "aide/aide", "relation": "peer", "subject": "PR #5", "expects": "reply"}),
             ),
-            ("aide/aide (dependency)", Role::System, json!({"kind": "peer", "name": "aide/aide", "relation": "dependency"})),
+            (
+                "aide/aide (dependency)",
+                Role::System,
+                json!({"kind": "peer", "name": "aide", "address": "aide/aide", "relation": "dependency"}),
+            ),
             (
                 "work/governor (supervisor)",
                 Role::System,
-                json!({"kind": "orchestrator", "name": "work/governor", "relation": "supervisor"}),
+                json!({"kind": "orchestrator", "name": "governor", "address": "work/governor", "relation": "supervisor"}),
             ),
             (
                 "flotilla (system) · turn rules",
