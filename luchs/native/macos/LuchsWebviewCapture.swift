@@ -393,6 +393,15 @@ private func emitState(_ object: [String: Any]) {
     writer.async { writeData(bytes) }
 }
 
+// The page still gets a right click's mousedown and contextmenu. WebKit's own
+// menu would open from this window, which nobody can see, so it never shows.
+private final class CaptureWebView: WKWebView {
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        menu.removeAllItems()
+    }
+}
+
 private final class CaptureController: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     // A local file, or an http(s) page. The default website data store is
     // persistent for this binary (under ~/Library/WebKit), so a login made in
@@ -451,7 +460,7 @@ private final class CaptureController: NSObject, WKNavigationDelegate, WKUIDeleg
         configuration.userContentController.addUserScript(
             WKUserScript(source: caretScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         debugLog("luchs-webview-capture \(width)x\(height) page \(pageURL.absoluteString)")
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: configuration)
+        let view = CaptureWebView(frame: NSRect(x: 0, y: 0, width: width, height: height), configuration: configuration)
         view.navigationDelegate = self
         view.uiDelegate = self
         let container = NSView(frame: rect)
@@ -544,7 +553,7 @@ private final class CaptureController: NSObject, WKNavigationDelegate, WKUIDeleg
     // store, so the popup shares the login.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard let container = window?.contentView else { return nil }
-        let popup = WKWebView(frame: container.bounds, configuration: configuration)
+        let popup = CaptureWebView(frame: container.bounds, configuration: configuration)
         popup.navigationDelegate = self
         popup.uiDelegate = self
         container.addSubview(popup)

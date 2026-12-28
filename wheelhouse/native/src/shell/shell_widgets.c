@@ -1626,7 +1626,7 @@ rd_cell(RD_CellParams *params, String8 string)
   //- rjf: build scrolled contents
   //
   TxtPt mouse_pt = {0};
-  F32 cursor_off = 0;
+  F32 cursor_off = 0, text_px = 0;
   if(scrollable_box != &ui_nil_box) UI_Parent(scrollable_box)
   {
     if(ui_top_text_alignment() == UI_TextAlign_Left)
@@ -1659,6 +1659,7 @@ rd_cell(RD_CellParams *params, String8 string)
       U64 mouse_pt_off = fnt_char_pos_from_tag_size_string_p(font, font_size, 0, ui_top_tab_size(), edit_string, text2mouse.x);
       mouse_pt = txt_pt(1, 1+mouse_pt_off);
       cursor_off = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), str8_prefix(edit_string, params->cursor->column-1)).x;
+      text_px = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, ui_top_tab_size(), edit_string).x;
     }
   }
   
@@ -1683,20 +1684,7 @@ rd_cell(RD_CellParams *params, String8 string)
   //
   if(scrollable_box != &ui_nil_box)
   {
-    F32 visible_dim_px = dim_2f32(box->rect).x - floor_f32(ui_top_font_size()*2.f);
-    if(visible_dim_px > 0)
-    {
-      Rng1F32 cursor_range_px  = r1f32(cursor_off-ui_top_font_size()*2.f, cursor_off+ui_top_font_size()*1.f);
-      Rng1F32 visible_range_px = r1f32(scrollable_box->view_off_target.x, scrollable_box->view_off_target.x + visible_dim_px);
-      cursor_range_px.min = ClampBot(0, cursor_range_px.min);
-      cursor_range_px.max = ClampBot(0, cursor_range_px.max);
-      F32 min_delta = cursor_range_px.min-visible_range_px.min;
-      F32 max_delta = cursor_range_px.max-visible_range_px.max;
-      min_delta = Min(min_delta, 0);
-      max_delta = Max(max_delta, 0);
-      scrollable_box->view_off_target.x += min_delta;
-      scrollable_box->view_off_target.x += max_delta;
-    }
+    ui_line_edit_scroll_to_cursor(scrollable_box, cursor_off, text_px, dim_2f32(box->rect).x - floor_f32(ui_top_font_size()*2.f));
     if(!is_focus_active && !is_focus_active_disabled)
     {
       scrollable_box->view_off_target.x = scrollable_box->view_off.x = 0;

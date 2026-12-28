@@ -4464,7 +4464,10 @@ uishell_rt_surface_build(UIShell_RichTextState *s, UIShell_RtPlaced *p, UI_Box *
               d->cursor = r2f32p(cx, h*0.2f, cx + ClampBot(1.f, floor_f32(m.size/10.f)), h*0.8f);
               d->selection = r2f32p(Min(cx, mx), h*0.2f, Max(cx, mx), h*0.8f);
               ui_box_equip_custom_draw(b, uishell_rt_field_draw, d);
+              F32 text_px = fnt_dim_from_tag_size_string(m.font, m.size, 0, 0, measured).x;
+              ui_line_edit_scroll_to_cursor(f, inset + cx, inset + text_px, dim_2f32(field).x);
             }
+            else { f->view_off_target.x = f->view_off.x = 0; }
           }
         } break;
       }
