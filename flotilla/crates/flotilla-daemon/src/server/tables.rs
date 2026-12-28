@@ -1172,7 +1172,16 @@ impl TableSource {
             }
             Self::Memory { table, incarnation, .. } => {
                 let table = Arc::clone(table);
-                let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || table.rows()));
+                // A read of one subject finds a retired one's row, which no listing holds; a watch follows the listing.
+                let address = (query.filter.as_ref().filter(|_| !query.watch))
+                    .and_then(|filter| filter::equal_to(filter, &query.fields, ADDRESS)?.parse::<Address>().ok());
+                let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || match address {
+                    Some(address) => {
+                        let sequence = *table.changes().borrow();
+                        Ok((table.subject(&address)?.into_iter().collect(), sequence))
+                    }
+                    None => table.rows(),
+                }));
                 let (rows, sequence) = read.await.map_err(|error| Failure::from(error.to_string()))?.map_err(Failure::from)?;
                 Ok(Snapshot {
                     rows: rows.into_iter().filter(|row| query.keeps(row)).collect(),
