@@ -1173,6 +1173,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa"
 
 [[package]]
+name = "prism-capture"
+version = "0.1.0"
+dependencies = [
+ "wgpu",
+]
+
+[[package]]
 name = "prism-core"
 version = "0.1.0"
 dependencies = [
@@ -1201,9 +1208,13 @@ dependencies = [
  "glam",
  "half",
  "pollster",
+ "prism-core",
  "prism-dynamics",
  "prism-panels",
+ "prism-shot-viewer",
  "prism-world",
+ "serde",
+ "serde_json",
  "wgpu",
  "winit",
 ]
@@ -1216,6 +1227,15 @@ dependencies = [
  "prism-world",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "prism-shot-viewer"
+version = "0.1.0"
+dependencies = [
+ "prism-capture",
+ "prism-world",
+ "wgpu",
 ]
 
 [[package]]

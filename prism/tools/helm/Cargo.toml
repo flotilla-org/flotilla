@@ -7,6 +7,9 @@ edition = "2021"
 publish = false
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+prism-core = { path = "../../crates/core" }
 prism-dynamics = { path = "../../crates/dynamics", optional = true }
 prism-panels = { path = "../../crates/panels", features = ["study"] }
 prism-world = { path = "../../crates/world", features = ["boats"] }
@@ -26,3 +29,10 @@ display = ["window", "dep:cc"]
 
 [build-dependencies]
 cc = { version = "1", optional = true }
+
+[dev-dependencies]
+prism-shot-viewer = { path = "../shot-viewer", features = ["offline"] }
+
+[[example]]
+name = "pose-film"
+path = "src/pose_film.rs"

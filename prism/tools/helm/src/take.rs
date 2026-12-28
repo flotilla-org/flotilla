@@ -44,8 +44,12 @@ impl Recording {
         Ok(Self(samples))
     }
 
+    pub(super) fn sample(&self, tick: u64) -> Sample {
+        *self.0.range(..=tick).next_back().unwrap().1
+    }
+
     pub(super) fn frame(&self, tick: u64) -> Frame {
-        self.0.range(..=tick).next_back().unwrap().1.playback()
+        self.sample(tick).playback()
     }
 }
 

@@ -30,7 +30,10 @@ impl Default for Panel {
 
 impl Panel {
     pub(super) fn observe(&self, tick: u64) -> Sample {
-        let mut s = signal(tick);
+        self.with_input(signal(tick))
+    }
+
+    pub(super) fn with_input(&self, mut s: Sample) -> Sample {
         for (v, value) in s.faders.iter_mut().zip(self.overrides) {
             *v = value.unwrap_or(*v);
         }
