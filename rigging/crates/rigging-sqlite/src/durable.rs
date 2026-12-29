@@ -112,9 +112,11 @@ impl Durable {
         if from < store.version {
             write.script(OWN_TABLES)?;
             (store.prepare)(write, from)?;
+            // `prepare` may have left parts over, before there was a row to note it in.
             write.execute(
-                "INSERT INTO rigging_sqlite (id, store, version) VALUES (1, ?1, ?2) ON CONFLICT (id) DO UPDATE SET version = excluded.version",
-                &[&store.name, &store.version],
+                "INSERT INTO rigging_sqlite (id, store, version, sweep) VALUES (1, ?1, ?2, ?3) \
+                 ON CONFLICT (id) DO UPDATE SET version = excluded.version, sweep = excluded.sweep",
+                &[&store.name, &store.version, &self.sweep.get()],
             )?;
         }
         if ours {
@@ -124,6 +126,7 @@ impl Durable {
         if sweep {
             remove_left_over(write)?;
             write.execute("UPDATE rigging_sqlite SET sweep = 0", &[])?;
+            self.sweep.set(false);
         }
         Ok(())
     }

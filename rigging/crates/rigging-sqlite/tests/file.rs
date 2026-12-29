@@ -161,19 +161,37 @@ fn a_store_is_this_accounts_alone() {
 
 #[cfg(unix)]
 #[test]
-fn an_open_store_is_made_private_and_a_shared_directory_can_be_left() {
+fn a_store_others_could_read_is_made_private() {
     use std::os::unix::fs::PermissionsExt;
     let allow = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("permissions");
-    let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
     let (_directory, path) = place();
     let directory = path.parent().expect("directory");
     drop(open(&path, &LOG).expect("open"));
     allow(&path, 0o644);
     allow(directory, 0o755);
-    File::open(&path, &LOG, Options { private_directory: false, ..Options::default() }).expect("open");
-    assert_eq!((mode(&path), mode(directory)), (0o600, 0o755));
     open(&path, &LOG).expect("open");
-    assert_eq!(mode(directory), 0o700);
+    assert_private(&path);
+    assert_private(directory);
+}
+
+/// One from before this crate, in SQLite's older mode, which another process is reading.
+#[test]
+fn a_file_another_process_is_reading_is_waited_for() {
+    let (_directory, path) = place();
+    fs::create_dir(path.parent().expect("directory")).expect("directory");
+    let other = Connection::open(&path).expect("another");
+    other
+        .execute_batch("CREATE TABLE entry (n INTEGER PRIMARY KEY, writer TEXT NOT NULL) STRICT; BEGIN; SELECT * FROM entry")
+        .expect("make");
+    let known = Store { unmarked: Some(|_, _| Ok(Some(1))), ..LOG };
+    let impatient = Options { wait: Duration::from_millis(50), ..Options::default() };
+    assert!(matches!(File::open(&path, &known, impatient), Err(Error::Busy(_))));
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        other.execute_batch("COMMIT").expect("let go");
+    });
+    add(&open(&path, &known).expect("open"), "a").expect("write");
+    reader.join().expect("reader");
 }
 
 #[test]

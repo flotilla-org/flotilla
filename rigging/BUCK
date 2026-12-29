@@ -6627,6 +6627,12 @@ filegroup(
 )
 
 filegroup(
+    name = "rigging-sqlite-srcs",
+    srcs = glob(["crates/rigging-sqlite/Cargo.toml", "crates/rigging-sqlite/build.rs", "crates/rigging-sqlite/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
     name = "rigging-stream-srcs",
     srcs = glob(["crates/rigging-stream/Cargo.toml", "crates/rigging-stream/build.rs", "crates/rigging-stream/src/**"]),
     visibility = ["//flotilla/..."],

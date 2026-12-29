@@ -14,8 +14,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rusqlite::{Connection, OpenFlags};
@@ -41,14 +40,11 @@ pub struct Options {
     pub wait: Duration,
     /// How long the copy made before an upgrade is kept.
     pub keep_copy: Duration,
-    /// Whether a directory that is already there is made private to this account too. One this
-    /// crate makes always is.
-    pub private_directory: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { wait: Duration::from_secs(5), keep_copy: Duration::from_secs(7 * 24 * 60 * 60), private_directory: true }
+        Self { wait: Duration::from_secs(5), keep_copy: Duration::from_secs(7 * 24 * 60 * 60) }
     }
 }
 
@@ -69,14 +65,12 @@ impl File {
             Error::Sql(message) => Error::Sql(format!("{}: {message}", path.display())),
             error => error,
         };
-        let made = make(path)?;
+        make(path)?;
         let conn = accept(path, store, options).map_err(at)?;
         // Only once the file is known to be this store's.
-        if options.private_directory && !made {
-            private::directory(parent(path)).map_err(io_error("make private", parent(path)))?;
-        }
+        private::directory(parent(path)).map_err(io_error("make private", parent(path)))?;
         private::file(path).map_err(io_error("make private", path))?;
-        settle(&conn, options.wait).map_err(at)?;
+        settle(&conn).map_err(at)?;
         prepare(&conn, store, Some(path)).map_err(at)?;
         Ok(Self { conn: Mutex::new(conn), copy: Mutex::new(UpgradeCopy::kept(path, options.keep_copy)) })
     }
@@ -137,12 +131,10 @@ fn parent(path: &Path) -> &Path {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// Makes the file, empty and private from the start, and the directories it needs. Says whether it
-/// made the one it is in.
-fn make(path: &Path) -> Result<bool, Error> {
+/// Makes the file, empty and private from the start, and the directories it needs.
+fn make(path: &Path) -> Result<(), Error> {
     let directory = parent(path);
-    let made = !directory.exists();
-    if made {
+    if !directory.exists() {
         private::create_directory(directory).map_err(io_error("create", directory))?;
     }
     match private::create_file(path) {
@@ -150,7 +142,7 @@ fn make(path: &Path) -> Result<bool, Error> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error("create", path)(error)),
     }
-    Ok(made)
+    Ok(())
 }
 
 /// The path SQLite gives a file it keeps beside `path`.
@@ -181,15 +173,16 @@ fn accept(path: &Path, store: &Store, options: Options) -> Result<Connection, Er
 }
 
 /// Sets how the file is written: this can change the file, so only an accepted one comes here.
-fn settle(conn: &Connection, wait: Duration) -> Result<(), Error> {
-    let deadline = Instant::now() + wait;
+fn settle(conn: &Connection) -> Result<(), Error> {
     loop {
-        // Changing to the write-ahead log needs the file alone for a moment, and SQLite does not
-        // always wait for that itself.
+        // A new file, or one from before this crate, changes to the write-ahead log here. That needs
+        // the file alone, and SQLite does not wait for it.
         match conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)).map_err(error) {
             Ok(mode) if mode == "wal" => break,
             Ok(mode) => return Err(Error::Limit(format!("this file system cannot keep a write-ahead log: SQLite uses {mode}"))),
-            Err(Error::Busy(_)) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
+            // It does wait to begin this, for as long as a write waits, and then whoever had the
+            // file has changed it, or it is free to change.
+            Err(Error::Busy(_)) => conn.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").map_err(error)?,
             Err(error) => return Err(error),
         }
     }

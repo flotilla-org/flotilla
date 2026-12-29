@@ -6,7 +6,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use rusqlite::{Connection, OpenFlags, backup::Backup};
+use rusqlite::{
+    Connection, OpenFlags,
+    backup::{Backup, StepResult},
+};
 
 use super::{beside, io_error, look::reader, parent, private, statement::error};
 use crate::{Error, Store};
@@ -52,7 +55,11 @@ fn write_copy(from: &Connection, partial: &Path) -> Result<(), Error> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let mut to = Connection::open_with_flags(partial, flags).map_err(error)?;
         let backup = Backup::new(from, &mut to).map_err(error)?;
-        backup.run_to_completion(i32::MAX, Duration::from_millis(5), None).map_err(error)?;
+        // All of it in one step, which waits for another process as a read does.
+        match backup.step(-1).map_err(error)? {
+            StepResult::Done => {}
+            _ => return Err(Error::Busy("another process has the store to itself".into())),
+        }
     }
     file.sync_all().map_err(io_error("flush", partial))
 }

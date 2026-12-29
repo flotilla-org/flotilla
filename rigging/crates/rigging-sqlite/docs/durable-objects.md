@@ -37,7 +37,7 @@ Object driver does the extra work.
 | `PRAGMA user_version` is refused | Keeps the store's name and version in a table of its own |
 | `BEGIN` and `SAVEPOINT` are refused | Runs each function in one `transactionSync` |
 | A value or row over 2 MB is refused | Splits a value over 256 KiB into rows of its own |
-| An integer past 2^53 is rounded | Carries it as text; reads the rows again to get it exactly |
+| An integer past 2^53 is rounded | Carries it as text, and reads the rows again to get it exactly; a statement that writes and returns one is refused, and can return `CAST(column AS TEXT)` |
 | JavaScript cannot tell `REAL` 1.0 from `INTEGER` 1 | Read it as `f64` and it is right |
 | Every integer is bound as `REAL` | Casts each one back to `INTEGER` |
 | Rows left unread by a statement that writes break the whole object's commit | Always reads every row |
