@@ -235,8 +235,10 @@ pub enum Command {
                            Press Ctrl-] then d to detach this attachment. Ctrl-] shows other commands.\n\
                            \n\
                            Exit status: 0 for detach or a clean session end; 75 (EX_TEMPFAIL) when\n\
-                           the session may still be live and a fresh connect could recover it;\n\
-                           1 for refusals, connection failures, unknown sessions, or other errors.")]
+                           the session may still be live and a fresh connect could recover it, as when\n\
+                           nothing answers at --socket;\n\
+                           1 for refusals, unknown sessions, a daemon that isn't running here,\n\
+                           or other errors.")]
     Attach {
         /// Outer terminal status support: auto probes once (200 ms; late replies discarded for 3 s).
         #[arg(long, value_enum, default_value = "auto")]
@@ -264,8 +266,10 @@ pub enum Command {
     #[command(after_long_help = "Attaches as a read-only watcher. The session keeps its existing\n\
                            controllers; watcher typing is discarded and its size does not affect the PTY.\n\
                            Exit status: 0 for detach or a clean session end; 75 (EX_TEMPFAIL) when\n\
-                           the session may still be live and a fresh connect could recover it;\n\
-                           1 for refusals, connection failures, unknown sessions, or other errors.")]
+                           the session may still be live and a fresh connect could recover it, as when\n\
+                           nothing answers at --socket;\n\
+                           1 for refusals, unknown sessions, a daemon that isn't running here,\n\
+                           or other errors.")]
     Watch {
         #[arg(long, value_enum, default_value = "auto")]
         program_status: crate::attach_status::ProgramStatusMode,
