@@ -17,25 +17,28 @@ use std::{
 use flotilla_engine_store::{
     follow::Followed,
     plain::{PendingChange, PlainError, PlainLog},
-    unreadable::{kept, Kept, Selected, Unreadable},
+    unreadable::{kept, Kept, Selected},
     views::{Found, ViewRead},
     StoreLog,
 };
 use flotilla_engine_store::{
-    store::{ChangeId, Write},
+    store::{ChangeId, StoreError, Write},
     stream::Service,
 };
 use flotilla_resources::account_access::{
     binding_name, requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
-    BindingState as OldState, CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite,
-    UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
+    BindingState as OldState, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord,
+    ProvisionWrite, UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
 };
 use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError as RecordWriteError};
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_resources::CONVOY_LABEL;
-use flotilla_schema::{Address, Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp, Value};
-use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec};
+use flotilla_schema::{
+    read::{EngineRead, HeldRecord, Record as InPlace},
+    Address, Identity, Kind, KindCode, NewChange, ReadError as Unread, Records, Ref, State, Text, Timestamp,
+};
+use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec, AgentSessionState};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
 
@@ -43,11 +46,11 @@ use super::reads::{joined, StoreReads};
 use super::watch::EngineWatch;
 use crate::stored::{
     account::{
-        AccountBinding, BindingEdge, BindingRefusal, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit, ProvisionSpec, Regrant,
-        Revoke,
+        AccountBinding, BindingEdge, BindingLabel, BindingRefusal, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit,
+        ProvisionSpec, Regrant, Revoke,
     },
-    process::{Process, ProcessRequest},
-    terminal_session::{TerminalSession, TerminalSessionRequest},
+    process::ProcessRequest,
+    terminal_session::TerminalSessionRequest,
 };
 
 /// The writer recorded on this home's account writes.
@@ -79,46 +82,143 @@ pub struct EngineAccounts {
     clock: Arc<dyn flotilla_resources::Clock>,
 }
 
-fn store_error(error: flotilla_engine_store::store::StoreError) -> String {
+fn store_error(error: StoreError) -> String {
     error.to_string()
 }
 
-/// Every home's bindings of `role` in `convoy` for `access`: a keyed read, since each opening's name
-/// begins with the requester's [`binding_name`]. Refused while one of them is unreadable: it may be
-/// the open one.
-fn requester_bindings(read: &ViewRead, convoy: &str, role: &str, access: &AccessName) -> Result<Vec<Binding>, String> {
+fn in_place_error(error: Unread) -> String {
+    error.to_string()
+}
+
+/// The current binding of `role` in `convoy` for `access`, at every home: its open one, or else its
+/// latest opened. A keyed read, since each opening's name begins with the requester's
+/// [`binding_name`]. Refused while what one of them is of, or its state, does not read: it may be the
+/// open one.
+pub(super) fn current_binding<'h>(
+    read: &impl EngineRead,
+    homes: impl Iterator<Item = &'h str>,
+    (convoy, role): (&str, &str),
+    access: &AccessName,
+) -> Result<Option<Identity>, Unread> {
     let openings = format!("{}.", binding_name(convoy, role, access));
-    let bindings: Selected<Binding> = read.homes().map(|home| read.prefixed::<Resource<AccountBinding>>(&openings, home)).collect();
-    let mut bindings = bindings.whole().map_err(store_error)?;
-    bindings.retain(|binding| {
-        let spec = binding.value.spec();
-        spec.requirement == *access && requester_parts(&spec.requester).is_some_and(|(c, r)| c == convoy && r == role)
-    });
-    Ok(bindings)
+    let mut current = None;
+    for home in homes {
+        for binding in read.prefixed_at::<BindingSpec>(&openings, home)? {
+            let binding = binding?;
+            let theirs = |requester: Address| requester_parts(&requester).is_some_and(|(of, by)| of == convoy && by == role);
+            if !requester_of(&binding)?.is_none_or(theirs) || binding.get(BindingSpec::REQUIREMENT)? != *access {
+                continue;
+            }
+            let standing = (binding.get(BindingSpec::STATE)? == BindingLabel::Open, binding.get(BindingSpec::OPENED_AT)?);
+            if current.as_ref().is_none_or(|(held, _)| *held <= standing) {
+                current = Some((standing, binding.identity()));
+            }
+        }
+    }
+    Ok(current.map(|(_, binding)| binding))
+}
+
+/// The requester `binding` names; `None` where its address does not read, which the read of the whole
+/// binding refuses.
+fn requester_of(binding: &InPlace<BindingSpec, impl HeldRecord>) -> Result<Option<Address>, Unread> {
+    Ok(binding.get(BindingSpec::REQUESTER)?.as_str().parse().ok())
+}
+
+/// The convoy binding `name` at `home` is of, as a wake or a listing names it: `None` where the binding
+/// is not held or this build cannot read it.
+fn bound_convoy(read: &ViewRead, name: &str, home: &str) -> Option<String> {
+    if read.unreadable(BINDING, name, home).is_some() {
+        return None;
+    }
+    let state = read.in_place();
+    let requester = requester_of(&state.get(name, home).ok()??).ok()??;
+    requester_parts(&requester).map(|(convoy, _)| convoy)
 }
 
 /// Every home's bindings, by home, then name.
-fn bindings_in(read: &ViewRead) -> Selected<Binding> {
+fn bindings_in(read: &ViewRead) -> Result<Selected<Binding>, StoreError> {
     read.homes().map(|home| read.every::<Resource<AccountBinding>>(home)).collect()
 }
 
-/// Whether unreadable binding `held` may be of `convoy`: its requester says otherwise, or does not
-/// read.
-fn may_bind(held: &Unreadable, convoy: &str) -> bool {
-    let requester = held.text::<Resource<AccountBinding>>("requester").and_then(|text| text.parse::<Address>().ok());
-    requester.and_then(|requester| requester_parts(&requester)).is_none_or(|(held, _)| held == convoy)
+/// The records `named` names, each read whole. Refused while one of them does not read.
+fn whole<K: Kind + Send + Sync + 'static>(read: &ViewRead, named: impl IntoIterator<Item = Identity>) -> Result<Vec<Found<K>>, StoreError> {
+    named.into_iter().filter_map(|named| read.found(&named.name, &named.home).transpose()).collect()
 }
 
-/// Whether unreadable provision `held` may be of a binding `named`.
-fn may_provision(held: &Unreadable, named: impl Fn(&str) -> bool) -> bool {
-    match held.column::<ProvisionSpec>("binding") {
-        Some(Value::Ref(binding)) => named(&binding.name),
-        _ => true,
+/// The bindings at `home` of `convoy`, in name order, and those whose requester names it and does not
+/// read. Only an address with the convoy's segment in its text is parsed.
+pub(super) fn bindings_of(read: &impl EngineRead, convoy: &str, home: &str) -> Result<Vec<Identity>, Unread> {
+    let mut bindings = Vec::new();
+    // A name no address can hold is no requester's.
+    let Ok(segment) = Address::convoy(convoy) else { return Ok(bindings) };
+    for binding in read.every_at::<BindingSpec>(home)? {
+        let binding = binding?;
+        if !binding.get(BindingSpec::REQUESTER)?.as_str().contains(segment.as_str()) {
+            continue;
+        }
+        let theirs = |requester: Address| requester_parts(&requester).is_some_and(|(of, _)| of == convoy);
+        if requester_of(&binding)?.is_none_or(theirs) {
+            bindings.push(binding.identity());
+        }
     }
+    Ok(bindings)
+}
+
+/// The requester's open binding for `access` at `home`. Refused while what one of its bindings is for,
+/// or its state, does not read.
+pub(super) fn open_at(read: &impl EngineRead, requester: &Address, access: &AccessName, home: &str) -> Result<Option<String>, Unread> {
+    for binding in read.walk(BindingSpec::by_requester(requester))? {
+        let binding = binding?;
+        if binding.home() == home
+            && binding.get(BindingSpec::REQUIREMENT)? == *access
+            && binding.get(BindingSpec::STATE)? == BindingLabel::Open
+        {
+            return Ok(Some(binding.name().to_owned()));
+        }
+    }
+    Ok(None)
+}
+
+/// The credential of binding `name` at `home` and its latest reported usage limit, once it has one.
+pub(super) fn reported(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<(CredentialName, UsageLimitEntry)>, Unread> {
+    let Some(binding) = read.get::<BindingSpec>(name, home)? else { return Ok(None) };
+    let Some(limit) = binding.rows(BindingSpec::LIMITS)?.last() else { return Ok(None) };
+    let limit = UsageLimitEntry {
+        notice: limit.get(UsageLimitEntry::NOTICE)?.into(),
+        resets_at: limit.get(UsageLimitEntry::RESETS_AT)?,
+        observed_at: limit.get(UsageLimitEntry::OBSERVED_AT)?,
+    };
+    Ok(Some((CredentialName(binding.get(BindingSpec::CREDENTIAL)?.as_str().into()), limit)))
+}
+
+/// The provisions at `home` of the bindings named `bindings`, in name order.
+pub(super) fn provisions_of(read: &impl EngineRead, bindings: &[String], home: &str) -> Result<Vec<Identity>, Unread> {
+    let mut provisions = Vec::new();
+    for provision in read.every_at::<ProvisionSpec>(home)? {
+        let provision = provision?;
+        let binding = provision.get(ProvisionSpec::BINDING)?;
+        if bindings.iter().any(|named| named == binding.name) {
+            provisions.push(provision.identity());
+        }
+    }
+    Ok(provisions)
+}
+
+/// The provisions homed at `here` that deliver into `home` at `place`, in name order.
+pub(super) fn provisions_into(read: &impl EngineRead, here: &str, place: &str, home: &str) -> Result<Vec<Identity>, Unread> {
+    let mut provisions = Vec::new();
+    for provision in read.walk(ProvisionSpec::by_place(place))? {
+        let provision = provision?;
+        if provision.home() == here && provision.get(ProvisionSpec::HOME)? == home {
+            provisions.push(provision.identity());
+        }
+    }
+    provisions.sort_by(|one, other| one.name.cmp(&other.name));
+    Ok(provisions)
 }
 
 /// Every home's provisions, by home, then name.
-fn provisions_in(read: &ViewRead) -> Selected<Provision> {
+fn provisions_in(read: &ViewRead) -> Result<Selected<Provision>, StoreError> {
     read.homes().map(|home| read.every::<ProvisionSpec>(home)).collect()
 }
 
@@ -139,15 +239,7 @@ impl EngineAccounts {
     /// The requester's open binding of `access` homed here, if any: one read of the requester's
     /// bindings.
     fn open_binding(&self, requester: &flotilla_schema::Address, access: &AccessName) -> Result<Option<String>, String> {
-        let bindings = self
-            .reads
-            .viewed()?
-            .query_at::<_, Resource<AccountBinding>>(&BindingSpec::by_requester(requester), &self.home)
-            .map_err(store_error)?;
-        Ok(bindings
-            .into_iter()
-            .find(|binding| binding.value.spec().requirement == *access && matches!(binding.value.state(), BindingState::Open))
-            .map(|binding| binding.name))
+        open_at(&self.reads.viewed()?.in_place(), requester, access, &self.home).map_err(in_place_error)
     }
 
     fn opening(&self) -> MutexGuard<'_, ()> {
@@ -433,41 +525,50 @@ fn provision_record(provision: &Provision) -> ProvisionRecord {
 /// binding was open. A place is given a binding's credential only as the requester's next launch
 /// starts, which its last must have ended for; so while a launch of an earlier binding still runs,
 /// this one's credential is not delivered there, and once it is, that launch has ended.
-fn ran_on(read: &ViewRead, session: &Found<Resource<AgentSession>>, binding: &BindingRecord) -> Result<bool, String> {
+pub(super) fn ran_on(read: &impl EngineRead, session: &Found<Resource<AgentSession>>, binding: &BindingRecord) -> Result<bool, Unread> {
     let of = Ref::new(session.name.clone(), session.home.to_string());
-    let terminals = read.query::<_, Resource<TerminalSession>>(&TerminalSessionRequest::by_agent_session(&of)).map_err(store_error)?;
-    let processes = read.query::<_, Resource<Process>>(&ProcessRequest::by_agent_session(&of)).map_err(store_error)?;
-    let launches = terminals
-        .iter()
-        .map(|launch| (launch.value.spec().environment.clone(), launch.value.state().live(), launch.created_at))
-        .chain(processes.iter().map(|launch| (launch.value.spec().environment.clone(), launch.value.state().live(), launch.created_at)));
-    let delivered: Vec<Provision> = provisions_in(read)
-        .unless(|held| may_provision(held, |name| name == binding.name))
-        .map_err(store_error)?
-        .into_iter()
-        .filter(|provision| provision.value.binding.name == binding.name && provision.value.binding.home == binding.home)
-        .filter(|provision| provision.value.delivered.is_some())
-        .collect();
+    let (terminals, processes): (Vec<_>, Vec<_>) = (
+        read.walk(TerminalSessionRequest::by_agent_session(&of))?.collect::<Result<_, _>>()?,
+        read.walk(ProcessRequest::by_agent_session(&of))?.collect::<Result<_, _>>()?,
+    );
+    let mut launches = Vec::with_capacity(terminals.len() + processes.len());
+    for launch in &terminals {
+        launches.push((
+            launch.get(TerminalSessionRequest::ENVIRONMENT)?,
+            launch.get(TerminalSessionRequest::STATE)?.live(),
+            launch.created()?,
+        ));
+    }
+    for launch in &processes {
+        launches.push((launch.get(ProcessRequest::ENVIRONMENT)?, launch.get(ProcessRequest::STATE)?.live(), launch.created()?));
+    }
+    let bound = Ref::new(binding.name.clone(), binding.home.clone());
     let opened_at = binding.spec.opened_at.to_datetime();
-    Ok(launches.into_iter().any(|(environment, live, requested_at)| {
-        let placed = delivered.iter().any(|provision| provision.value.place == environment.name && *provision.home == *environment.home);
-        placed && (live || opened_at.is_some_and(|opened_at| requested_at.to_datetime() >= opened_at))
-    }))
+    for provision in read.walk(ProvisionSpec::by_binding(&bound))? {
+        let provision = provision?;
+        if provision.get(ProvisionSpec::DELIVERED.then_some(Delivered::EPOCH))?.is_none() {
+            continue;
+        }
+        let place = provision.get(ProvisionSpec::PLACE)?;
+        let ran = launches.iter().any(|(environment, live, requested_at)| {
+            let since_opened = || opened_at.zip(*requested_at).is_some_and(|(opened_at, at)| at.to_datetime() >= opened_at);
+            place == environment.name && provision.home() == environment.home && (*live || since_opened())
+        });
+        if ran {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn convoy_of(binding: &Resource<AccountBinding>) -> Option<String> {
     requester_parts(&binding.spec().requester).map(|(convoy, _)| convoy)
 }
 
-/// The requester's current binding among `bindings`: its open one, or else its latest opened.
-fn current(bindings: impl Iterator<Item = Binding>) -> Option<Binding> {
-    bindings.max_by_key(|binding| (matches!(binding.value.state(), BindingState::Open), binding.value.spec().opened_at))
-}
-
 #[async_trait::async_trait]
 impl AccountRecords for EngineAccounts {
     async fn binding(&self, _namespace: &str, name: &str) -> Result<Option<BindingRecord>, String> {
-        let held = self.reads.viewed()?.named::<Resource<AccountBinding>>(name);
+        let held = self.reads.viewed()?.named::<Resource<AccountBinding>>(name).map_err(store_error)?;
         let held = held.whole().map_err(store_error)?.into_iter().next();
         Ok(held.map(|binding| record(&binding.value, &binding.home)))
     }
@@ -484,29 +585,36 @@ impl AccountRecords for EngineAccounts {
         role: &str,
         access: &AccessName,
     ) -> Result<Option<BindingRecord>, String> {
-        let bindings = requester_bindings(&self.reads.viewed()?, convoy, role, access)?;
-        Ok(current(bindings.into_iter()).map(|binding| record(&binding.value, &binding.home)))
+        let read = self.reads.viewed()?;
+        let current = current_binding(&read.in_place(), read.homes(), (convoy, role), access).map_err(in_place_error)?;
+        let current: Vec<Binding> = whole(&read, current).map_err(store_error)?;
+        Ok(current.first().map(|binding| record(&binding.value, &binding.home)))
     }
 
     async fn convoy_bindings(&self, _namespace: &str, convoy: &str, local: bool) -> Result<Vec<BindingRecord>, String> {
-        let bindings = bindings_in(&self.reads.viewed()?)
-            .unless(|held| (!local || held.identity.home == self.home) && may_bind(held, convoy))
-            .map_err(store_error)?;
-        Ok(bindings
-            .into_iter()
-            .filter(|binding| (!local || *binding.home == self.home) && convoy_of(&binding.value).as_deref() == Some(convoy))
-            .map(|binding| record(&binding.value, &binding.home))
-            .collect())
+        let read = self.reads.viewed()?;
+        let mut bindings = Vec::new();
+        for home in read.homes().filter(|home| !local || *home == self.home) {
+            bindings.extend(bindings_of(&read.in_place(), convoy, home).map_err(in_place_error)?);
+        }
+        let bindings: Vec<Binding> = whole(&read, bindings).map_err(store_error)?;
+        Ok(bindings.into_iter().map(|binding| record(&binding.value, &binding.home)).collect())
     }
 
     async fn bound_convoys(&self, _namespace: &str, credentials: &[String]) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
         // One unreadable is of no convoy here: its convoy is looked at, and refused by name there.
-        let local = self.reads.viewed()?.every::<Resource<AccountBinding>>(&self.home).found;
+        let read = self.reads.viewed()?;
         let mut using = BTreeSet::new();
         let mut bound = BTreeSet::new();
-        for binding in local.iter().map(|binding| &binding.value) {
-            let Some(convoy) = convoy_of(binding) else { continue };
-            if credentials.iter().any(|credential| *credential == binding.spec().credential.0) {
+        for binding in read.in_place().every_at::<BindingSpec>(&self.home).map_err(in_place_error)? {
+            let binding = binding.map_err(in_place_error)?;
+            if read.unreadable(BINDING, binding.name(), &self.home).is_some() {
+                continue;
+            }
+            let requester = requester_of(&binding).map_err(in_place_error)?;
+            let Some((convoy, _)) = requester.as_ref().and_then(requester_parts) else { continue };
+            let held = binding.get(BindingSpec::CREDENTIAL).map_err(in_place_error)?;
+            if credentials.iter().any(|credential| credential == held.as_str()) {
                 using.insert(convoy.clone());
             }
             bound.insert(convoy);
@@ -547,16 +655,24 @@ impl AccountRecords for EngineAccounts {
         let Some((convoy, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
         let read = self.reads.viewed()?;
         let convoy = Ref::new(convoy, self.home.clone());
-        let sessions = read.query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(store_error)?;
+        // Only a session of that role with a notice that states a reset is read whole.
+        let mut sessions = Vec::new();
+        for session in read.in_place().walk(AgentSessionSpec::by_convoy(&convoy)).map_err(in_place_error)? {
+            let session = session.map_err(in_place_error)?;
+            let of_role = session.get(AgentSessionSpec::ROLE).map_err(in_place_error)? == Some(role.as_str());
+            if of_role && session.datum(AgentSessionSpec::STATE, AgentSessionState::STOP_RESETS_AT).map_err(in_place_error)?.is_some() {
+                let found = read.found::<Resource<AgentSession>>(session.name(), session.home()).map_err(store_error)?;
+                sessions.extend(found);
+            }
+        }
         let mut latest: Option<UsageLimitEntry> = None;
         for session in sessions {
-            if session.value.spec().role.as_deref() != Some(role.as_str()) {
-                continue;
-            }
             let Some(observation) = session.value.state().observation() else { continue };
             let Some(stop) = observation.stop else { continue };
             let Some(resets_at) = stop.resets_at else { continue };
-            if latest.as_ref().is_some_and(|held| held.observed_at >= observation.activity_since) || !ran_on(&read, &session, binding)? {
+            if latest.as_ref().is_some_and(|held| held.observed_at >= observation.activity_since)
+                || !ran_on(&read.in_place(), &session, binding).map_err(in_place_error)?
+            {
                 continue;
             }
             latest = Some(UsageLimitEntry { notice: stop.text, resets_at, observed_at: observation.activity_since });
@@ -577,12 +693,14 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn credential_limits(&self, _namespace: &str) -> Result<BTreeMap<CredentialName, UsageLimitEntry>, String> {
+        let read = self.reads.viewed()?;
         let mut limits = BTreeMap::<CredentialName, UsageLimitEntry>::new();
-        for binding in bindings_in(&self.reads.viewed()?).found {
-            let spec = binding.value.spec();
-            let Some(latest) = spec.limits.last().map(|row| &row.record) else { continue };
-            if limits.get(&spec.credential).is_none_or(|held| held.observed_at < latest.observed_at) {
-                limits.insert(spec.credential.clone(), latest.clone());
+        for home in read.homes() {
+            for name in read.names(BINDING, "", home).filter(|name| read.unreadable(BINDING, name, home).is_none()) {
+                let Some((credential, latest)) = reported(&read.in_place(), name, home).map_err(in_place_error)? else { continue };
+                if limits.get(&credential).is_none_or(|held| held.observed_at < latest.observed_at) {
+                    limits.insert(credential, latest);
+                }
             }
         }
         Ok(limits)
@@ -623,30 +741,24 @@ impl AccountRecords for EngineAccounts {
     }
 
     async fn binding_provisions(&self, _namespace: &str, bindings: &[String], local: bool) -> Result<Vec<ProvisionRecord>, String> {
-        let provisions = provisions_in(&self.reads.viewed()?)
-            .unless(|held| {
-                (!local || held.identity.home == self.home) && may_provision(held, |name| bindings.iter().any(|binding| binding == name))
-            })
-            .map_err(store_error)?;
-        Ok(provisions
-            .iter()
-            .filter(|provision| {
-                (!local || *provision.home == self.home) && bindings.iter().any(|binding| *binding == provision.value.binding.name)
-            })
-            .map(provision_record)
-            .collect())
+        let read = self.reads.viewed()?;
+        let mut provisions = Vec::new();
+        for home in read.homes().filter(|home| !local || *home == self.home) {
+            provisions.extend(provisions_of(&read.in_place(), bindings, home).map_err(in_place_error)?);
+        }
+        let provisions: Vec<Provision> = whole(&read, provisions).map_err(store_error)?;
+        Ok(provisions.iter().map(provision_record).collect())
     }
 
     async fn local_provisions(&self, _namespace: &str) -> Result<Vec<ProvisionRecord>, String> {
-        Ok(self.reads.viewed()?.every::<ProvisionSpec>(&self.home).found.iter().map(provision_record).collect())
+        Ok(self.reads.viewed()?.every::<ProvisionSpec>(&self.home).map_err(store_error)?.found.iter().map(provision_record).collect())
     }
 
     async fn provisions_at(&self, _namespace: &str, place: &str, home: &str) -> Result<Vec<ProvisionRecord>, String> {
-        let elsewhere = |held: &Unreadable, column, value| held.text::<ProvisionSpec>(column).is_some_and(|held| held != value);
-        let provisions = self.reads.viewed()?.every::<ProvisionSpec>(&self.home);
-        let provisions =
-            provisions.unless(|held| !elsewhere(held, "place", place) && !elsewhere(held, "home", home)).map_err(store_error)?;
-        Ok(provisions.iter().filter(|held| held.value.place == place && held.value.home == home).map(provision_record).collect())
+        let read = self.reads.viewed()?;
+        let provisions = provisions_into(&read.in_place(), &self.home, place, home).map_err(in_place_error)?;
+        let provisions: Vec<Provision> = whole(&read, provisions).map_err(store_error)?;
+        Ok(provisions.iter().map(provision_record).collect())
     }
 
     async fn record_provision(
@@ -721,53 +833,51 @@ impl AccountRecords for EngineAccounts {
     }
 }
 
-/// Resource `name` of `K` at `home`, where it reads: for a wake, whose reader reads it again and is
-/// refused while it does not.
-fn readable<K: Kind + Send + Sync + 'static>(read: &ViewRead, name: &str, home: &str) -> Option<Arc<K>> {
-    read.get(name, home).ok().flatten()
-}
-
 /// The change `identity`'s entry makes, as the controllers are woken by it. A provision's convoy
 /// is its binding's, while the views hold the binding. An AgentSession's change wakes its convoy's
 /// bindings only while it holds a stop notice that states a reset (#4906).
 fn change(read: &ViewRead, identity: &Identity) -> Option<AccountChange> {
     if identity.kind == BINDING {
-        let convoy = readable::<Resource<AccountBinding>>(read, &identity.name, &identity.home).and_then(|binding| convoy_of(&binding));
+        let convoy = bound_convoy(read, &identity.name, &identity.home);
         return Some(AccountChange::Binding { name: identity.name.clone(), convoy });
     }
     if identity.kind == SESSION {
-        let session = readable::<Resource<AgentSession>>(read, &identity.name, &identity.home)?;
-        session.state().observation()?.stop?.resets_at?;
-        let convoy = session.spec().convoy.as_ref()?.name.to_string();
-        return Some(AccountChange::Limit { convoy });
+        return limited(&read.in_place(), &identity.name, &identity.home).ok().flatten().map(|convoy| AccountChange::Limit { convoy });
     }
-    Some(match readable::<ProvisionSpec>(read, &identity.name, &identity.home) {
-        Some(provision) => AccountChange::Provision {
-            name: identity.name.clone(),
-            binding: provision.binding.name.to_string(),
-            convoy: provision_convoy(read, &provision),
-        },
-        // A removed provision wakes only its place's controller, which finds it gone; an unreadable
-        // one wakes it the same, and is refused by name there.
-        None => AccountChange::Provision { name: identity.name.clone(), binding: String::new(), convoy: None },
-    })
+    // A removed provision wakes only its place's controller, which finds it gone; an unreadable one
+    // wakes it the same, and is refused by name there.
+    let removed = || AccountChange::Provision { name: identity.name.clone(), binding: String::new(), convoy: None };
+    Some(provisioned(read, &identity.name, &identity.home).unwrap_or_else(removed))
 }
 
-/// The convoy of a provision's binding, if the views hold the binding.
-fn provision_convoy(read: &ViewRead, provision: &ProvisionSpec) -> Option<String> {
-    readable::<Resource<AccountBinding>>(read, &provision.binding.name, &provision.binding.home).and_then(|binding| convoy_of(&binding))
+/// The change of provision `name` at `home`, by the binding it is of; `None` where it is not held or
+/// this build cannot read it.
+fn provisioned(read: &ViewRead, name: &str, home: &str) -> Option<AccountChange> {
+    if read.unreadable(PROVISION, name, home).is_some() {
+        return None;
+    }
+    let state = read.in_place();
+    let provision = state.get::<ProvisionSpec>(name, home).ok()??;
+    let binding = provision.get(ProvisionSpec::BINDING).ok()?;
+    let convoy = bound_convoy(read, binding.name, binding.home);
+    Some(AccountChange::Provision { name: name.to_owned(), binding: binding.name.to_owned(), convoy })
 }
 
-/// A change for every account record homed at `home`.
+/// The convoy of AgentSession `name` at `home`, where it holds a stop notice that states a reset.
+pub fn limited(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<String>, Unread> {
+    let Some(session) = read.get::<AgentSessionSpec>(name, home)? else { return Ok(None) };
+    let noticed = session.datum(AgentSessionSpec::STATE, AgentSessionState::STOP_NOTICE)?.is_some();
+    if !noticed || session.datum(AgentSessionSpec::STATE, AgentSessionState::STOP_RESETS_AT)?.is_none() {
+        return Ok(None);
+    }
+    Ok(session.get(AgentSessionSpec::CONVOY)?.map(|convoy| convoy.name.to_owned()))
+}
+
+/// A change for every account record homed at `home` that reads.
 fn rescanned(read: &ViewRead, home: &str) -> Vec<AccountChange> {
-    let bindings = read.every::<Resource<AccountBinding>>(home).found;
-    let mut changes: Vec<_> =
-        bindings.into_iter().map(|binding| AccountChange::Binding { convoy: convoy_of(&binding.value), name: binding.name }).collect();
-    for provision in read.every::<ProvisionSpec>(home).found {
-        let convoy = provision_convoy(read, &provision.value);
-        changes.push(AccountChange::Provision { name: provision.name, binding: provision.value.binding.name.to_string(), convoy });
-    }
-    changes
+    let bindings = read.names(BINDING, "", home).filter(|name| read.unreadable(BINDING, name, home).is_none());
+    let bindings = bindings.map(|name| AccountChange::Binding { convoy: bound_convoy(read, name, home), name: name.to_owned() });
+    bindings.chain(read.names(PROVISION, "", home).filter_map(|name| provisioned(read, name, home))).collect()
 }
 
 impl std::fmt::Debug for EngineAccounts {
@@ -809,7 +919,7 @@ fn binding_object(binding: &Binding) -> Record<BindingResource> {
 fn provision_object(read: &ViewRead, provision: &Provision) -> Record<ProvisionResource> {
     let record = provision_record(provision);
     let mut labels = BTreeMap::from([(ACCOUNT_BINDING_LABEL.to_owned(), record.spec.binding.name.to_string())]);
-    labels.extend(provision_convoy(read, &provision.value).map(|convoy| (CONVOY_LABEL.to_owned(), convoy)));
+    labels.extend(bound_convoy(read, &record.spec.binding.name, &record.spec.binding.home).map(|convoy| (CONVOY_LABEL.to_owned(), convoy)));
     Record {
         name: record.name,
         home: record.home,
@@ -828,8 +938,8 @@ impl EngineAccounts {
     fn bindings(&self, name: Option<&str>) -> Result<Vec<Record<BindingResource>>, String> {
         let read = self.reads.viewed()?;
         let held = match name {
-            Some(name) => read.named::<Resource<AccountBinding>>(name).resolving(&self.home).map_err(store_error)?,
-            None => bindings_in(&read).found,
+            Some(name) => read.named::<Resource<AccountBinding>>(name).and_then(|held| held.resolving(&self.home)).map_err(store_error)?,
+            None => bindings_in(&read).map_err(store_error)?.found,
         };
         Ok(held.iter().map(binding_object).collect())
     }
@@ -838,8 +948,8 @@ impl EngineAccounts {
     fn provisions(&self, name: Option<&str>) -> Result<Vec<Record<ProvisionResource>>, String> {
         let read = self.reads.viewed()?;
         let held = match name {
-            Some(name) => read.named::<ProvisionSpec>(name).resolving(&self.home).map_err(store_error)?,
-            None => provisions_in(&read).found,
+            Some(name) => read.named::<ProvisionSpec>(name).and_then(|held| held.resolving(&self.home)).map_err(store_error)?,
+            None => provisions_in(&read).map_err(store_error)?.found,
         };
         Ok(held.iter().map(|provision| provision_object(&read, provision)).collect())
     }
@@ -908,7 +1018,7 @@ impl KindRecords<BindingResource> for EngineAccounts {
 
     async fn positioned(&self) -> Result<(Vec<Record<BindingResource>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        let bindings = bindings_in(&read).found.iter().map(binding_object).collect();
+        let bindings = bindings_in(&read).map_err(store_error)?.found.iter().map(binding_object).collect();
         Ok((bindings, LogPosition::logged(read.watermarks())))
     }
 
@@ -983,7 +1093,8 @@ impl KindRecords<ProvisionResource> for EngineAccounts {
 
     async fn positioned(&self) -> Result<(Vec<Record<ProvisionResource>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        let provisions = provisions_in(&read).found.iter().map(|provision| provision_object(&read, provision)).collect();
+        let provisions =
+            provisions_in(&read).map_err(store_error)?.found.iter().map(|provision| provision_object(&read, provision)).collect();
         Ok((provisions, LogPosition::logged(read.watermarks())))
     }
 

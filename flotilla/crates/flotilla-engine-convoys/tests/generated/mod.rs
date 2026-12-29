@@ -1,6 +1,6 @@
 //! A store as a busy fleet leaves it, the same at every run: two homes that ran convoys, and one that
 //! holds both and ran none. A thousand convoys have not retired (seven in ten open), with the vessels,
-//! environments, checkouts, messages, deliveries and bindings that name them.
+//! environments, checkouts, sessions, messages, deliveries and bindings that name them.
 
 use std::collections::BTreeMap;
 
@@ -22,6 +22,7 @@ use flotilla_schema::{Address, Frozen, NewChange, Records, Ref, State, Timestamp
 use flotilla_schema_sqlite_testkit::{convoy, engine::resource, message};
 use flotilla_state_machines::{
     machines::{
+        agent_session::{AgentSession, AgentSessionSpec, AgentSessionState, Channel, EndReason},
         convoy::{
             AdmissionBytes, Convoy, ConvoyId, ConvoySpec, ConvoyState, Priority, Progress, Promise, PromiseId, PromiseSource, Seat,
             SeatName, Submission, VesselClass,
@@ -165,7 +166,8 @@ fn a_convoy(n: usize) -> Resource<Convoy> {
         launch_of: format!("convoy-{n:032x}").into(),
         launch: n as u64 + 1,
         admission: Some(Frozen::new(AdmissionBytes::new(admission(n))).expect("freeze")),
-        role: Some(role(n).into()),
+        // As admission stores it: one asked for with no role is known by its name.
+        role: Some(if standing(n) { role(n) } else { launch(n) }.into()),
         project: Address::project(&project_name(n)).expect("project"),
         title: Some(format!("Convoy number {n}").into()),
         seats,
@@ -282,6 +284,38 @@ fn seed(engine: &EngineHome, home_name: &str) {
                         &at,
                     )?;
                 }
+                for role in ["coder", "reviewer"] {
+                    let spec = AgentSessionSpec {
+                        convoy: Some(ConvoyId::new(name.as_str(), home_name)),
+                        role: Some(role.into()),
+                        ..AgentSessionSpec::default()
+                    };
+                    let (harness, thread_id) = (Some("claude-code".into()), Some(format!("thread-{n}-{role}").into()));
+                    let state = match open(n) {
+                        true => AgentSessionState::Live {
+                            channel: Channel::Attached,
+                            activity: None,
+                            activity_since: None,
+                            activity_cause: None,
+                            stop_notice: None,
+                            stop_resets_at: None,
+                            harness,
+                            thread_id,
+                        },
+                        false => AgentSessionState::Retired {
+                            reason: EndReason::Completed,
+                            activity: None,
+                            activity_since: None,
+                            activity_cause: None,
+                            stop_notice: None,
+                            stop_resets_at: None,
+                            harness,
+                            thread_id,
+                        },
+                    };
+                    let session = resource::<AgentSession>(spec, State::new(state, Timestamp(n as i64)));
+                    write.insert(&format!("session-{n}-{role}#1"), &session, &at)?;
+                }
                 for m in 0..5usize {
                     let project = Address::project(&project).expect("project");
                     let inbox = seat_address(&project, &name, if m % 2 == 0 { "coder" } else { "reviewer" }).expect("seat");
@@ -329,4 +363,10 @@ pub fn home_of(n: usize) -> &'static str {
 /// The convoys not yet retired.
 pub fn every_unretired() -> impl Iterator<Item = usize> {
     (0..CONVOYS).filter(|n| unretired(*n))
+}
+
+/// The inbox of convoy `n`'s seat `role`.
+pub fn inbox(n: usize, role: &str) -> Address {
+    let project = Address::project(&project_name(n)).expect("project");
+    seat_address(&project, &launch(n), role).expect("seat")
 }

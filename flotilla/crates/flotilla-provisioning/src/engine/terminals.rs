@@ -60,7 +60,7 @@ pub fn request_of(request: &TerminalLaunchRequest, home: &str) -> Result<Termina
 
 /// The vessel `holder` names, for a crew's session.
 pub fn holder_vessel(holder: &Holder) -> Option<&str> {
-    holder.0.strip_prefix("vessel:")
+    Holder::vessel_in(&holder.0)
 }
 
 fn source_of(launch: &Launch) -> TerminalLaunchSource {
@@ -226,7 +226,7 @@ impl EngineTerminals {
 
     /// Every launch at `home`, joined with the facts of that home's launches read in one scan.
     fn scan(read: &Reading, home: &str, taking: Scan) -> Result<Vec<TerminalRecord>, ReadError> {
-        let mut facts = Joined::<TerminalLaunchFacts>::at(read, home);
+        let mut facts = Joined::<TerminalLaunchFacts>::at(read, home)?;
         scan::<TerminalSessionKind, _>(read, home, taking, |view| {
             let launched = facts.take(&view.name)?.map(|found| facts_view(&found.value));
             Ok(record_with(view, launched))
@@ -320,14 +320,13 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn live(&self) -> Result<Vec<TerminalRecord>, String> {
-        // The writer holds this home's live launches; each is read by key, so the read follows
-        // the launches that can still change, not the history retained beside them.
-        let names: Vec<String> =
-            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
+        // The live index names this home's; each is read by key, so the read follows the launches that
+        // can still change, not the history retained beside them.
         let home = self.home().to_owned();
         self.scanned("live here", |read| {
+            let names = read.views().names_at(&TerminalSessionRequest::live(), &home)?;
             let mut records = Vec::with_capacity(names.len());
-            for name in &names {
+            for name in names {
                 match keyed::<TerminalSessionKind>(read, name, &home).and_then(|view| view.map(|view| record(read, view)).transpose()) {
                     Ok(found) => records.extend(found),
                     // Moved since to what does not read, or its launch facts do not.

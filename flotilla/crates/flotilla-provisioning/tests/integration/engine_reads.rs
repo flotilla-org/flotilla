@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flotilla_engine_store::StoreLog;
 use flotilla_engine_store::{
     store::{Store, StoreHandle},
-    stream::Watermark,
+    stream::{Service, Watermark},
 };
 use flotilla_provisioning::{
     engine::{
@@ -317,4 +317,28 @@ async fn a_narrower_vessel_listing_is_the_whole_ones_part() {
     assert_eq!(names(&vessels.every_of(&wanted).expect("of some")), names(&theirs));
     assert_eq!(names(&vessels.readable_at(HOME).expect("here")), names(&every));
     assert!(vessels.readable_at("elsewhere").expect("elsewhere").is_empty());
+}
+
+// Behaviour (#5736): a vessel whose convoy a later build wrote as this one cannot read is left out of
+// a listing of some convoys' vessels, and the rest are listed.
+#[tokio::test]
+async fn a_vessel_whose_convoy_does_not_read_costs_no_other_convoy_its_listing() {
+    use flotilla_provisioning::stored::decided_registry;
+    use flotilla_provisioning_testkit::VesselsFixture;
+    use flotilla_resources::vessel_records::VesselRecords;
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let directory = tempfile::tempdir().expect("a directory");
+    let file = directory.path().join("engine.sqlite");
+    let open = || Arc::new(Service::open(&file, HOME, decided_registry().expect("kinds")).expect("the store"));
+    let (read, unread) = {
+        let fixture = VesselsFixture::over_service(&open());
+        (fixture.request("one", "build", "host"), fixture.request("two", "build", "host"))
+    };
+    let mut later = LaterBuild::over(&file, decided_registry().expect("kinds"));
+    let record = later.record("vessel", &unread);
+    later.write("vessel", &record, &[("convoy", Cell::Text("a later form"))]);
+    drop(later);
+    let fixture = VesselsFixture::over_service(&open());
+    let listed = fixture.vessels.every_of(&["one".to_owned(), "two".to_owned()].into()).expect("the rest");
+    assert_eq!(listed.into_iter().map(|vessel| vessel.name).collect::<Vec<_>>(), [read]);
 }

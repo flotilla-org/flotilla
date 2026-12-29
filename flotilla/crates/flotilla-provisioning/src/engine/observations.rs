@@ -38,7 +38,7 @@ use flotilla_resources::{
 use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
 use futures::stream::BoxStream;
 
-use super::reads::StoreReads;
+use super::reads::{by_name, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::forge_observation::{ChangeRequestRecord, IssueRecord};
 
@@ -408,13 +408,9 @@ impl EngineObservations {
     fn positioned_copies<K: Observed>(&self, name: Option<&str>) -> Result<PositionedCopies<K::Resource>, String> {
         let read = self.reads.viewed()?;
         let found = match name {
-            Some(name) => read.named::<K>(name).resolving(&self.home).map_err(|error| error.to_string())?,
+            Some(name) => read.named::<K>(name).and_then(|held| held.resolving(&self.home)).map_err(|error| error.to_string())?,
             // By name, then home.
-            None => {
-                let mut every: Vec<Found<K>> = read.homes().flat_map(|home| read.every::<K>(home).found).collect();
-                every.sort_by(|a, b| (&a.name, &a.home).cmp(&(&b.name, &b.home)));
-                every
-            }
+            None => by_name::<K>(&read).map_err(|error| error.to_string())?.into_values().collect(),
         };
         let mut copies = Vec::with_capacity(found.len());
         for found in found {

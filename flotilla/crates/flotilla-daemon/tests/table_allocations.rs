@@ -68,6 +68,8 @@ async fn served(messages: usize) -> Served {
         write.commit()
     });
     written.expect("write the messages");
+    // The views read what was written in the background: no answer is measured beside them.
+    daemon.views().caught_up().await;
     let http = MainHttp::for_daemon(&daemon, HookEndpoint::default());
     Served { _directory: directory, daemon, http }
 }
