@@ -93,6 +93,10 @@ impl AsOf {
     pub fn shows_back(&self, key: &Key) -> bool {
         self.back.contains(key)
     }
+
+    pub fn back(&self) -> impl Iterator<Item = &Key> {
+        self.back.iter()
+    }
 }
 
 impl DeviceList {

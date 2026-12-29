@@ -163,6 +163,9 @@ pub(crate) struct View {
     pub starts: BTreeMap<PersonId, (usize, BTreeMap<Key, Device>)>,
     /// The recoveries each person's list went by here because someone settled on them.
     settled_on: BTreeSet<(PersonId, usize)>,
+    /// The devices back after a time off their person's list, each with the settlements that show so
+    /// and follow every one that shows it gone.
+    shown_back: BTreeMap<Author, Vec<usize>>,
     /// Changes by devices on their person's list.
     by_listed: Places,
     /// People brought in with the word of a device on their list.
@@ -495,6 +498,10 @@ impl Roster {
             adds.retain(|place| follows_first(*place).next().is_none());
         }
         needed.extend(adds);
+        // A device that is back speaks only after what shows it, so that is kept as well.
+        if let Some(shown) = self.view.shown_back.get(by) {
+            needed.extend(shown.iter().rfind(|place| follows_first(**place).next().is_none()).or(shown.last()));
+        }
         let also: BTreeSet<_> = needed.iter().flat_map(|place| follows_first(*place)).collect();
         if !also.is_empty() {
             let ids = |places: BTreeSet<usize>| places.into_iter().map(|place| graph.nodes[place].id.clone()).collect();
@@ -1187,6 +1194,16 @@ impl<'a> Rules<'a> {
             });
         }
 
+        let standing = |settlement: &&Settlement| counts.contains(settlement.place);
+        for settlement in self.settlements.iter().filter(standing) {
+            for device in settlement.as_of.back() {
+                let who = Author { person: settlement.person.clone(), device: device.clone() };
+                let mut gone = self.settlements.iter().filter(standing).filter(|other| other.person == settlement.person);
+                if gone.all(|other| !self.shows_gone(other, &who) || graph.follows(settlement.place, other.place)) {
+                    view.shown_back.entry(who).or_default().push(settlement.place);
+                }
+            }
+        }
         let everyone = roster.everyone();
         let here: Vec<_> = everyone.into_iter().filter(|person| roster.brought_in(person, &counts, &might).next().is_some()).collect();
         for person in &here {

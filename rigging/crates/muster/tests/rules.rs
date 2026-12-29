@@ -1250,6 +1250,30 @@ mod flows {
         assert_eq!(late.unsettled(&lab).count(), 0);
     }
 
+    /// The phone speaks because of a settlement that follows what james's lost device did, and that
+    /// has to be left out or kept. robert is told which.
+    #[test]
+    fn a_returned_device_is_told_what_its_return_rests_on() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        settle(&mut keeper, &lab, (&robert, "kiwi"), &robert, None);
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let rename = RosterAction::RenamePerson { person: james.clone(), name: name("jim") };
+        let lost = roster_change(&keeper, &lab, &james, "studio", rename).expect("a draft");
+        let lost = keep(&mut keeper, lost);
+        settle(&mut keeper, &lab, (&robert, "phone"), &robert, None);
+        add_device(&mut keeper, &james, "studio", "desk");
+        remove_device(&mut keeper, &james, "desk", "studio");
+        let settle_by = |device: &str, keep: BTreeSet<ChangeId>, end: BTreeSet<ChangeId>| {
+            choose(&keeper, &lab, (&robert, device), &james, &Choices { keep, end, ..Choices::default() })
+        };
+        let refused = settle_by("phone", BTreeSet::new(), [lost.clone()].into()).expect_err("it would not speak");
+        assert_eq!(refused, Refusal::KeepsAlso { left_out: vec![lost.clone()], kept: vec![] });
+        settle_by("phone", [lost.clone()].into(), BTreeSet::new()).expect("a draft");
+        settle_by("kiwi", BTreeSet::new(), [lost].into()).expect("the kiwi was never gone");
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {
