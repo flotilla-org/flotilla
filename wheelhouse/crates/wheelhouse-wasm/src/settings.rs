@@ -1,10 +1,8 @@
-//! A person's settings and shortcuts, for a page: the file's text goes in and
-//! comes out, and what keeps it is the page's (wheelhouse's
-//! docs/design/settings.md, "You").
+//! A person's settings and shortcuts, for a page to read from their file's
+//! text (wheelhouse's docs/design/settings.md, "You").
 use tsify::Ts;
 use wasm_bindgen::prelude::*;
-use wheelhouse_core::settings::shortcuts::{Chord, Platform};
-use wheelhouse_core::settings::Written;
+use wheelhouse_core::settings::shortcuts::Platform;
 
 use crate::error;
 use crate::types::Shortcut;
@@ -12,10 +10,6 @@ use crate::types::Shortcut;
 #[wasm_bindgen]
 pub struct Settings {
     settings: wheelhouse_core::settings::Settings,
-}
-
-fn chord(text: Option<&str>) -> Result<Option<Chord>, JsError> {
-    text.map(|text| Chord::parse(text).ok_or_else(|| error(format!("{text} names no keys")))).transpose()
 }
 
 #[wasm_bindgen]
@@ -34,40 +28,15 @@ impl Settings {
         self.settings.text(name)
     }
 
-    /// Gives a setting a value; an empty one goes back to the default. False
-    /// where the value isn't of its type, or the setting is a device's.
-    pub fn write(&mut self, name: &str, value: &str) -> bool {
-        self.settings.write(name, value, false) == Written::You
-    }
-
     /// Every shortcut; where two commands have the same keys, the first has them.
     pub fn shortcuts(&self) -> Result<Vec<Ts<Shortcut>>, JsError> {
         use tsify::Tsify;
         self.shortcut_list().iter().map(|shortcut| shortcut.into_ts().map_err(error)).collect()
     }
 
-    /// Changes one of a command's shortcuts, as text such as `main+shift+p`:
-    /// without `was` adds one, without `now` removes one.
-    #[wasm_bindgen(js_name = changeShortcut)]
-    pub fn change_shortcut(&mut self, command: &str, was: Option<String>, now: Option<String>) -> Result<(), JsError> {
-        let (was, now) = (chord(was.as_deref())?, chord(now.as_deref())?);
-        self.settings.you_mut().change_shortcut(command, was, now);
-        Ok(())
-    }
-
     /// What is wrong in the file, by line, naming it `file`.
     pub fn report(&self, file: &str) -> Option<String> {
         self.settings.you().report(file)
-    }
-
-    /// What to write over a file that holds `now`, if anything.
-    pub fn save(&mut self, now: Option<String>) -> Option<String> {
-        self.settings.you_mut().save(now.as_deref())
-    }
-
-    /// The page wrote what `save` gave it.
-    pub fn saved(&mut self, text: &str) {
-        self.settings.you_mut().saved(text);
     }
 }
 

@@ -388,7 +388,7 @@ fn name_and_mood_intents_through_the_binding_are_the_cores() {
 #[test]
 fn a_persons_settings_read_as_they_do_in_the_app() {
     let file = include_str!("../../../data/settings/you.kdl");
-    let mut settings = Settings::new(false, Some(file.to_owned()));
+    let settings = Settings::new(false, Some(file.to_owned()));
     let shortcuts = settings.shortcut_list();
     for line in include_str!("../../../data/settings/you.reads").lines() {
         let (what, rest) = line.split_once(' ').unwrap();
@@ -407,9 +407,4 @@ fn a_persons_settings_read_as_they_do_in_the_app() {
             }
         }
     }
-    assert!(settings.write("tab_style", "body"));
-    assert_eq!(settings.save(Some(file.to_owned())), None);
-    let mended = file.replace("tab_width = 4", "tab_width 4");
-    let saved = settings.save(Some(mended.clone())).unwrap();
-    assert_eq!(saved, mended.replace("\n\nshortcuts", "\ntab_style \"body\"\n\nshortcuts"));
 }
