@@ -507,7 +507,7 @@ impl EngineVessels {
 /// The vessels at `home` that serve one of `convoys`.
 pub(super) fn serving(read: &impl EngineRead, convoys: &HashSet<String>, home: &str) -> Result<Vec<Identity>, flotilla_schema::ReadError> {
     let mut vessels = Vec::new();
-    for vessel in read.every::<VesselSpec>(home)? {
+    for vessel in read.every_at::<VesselSpec>(home)? {
         let vessel = vessel?;
         if convoys.contains(vessel.get(VesselSpec::CONVOY)?.name) {
             vessels.push(vessel.identity());

@@ -103,7 +103,7 @@ pub(super) fn current_binding<'h>(
     let openings = format!("{}.", binding_name(convoy, role, access));
     let mut current = None;
     for home in homes {
-        for binding in read.prefixed::<BindingSpec>(&openings, home)? {
+        for binding in read.prefixed_at::<BindingSpec>(&openings, home)? {
             let binding = binding?;
             let theirs = |requester: Address| requester_parts(&requester).is_some_and(|(of, by)| of == convoy && by == role);
             if !requester_of(&binding)?.is_none_or(theirs) || binding.get(BindingSpec::REQUIREMENT)? != *access {
@@ -148,7 +148,7 @@ fn whole<K: Kind + Send + Sync + 'static>(read: &ViewRead, named: impl IntoItera
 /// The bindings at `home` of `convoy`, and those whose requester does not read, in name order.
 pub(super) fn bindings_of(read: &impl EngineRead, convoy: &str, home: &str) -> Result<Vec<Identity>, Unread> {
     let mut bindings = Vec::new();
-    for binding in read.every::<BindingSpec>(home)? {
+    for binding in read.every_at::<BindingSpec>(home)? {
         let binding = binding?;
         let theirs = |requester: Address| requester_parts(&requester).is_some_and(|(of, _)| of == convoy);
         if requester_of(&binding)?.is_none_or(theirs) {
@@ -188,7 +188,7 @@ pub(super) fn reported(read: &impl EngineRead, name: &str, home: &str) -> Result
 /// The provisions at `home` of the bindings named `bindings`, in name order.
 pub(super) fn provisions_of(read: &impl EngineRead, bindings: &[String], home: &str) -> Result<Vec<Identity>, Unread> {
     let mut provisions = Vec::new();
-    for provision in read.every::<ProvisionSpec>(home)? {
+    for provision in read.every_at::<ProvisionSpec>(home)? {
         let provision = provision?;
         let binding = provision.get(ProvisionSpec::BINDING)?;
         if bindings.iter().any(|named| named == binding.name) {
@@ -600,7 +600,7 @@ impl AccountRecords for EngineAccounts {
         let read = self.reads.viewed()?;
         let mut using = BTreeSet::new();
         let mut bound = BTreeSet::new();
-        for binding in read.in_place().every::<BindingSpec>(&self.home).map_err(in_place_error)? {
+        for binding in read.in_place().every_at::<BindingSpec>(&self.home).map_err(in_place_error)? {
             let binding = binding.map_err(in_place_error)?;
             let Some(convoy) = bound_convoy(&read, binding.name(), &self.home) else { continue };
             let held = binding.get(BindingSpec::CREDENTIAL).map_err(in_place_error)?;

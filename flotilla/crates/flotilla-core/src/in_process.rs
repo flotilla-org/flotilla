@@ -2950,7 +2950,7 @@ impl InProcessDaemon {
             let read = views.read().ok()?;
             let state = read.in_place();
             let mut named = None;
-            for host in state.every::<HostRecord>(home).ok()?.flatten() {
+            for host in state.every_at::<HostRecord>(home).ok()?.flatten() {
                 let (Ok(connection), Ok(name)) = (host.get(HostRecord::CONNECTION), host.get(HostRecord::DISPLAY_NAME)) else { continue };
                 if connection == Connection::DAEMON && !name.is_empty() {
                     named = Some(name.to_owned());
