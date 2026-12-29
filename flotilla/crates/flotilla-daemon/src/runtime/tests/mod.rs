@@ -141,6 +141,7 @@ mod late_hosts;
 mod memory_tests;
 mod message;
 mod periodic;
+mod released;
 mod retention;
 mod seed;
 mod ssh_host_harness;
