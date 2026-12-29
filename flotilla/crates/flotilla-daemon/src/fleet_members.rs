@@ -13,8 +13,8 @@ use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_resources::{
-    definition_provenance::MANIFEST_SOURCE_ANNOTATION, FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceError, ResourceObject,
-    FLEET_DESIGNATION_NAME,
+    definition_provenance::MANIFEST_SOURCE_ANNOTATION, engine_records::Change, FleetDesignation, FleetDesignationSpec, FleetPerson,
+    ResourceError, ResourceObject, FLEET_DESIGNATION_NAME,
 };
 use futures::{stream::BoxStream, StreamExt};
 use tender_types::Fingerprint;
@@ -153,15 +153,15 @@ impl FleetMembers {
     /// A tick at each change that may have moved the designation, from now.
     pub async fn changes(&self) -> Result<BoxStream<'static, ()>, String> {
         let namespace = self.daemon.provisioning_namespace().await;
-        let names = self
+        let changes = self
             .daemon
             .resource_reads()
             .queried::<FleetDesignation>()
-            .changed_names(&namespace)
+            .record_changes(&namespace)
             .await
             .map_err(|error| format!("following this host's FleetDesignation failed: {error}"))?;
         // A gap in the changes may have hidden one: it ticks too.
-        let moved = |name: &Result<String, ResourceError>| name.as_ref().map_or(true, |name| name == FLEET_DESIGNATION_NAME);
-        Ok(names.filter_map(move |name| std::future::ready(moved(&name).then_some(()))).boxed())
+        let moved = |change: &Result<Change, ResourceError>| change.as_ref().map_or(true, |change| change.name == FLEET_DESIGNATION_NAME);
+        Ok(changes.filter_map(move |change| std::future::ready(moved(&change).then_some(()))).boxed())
     }
 }

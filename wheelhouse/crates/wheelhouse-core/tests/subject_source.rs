@@ -26,7 +26,7 @@ use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, S
 
 /// The subjects' addresses, and the kind each was published as. The kind
 /// an address's last segment names wins; `plain` names none.
-const SUBJECTS: [(&str, &str); 8] = [
+const SUBJECTS: [(&str, &str); 10] = [
     ("project:alpha", "subject"),
     ("project:beta", "subject"),
     ("project:alpha/convoy:c1", "subject"),
@@ -35,6 +35,8 @@ const SUBJECTS: [(&str, &str); 8] = [
     ("project:alpha/convoy:c1/agent:a1", "subject"),
     ("agent:loose", "agent"),
     ("plain", "thing"),
+    ("project:alpha/convoy:c1/artifact:report/of:project%3Abeta", "subject"),
+    ("project:alpha/convoy:c1/artifact:report/about:project%3Aalpha", "subject"),
 ];
 const LABELS: [&str; 2] = ["A", "B"];
 const STATES: [&str; 3] = ["running", "failed", "landed"];
@@ -142,8 +144,9 @@ fn texts<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<Value> {
 /// The item the model says subject `at` is.
 fn expected(at: usize, f: &Facts) -> Item {
     let (address, published) = SUBJECTS[at];
-    let last = address.rsplit('/').next().unwrap();
-    let kind = last.split_once(':').map_or(published, |(kind, _)| kind);
+    let mut segments = address.rsplit('/').filter_map(|segment| segment.split_once(':'));
+    // An artifact's `of:` or `about:` says what it is about, not what it is.
+    let kind = segments.find(|(kind, _)| !["of", "about"].contains(kind)).map_or(published, |(kind, _)| kind);
     let number = f.number.map(|n| n.unwrap_or_else(|n| n));
     Item::new(subject_id(&subject(at)), 8, 1)
         .with_values(FIELD_KIND.0 as usize, texts([kind]))

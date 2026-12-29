@@ -1,6 +1,30 @@
 """Rigging's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
+load("@toolchains//wasm-bindgen:defs.bzl", "wasm_bindgen_package")
+load("//buck2/script_test:defs.bzl", "script_test")
+
 def targets():
+    # rigging-sqlite's suite in Durable Objects, as `rigging-sqlite-test-suite`
+    # runs it on files.
+    wasm_bindgen_package(
+        name = "rigging-sqlite-worker",
+        crate = ":rigging-sqlite-testkit",
+        out_name = "suite",
+    )
+    script_test(
+        name = "rigging-sqlite-durable-object",
+        cmd = [
+            "{python}",
+            "crates/rigging-sqlite-testkit/durable/run.py",
+            "--workerd",
+            "$(location toolchains//workerd:dist[bin/workerd])",
+            "--package",
+            "$(location :rigging-sqlite-worker)",
+        ],
+        srcs = native.glob(["crates/rigging-sqlite-testkit/durable/**"]),
+        target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    )
+
     # Tender's client library as a browser and an iPhone client build it: the
     # interface, without the sockets of a Tender beside it. The iOS one is a
     # library only, so any host can build it.

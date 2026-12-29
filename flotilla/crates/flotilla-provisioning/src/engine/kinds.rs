@@ -9,10 +9,7 @@
 //! `seeding`'s; admission's placement snapshot is `admission`'s, with the Convoy it was frozen for
 //! as the change's item.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
@@ -30,7 +27,7 @@ use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewCha
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{by_name, names_at, resolvable, resolved, written_since, StoreReads};
+use super::reads::{by_name, joined, names_at, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::{manifest_root::ManifestRoot, placement::FulfilmentKindDefinition};
 
@@ -141,10 +138,11 @@ impl EngineKinds {
     }
 
     /// Every home's records, by name, then home.
-    fn records(&self, read: &ViewRead) -> BTreeMap<(String, String), Held> {
+    fn records(&self, read: &ViewRead) -> Result<BTreeMap<(String, String), Held>, String> {
         // One read of each root the kinds name, whatever their number.
         let roots = &mut provenance::Roots::default();
-        by_name::<FulfilmentKindDefinition>(read).into_iter().map(|(key, found)| (key, object(read, roots, &found))).collect()
+        let every = by_name::<FulfilmentKindDefinition>(read).map_err(|error| error.to_string())?;
+        Ok(every.into_iter().map(|(key, found)| (key, object(read, roots, &found))).collect())
     }
 
     fn now(&self) -> Timestamp {
@@ -224,7 +222,8 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
 
     async fn get(&self, name: &str) -> Result<Option<Held>, String> {
         let read = self.reads.viewed()?;
-        let copies = read.named::<FulfilmentKindDefinition>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        let copies =
+            read.named::<FulfilmentKindDefinition>(name).and_then(|held| held.resolving(&self.home)).map_err(|error| error.to_string())?;
         let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
         Ok(held.map(|held| object(&read, &mut provenance::Roots::default(), held)))
     }
@@ -232,9 +231,8 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
     async fn list(&self) -> Result<Vec<Held>, String> {
         let read = self.reads.viewed()?;
         let roots = &mut provenance::Roots::default();
-        let held = resolvable::<FulfilmentKindDefinition>(&read, &self.home);
-        let records = held.into_iter().map(|(key, found)| (key, object(&read, roots, &found))).collect();
-        Ok(resolved(&records, &self.home).into_iter().map(|(_, _, held)| held.clone()).collect())
+        let held = resolvable::<FulfilmentKindDefinition>(&read, &self.home).map_err(|error| error.to_string())?;
+        Ok(held.iter().map(|found| object(&read, roots, found)).collect())
     }
 
     async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
@@ -242,12 +240,12 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
     }
 
     async fn sources(&self) -> Result<Vec<Held>, String> {
-        Ok(self.records(&self.reads.viewed()?).into_values().collect())
+        Ok(self.records(&self.reads.viewed()?)?.into_values().collect())
     }
 
     async fn positioned(&self) -> Result<(Vec<Held>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        Ok((self.records(&read).into_values().collect(), LogPosition::logged(read.watermarks())))
+        Ok((self.records(&read)?.into_values().collect(), LogPosition::logged(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
@@ -256,27 +254,17 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
 
     /// A root's change names every kind of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let read = self.reads.viewed()?;
-        let (changed, through) = match written_since(&read, &[CODE, ROOT], position) {
-            Ok(written) => written,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        let mut names = BTreeSet::new();
-        for identity in changed {
-            if identity.kind == ROOT {
-                names.extend(names_at::<FulfilmentKindDefinition>(&read, &identity.home));
-            } else {
-                names.insert(identity.name);
-            }
-        }
-        Ok(Since::Changed { names, through: LogPosition::logged(through) })
+        self.reads
+            .joined_since(&[CODE, ROOT], position, |read, home, _| joined(home, names_at::<FulfilmentKindDefinition>(read, home)))
+            .await
     }
 
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Held>, String> {
         let read = self.reads.viewed()?;
         let roots = &mut provenance::Roots::default();
-        let copies = read.named::<FulfilmentKindDefinition>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        let copies =
+            read.named::<FulfilmentKindDefinition>(name).and_then(|held| held.resolving(&self.home)).map_err(|error| error.to_string())?;
         Ok(copies.iter().map(|held| object(&read, roots, held)).collect())
     }
 

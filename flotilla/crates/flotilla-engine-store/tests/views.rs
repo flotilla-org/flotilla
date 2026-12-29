@@ -61,9 +61,8 @@ async fn a_read_at_a_writes_token_sees_that_write() {
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
     sessions.create("before", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     let views = views(&service);
-    let partition = views.partition("alpha").expect("alpha's partition");
     assert_eq!(
-        partition.get::<Resource<AgentSession>>("before").expect("read").as_deref(),
+        views.now().get::<Resource<AgentSession>>("before", "alpha").expect("read").as_deref(),
         stored::<AgentSession>(&service, "alpha", "before").as_ref()
     );
 
@@ -73,16 +72,19 @@ async fn a_read_at_a_writes_token_sees_that_write() {
         .resource
         .version();
     views.at_least(&Tokens::from_iter([Token::new("alpha", created.0)])).await;
-    let held = views.partition("alpha").expect("partition").get::<Resource<AgentSession>>("session").expect("read");
+    let held = views.now().get::<Resource<AgentSession>>("session", "alpha").expect("read");
     assert_eq!(held.as_deref(), stored::<AgentSession>(&service, "alpha", "session").as_ref());
 
     let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
     let (name, spec) = message(1);
     let version = messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(3)).expect("message").resource.version();
     views.at_least(&Tokens::from_iter([Token::new("alpha", version.0)])).await;
-    let partition = views.partition("alpha").expect("partition");
-    assert_eq!(partition.get::<Resource<Message>>(&name).expect("read").as_deref(), stored::<Message>(&service, "alpha", &name).as_ref());
-    assert!(partition.watermark() >= version.0);
+    let now = views.now();
+    assert_eq!(
+        now.get::<Resource<Message>>(&name, "alpha").expect("read").as_deref(),
+        stored::<Message>(&service, "alpha", &name).as_ref()
+    );
+    assert!(now.watermark("alpha") >= Some(version.0));
 }
 
 /// Replays `home`'s log into `replica` from its start, as a follower of it receives it.
@@ -120,9 +122,9 @@ async fn another_homes_records_are_held_in_its_own_partition() {
         .version();
     replicate(&beta, &alpha);
     views.at_least(&Tokens::from_iter([Token::new("beta", version.0)])).await;
-    let held = views.partition("beta").expect("beta's partition").get::<Resource<AgentSession>>("remote").expect("read");
+    let held = views.now().get::<Resource<AgentSession>>("remote", "beta").expect("read");
     assert_eq!(held.as_deref(), stored::<AgentSession>(&alpha, "beta", "remote").as_ref());
-    assert!(views.read().expect("read").every::<Resource<AgentSession>>("alpha").is_empty());
+    assert!(views.read().expect("read").every::<Resource<AgentSession>>("alpha").expect("every").is_empty());
 }
 
 // Behaviour: a subscriber woken by the views reads what woke it: the wake names the record and
@@ -214,7 +216,7 @@ async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
         sessions.create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     // Blocks the only worker: a materialiser that waited for it would never run.
     assert_eq!(take.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("alpha"), "the views took the write");
-    assert!(views.partition("alpha").expect("partition").watermark() >= created.resource.version().0);
+    assert!(views.watermark("alpha") >= Some(created.resource.version().0));
 }
 
 // Behaviour (#4825): a count read once the views hold a write counts that write. The materialiser
@@ -238,7 +240,7 @@ async fn a_count_read_once_the_views_hold_a_write_counts_it() {
             .resource
             .version();
         // Waits for the materialiser to place the write, without bringing the partition up here.
-        while views.partition("alpha").is_none_or(|partition| partition.watermark() < version.0) {
+        while views.watermark("alpha") < Some(version.0) {
             std::hint::spin_loop();
         }
         assert!(counted.current() > before, "write {n} is held but not counted");
@@ -261,7 +263,7 @@ async fn a_subscriber_that_waited_for_a_write_takes_it() {
             .expect("session")
             .resource
             .version();
-        while views.partition("alpha").is_none_or(|partition| partition.watermark() < version.0) {
+        while views.watermark("alpha") < Some(version.0) {
             std::hint::spin_loop();
         }
         views.at_least(&Tokens::from_iter([Token::new("alpha", version.0)])).await;
@@ -300,7 +302,7 @@ async fn a_record_that_does_not_decode_is_held_as_unreadable() {
         let pending = |inbox: &Address| read.query::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending));
         assert!(pending(&inbox).err().expect("the index holds it").to_string().contains(&name));
         assert_eq!(pending(&other).expect("no part of it").len(), 1);
-        let every = read.every::<Resource<Message>>("alpha");
+        let every = read.every::<Resource<Message>>("alpha").expect("every");
         assert_eq!(every.found.iter().map(|found| found.name.clone()).collect::<Vec<_>>(), [beside]);
         let [held] = every.unreadable.as_slice() else { panic!("one is unreadable: {:?}", every.unreadable) };
         assert_eq!((held.identity.name.as_str(), held.reason.column()), (name.as_str(), Some(column)));

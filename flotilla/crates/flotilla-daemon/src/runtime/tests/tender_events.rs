@@ -6,7 +6,7 @@ use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::controller::{DoorChanges, DoorListener};
 use flotilla_provisioning_testkit::unreadable::unreadable;
 use flotilla_resources::{
-    engine_records::{KindCode, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    engine_records::{Change, Happened, KindCode, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     unreadable::UnreadableRecord,
     FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME,
 };
@@ -138,7 +138,8 @@ impl KindRecords<FleetDesignation> for Designation {
         Ok(LogPosition::logged(BTreeMap::new()))
     }
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(Since::Changed { names: BTreeSet::from([FLEET_DESIGNATION_NAME.to_owned()]), through: position.clone() })
+        let change = Change { name: FLEET_DESIGNATION_NAME.to_owned(), home: self.home(), what: Happened::Changed };
+        Ok(Since::Changed { changes: vec![change], through: position.clone() })
     }
     async fn copies(&self, _name: &str) -> Result<Vec<Record<FleetDesignation>>, String> {
         self.read().map(|record| vec![record])

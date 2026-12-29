@@ -319,7 +319,7 @@ async fn a_names_copies_carry_a_position_a_watch_resumes_from() {
     }
     let line = String::from_utf8(received).expect("UTF-8");
     let first: serde_json::Value = serde_json::from_str(line.lines().next().expect("a line")).expect("one JSON event");
-    assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("MODIFIED"), Some("after")));
+    assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("ADDED"), Some("after")));
 }
 
 // #3108: a collection watch resumes from a listing's resourceVersion, with or without the other
@@ -350,7 +350,7 @@ async fn resource_watch_resumes_from_a_listing_resource_version() {
         }
         let line = String::from_utf8(received).expect("UTF-8");
         let first: serde_json::Value = serde_json::from_str(line.lines().next().expect("a line")).expect("one JSON event");
-        assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("MODIFIED"), Some("after")), "{replicas}");
+        assert_eq!((first["type"].as_str(), first["object"]["metadata"]["name"].as_str()), (Some("ADDED"), Some("after")), "{replicas}");
     }
 }
 

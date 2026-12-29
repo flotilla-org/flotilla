@@ -10,22 +10,25 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_engine_store::store::{StoreError, StoreHandle};
+use flotilla_engine_store::store::{MemoryReading, StoreError, StoreHandle};
 use flotilla_engine_store::{
     unreadable::Selected,
     views::{Found, ResourceLog, ViewRead, Views},
 };
 use flotilla_resources::{
-    engine_records::{LogPosition, Since},
+    engine_records::{Change, Happened, LogPosition, Since},
     unreadable::UnreadableRecord,
 };
-use flotilla_schema::{Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
+use flotilla_schema::{
+    engine, read::EngineRead, reads::carry, Address, Identity, IndexQuery, Kind, KindCode, ReadError as Unread, Ref, Timestamp,
+};
 use flotilla_state_machines::{
     edge_event,
-    machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleState, VanishCause},
+    machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleLabel, LifecycleState, VanishCause},
     Cause, Resource,
 };
 
+use super::{controller::Backing, LiveKind};
 use crate::stored::{
     checkout::{CheckoutKind, CheckoutRequest},
     clone::CloneKind,
@@ -136,6 +139,17 @@ impl From<StoreError> for ReadError {
     }
 }
 
+impl From<flotilla_schema::ReadError> for ReadError {
+    fn from(error: flotilla_schema::ReadError) -> Self {
+        let reason = error.to_string();
+        let unreadable = match error {
+            flotilla_schema::ReadError::Unreadable { record, .. } => Some(record),
+            _ => None,
+        };
+        ReadError { reason, unreadable }
+    }
+}
+
 /// The provisioning read port. Each method is one keyed or indexed read of the decided store.
 pub trait ProvisioningReads: Send + Sync {
     fn environment(&self, name: &str, home: &str) -> Result<Option<View<EnvironmentKind>>, ReadError>;
@@ -181,9 +195,16 @@ impl Reading {
         Ok(self.read.found(name, home)?)
     }
 
+    /// Refused, naming `record`, while this build cannot decode it. What a judgement leads to reads
+    /// more of a record than the judgement does: a launch let through on its convoy's state alone
+    /// fails for good on what else of the convoy does not read, where a refused one waits for it.
+    pub fn readable(&self, record: &Identity) -> Result<(), ReadError> {
+        self.read.unreadable(record.kind, &record.name, &record.home).map_or(Ok(()), |unreadable| Err(unreadable.error().into()))
+    }
+
     /// Every resource of kind `K` homed at `home`.
-    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Selected<Found<K>> {
-        self.read.every(home)
+    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Result<Selected<Found<K>>, ReadError> {
+        Ok(self.read.every(home)?)
     }
 
     /// The resources of kind `K` `query` selects, at every home, in its index's order. Refused
@@ -209,6 +230,11 @@ impl Reading {
     /// The views as read.
     pub fn views(&self) -> &ViewRead {
         &self.read
+    }
+
+    /// The state read in place: see [`ViewRead::in_place`].
+    pub fn in_place(&self) -> MemoryReading<'_> {
+        self.read.in_place()
     }
 
     /// The name of the registered kind `code`.
@@ -472,33 +498,17 @@ pub(crate) fn scan<K, T>(
     read: &Reading,
     home: &str,
     scan: Scan,
-    each: impl FnMut(View<K>) -> Result<T, ReadError>,
-) -> Result<Vec<T>, ReadError>
-where
-    K: LifecycleKind,
-    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
-{
-    scan_picked(read, home, scan, |_| true, each)
-}
-
-/// Those [`scan`] makes whose request `pick` picks: no other is made, nor its log read.
-pub(crate) fn scan_picked<K, T>(
-    read: &Reading,
-    home: &str,
-    scan: Scan,
-    pick: impl Fn(&K::Request) -> bool,
     mut each: impl FnMut(View<K>) -> Result<T, ReadError>,
 ) -> Result<Vec<T>, ReadError>
 where
     K: LifecycleKind,
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    let held = read.every::<Resource<Lifecycle<K>>>(home);
+    let held = read.every::<Resource<Lifecycle<K>>>(home)?;
     let mut held = match scan {
         Scan::Whole => held.whole()?,
         Scan::Listing => held.found,
     };
-    held.retain(|found| pick(found.value.spec()));
     held.sort_by_key(|found| found.arrival);
     let mut scanned = Vec::with_capacity(held.len());
     for found in held {
@@ -516,10 +526,10 @@ where
 pub(crate) struct Joined<K>(HashMap<String, Result<Found<K>, ReadError>>);
 
 impl<K: Kind + Send + Sync + 'static> Joined<K> {
-    pub(crate) fn at(read: &Reading, home: &str) -> Self {
-        let every = read.every::<K>(home);
+    pub(crate) fn at(read: &Reading, home: &str) -> Result<Self, ReadError> {
+        let every = read.every::<K>(home)?;
         let unreadable = every.unreadable.iter().map(|held| (held.identity.name.clone(), Err(held.error().into())));
-        Self(every.found.into_iter().map(|found| (found.name.clone(), Ok(found))).chain(unreadable).collect())
+        Ok(Self(every.found.into_iter().map(|found| (found.name.clone(), Ok(found))).chain(unreadable).collect()))
     }
 
     /// Record `name`; refused where it is unreadable.
@@ -530,30 +540,35 @@ impl<K: Kind + Send + Sync + 'static> Joined<K> {
 
 /// Every home's readable resources of kind `K`, by name, then home: a listing, which decides
 /// nothing about a name it does not hold.
-pub(crate) fn by_name<K: Kind + Send + Sync + 'static>(read: &ViewRead) -> BTreeMap<(String, String), Found<K>> {
-    let every = read.homes().flat_map(|home| read.every::<K>(home).found);
-    every.map(|found| ((found.name.clone(), found.home.to_string()), found)).collect()
+pub(crate) fn by_name<K: Kind + Send + Sync + 'static>(read: &ViewRead) -> Result<BTreeMap<(String, String), Found<K>>, StoreError> {
+    let mut held = BTreeMap::new();
+    for home in read.homes() {
+        held.extend(read.every::<K>(home)?.found.into_iter().map(|found| ((found.name.clone(), home.to_owned()), found)));
+    }
+    Ok(held)
 }
 
-/// [`by_name`], for a listing of each name's one record as several homes' resolve at `home`: a name
-/// whose record may be one held unreadable ([`Selected::resolving`]) is left out, never taken from
-/// another home.
-pub(crate) fn resolvable<K: Kind + Send + Sync + 'static>(read: &ViewRead, home: &str) -> BTreeMap<(String, String), Found<K>> {
-    let mut held = by_name::<K>(read);
-    let unreadable: BTreeSet<&str> = read.every_unreadable(K::CODE).map(|held| held.identity.name.as_str()).collect();
-    for name in unreadable {
-        if !held.contains_key(&(name.to_owned(), home.to_owned())) {
-            held.retain(|(held, _), _| held != name);
-        }
+/// Each name's one record of kind `K` as several homes' resolve at `home`, in name order: its own,
+/// else the lexically first home's; no other copy is read. A name whose record may be one held
+/// unreadable ([`Selected::resolving`]) is left out, never taken from another home.
+pub(crate) fn resolvable<K: Kind + Send + Sync + 'static>(read: &ViewRead, home: &str) -> Result<Vec<Found<K>>, StoreError> {
+    let mut homes = BTreeMap::<&str, Vec<&str>>::new();
+    for at in read.homes() {
+        read.names(K::CODE, "", at).for_each(|name| homes.entry(name).or_default().push(at));
     }
-    held
+    let reads = |name: &str, at: &str| read.unreadable(K::CODE, name, at).is_none();
+    let mut held = Vec::with_capacity(homes.len());
+    for (name, homes) in homes {
+        let own = homes.iter().find(|at| **at == home && reads(name, at));
+        let chosen = own.or_else(|| homes.first().filter(|_| homes.iter().all(|at| reads(name, at))));
+        held.extend(chosen.map_or(Ok(None), |at| read.found(name, at))?);
+    }
+    Ok(held)
 }
 
 /// The names of `home`'s records of kind `K`, readable or not.
 pub(crate) fn names_at<K: Kind + Send + Sync + 'static>(read: &ViewRead, home: &str) -> Vec<String> {
-    let every = read.every::<K>(home);
-    let unreadable = every.unreadable.iter().map(|held| held.identity.name.clone());
-    every.found.iter().map(|found| found.name.clone()).chain(unreadable).collect()
+    read.names(K::CODE, "", home).map(str::to_owned).collect()
 }
 
 /// Record `name` as several homes' resolve at `home`: its own, else the lexically first home's
@@ -573,25 +588,68 @@ pub(crate) fn resolved<'a, V>(held: &'a BTreeMap<(String, String), V>, home: &st
     names.into_iter().filter_map(|name| resolve(held, home, name).map(|(owner, held)| (name.as_str(), owner, held))).collect()
 }
 
-/// The resources of `kinds` the views changed since `position`, and each home's watermark they
-/// are read through; `Err` holds why they cannot be named.
-pub(crate) fn written_since(
-    read: &ViewRead,
-    kinds: &[KindCode],
-    position: &LogPosition,
-) -> Result<(Vec<Identity>, BTreeMap<String, u64>), String> {
-    read.changed_since(kinds, &position.homes).map(|since| (since.changed, since.through))
+/// What each home wrote about its resources since a position, and what the port read them with.
+pub(crate) struct Written {
+    /// The views the entries are read through.
+    pub(crate) read: ViewRead,
+    /// Each entry with its home, one home's in the order it wrote them.
+    pub(crate) entries: Vec<(String, engine::Written)>,
+    /// Each home's position the entries are read through.
+    pub(crate) through: BTreeMap<String, u64>,
 }
 
-/// What changed since `position` for a port whose records are its kinds' resources, each named
-/// as its resource.
-pub(crate) fn logged_since(read: &ViewRead, kinds: &[KindCode], position: &LogPosition) -> Since {
-    match written_since(read, kinds, position) {
-        Ok((changed, through)) => {
-            Since::Changed { names: changed.into_iter().map(|identity| identity.name).collect(), through: LogPosition::logged(through) }
-        }
-        Err(reason) => Since::Expired(reason),
+impl StoreReads {
+    /// What each home's log says of the resources of `kinds` since `position`; the inner `Err` holds
+    /// why it no longer says.
+    pub(crate) async fn written_since(&self, kinds: &[KindCode], position: &LogPosition) -> Result<Result<Written, String>, String> {
+        let views = self.views().map_err(|error| error.to_string())?;
+        let (kinds, homes) = (kinds.to_vec(), position.homes.clone());
+        let work = carry(move || {
+            let read = views.read()?;
+            let mut entries = Vec::new();
+            let reached = views.written_since(&read, &kinds, &homes, |home, entry| entries.push((home.to_owned(), entry)))?;
+            Ok::<_, StoreError>(reached.map(|()| Written { entries, through: read.watermarks(), read }))
+        });
+        let written = tokio::task::spawn_blocking(work).await.map_err(|error| format!("read what was written: {error}"))?;
+        written.map_err(|error| error.to_string())
     }
+
+    /// What changed since `position` for a port whose records are its kind's resources, each named
+    /// as its resource.
+    pub(crate) async fn logged_since(&self, kind: KindCode, position: &LogPosition) -> Result<Since, String> {
+        self.joined_since(&[kind], position, |_, _, _| Vec::new()).await
+    }
+
+    /// What changed since `position` for a port whose records are `kinds`' first's resources, each
+    /// named as its resource, read with the others': `joins` names the records a home's resource of
+    /// one of those others is read into.
+    pub(crate) async fn joined_since(
+        &self,
+        kinds: &[KindCode],
+        position: &LogPosition,
+        joins: impl Fn(&ViewRead, &str, &engine::Written) -> Vec<Change> + Send,
+    ) -> Result<Since, String> {
+        let Written { read, entries, through } = match self.written_since(kinds, position).await? {
+            Ok(written) => written,
+            Err(reason) => return Ok(Since::Expired(reason)),
+        };
+        let mut changes = Vec::with_capacity(entries.len());
+        // Each other resource's records are named once, however often it was written.
+        let mut read_with = BTreeSet::new();
+        for (home, entry) in entries {
+            if Some(&entry.kind) == kinds.first() {
+                changes.push(Change { name: entry.name, home, what: entry.what.into() });
+            } else if read_with.insert((home.clone(), entry.kind, entry.name.clone())) {
+                changes.extend(joins(&read, &home, &entry));
+            }
+        }
+        Ok(Since::Changed { changes, through: LogPosition::logged(through) })
+    }
+}
+
+/// `home`'s records named `names`, each read with a record that changed.
+pub(crate) fn joined(home: &str, names: impl IntoIterator<Item = String>) -> Vec<Change> {
+    names.into_iter().map(|name| Change { name, home: home.to_owned(), what: Happened::Joined }).collect()
 }
 
 pub(crate) fn view<K>(read: &Reading, found: Found<Resource<Lifecycle<K>>>) -> Result<View<K>, ReadError>
@@ -660,7 +718,54 @@ where
     K: Launches,
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    read.query_at::<_, Resource<Lifecycle<K>>>(&K::by_launch(name), home)?.pop().map(|found| view(read, found)).transpose()
+    newest_of(read, &K::by_launch(name), home)
+}
+
+/// The last at `home` of those `query` selects, the only one read.
+pub(crate) fn newest_of<K, Q>(read: &Reading, query: &IndexQuery<Q>, home: &str) -> Result<Option<View<K>>, ReadError>
+where
+    K: LifecycleKind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
+{
+    newest_found(read, query, home)?.map(|found| view(read, found)).transpose()
+}
+
+/// [`newest_of`], as stored.
+pub(crate) fn newest_found<K, Q>(read: &Reading, query: &IndexQuery<Q>, home: &str) -> Result<Option<Found<K>>, ReadError>
+where
+    K: Kind + Send + Sync + 'static,
+{
+    let mut newest = None;
+    read.views().walk_at(query, home, true, |found| {
+        newest = Some(found);
+        false
+    })?;
+    Ok(newest)
+}
+
+/// The lifecycle label of the `K` resource `name` at `home`.
+pub(crate) fn label_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<LifecycleLabel>, Unread> {
+    let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(None) };
+    Ok(Some(held.get(K::STATE)?))
+}
+
+/// The counted failures of the `K` resource `name` at `home`, while it is Requested.
+pub(crate) fn failures_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<u32, Unread> {
+    let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(0) };
+    Ok(held.datum(K::STATE, LifecycleState::FAILURES)?.unwrap_or(0))
+}
+
+/// The backing of the `K` resource `name` at `home`, of a kind whose record is what says it: present
+/// while the resource is Realised.
+pub(crate) fn backing_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<Backing, Unread> {
+    if let Some(held) = read.get::<K::Request>(name, home)? {
+        if held.get(K::STATE)? == LifecycleLabel::Realised {
+            if let Some(identity) = held.datum(K::STATE, LifecycleState::IDENTITY)? {
+                return Ok(Backing::Present { identity: identity.to_owned() });
+            }
+        }
+    }
+    Ok(Backing::Absent { reason: None })
 }
 
 pub(crate) fn indexed<K, Q>(read: &Reading, query: &IndexQuery<Q>) -> Result<Vec<View<K>>, ReadError>

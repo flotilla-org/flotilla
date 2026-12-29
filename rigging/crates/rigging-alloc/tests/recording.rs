@@ -8,7 +8,7 @@ use std::{
 
 use rigging_alloc::{
     CountingAllocator,
-    sampling::{Estimate, Recorded, start, stop},
+    sampling::{Estimate, start, stop},
 };
 
 #[global_allocator]
@@ -21,8 +21,10 @@ fn alone() -> MutexGuard<'static, ()> {
 }
 
 /// What was allocated, and what is held, in blocks of `size` where each is sampled: the test
-/// harness's own threads allocate too, in other sizes.
-fn of_size(recorded: &Recorded, size: u64) -> (Estimate, Estimate) {
+/// harness's own threads allocate too, in other sizes. Told apart by their stacks, which a
+/// recording has only on Unix.
+#[cfg(unix)]
+fn of_size(recorded: &rigging_alloc::sampling::Recorded, size: u64) -> (Estimate, Estimate) {
     let stacks = recorded.stacks.iter().filter(|stack| stack.allocated.bytes == stack.allocated.blocks * size);
     stacks.fold(Default::default(), |(allocated, held): (Estimate, Estimate), stack| {
         let sum = |a: Estimate, b: Estimate| Estimate { blocks: a.blocks + b.blocks, bytes: a.bytes + b.bytes };
@@ -35,6 +37,7 @@ fn block(size: usize) -> Vec<u8> {
     black_box(Vec::with_capacity(size))
 }
 
+#[cfg(unix)]
 #[test]
 fn what_is_not_freed_is_held() {
     const SIZE: usize = 77_777;
@@ -55,6 +58,7 @@ fn what_is_not_freed_is_held() {
     assert!(stop().is_none());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_grown_block_is_held_at_its_last_size() {
     let _alone = alone();

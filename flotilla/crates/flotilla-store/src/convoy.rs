@@ -310,14 +310,14 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Project.token(),
         table: PROJECTS,
-        address: |document| flotilla_address::Address::project(document["metadata"]["name"].as_str()?).ok(),
+        address: |document| flotilla_address::Address::project(&document("metadata.name")?).ok(),
         described: &[Described::Role { column: "spec.display_name", role: "caption" }],
         parent: None,
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Convoy.token(),
         table: CONVOYS,
-        address: |row| row["address"].as_str()?.parse().ok(),
+        address: |row| row("address")?.parse().ok(),
         // The table's own description marks its columns.
         described: &[],
         parent: None,
@@ -325,7 +325,7 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Vessel.token(),
         table: VESSELS,
-        address: |row| row["address"].as_str()?.parse().ok(),
+        address: |row| row("address")?.parse().ok(),
         // The table's own description marks its columns.
         described: &[],
         parent: Some("convoy"),
@@ -336,10 +336,10 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
         kind: flotilla_address::Kind::Fleet.token(),
         table: flotilla_resources::DispatchWeights::API_PATHS.plural,
         address: |document| {
-            if document["metadata"]["name"].as_str()? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {
+            if document("metadata.name")? != flotilla_resources::dispatch_weights::FLEET_WEIGHTS {
                 return None;
             }
-            flotilla_address::Address::fleet(document["metadata"]["namespace"].as_str()?).ok()
+            flotilla_address::Address::fleet(&document("metadata.namespace")?).ok()
         },
         described: &[],
         parent: None,

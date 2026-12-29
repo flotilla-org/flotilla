@@ -420,7 +420,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::ALLOCS;
+    use rigging_alloc::allocations;
 
     fn branch(group: u64, id: u64, parent: u64, layout: u32) -> Branch {
         Branch { group, id, parent, layout }
@@ -472,17 +472,18 @@ mod tests {
         }
         build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &branches, &mut scratch);
         for changed in [false, true] {
-            ALLOCS.set(0);
-            for i in 0..64 {
-                mesh.vertices.clear();
-                mesh.indices.clear();
-                boxes.clear();
-                if changed {
-                    tiles[i].status = (i % 3 + 1) as u32;
+            let allocated = allocations(|| {
+                for i in 0..64 {
+                    mesh.vertices.clear();
+                    mesh.indices.clear();
+                    boxes.clear();
+                    if changed {
+                        tiles[i].status = (i % 3 + 1) as u32;
+                    }
+                    build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &branches, &mut scratch);
                 }
-                build(&mut mesh, Vec3::ZERO, &tiles, &mut boxes, &branches, &mut scratch);
-            }
-            assert_eq!(ALLOCS.get(), 0);
+            });
+            assert_eq!(allocated, 0);
         }
     }
 

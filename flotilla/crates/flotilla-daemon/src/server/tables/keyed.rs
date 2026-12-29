@@ -1,7 +1,15 @@
 //! Reads of a [`KeyedTable`]: a read's conditions become the index keys that hold its rows, and a
 //! watch follows the table's changes a row at a time. Neither passes over the table, and a read
 //! that would have to is refused.
-use super::{bad, opening, resumed_after, Description, Failure, Opened, Query, Resume, Row, Summary, Tally, Weigh, PROGRESS};
+use super::{
+    bad,
+    encode::{Carrier, Sent},
+    live::opened,
+    one_table,
+    read::{Judged, Opening, Said},
+    row::Named,
+    Failure, Query, Resume, Row, Summary, Tally, Weigh, PROGRESS,
+};
 use flotilla_protocol::table::Message;
 use flotilla_schema::Filterable;
 use flotilla_store::keyed_table::{KeyedChange, KeyedRead, KeyedShape, KeyedTable, Selection};
@@ -155,18 +163,22 @@ struct Answer {
     sequence: u64,
 }
 
+fn named<'a>(query: &'a Query, row: &'a Row) -> Named<'a> {
+    Named { row, shape: &query.shape }
+}
+
 async fn read(table: &dyn KeyedTable, query: &Query, after: Option<Vec<Value>>) -> Result<Answer, Failure> {
     let shape = table.shape();
     let filter: Vec<_> = query.filter.iter().collect();
     let scope: Vec<_> = query.scope.iter().collect();
 
-    let plan = Plan::of(&filter, &query.fields, &shape);
+    let plan = Plan::of(&filter, &query.shape.fields, &shape);
     let order: Vec<(String, bool)> = shape
         .order
         .split(',')
         .map(|column| column.strip_prefix('-').map_or((column.to_owned(), false), |column| (column.to_owned(), true)))
         .collect();
-    let (how, rows) = if plan.exact && query.sort == order {
+    let (how, rows) = if plan.exact && query.sorted().into_iter().eq(order.iter().map(|(name, descending)| (name.as_str(), *descending))) {
         let take = query.offset.saturating_add(query.limit).saturating_add(1);
         (Rows::Ordered, KeyedRead { selections: plan.selections, after: after.clone(), take })
     } else {
@@ -175,14 +187,15 @@ async fn read(table: &dyn KeyedTable, query: &Query, after: Option<Vec<Value>>) 
     let mut reads = vec![rows];
     let mut total_gathered = false;
     if query.count.is_some() {
-        let plan = Plan::of(&scope, &query.fields, &shape);
+        let plan = Plan::of(&scope, &query.shape.fields, &shape);
         total_gathered = !plan.exact;
         reads.push(if plan.exact { KeyedRead { selections: plan.selections, after: None, take: 0 } } else { plan.whole(&shape)? });
     }
     // A field's values are those of the rows matching every `where` but the ones about it alone.
-    for field in &query.distinct {
-        let clauses = query.clauses.iter().filter(|clause| clause.only.as_ref() != Some(field)).map(|clause| &clause.condition);
-        reads.push(Plan::of(&scope.iter().copied().chain(clauses).collect::<Vec<_>>(), &query.fields, &shape).whole(&shape)?);
+    for at in &query.distinct {
+        let field = query.shape.name(usize::from(*at));
+        let clauses = query.clauses.iter().filter(|clause| clause.only.as_deref() != Some(field)).map(|clause| &clause.condition);
+        reads.push(Plan::of(&scope.iter().copied().chain(clauses).collect::<Vec<_>>(), &query.shape.fields, &shape).whole(&shape)?);
     }
 
     let (found, sequence) = table.read(&reads).await?;
@@ -190,20 +203,30 @@ async fn read(table: &dyn KeyedTable, query: &Query, after: Option<Vec<Value>>) 
     let mut tally = Tally::new(query);
     let mut rows = found.next().unwrap_or_default();
     if let Rows::Gathered = how {
-        rows.rows.retain(|row| query.keeps(row));
+        rows.rows.retain(|row| query.keeps(&named(query, row)));
         rows.count = rows.rows.len() as u64;
-        rows.rows.sort_by(|a, b| query.compare(&query.values(a), &query.values(b)));
-        if let Some(after) = &after {
-            rows.rows.retain(|row| query.compare(&query.values(row), after) == Ordering::Greater);
+        let mut sorted = Vec::with_capacity(rows.rows.len());
+        for row in rows.rows {
+            sorted.push((query.values(&named(query, &row))?, row));
         }
+        sorted.sort_by(|(a, _), (b, _)| query.compare(a, b));
+        if let Some(after) = query.after().ok().flatten().filter(|_| after.is_some()) {
+            sorted.retain(|(values, _)| query.compare(values, &after) == Ordering::Greater);
+        }
+        rows.rows = sorted.into_iter().map(|(_, row)| row).collect();
     }
     if query.count.is_some() {
         let scoped = found.next().unwrap_or_default();
-        let total = if total_gathered { scoped.rows.iter().filter(|row| query.scopes(row)).count() as u64 } else { scoped.count };
+        let total =
+            if total_gathered { scoped.rows.iter().filter(|row| query.scopes(&named(query, row))).count() as u64 } else { scoped.count };
         (tally.count, tally.total) = (rows.count, total);
     }
     for (place, scoped) in found.enumerate() {
-        scoped.rows.iter().filter(|row| query.scopes(row)).for_each(|row| tally.weigh_value(query, place, row, Weigh::In));
+        for row in &scoped.rows {
+            let counts = query.judge(&named(query, row))?.counts.unwrap_or_default();
+            let counted = counts.values.iter().filter(|(field, _)| usize::from(*field) == place);
+            counted.for_each(|(_, text)| tally.count_value(place, text, Weigh::In));
+        }
     }
     Ok(Answer { rows: rows.rows, tally, sequence })
 }
@@ -211,43 +234,42 @@ async fn read(table: &dyn KeyedTable, query: &Query, after: Option<Vec<Value>>) 
 /// The row messages of `query` over `table`, as [`super::TableSource::messages`] sends them.
 pub(super) async fn messages(
     table: Arc<dyn KeyedTable>,
-    description: Description,
+    schema: Value,
     query: Query,
+    carrier: Carrier,
     incarnation: String,
     resume: Option<Resume>,
-) -> Result<BoxStream<'static, Message>, Failure> {
+) -> Result<BoxStream<'static, Result<Sent, Failure>>, Failure> {
     // Opened before the read: a change made during it is told of, and skipped as already held.
     let changes = query.watch.then(|| table.changes());
-    let (mut pending, after) = resumed_after(&description.table.name, &query);
+    let (mut before, after) = match query.continued() {
+        Ok(after) => (Vec::new(), after),
+        Err(reason) => (vec![Message::Resync { reason }], None),
+    };
     let answer = read(table.as_ref(), &query, after).await?;
-    let mut live =
-        Live { table, description, query, incarnation, tally: answer.tally, sequence: answer.sequence, pending: VecDeque::new() };
-    match resume {
+    let fresh = Query { cursor: None, offset: 0, ..query.clone() };
+    let live = Live { table, query: fresh, carrier, incarnation, tally: answer.tally, sequence: answer.sequence, pending: VecDeque::new() };
+    let opening = match resume {
         Some(resume) if resume.incarnation == live.incarnation && resume.sequence == live.sequence => {
-            pending.extend(live.query.summary(live.summary().as_ref(), live.sequence));
-            pending.push(Message::Synced { sequence: live.sequence });
+            Opening::resumed(query, live.carrier.clone(), live.sequence, live.summary().as_ref())?
         }
         resume => {
-            pending.extend(resume.map(|_| Message::Resync { reason: "stale cursor".into() }));
-            pending.extend(live.opening(&live.query, answer.rows)?);
+            before.extend(resume.map(|_| Message::Resync { reason: "stale cursor".into() }));
+            live.opening(query, schema, answer.rows, before)?
         }
-    }
-    live.pending = pending.into();
-    Ok(match changes {
-        Some(changes) => follow(live, changes),
-        None => futures::stream::iter(live.pending).boxed(),
-    })
+    };
+    Ok(follow(live, opening, changes))
 }
 
 struct Live {
     table: Arc<dyn KeyedTable>,
-    description: Description,
     query: Query,
+    carrier: Carrier,
     incarnation: String,
     tally: Tally,
     /// The last change sent.
     sequence: u64,
-    pending: VecDeque<Message>,
+    pending: VecDeque<Vec<u8>>,
 }
 
 impl Live {
@@ -255,74 +277,109 @@ impl Live {
         self.query.summarised().then(|| self.tally.summary())
     }
 
-    fn opening(&self, query: &Query, rows: Vec<Row>) -> Result<Vec<Message>, Failure> {
-        let summary = query.summary(self.summary().as_ref(), self.sequence);
-        let opened = Opened { incarnation: &self.incarnation, sequence: self.sequence, summary };
-        opening(&self.description.table.name, self.description.schema.clone(), query, opened, rows.iter().collect())
+    fn opening(&self, query: Query, schema: Value, rows: Vec<Row>, before: Vec<Message>) -> Result<Opening, Failure> {
+        let summary = self.summary();
+        let said = Said { incarnation: &self.incarnation, schema, summary: summary.as_ref(), before };
+        Opening::of_rows(query, self.carrier.clone(), rows, self.sequence, said)
     }
 
     /// Reads again from the first page, saying why.
-    async fn again(&mut self, reason: &str) -> Result<(), Failure> {
-        self.pending.push_back(Message::Resync { reason: reason.to_owned() });
-        let fresh = Query { cursor: None, offset: 0, ..self.query.clone() };
-        let answer = read(self.table.as_ref(), &fresh, None).await?;
+    async fn again(&mut self, reason: &str) -> Result<Opening, Failure> {
+        let answer = read(self.table.as_ref(), &self.query, None).await?;
         (self.tally, self.sequence) = (answer.tally, answer.sequence);
-        let messages = self.opening(&fresh, answer.rows)?;
-        self.pending.extend(messages);
-        Ok(())
+        let schema = one_table(self.table.description()).schema;
+        self.opening(self.query.clone(), schema, answer.rows, vec![Message::Resync { reason: reason.to_owned() }])
     }
 
     /// Sends what one row's change is to this read.
-    fn change(&mut self, sequence: u64, before: Option<&Row>, after: Option<&Row>) {
+    fn change(&mut self, sequence: u64, before: Option<&Row>, after: Option<&Row>) -> Result<(), Failure> {
         self.sequence = sequence;
         let summary = self.summary();
-        let query = &self.query;
+        let (query, carrier) = (&self.query, &self.carrier);
         let sent = self.pending.len();
-        let mut weigh = |row: Option<&Row>, way| row.filter(|row| query.scopes(row)).is_some_and(|row| self.tally.weigh(query, row, way));
-        let (was, is) = (weigh(before, Weigh::Out), weigh(after, Weigh::In));
-        let key = |row: &Row| query.keys.iter().map(|key| row.get(key).cloned().unwrap_or(Value::Null)).collect();
+        let mut weigh = |row: Option<&Row>, way| -> Result<bool, String> {
+            let Some(row) = row else { return Ok(false) };
+            let Judged { kept, counts } = query.judge(&named(query, row))?;
+            if let Some(counts) = &counts {
+                self.tally.count(counts, way);
+            }
+            Ok(kept)
+        };
+        let (was, is) = (weigh(before, Weigh::Out)?, weigh(after, Weigh::In)?);
         match (before, after) {
-            (_, Some(row)) if is => self.pending.push_back(Message::Upsert { key: key(row), row: query.project(row), sequence }),
-            (Some(row), _) if was => self.pending.push_back(Message::Delete { key: key(row), sequence }),
+            (_, Some(row)) if is => {
+                let row = named(query, row);
+                self.pending.push_back(carrier.upsert(&carrier.key(&query.shape, &row)?, &carrier.row(query, &row)?, sequence)?);
+            }
+            (Some(row), _) if was => self.pending.push_back(carrier.delete(&carrier.key(&query.shape, &named(query, row))?, sequence)?),
             _ => {}
         }
         if let Some(before) = summary {
-            self.pending.extend(query.summary_changes(&before, &self.tally.summary(), sequence));
+            for message in query.summary_changes(&before, &self.tally.summary(), sequence) {
+                self.pending.push_back(carrier.plain(&message)?);
+            }
         }
         if self.pending.len() == sent {
-            self.pending.push_back(Message::Progress { sequence });
+            self.pending.push_back(carrier.plain(&Message::Progress { sequence })?);
         }
+        Ok(())
     }
 }
 
-fn follow(live: Live, changes: broadcast::Receiver<Arc<KeyedChange>>) -> BoxStream<'static, Message> {
+/// `opening`, then what `changes` say, if the read follows them.
+fn follow(
+    live: Live,
+    opening: Opening,
+    changes: Option<broadcast::Receiver<Arc<KeyedChange>>>,
+) -> BoxStream<'static, Result<Sent, Failure>> {
     let quiet = tokio::time::Instant::now() + PROGRESS;
-    futures::stream::unfold(Some((live, changes, quiet)), |state| async move {
-        let (mut live, mut changes, mut quiet) = state?;
+    futures::stream::unfold(Some((live, Some(Box::new(opening)), changes, quiet)), |state| async move {
+        let (mut live, mut opening, mut changes, mut quiet) = state?;
+        let ended = |reason: String, live: &Live| {
+            let said = live.carrier.plain(&Message::Resync { reason }).map(|bytes| Sent { bytes, opening: false });
+            Some((said.map_err(Failure::from), None))
+        };
         loop {
-            if let Some(message) = live.pending.pop_front() {
+            if let Some(left) = opening.take() {
+                match opened(left).await {
+                    Ok(Some((sent, left))) => {
+                        quiet = tokio::time::Instant::now() + PROGRESS;
+                        return Some((Ok(sent), Some((live, Some(left), changes, quiet))));
+                    }
+                    Ok(None) => {}
+                    Err(error) => return Some((Err(error), None)),
+                }
+            }
+            let followed = changes.as_mut()?;
+            if let Some(bytes) = live.pending.pop_front() {
                 quiet = tokio::time::Instant::now() + PROGRESS;
-                return Some((message, Some((live, changes, quiet))));
+                return Some((Ok(Sent { bytes, opening: false }), Some((live, None, changes, quiet))));
             }
             let change = tokio::select! {
-                change = changes.recv() => change,
+                change = followed.recv() => change,
                 () = tokio::time::sleep_until(quiet) => {
-                    live.pending.push_back(Message::Progress { sequence: live.sequence });
+                    match live.carrier.plain(&Message::Progress { sequence: live.sequence }) {
+                        Ok(bytes) => live.pending.push_back(bytes),
+                        Err(error) => return ended(error, &live),
+                    }
                     continue;
                 }
             };
             let again = match change.as_deref() {
                 Ok(change) if change.sequence() <= live.sequence => continue,
                 Ok(KeyedChange::Row { sequence, before, after }) => {
-                    live.change(*sequence, before.as_ref(), after.as_ref());
+                    if let Err(error) = live.change(*sequence, before.as_ref(), after.as_ref()) {
+                        return ended(error.to_string(), &live);
+                    }
                     continue;
                 }
                 Ok(KeyedChange::Reset { .. }) => "the table was read again",
                 Err(RecvError::Lagged(_)) => "the watch fell behind the table's changes",
-                Err(RecvError::Closed) => return Some((Message::Resync { reason: "the table's changes ended".into() }, None)),
+                Err(RecvError::Closed) => return ended("the table's changes ended".into(), &live),
             };
-            if let Err(error) = live.again(again).await {
-                return Some((Message::Resync { reason: error.to_string() }, None));
+            match live.again(again).await {
+                Ok(fresh) => opening = Some(Box::new(fresh)),
+                Err(error) => return ended(error.to_string(), &live),
             }
         }
     })

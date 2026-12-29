@@ -26,10 +26,10 @@ use std::{
 use flotilla_schema::{
     engine::{
         snapshot::digest, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page,
-        PageLimit, Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What,
+        PageLimit, Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
     },
     reads::operation,
-    ChangeHeader, Event, Hash, Timestamp, LOG_LIMITS,
+    ChangeHeader, Event, Hash, KindCode, Timestamp, LOG_LIMITS,
 };
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
@@ -107,6 +107,10 @@ const ENTRY_HISTORY_BACK: &str = "SELECT position, what, body FROM entry \
      WHERE log = ?1 AND kind = ?2 AND name = ?3 AND position <= ?4 AND (?6 IS NULL OR what = ?6) ORDER BY position DESC LIMIT ?5";
 const ENTRY_OF_KIND: &str =
     "SELECT position, what, body FROM entry WHERE log = ?1 AND position >= ?2 AND kind = ?4 ORDER BY position LIMIT ?3";
+const ENTRY_WRITTEN: &str = "SELECT position, what, kind, name FROM entry WHERE log = ?1 AND position > ?2 AND position <= ?3 \
+     ORDER BY position LIMIT ?4";
+/// Rows one read of [`ENTRY_WRITTEN`] passes over before it ends, so none is held open for long.
+const WRITTEN_PAGE: usize = 4096;
 const ENTRY_ABOUT: &str = "SELECT log, position, what, body FROM entry \
      WHERE about = ?1 AND (log, position) > (?2, ?3) ORDER BY log, position LIMIT ?4";
 const ENTRY_CLEAR: &str = "DELETE FROM entry WHERE log = ?1";
@@ -628,6 +632,33 @@ impl EntryLog for SqliteLog {
             drop(query);
             read_scattered(conn, meta.id, rows)
         })
+    }
+
+    fn written(&self, log: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, LogError> {
+        let Some(meta) = self.meta(log) else { return Ok(Vec::new()) };
+        let (mut after, through) = (to_i64(after)?, to_i64(through)?);
+        let mut written = Vec::new();
+        loop {
+            let passed = self.readers.with(|conn| {
+                let mut statement = conn.prepare_cached(ENTRY_WRITTEN)?;
+                let mut rows = statement.query(params![meta.id, after, through, WRITTEN_PAGE as i64])?;
+                let mut passed = 0;
+                while let Some(row) = rows.next()? {
+                    passed += 1;
+                    after = row.get(0)?;
+                    let Some(held) = row.get_ref(2)?.as_str_or_null()? else { continue };
+                    let Some(kind) = kinds.iter().find(|kind| kind.as_str() == held) else { continue };
+                    let what = row.get_ref(1)?.as_str()?;
+                    // A later build's entry: the record changed, in a way this one does not name.
+                    let what = What::parse(what).unwrap_or(What::Edit);
+                    written.push(Written { position: to_u64(after), what, kind: *kind, name: row.get(3)? });
+                }
+                Ok(passed)
+            })?;
+            if passed < WRITTEN_PAGE {
+                return Ok(written);
+            }
+        }
     }
 
     fn about(&self, about: &str, after: Option<(&str, u64)>, limit: u32) -> Result<Vec<Logged>, LogError> {

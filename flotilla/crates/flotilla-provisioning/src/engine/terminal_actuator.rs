@@ -42,12 +42,16 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Ref, Text, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, Record},
+    reads::carry,
+    Identity, Kind, KindCode, ReadError as Unread, Ref, Text, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy, ConvoyLabel},
-        lifecycle::{Lifecycle, LifecycleState},
-        vessel::VesselKind,
+        convoy::{Convoy, ConvoyLabel, ConvoySpec},
+        lifecycle::Lifecycle,
+        vessel::{VesselKind, VesselSpec},
     },
     Cause, CauseCategory, Resource,
 };
@@ -57,7 +61,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
-    environment_actuator::{has_ended, state_of},
+    environment_actuator::{environment_realised, has_ended},
     environments::RecipeOf,
     launch_log::StagedFacts,
     reads::{ReadError, Reading, StoreReads},
@@ -407,26 +411,29 @@ where
         }
         // It ends with its vessel's convoy too: the convoy's checkouts are released only once its
         // crew's sessions are gone, and its vessel only once those checkouts are.
-        let Some(found) = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, &self.home)? else {
+        let state = read.in_place();
+        let Some(vessel) = state.get::<VesselSpec>(vessel, &self.home)? else {
             return Ok(Holding::followed(false, lease));
         };
-        let convoy = &found.value.spec().convoy;
-        let record = Identity { kind: CONVOY, name: convoy.name.to_string(), home: convoy.home.to_string() };
+        let convoy = vessel.get(VesselSpec::CONVOY)?;
+        let record = Identity { kind: CONVOY, name: convoy.name.to_owned(), home: convoy.home.to_owned() };
+        read.readable(&record)?;
         // A convoy this store does not hold yet has not ended: its entries wake the session once
         // they replicate.
-        let ended = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home)?.is_some_and(|found| found.value.label() != ConvoyLabel::Open);
+        let label = |convoy: Record<ConvoySpec, _>| convoy.get(ConvoySpec::STATE);
+        let label = state.get(convoy.name, convoy.home)?.map(label).transpose()?;
+        let ended = label.is_some_and(|label| label != ConvoyLabel::Open);
         Ok(Holding { ended, records: vec![lease, record] })
     }
 
     fn told_about(&self, read: &Reading, _: &str, request: &TerminalSessionRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
-        Ok(super::vessel::reclaiming(read, vessel, &self.home))
+        Ok(super::vessel::reclaiming(&read.in_place(), vessel, &self.home))
     }
 
     fn usability(&self, read: &Reading, request: &TerminalSessionRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+        let realised = environment_realised(read, environment)?;
         let mut facts = vec![Usability { fact: environment.identity(), usable: realised }];
         facts.extend(self.brief_body(read, request)?);
         Ok(facts)
@@ -441,17 +448,23 @@ impl<P: ?Sized> TerminalActuator<P> {
         let Launch::Agent { brief, .. } = &request.source else { return Ok(None) };
         let Some(digest) = brief.value().artifact_digest.as_deref() else { return Ok(None) };
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
-        let Some(vessel) = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, &self.home)? else { return Ok(None) };
-        let convoy = vessel.value.spec().convoy.name.clone();
-        let artifacts = read.query::<_, ArtifactRecord>(&ArtifactRecord::by_convoy(&convoy))?;
-        let Some(artifact) =
-            artifacts.into_iter().find(|artifact| artifact.value.artifact_kind == "brief" && artifact.value.digest == digest)
-        else {
-            return Ok(None);
-        };
-        let usable = *artifact.home == self.home || artifact.value.uploaded.is_some();
-        Ok(Some(Usability { fact: Identity { kind: ARTIFACT, name: artifact.name, home: artifact.home.to_string() }, usable }))
+        let Some((fact, uploaded)) = brief_artifact(&read.in_place(), vessel, &self.home, digest)? else { return Ok(None) };
+        read.readable(&fact)?;
+        Ok(Some(Usability { usable: fact.home == self.home || uploaded, fact }))
     }
+}
+
+/// The brief artifact of digest `digest` of the convoy that `vessel` of `home` serves, and whether its
+/// writer has uploaded its body.
+pub(super) fn brief_artifact(read: &impl EngineRead, vessel: &str, home: &str, digest: &str) -> Result<Option<(Identity, bool)>, Unread> {
+    let Some(vessel) = read.get::<VesselSpec>(vessel, home)? else { return Ok(None) };
+    for artifact in read.walk(ArtifactRecord::by_convoy(vessel.get(VesselSpec::CONVOY)?.name))? {
+        let artifact = artifact?;
+        if artifact.get(ArtifactRecord::ARTIFACT_KIND)? == "brief" && artifact.get(ArtifactRecord::DIGEST)? == digest {
+            return Ok(Some((artifact.identity(), artifact.get(ArtifactRecord::UPLOADED)?.is_some())));
+        }
+    }
+    Ok(None)
 }
 
 /// How often this home's running launches are looked at. This is an edge probe: it reads the

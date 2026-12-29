@@ -32,6 +32,7 @@ use flotilla_discovery_api::EnvironmentBag;
 use flotilla_executor::action_support::{fallback_repo_identity, AddRepoOutcome};
 use flotilla_resources::{
     designation_refusal,
+    engine_records::{Change, Happened},
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     unreadable, ResumeIntent,
 };
@@ -98,9 +99,8 @@ use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
     CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyEnsure, ConvoyRepositorySpec, CredentialConsumer, CredentialGrant, CredentialSource,
     CredentialSpec, Forge, ForgeKind, Host as ResourceHost, InputMeta, IssueSourceResolution, IssueSourceUnavailable,
-    LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent, Repository, RepositoryIdentity, RepositoryKey,
-    RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock, TurnDeliveryRung, WorkflowTemplate,
-    WorkflowTemplateSpec,
+    LandingCredentialScope, ObservedChangeRequestState, Project, Repository, RepositoryIdentity, RepositoryKey, RepositorySpec,
+    ResourceError, ResourceObject, ResourceProvenance, SystemClock, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
 use flotilla_resources::{terminal_session_name, ConditionValue};
@@ -1974,7 +1974,7 @@ impl InProcessDaemon {
                 let repositories = daemon.resource_reads.listed::<Repository>();
                 let setup = async {
                     // Watch before listing: an engine-served kind's watch cannot resume from a list.
-                    let watch = repositories.watch(&namespace).await?;
+                    let watch = repositories.record_changes(&namespace).await?;
                     let listed = repositories.local(&namespace).await?;
                     Ok::<_, flotilla_resources::ResourceError>((listed, watch))
                 }
@@ -2007,9 +2007,10 @@ impl InProcessDaemon {
                         }
                     };
                     let name = match event {
-                        Some(Ok(ReadWatchEvent::Deleted(repository))) => repository.object.metadata.name,
-                        Some(Ok(ReadWatchEvent::DeletedByName { tombstone, .. })) => tombstone.name,
+                        Some(Ok(Change { name, what: Happened::Deleted, .. })) => name,
                         Some(Ok(_)) => continue,
+                        // Which repositories went is not known: they are listed again.
+                        Some(Err(flotilla_resources::ResourceError::WatchExpired { .. })) => break,
                         // The watch reads the change again at the store's next commit.
                         Some(Err(error)) => {
                             warn!(%error, "repository provider cache watch could not read a change");
@@ -2945,9 +2946,18 @@ impl InProcessDaemon {
         let views = self.views().clone();
         primitives.install_host_names(Arc::new(move |home| {
             use flotilla_provisioning::stored::host::{Connection, HostRecord};
-            let hosts = views.read().ok()?.every::<HostRecord>(home);
-            let named = |host: &HostRecord| matches!(host.connection, Connection::Daemon) && !host.display_name.is_empty();
-            hosts.found.into_iter().find(|host| named(&host.value)).map(|host| host.value.display_name.to_string())
+            use flotilla_schema::read::EngineRead;
+            let read = views.read().ok()?;
+            let state = read.in_place();
+            let mut named = None;
+            for host in state.every_at::<HostRecord>(home).ok()?.flatten() {
+                let (Ok(connection), Ok(name)) = (host.get(HostRecord::CONNECTION), host.get(HostRecord::DISPLAY_NAME)) else { continue };
+                if connection == Connection::DAEMON && !name.is_empty() {
+                    named = Some(name.to_owned());
+                    break;
+                }
+            }
+            named
         }))?;
         self.attentions.install(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
         let records = Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace)));

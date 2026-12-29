@@ -1,0 +1,36 @@
+[package]
+name = "rigging-sqlite"
+description = "Opens and looks after a SQLite store, on a local file or in a Cloudflare Durable Object"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+[dependencies]
+thiserror = {workspace = true}
+
+# The local file's driver.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = {workspace = true, features = ["backup", "bundled"]}
+tracing = {workspace = true, default-features = true}
+
+[target.'cfg(windows)'.dependencies]
+rigging-process = {workspace = true}
+windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization"]}
+
+# The Durable Object's driver: nothing native reaches these.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = {workspace = true}
+sha2 = {workspace = true}
+wasm-bindgen = {workspace = true}
+wasm-bindgen-futures = {workspace = true}
+worker = {workspace = true}
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+libc = {workspace = true}
+rigging-sqlite-testkit = {workspace = true}
+tempfile = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

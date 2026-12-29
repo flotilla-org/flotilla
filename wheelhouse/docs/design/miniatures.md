@@ -1,6 +1,6 @@
 # Small pictures for Welcome
 
-On macOS open User Settings and search for **Welcome Background**.
+On macOS open Settings and search for **Welcome Background**.
 Enter `garden`, `eddy`, `spool`, `vesper` or `copper`. Use `still:eddy`
 (or another name with the same prefix) to freeze it. The default `off`
 and unknown names leave Welcome and empty panels plain. The same choice

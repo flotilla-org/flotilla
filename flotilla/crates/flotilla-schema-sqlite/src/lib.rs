@@ -45,8 +45,10 @@ mod handle;
 mod index;
 mod line;
 mod memory;
+mod moment;
 pub mod moving;
 pub use memory::{Lowered, Lowering};
+pub use moment::{Moment, Packed};
 mod query;
 mod record;
 mod shared;
@@ -55,14 +57,16 @@ mod store;
 mod table_store;
 
 mod engine_state;
-pub use engine_state::{MemoryHeld, MemoryReading, MemoryState, SqliteHeld, SqliteReading, SqliteState, STATE_HOME};
+pub use engine_state::{
+    Earlier, FlatRow as MemoryRow, MemoryHeld, MemoryReading, MemoryState, SqliteHeld, SqliteReading, SqliteState, STATE_HOME,
+};
 mod entry_log;
 pub use entry_log::{LogOptions, LogReading, LogStats, SqliteLog, WriterHold, ENGINE_LOG_DDL, ENGINE_LOG_FORMAT};
 
 pub mod stream;
 
 pub use error::{Malformed, StoreError, StreamResourceLimit};
-pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle, WaitingFor};
+pub use handle::{Hold, HoldTimer, Kept, Reader, StoreGuard, StoreHandle, WaitingFor};
 pub use index::{Keys, Plan, Plans};
 pub use line::{LogCheck, Replayed, StoreOptions};
 pub use query::{Cursor, Page, MAX_PAGE};

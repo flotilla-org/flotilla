@@ -2937,7 +2937,7 @@ impl AdmissionReadContext<'_> {
         }
         let namespace = context.namespace;
         // Following begins before the decision, so a publication during it is not missed.
-        let Ok(mut changes) = self.kinds.hosts.changed_names(namespace).await else {
+        let Ok(mut changes) = self.kinds.hosts.record_changes(namespace).await else {
             return self.decide_capability_placement_once(context, workflow, needs).await;
         };
         loop {
@@ -6082,8 +6082,11 @@ mod tests {
             for (kind, count) in &reads {
                 assert!(*count <= 1, "{kind}: {count} reads");
             }
-            let decoded: BTreeMap<String, u64> =
+            let mut decoded: BTreeMap<String, u64> =
                 counts.iter().map(|(kind, c)| (kind.clone(), c.decoded)).filter(|(kind, n)| *n > 0 && !kind.ends_with(" port")).collect();
+            // Its address book is made from the project's open convoys, each read whole: once, however
+            // many vessels are briefed.
+            assert_eq!(decoded.remove("Convoy"), Some(n), "each open convoy is decoded once");
             outcomes.push((reads, decoded));
         }
         assert_eq!(outcomes[0], outcomes[1]);

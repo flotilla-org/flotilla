@@ -18,6 +18,7 @@ use flotilla_schema::{
     engine::{
         snapshot::{SnapshotDeleted, SnapshotDocument, SnapshotRecord, SnapshotTable},
         Batch, Entry, EntryLog, FullCopy, History, LogError, LogStep, LogWrite, Logged, PageLimit, Saved, SnapshotPart, Started, What, Why,
+        Written,
     },
     reads::{self, ReadShape},
     whole_log_topic, Cause, Cell, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash,
@@ -328,7 +329,7 @@ impl<'a> View<'a> {
     }
 
     /// The bytes of `hashes`, each from this write, one still being flushed, or the log.
-    fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, StoreError> {
+    pub(crate) fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, StoreError> {
         let mut held = BTreeMap::new();
         let mut wanted = Vec::new();
         for hash in hashes {
@@ -412,6 +413,25 @@ impl<'a> View<'a> {
         }
         events.truncate(limit as usize);
         Ok(events)
+    }
+
+    /// [`Self::changes_since`], the documents of its entries left in the log.
+    fn bare_changes_since(&self, home: &str, after: u64, limit: u32) -> Result<Vec<Event>, StoreError> {
+        let limit = page_limit(limit)?;
+        let mut cursor = after;
+        loop {
+            let entries = self.entries_after(home, cursor, limit)?;
+            let Some(last) = entries.last().map(Logged::position) else { return Ok(Vec::new()) };
+            cursor = last;
+            let events = entries.into_iter().filter_map(|logged| match logged.entry {
+                Entry::Event(event) => Some(event),
+                Entry::Change(_) => None,
+            });
+            let events: Vec<Event> = events.collect();
+            if !events.is_empty() {
+                return Ok(events);
+            }
+        }
     }
 
     fn change_seqs(&self, home: &str, after: u64, before: u64) -> Result<Vec<u64>, StoreError> {
@@ -597,7 +617,7 @@ impl<'a> View<'a> {
     }
 
     /// The change of resource `id`'s newest entry: why it is as it is.
-    fn last_change(&self, id: ResourceId) -> Result<Option<ChangeHeader>, StoreError> {
+    pub(crate) fn last_change(&self, id: ResourceId) -> Result<Option<ChangeHeader>, StoreError> {
         let Some(identity) = self.state.identity(id) else { return Ok(None) };
         match self.state.find(identity) {
             Found::Held(placed) => match placed.flat.why() {
@@ -651,7 +671,7 @@ impl<'a> View<'a> {
     }
 
     /// The record's rows, with the documents they name.
-    fn rows(&self, placed: &Placed) -> Result<Rows, StoreError> {
+    pub(crate) fn rows(&self, placed: &Placed) -> Result<Rows, StoreError> {
         let mut rows = placed.flat.open();
         let mut named = BTreeSet::new();
         placed.flat.documents(&mut named);
@@ -817,6 +837,13 @@ impl DocumentSource for Read<'_> {
     }
 }
 
+impl<'s> Read<'s> {
+    /// A read of `state`, which `core` published.
+    pub(crate) fn of(core: &'s Core, state: MemoryState) -> Read<'s> {
+        Read { core, state }
+    }
+}
+
 impl Read<'_> {
     /// The state read in place: see [`flotilla_schema::read`].
     pub fn in_place(&self) -> MemoryReading<'_> {
@@ -838,8 +865,29 @@ impl Read<'_> {
 
     /// The highest sequence of `home` whose entries may be gone: a follower behind it gets a
     /// snapshot.
-    pub fn resume_floor(&mut self, home: &str) -> Result<u64, StoreError> {
+    pub fn resume_floor(&self, home: &str) -> Result<u64, StoreError> {
         self.view().resume_floor(home)
+    }
+
+    /// What `home` wrote about its records of `kinds` after `after`, through `through`, in its
+    /// order. An expunge is left out where the record's delete is no longer after the cursor to be
+    /// read: the reader passed it, and the expunge changes nothing it can see.
+    pub fn written(&self, home: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, StoreError> {
+        let mut written = self.core.log.written(home, kinds, after, through)?;
+        let mut seen = BTreeSet::new();
+        // An expunge whose record has no earlier entry here: its delete is at or before the cursor,
+        // or was removed with the record's other entries, which raised the floor past the cursor.
+        let mut alone = BTreeSet::new();
+        for entry in &written {
+            if seen.insert((entry.kind, entry.name.as_str())) && entry.what == What::Expunge {
+                alone.insert(entry.position);
+            }
+        }
+        // The floor is read after the entries: entries removed between the two reads raised it.
+        if !alone.is_empty() && after >= self.view().resume_floor(home)? {
+            written.retain(|entry| !alone.contains(&entry.position));
+        }
+        Ok(written)
     }
 
     /// `home`'s entries after `after`, in its order, without their documents; at most `limit`.
@@ -867,6 +915,12 @@ impl Read<'_> {
     /// A resource's identity and the sequence of its last entry.
     pub fn identity(&mut self, id: ResourceId) -> Result<Option<(Identity, u64)>, StoreError> {
         Ok(self.state.identity(id).map(|identity| (identity.identity(), self.state.find(identity).position())))
+    }
+
+    /// The next of `home`'s entries after `after`, in its order, their documents left in the log: at
+    /// most `limit`, and none only when there are none left.
+    pub fn bare_changes_since(&mut self, home: &str, after: u64, limit: u32) -> Result<Vec<Event>, StoreError> {
+        self.view().bare_changes_since(home, after, limit)
     }
 
     /// The document `hash` names, which some entry or record here does.

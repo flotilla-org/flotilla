@@ -1,37 +1,18 @@
 //! Run alone in release mode so allocation counts exclude GPU and test workers.
 use prism_panels::study::Prepared;
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
-    time::Instant,
-};
-struct Count;
-static N: AtomicUsize = AtomicUsize::new(0);
-static BYTES: AtomicUsize = AtomicUsize::new(0);
-// SAFETY: Only the system allocator owns memory. Accounting uses atomics
-// without allocating or touching the returned pointer.
-unsafe impl GlobalAlloc for Count {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        N.fetch_add(1, Relaxed);
-        BYTES.fetch_add(l.size(), Relaxed);
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-}
+use std::time::Instant;
 #[global_allocator]
-static COUNT: Count = Count;
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 fn main() {
     use std::hint::black_box;
     let panel = Prepared::parse(include_str!("../src/study.json")).unwrap();
     let held = panel.sample([0.5; 6], [0.; 15]);
     let mut elapsed = [0u64; 1000];
+    let mut before = rigging_alloc::Counts::default();
     for n in 0..1100 {
         if n == 100 {
-            N.store(0, Relaxed);
-            BYTES.store(0, Relaxed);
+            before = rigging_alloc::process().sum();
         }
         let start = Instant::now();
         let amount = black_box((n % 100) as f32 / 100.);
@@ -47,8 +28,8 @@ fn main() {
             elapsed[n - 100] = start.elapsed().as_nanos() as u64;
         }
     }
-    let count = N.load(Relaxed);
-    let bytes = BYTES.load(Relaxed);
+    let made = rigging_alloc::process().sum().since(&before);
+    let (count, bytes) = (made.allocations, made.allocated_bytes);
     elapsed.sort_unstable();
     println!(
         "1000 samples and delayed picks, {count} allocations, {bytes} bytes, p50 {} ns, p95 {} ns",

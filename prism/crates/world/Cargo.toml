@@ -17,6 +17,7 @@ notify = { version = "8", default-features = false, features = ["macos_kqueue"],
 [dev-dependencies]
 log = "0.4"
 png.workspace = true
+rigging-alloc = {workspace = true}
 
 [features]
 rehearsal = ["dep:notify"]

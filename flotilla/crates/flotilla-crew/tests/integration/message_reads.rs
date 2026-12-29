@@ -141,8 +141,7 @@ impl Home {
     }
 
     fn meters(&self) -> (u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts) {
-        let mut gets = self.home.convoys.keyed_gets();
-        gets.convoys += self.engine().vessels.vessels.convoys_read();
+        let gets = self.home.convoys.keyed_gets();
         let reads = self.reads.snapshot();
         (self.engine().terminals.terminals.launches_read(), self.engine().vessels.vessels.launches_read(), gets, reads)
     }

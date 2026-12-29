@@ -547,7 +547,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "itoa",
- "matchit",
+ "matchit 0.8.4",
  "memchr",
  "mime",
  "percent-encoding",
@@ -3989,6 +3989,7 @@ dependencies = [
  "flotilla-store",
  "flotilla-store-testkit",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "tempfile",
@@ -4035,6 +4036,7 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -4095,6 +4097,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "imbl",
  "rand_core 0.9.5",
+ "rigging-alloc",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4364,6 +4367,7 @@ dependencies = [
  "flotilla-resources",
  "hegeltest 0.49.2",
  "http",
+ "rigging-alloc",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4388,6 +4392,7 @@ dependencies = [
  "flotilla-tracing",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "tempfile",
  "tokio",
  "tracing",
@@ -4866,6 +4871,7 @@ dependencies = [
  "futures",
  "hegeltest 0.49.2",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rstest",
  "rusqlite",
  "serde",
@@ -5120,6 +5126,7 @@ dependencies = [
  "imbl",
  "libc",
  "rand_core 0.9.5",
+ "rigging-alloc",
  "rigging-condition",
  "rusqlite",
  "serde",
@@ -5149,6 +5156,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
@@ -5567,6 +5575,7 @@ dependencies = [
  "libc",
  "reqwest 0.13.5",
  "rigging-alloc",
+ "rigging-sqlite",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -7100,6 +7109,12 @@ dependencies = [
 
 [[package]]
 name = "matchit"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
+
+[[package]]
+name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
@@ -8597,6 +8612,7 @@ dependencies = [
  "porthole-core",
  "porthole-protocol",
  "porthole-transport",
+ "rigging-sqlite",
  "rusqlite",
  "serde",
  "serde_json",
@@ -8734,6 +8750,7 @@ dependencies = [
  "prism-core",
  "prism-panels",
  "prism-world",
+ "rigging-alloc",
  "wgpu",
  "wheelhouse-core",
 ]
@@ -8744,6 +8761,7 @@ version = "0.1.0"
 dependencies = [
  "glam",
  "prism-world",
+ "rigging-alloc",
  "serde",
  "serde_json",
 ]
@@ -8758,6 +8776,7 @@ dependencies = [
  "notify",
  "png 0.18.1",
  "prism-core",
+ "rigging-alloc",
  "wgpu",
 ]
 
@@ -9439,6 +9458,7 @@ dependencies = [
  "insta",
  "pulldown-cmark",
  "regex",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "stream",
@@ -9579,6 +9599,36 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "rigging-sqlite"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "libc",
+ "rigging-process",
+ "rigging-sqlite-testkit",
+ "rusqlite",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "windows-sys 0.61.2",
+ "worker",
+]
+
+[[package]]
+name = "rigging-sqlite-testkit"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "rigging-sqlite",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "worker",
 ]
 
 [[package]]
@@ -11706,6 +11756,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasm-streams"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "434504846030952e6c0d1e0abf6cb4be16f56e129a9af54a4452d5a2a40f84b1"
+dependencies = [
+ "futures-util",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12010,6 +12073,7 @@ dependencies = [
  "accesskit_unix",
  "accesskit_windows",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "wheelhouse-core",
  "wheelhouse-ingress",
 ]
@@ -12034,6 +12098,8 @@ dependencies = [
  "hegeltest 0.49.2",
  "insta",
  "kdl",
+ "rigging-address",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "smallvec",
@@ -12058,6 +12124,7 @@ dependencies = [
  "porthole-protocol",
  "prism-overview",
  "rich-text",
+ "rigging-alloc",
  "serde_json",
  "tempfile",
  "tender-types",
@@ -12107,6 +12174,7 @@ dependencies = [
  "image-webp",
  "libc",
  "png 0.18.1",
+ "rigging-alloc",
  "rigging-http-serve",
  "serde",
  "serde_json",
@@ -12134,6 +12202,7 @@ dependencies = [
  "binnacle-layout",
  "binnacle-memory",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "rigging-verbs",
  "serde_json",
  "tender-types",
@@ -12153,6 +12222,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-alloc",
  "serde_json",
  "tender-client",
  "tender-types",
@@ -12219,6 +12289,7 @@ dependencies = [
  "fearnought-wasm",
  "hegeltest 0.49.2",
  "js-sys",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "tsify",
@@ -12543,6 +12614,65 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "worker"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d055db1ea6baa6c329730897f63ff7b6ac93c46a9f053804e497e5960eb98e3"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "chrono",
+ "futures-channel",
+ "futures-util",
+ "http",
+ "http-body",
+ "js-sys",
+ "matchit 0.7.3",
+ "pin-project",
+ "serde",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "serde_urlencoded",
+ "strum",
+ "tokio",
+ "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-streams 0.7.1",
+ "web-sys",
+ "worker-macros",
+ "worker-sys",
+]
+
+[[package]]
+name = "worker-macros"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37729e2aa37d2bc2a755e4cc71c6e567b31496c0f2de634c200608aa70bd3ead"
+dependencies = [
+ "async-trait",
+ "proc-macro2",
+ "quote",
+ "strum",
+ "syn 3.0.10",
+ "wasm-bindgen",
+ "wasm-bindgen-macro-support",
+ "worker-sys",
+]
+
+[[package]]
+name = "worker-sys"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9adbe3d1305578979a7019a140bbfb7448254e73c0e62521717e4ce8c2ab5a64"
+dependencies = [
+ "cfg-if",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "writeable"

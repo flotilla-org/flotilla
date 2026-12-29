@@ -207,6 +207,14 @@ impl Read<'_> {
         Ok(!ctx.ids(sql, vec![SqlValue::Integer(home)])?.is_empty())
     }
 
+    /// Whether a closed kind's record was marked unread as it was written.
+    pub(crate) fn marked(&self, kind: KindCode, id: ResourceId) -> Result<bool, StoreError> {
+        match &self.runtime.sql.get(&kind).ok_or(StoreError::UnknownKind { code: kind })?.unread {
+            Some((_, read)) => Ok(self.tx.prepare_cached(read)?.query_row([id.0], |row| row.get(0))?),
+            None => Ok(false),
+        }
+    }
+
     /// See [`Ctx::table_rows`].
     pub(crate) fn table_rows(&mut self, kind: KindCode, id: ResourceId, table: usize) -> Result<Vec<Row>, StoreError> {
         self.ctx().table_rows(kind, id, table)

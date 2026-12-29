@@ -872,6 +872,77 @@ async fn a_client_that_never_reads_is_dropped() {
     assert!(probe.is_err(), "the server still reads from a client that never reads");
 }
 
+// #5730: a first answer of many messages waits for a client that reads slowly, rather than closing it
+// or gathering what it has not read. What was written meanwhile, more than the queue would hold, is
+// told once it is through, each record as it ends.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_slowly_gets_the_whole_first_answer_and_what_changed_during_it() {
+    use flotilla_schema::{Kind, KindRegistry, NewChange, Timestamp};
+    #[derive(flotilla_schema::Stored, Clone)]
+    #[store(kind = "SlowSample", code = "sw")]
+    struct SlowSample {
+        number: i64,
+        text: String,
+    }
+    const RECORDS: usize = 40;
+    let directory = tempfile::tempdir().unwrap();
+    let mut kinds = KindRegistry::new();
+    kinds.register::<SlowSample>().unwrap();
+    let path = directory.path().join("slow.db");
+    let service = Arc::new(flotilla_engine_store::stream::Service::open(&path, "home", kinds).unwrap());
+    let change = NewChange::new("test", Timestamp(1));
+    let write = |numbers: std::ops::Range<i64>| {
+        service
+            .with_store(|store| {
+                let mut write = store.write()?;
+                for number in numbers {
+                    let name = format!("r{:02}", number as usize % RECORDS);
+                    let sample = SlowSample { number, text: "x".repeat(100_000) };
+                    match write.resolve(SlowSample::CODE, &name, "home")? {
+                        Some(id) => {
+                            let current = write.load::<SlowSample>(id)?.expect("held");
+                            write.update(&current, &sample, &change)?;
+                        }
+                        None => drop(write.insert(&name, &sample, &change)?),
+                    }
+                }
+                write.commit()
+            })
+            .unwrap();
+    };
+    write(0..40);
+    let router = HttpRouter::builder()
+        .reads(ResourceReads::new())
+        .table_store(Arc::clone(&service))
+        .logins(Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start()))))
+        .build()
+        .into_router();
+    let mut client = user(&router, surface::JSON).await;
+    client.send(json!({"type": "subscribe", "id": "slow", "table": "slow_sample", "columns": ["number", "text"]})).await;
+    let mut mirror = Mirror::default();
+    let mut batches = 0;
+    while !mirror.synced {
+        tokio::time::sleep(surface::WRITE_LIMIT / 4).await;
+        let message = client.next().await;
+        batches += usize::from(message["type"] == "rows");
+        mirror.apply(&message);
+        if batches == 1 {
+            write(40..80);
+            batches += 1;
+        }
+    }
+    assert!(batches > 5, "{batches} messages of rows");
+    assert_eq!(mirror.rows.len(), RECORDS, "every row of the first answer arrived");
+    for _ in 0..1_000 {
+        if mirror.rows.values().all(|row| row["number"].as_i64().unwrap() >= 40) {
+            break;
+        }
+        mirror.apply(&client.next().await);
+    }
+    let numbers: BTreeSet<i64> = mirror.rows.values().map(|row| row["number"].as_i64().unwrap()).collect();
+    assert_eq!(numbers, (40..80).collect());
+}
+
 // #3249: a subscription with nothing to report still hears from the server at least every 15
 // seconds, under paused time.
 #[tokio::test(start_paused = true)]

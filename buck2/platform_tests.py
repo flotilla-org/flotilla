@@ -85,6 +85,9 @@ PLATFORMS = {
             ("//rigging:rigging-process-test-running", []),
             # What becomes of an ending thread's counters.
             "rigging-alloc",
+            # SQLite's files, locks and permissions.
+            ("//rigging:rigging-sqlite-test-suite", []),
+            ("//rigging:rigging-sqlite-test-file", []),
             # Connecting to this host's daemon, whose service on macOS is launchd's.
             ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
         ],
@@ -110,6 +113,9 @@ PLATFORMS = {
             # Tender's Local Endpoints on named pipes, and pairing over the sshd
             # rigging/ci/tender/windows.ps1 provisions (TENDER_TEST_SSH).
             "rigging-stream", "rigging-http-serve", "rigging-paths", "tender-types", "rigging-alloc",
+            # SQLite's files, locks and permissions.
+            ("//rigging:rigging-sqlite-test-suite", []),
+            ("//rigging:rigging-sqlite-test-file", []),
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
