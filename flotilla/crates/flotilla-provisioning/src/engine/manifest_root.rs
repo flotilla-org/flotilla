@@ -29,15 +29,15 @@ use flotilla_resources::{
     unreadable::UnreadableRecord,
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
-use flotilla_schema::{engine::What, Kind, KindCode, Text, Timestamp};
+use flotilla_schema::{engine::What, read::EngineRead, Kind, KindCode, Text, Timestamp};
 use flotilla_state_machines::{Home, Resource, WriteError};
 
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 
 use super::reads::{joined, StoreReads, Written};
 use crate::stored::manifest_root::{
-    Act, Applied, DocumentName, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootEdge, RootRefusal, RootRequest,
-    RootState, SourceFailed, Suspend, Unsuspend,
+    Act, Applied, DocumentName, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootEdge, RootLabel, RootRefusal,
+    RootRequest, RootSpec, RootState, SourceFailed, Suspend, Unsuspend,
 };
 
 const ROOT: KindCode = <Resource<ManifestRoot> as Kind>::CODE;
@@ -125,10 +125,9 @@ impl EngineManifestRoots {
 
     /// Every generation of root `name` homed here; refused while one of them is unreadable.
     fn generations(&self, name: &str) -> Result<Vec<Arc<Resource<ManifestRoot>>>, String> {
-        let held = self.roots.log().resources_unless::<ManifestRoot>(|held| base(&held.identity.name) == name);
-        let mut held = held.map_err(|error| format!("ManifestRoot home: {error}"))?;
-        held.retain(|root| base(root.name()) == name);
-        Ok(held)
+        // Numbered from the declared name up, and none is deleted.
+        let held = (0..).map(|number| self.roots.log().get::<ManifestRoot>(&generation_name(name, number)).transpose());
+        held.map_while(|held| held).collect::<Result<_, _>>().map_err(|error| format!("ManifestRoot home: {error}"))
     }
 
     /// Root `name`'s live generation homed here, if any.
@@ -165,23 +164,31 @@ impl EngineManifestRoots {
 /// Root `name`'s (or every root's) live generation at each home, by home, then name. A read of one
 /// name is refused while a generation of it is unreadable; the listing leaves such a one out.
 fn live_roots(read: &ViewRead, name: Option<&str>) -> Result<Vec<Root>, String> {
-    let mut chosen = BTreeMap::<(String, String), Root>::new();
+    let state = read.in_place();
+    // Each root's newest bound generation, the only one read whole.
+    let mut chosen = BTreeMap::<(&str, String), String>::new();
     for home in read.homes() {
-        let roots = read
-            .every::<Resource<ManifestRoot>>(home)
-            .map_err(|error| error.to_string())?
-            .unless(|held| name.is_some_and(|name| base(&held.identity.name) == name));
-        for root in roots.map_err(|error| error.to_string())? {
-            if name.is_some_and(|name| base(&root.name) != name) || !matches!(root.value.state(), RootState::Bound { .. }) {
+        for root in state.every_at::<RootSpec>(home).map_err(|error| error.to_string())? {
+            let root = root.map_err(|error| error.to_string())?;
+            if name.is_some_and(|name| base(root.name()) != name) {
                 continue;
             }
-            let key = (home.to_owned(), base(&root.name).to_owned());
-            if chosen.get(&key).is_none_or(|slot| generation(&root.name) > generation(&slot.name)) {
-                chosen.insert(key, root);
+            match read.unreadable(ROOT, root.name(), home) {
+                Some(unreadable) if name.is_some() => return Err(unreadable.error().to_string()),
+                Some(_) => continue,
+                None => {}
+            }
+            if root.get(RootSpec::STATE).map_err(|error| error.to_string())? != RootLabel::Bound {
+                continue;
+            }
+            let key = (home, base(root.name()).to_owned());
+            if chosen.get(&key).is_none_or(|slot| generation(root.name()) > generation(slot)) {
+                chosen.insert(key, root.name().to_owned());
             }
         }
     }
-    Ok(chosen.into_values().collect())
+    let roots = chosen.iter().filter_map(|((home, _), generation)| read.found(generation, home).transpose());
+    roots.collect::<Result<_, _>>().map_err(|error| error.to_string())
 }
 
 /// Applies `edge` to root `engine` of `roots`; a write that changes nothing is done.
