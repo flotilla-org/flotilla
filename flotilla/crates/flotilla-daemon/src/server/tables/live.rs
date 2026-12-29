@@ -11,7 +11,7 @@
 use super::{
     decided::{off_runtime, Changed, Since, State},
     encode::{Carrier, Sent, BATCH},
-    read::{Found, Judged, Opening, Reading, Rows, Said},
+    read::{Found, Judged, Opening, Reading, Rows, Said, Told},
     row::{Cells, Contribution},
     Failure, Query, Resume, Summary, TableSource, Tally, Weigh, PROGRESS,
 };
@@ -160,7 +160,7 @@ pub(super) async fn woken_by(
             }
             Ok(())
         };
-        let each: Option<&mut dyn FnMut(&dyn Cells, Judged) -> Result<(), String>> = match query.watch && positions.is_none() {
+        let each: Option<Told<'_>> = match query.watch && positions.is_none() {
             true => Some(&mut digest),
             false => None,
         };

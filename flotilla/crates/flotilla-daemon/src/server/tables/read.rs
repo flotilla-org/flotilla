@@ -60,6 +60,8 @@ pub(super) struct Reading {
     pub incarnation: String,
 }
 
+/// Handed each row and what a query makes of it.
+pub(super) type Told<'e> = &'e mut dyn FnMut(&dyn Cells, Judged) -> Result<(), String>;
 type Each<'e> = &'e mut dyn FnMut(Place, &dyn Cells) -> Result<bool, String>;
 
 impl Reading {
@@ -220,12 +222,7 @@ pub(super) struct Found {
 impl Found {
     /// The page `query` asks for of `reading`, after the sort values `after`, and the counts of its
     /// summary. `each` is handed every row the query makes something of, when it is asked for.
-    pub(super) fn of(
-        reading: &Reading,
-        query: &Query,
-        after: Option<Vec<SortValue>>,
-        mut each: Option<&mut dyn FnMut(&dyn Cells, Judged) -> Result<(), String>>,
-    ) -> Result<Self, String> {
+    pub(super) fn of(reading: &Reading, query: &Query, after: Option<Vec<SortValue>>, mut each: Option<Told<'_>>) -> Result<Self, String> {
         let in_order = reading.in_order() && query.in_key_order();
         let mut tally = query.summarised().then(|| Tally::new(query));
         let mut sorted = Sorted::new(query);
