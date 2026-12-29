@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 use chrono::{DateTime, Utc};
 use indexmap::IndexMap;
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{qualified_path::QualifiedPath, EnvironmentId, HostName};
@@ -140,7 +141,7 @@ pub struct IssueChangeset {
 }
 
 /// Which CLI tool / runtime is running the agent.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 pub enum AgentHarness {
     ClaudeCode,
     Codex,
@@ -149,7 +150,7 @@ pub enum AgentHarness {
 }
 
 /// Fine-grained agent lifecycle status, richer than cloud session status.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 pub enum AgentStatus {
     Idle,
     Active,
@@ -340,7 +341,7 @@ pub enum SessionStatus {
     Expired,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct AttachableId(String);
 

@@ -2738,6 +2738,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "insta",
  "minijinja",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -4117,7 +4118,6 @@ dependencies = [
  "flotilla-state-machines",
  "futures",
  "hegeltest 0.49.2",
- "imbl",
  "rand_core 0.9.5",
  "rigging-alloc",
  "rusqlite",
@@ -4756,6 +4756,7 @@ dependencies = [
  "flotilla-verbs",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -4792,6 +4793,7 @@ dependencies = [
  "hex",
  "indexmap",
  "percent-encoding",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "serde_yml",
@@ -5059,6 +5061,7 @@ dependencies = [
  "hex",
  "indexmap",
  "memchr",
+ "rigging-alloc",
  "rstest",
  "serde",
  "serde_json",
@@ -5103,6 +5106,7 @@ dependencies = [
  "hex",
  "libc",
  "rigging-address",
+ "rigging-alloc",
  "rigging-condition",
  "serde",
  "serde_json",
@@ -9500,7 +9504,18 @@ dependencies = [
 name = "rigging-alloc"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
+ "rigging-alloc-derive",
+]
+
+[[package]]
+name = "rigging-alloc-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, fmt};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
@@ -9,7 +10,7 @@ use crate::code::Code;
 
 /// The stable code of a resource kind (#3392 ruling G7): short text written by hand. Codes never
 /// change once a kind is stored.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct KindCode(pub Code);
 
@@ -32,8 +33,8 @@ impl fmt::Display for KindCode {
 
 /// SHA-256 of an object's canonical bytes; the key of the `objects` table. Serde writes it as
 /// a 32-byte byte string.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Hash(pub [u8; 32]);
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, HeapBytes)]
+pub struct Hash(#[heap(skip)] pub [u8; 32]);
 
 impl Serialize for Hash {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -63,7 +64,7 @@ impl fmt::Debug for Hash {
 
 /// An untyped resource reference. Logical rows carry identities, never a database's local ids,
 /// so rows compare equal across databases.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, HeapBytes)]
 pub struct Identity {
     pub kind: KindCode,
     pub name: String,
@@ -74,7 +75,7 @@ pub struct Identity {
 ///
 /// Serde (used by log entries only) names variants with one letter, writes blobs as byte
 /// strings and references as `[kind, name, home]`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, HeapBytes)]
 pub enum Value {
     #[serde(rename = "n")]
     Null,
@@ -139,14 +140,14 @@ impl Value {
 
 /// One row of one table. The key excludes the owner id: the root row's key is empty, and a child
 /// row's key is its parent's key followed by its own key values.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
 pub struct Row {
     pub key: Vec<Value>,
     pub values: Vec<Value>,
 }
 
 /// Every row of one resource, per table in pre-order, plus the frozen objects its rows name.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct Rows {
     pub tables: Vec<Vec<Row>>,
     #[serde(with = "crate::event::objects")]

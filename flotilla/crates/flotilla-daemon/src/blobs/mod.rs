@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Mutex, Notify};
 
 /// Failed fleet sync passes retried on a backoff before only a queued blob retries.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, rigging_alloc::held::HeapBytes)]
 pub struct BlobDigest(String);
 
 impl BlobDigest {

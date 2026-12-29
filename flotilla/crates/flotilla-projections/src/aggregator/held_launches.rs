@@ -1,16 +1,21 @@
 //! The engine's checkout launches as the aggregator holds them (#3108): read whole at start and on
 //! a rescan, then one launch at each change, so projecting a convoy reads none of them.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, CheckoutRecords, Launches};
+use rigging_alloc::held::{Figure, HeapBytes, Table, Tree, TreeSet};
 
 /// A launch's home and name.
 type LaunchKey = (String, String);
 
 pub(super) struct HeldLaunches {
-    launches: BTreeMap<LaunchKey, CheckoutLaunch>,
-    by_holder: HashMap<CheckoutHolder, BTreeSet<LaunchKey>>,
+    launches: Tree<LaunchKey, CheckoutLaunch>,
+    by_holder: Table<CheckoutHolder, TreeSet<LaunchKey>>,
+    figure: Arc<Figure>,
     /// Why no whole read has succeeded since the last that failed, or since none was made: each
     /// holder's checkouts read as this error until one does.
     unread: Option<String>,
@@ -18,7 +23,8 @@ pub(super) struct HeldLaunches {
 
 impl Default for HeldLaunches {
     fn default() -> Self {
-        Self { launches: BTreeMap::new(), by_holder: HashMap::new(), unread: Some("the engine's checkouts are not read yet".into()) }
+        let figure = Figure::new("aggregator checkout launches");
+        Self { launches: Tree::default(), by_holder: Table::default(), figure, unread: Some("the engine's checkouts are not read yet".into()) }
     }
 }
 
@@ -40,9 +46,9 @@ impl HeldLaunches {
         };
         match checkouts.launches(Launches::Every) {
             Ok(launches) => {
-                self.launches.clear();
-                self.by_holder.clear();
+                (self.launches, self.by_holder) = Default::default();
                 launches.into_iter().for_each(|launch| self.insert(launch));
+                self.reckon();
                 self.unread = None;
                 true
             }
@@ -66,6 +72,7 @@ impl HeldLaunches {
             holders.extend(launch.holder.clone());
             self.insert(launch);
         }
+        self.reckon();
         Ok(holders)
     }
 
@@ -74,7 +81,7 @@ impl HeldLaunches {
         if let Some(error) = &self.unread {
             return Err(error.clone());
         }
-        let keys = self.by_holder.get(holder).into_iter().flatten();
+        let keys = self.by_holder.get(holder).into_iter().flat_map(|keys| keys.iter());
         Ok(latest_launches(keys.filter_map(|key| self.launches.get(key)).cloned()))
     }
 
@@ -83,11 +90,20 @@ impl HeldLaunches {
         self.launches.values()
     }
 
+    /// Says what is held now.
+    fn reckon(&self) {
+        self.figure.set(self.launches.heap_bytes() + self.by_holder.heap_bytes(), self.launches.len());
+    }
+
     fn insert(&mut self, launch: CheckoutLaunch) {
         let key = (launch.home.clone(), launch.name.clone());
         self.remove(&key);
         if let Some(holder) = &launch.holder {
-            self.by_holder.entry(holder.clone()).or_default().insert(key.clone());
+            if self.by_holder.change(holder, |keys| keys.insert(key.clone())).is_none() {
+                let mut keys = TreeSet::default();
+                keys.insert(key.clone());
+                self.by_holder.insert(holder.clone(), keys);
+            }
         }
         self.launches.insert(key, launch);
     }
@@ -95,11 +111,12 @@ impl HeldLaunches {
     fn remove(&mut self, key: &LaunchKey) -> Option<CheckoutLaunch> {
         let launch = self.launches.remove(key)?;
         if let Some(holder) = &launch.holder {
-            if let Some(keys) = self.by_holder.get_mut(holder) {
+            let left = self.by_holder.change(holder, |keys| {
                 keys.remove(key);
-                if keys.is_empty() {
-                    self.by_holder.remove(holder);
-                }
+                keys.len()
+            });
+            if left == Some(0) {
+                self.by_holder.remove(holder);
             }
         }
         Some(launch)

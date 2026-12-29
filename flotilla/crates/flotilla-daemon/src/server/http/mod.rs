@@ -259,6 +259,7 @@ impl HttpRouter {
             .route("/", get(root::handle))
             .route("/metrics", get(metrics::handle))
             .route(HELLO_PATH, get(hello))
+            .route("/v1/memory", get(memory))
             .route("/v1/allocations", get(allocations))
             .route("/v1/allocations/recording", post(start_recording).delete(stop_recording))
             .route("/tables", get(table_api::list))
@@ -362,6 +363,14 @@ async fn allocations(Extension(caller): Extension<CallerAuth>) -> Response {
         return refused;
     }
     Json(flotilla_tracing::allocations::report()).into_response()
+}
+
+/// What each part of the daemon holds in memory now.
+async fn memory(Extension(caller): Extension<CallerAuth>) -> Response {
+    if let Some(refused) = caller.refusal_unless_authenticated() {
+        return refused;
+    }
+    Json(flotilla_tracing::held::report()).into_response()
 }
 
 /// Starts recording which code allocates: `every` is the mean bytes a thread allocates between two

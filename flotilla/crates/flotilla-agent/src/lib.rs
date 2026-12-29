@@ -1,4 +1,10 @@
 //! Agent harness adapters, hook handling, agent state and process-exit receipts.
+
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 pub mod account_access;
 pub mod adapter;
 pub mod attachable;

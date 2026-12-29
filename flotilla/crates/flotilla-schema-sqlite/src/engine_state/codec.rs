@@ -18,6 +18,7 @@ use flotilla_schema::{
     },
     Hash, KindCode, KindRegistry, Row, Rows, TableRole, Value,
 };
+use rigging_alloc::held::{nodes, HeapBytes};
 use serde::{Deserialize, Serialize};
 
 use crate::{effect::held, sql::KindSql};
@@ -49,6 +50,21 @@ pub(crate) struct RecordExtras {
 }
 
 impl RecordExtras {
+    /// What it holds, the block it is in among it.
+    pub(super) fn holds(&self) -> usize {
+        let columns = self.columns.values().map(|(names, rows)| {
+            let held = rows.iter().map(|(key, values)| key.heap_bytes() + values.heap_bytes()).sum::<usize>();
+            names.heap_bytes() + nodes::<Vec<Value>, Vec<Value>>(rows.len()) + held
+        });
+        let tables = self.tables.iter().map(|(table, rows)| {
+            table.path.heap_bytes() + table.key.heap_bytes() + table.columns.heap_bytes() + rows.heap_bytes()
+        });
+        let blocks = size_of::<Self>()
+            + nodes::<usize, TableExtras>(self.columns.len())
+            + self.tables.capacity() * size_of::<(SnapshotTable, Vec<Vec<Value>>)>();
+        blocks + columns.sum::<usize>() + tables.sum::<usize>()
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.columns.is_empty() && self.tables.is_empty()
     }

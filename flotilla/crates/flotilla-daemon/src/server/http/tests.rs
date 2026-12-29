@@ -180,6 +180,21 @@ async fn requests_are_operations_in_the_allocation_report() {
     assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/allocations")).await.status, StatusCode::UNAUTHORIZED);
 }
 
+// Every authenticated caller can read what the daemon's parts hold.
+#[tokio::test]
+async fn the_parts_say_what_they_hold() {
+    let daemon = Incarnation::new();
+    let _part = rigging_alloc::held::Figure::new("a test's part").claim(1_234, 2);
+    for caller in [CallerAuth::Socket(None), environment(), CallerAuth::Bearer] {
+        let reply = daemon.call(caller, get("/v1/memory")).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let report: flotilla_tracing::held::Report = serde_json::from_slice(&reply.body).expect("report");
+        let part = report.parts.iter().find(|part| part.part == "a test's part").expect("the part");
+        assert_eq!((part.bytes, part.items), (1_234, Some(2)));
+    }
+    assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/memory")).await.status, StatusCode::UNAUTHORIZED);
+}
+
 // The user starts one recording of what allocates and ends it with its profile, timed by the
 // router's clock; a crew's environment can do neither.
 #[tokio::test]

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass, RepositoryCheckoutKind, RepositoryKey};
@@ -15,7 +16,7 @@ define_resource!(
         &["metadata.name", "status.phase", "spec.repo_ref", "spec.env_ref", "spec.host_ref", "metadata.labels.\"flotilla.work/convoy\""]
 );
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CheckoutSpec {
     Worktree(CheckoutWorktreeSpec),
@@ -65,7 +66,7 @@ impl CheckoutSpec {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct CheckoutWorktreeSpec {
     pub repo_ref: RepositoryKey,
     pub env_ref: String,
@@ -77,7 +78,7 @@ pub struct CheckoutWorktreeSpec {
     pub clone_ref: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct FreshCloneCheckoutSpec {
     /// ADR 0047: absent in the previous generation. Local clones use the host environment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,7 +93,7 @@ pub struct FreshCloneCheckoutSpec {
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct ObservedCheckoutSpec {
     #[serde(rename = "ref")]
     pub r#ref: String,

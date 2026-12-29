@@ -101,6 +101,12 @@ impl IndexKey {
         order
     }
 
+    /// What it holds, for the first of those that share it.
+    pub(crate) fn bytes(&self) -> usize {
+        // The two counts of references, and the bytes, to a whole number of words.
+        (2 * size_of::<usize>() + self.0.len()).next_multiple_of(align_of::<usize>())
+    }
+
     pub(crate) fn starts_with(&self, other: &IndexKey) -> bool {
         self.0.starts_with(&other.0)
     }

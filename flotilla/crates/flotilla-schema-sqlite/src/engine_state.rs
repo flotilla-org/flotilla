@@ -14,6 +14,6 @@ pub(crate) use codec::{row_documents, Codec, Held, RecordExtras};
 pub use flat::FlatRow;
 pub(crate) use flat::{kind_code, CodeColumns, Flat, PackedCell};
 pub use memory::MemoryState;
-pub(crate) use memory::{Found, Placed};
+pub(crate) use memory::{Found, OrdMap, Placed};
 pub use reading::{Earlier, MemoryHeld, MemoryReading};
 pub use sqlite::{SqliteHeld, SqliteReading, SqliteState, STATE_HOME};

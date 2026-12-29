@@ -10,6 +10,7 @@ serde_json = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-cbor = {workspace = true}
 flotilla-schema-derive = {workspace = true}
+rigging-alloc = {workspace = true}
 rigging-condition = {workspace = true}
 chrono = {workspace = true, features = ["clock", "serde"]}
 rigging-address = {workspace = true}
