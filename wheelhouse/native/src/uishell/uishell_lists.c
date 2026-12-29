@@ -96,16 +96,22 @@ uishell_list_add_settings(UIShell_List *list, CFG_Node *cfg)
   if(cfg == &cfg_nil_node) { return; }
   if(str8_match(cfg->string, str8_lit("user"), 0))
   {
+    String8 report = uishell_you_report();
+    if(report.size != 0)
+    {
+      WheelhouseListItem item = uishell_list_item(0, str8_lit(UISHELL_YOU_FILE_NAME), str8_lit(UISHELL_YOU_FILE_NAME " has a problem"), report);
+      wheelhouse_list_item(list->core, WHEELHOUSE_LIST_NOTICE, &item);
+    }
     for(RD_TweakNode *tweak = rd_state->first_tweak; tweak != 0; tweak = tweak->order_next)
     {
       WheelhouseSettingQuery saved = rd_setting_query_from_cfg(tweak->name, cfg);
       String8 label = rd_display_from_code_name(tweak->name);
       WheelhouseListItem item = uishell_list_item(cfg->id, tweak->name, label.size != 0 ? label : tweak->name, str8_zero());
       F32 range[] = {tweak->range_min, tweak->range_max};
-      wheelhouse_list_declared(list->core, &item, tweak->default_value, tweak->has_range ? range : 0, &saved);
+      wheelhouse_list_declared(list->core, rd_state->settings, &item, tweak->default_value, tweak->has_range ? range : 0, &saved);
     }
   }
-  wheelhouse_list_settings(list->core, rd_setting_text(cfg->string), cfg->id, uishell_list_saved, cfg);
+  wheelhouse_list_settings(list->core, rd_state->settings, rd_setting_text(cfg->string), cfg->id, uishell_list_saved, cfg);
 }
 
 internal void
@@ -256,6 +262,7 @@ uishell_list_fill(UIShell_List *list, String8 sources, String8 query)
   list->sources = push_str8_copy(list->arena, sources);
   list->query = push_str8_copy(list->arena, query);
   list->cfg_gen = cfg_tree_gen();
+  list->you_gen = wheelhouse_you_generation(rd_state->settings);
   list->code_defaults_gen = rd_state->tweak_gen;
   list->stale = 0;
   wheelhouse_list_begin(list->core, rd_setting_text(query));
@@ -292,7 +299,7 @@ uishell_list_from_view(CFG_Node *view)
   String8 sources = rd_expr_from_cfg(view);
   if(sources.size == 0) { sources = str8_lit("query:views"); }
   String8 query = cfg_node_child_from_string(cfg_node_child_from_string(view, str8_lit("query")), str8_lit("input"))->first->string;
-  if(list->stale || list->cfg_gen != cfg_tree_gen() ||
+  if(list->stale || list->cfg_gen != cfg_tree_gen() || list->you_gen != wheelhouse_you_generation(rd_state->settings) ||
      list->code_defaults_gen != rd_state->tweak_gen || !str8_match(list->sources, sources, 0) || !str8_match(list->query, query, 0) ||
      list->folders_modified != uishell_list_folders_modified(list))
   {
@@ -346,7 +353,15 @@ uishell_list_begin_edit(UIShell_List *list)
     UIShell_ListEdit *edit = &list->edits[list->edit_count++];
     String8 typed = uishell_list_string(row.typed);
     edit->key = row.key;
-    edit->was = push_str8_copy(list->edit_arena, rd_cfg_setting_child(cfg_node_from_id(row.owner), uishell_list_string(row.id))->first->string);
+    CFG_Node *owner = cfg_node_from_id(row.owner);
+    String8 name = uishell_list_string(row.id), was = rd_cfg_setting_child(owner, name)->first->string;
+    if(owner == rd_user_cfg())
+    {
+      was = rd_device_setting(owner, name);
+      edit->differed = was.size != 0;
+      if(was.size == 0) { was = uishell_list_string(wheelhouse_setting_yours(rd_state->settings, row.id)); }
+    }
+    edit->was = push_str8_copy(list->edit_arena, was);
     edit->size = Min(typed.size, sizeof(edit->buffer));
     MemoryCopy(edit->buffer, typed.str, edit->size);
     edit->cursor = txt_pt(1, edit->size + 1);
@@ -378,10 +393,16 @@ uishell_list_save_edits(UIShell_List *list, UIShell_ListEditEnd end)
     if(edit == 0) { continue; }
     WheelhouseText saves = {0};
     CFG_Node *owner = cfg_node_from_id(row.owner);
-    if(end == UIShell_ListEditEnd_Cancel) { rd_cfg_setting_write(owner, uishell_list_string(row.id), edit->was); }
+    if(end == UIShell_ListEditEnd_Cancel)
+    {
+      // What was typed may have been kept here alone, as a theme's file is.
+      if(owner == rd_user_cfg() && !edit->differed) { rd_user_setting_differs(owner, uishell_list_string(row.id), 0); }
+      rd_cfg_setting_write(owner, uishell_list_string(row.id), edit->was);
+    }
     else if(wheelhouse_list_typed(list->core, i, rd_setting_text(str8(edit->buffer, edit->size)), end == UIShell_ListEditEnd_Finish,
-                                  themes, list->edit_themes.count, &saves))
-    { rd_cfg_setting_write(owner, uishell_list_string(row.id), uishell_list_string(saves)); }
+                                  themes, list->edit_themes.count, &saves) &&
+            !rd_cfg_setting_write(owner, uishell_list_string(row.id), uishell_list_string(saves)) && end == UIShell_ListEditEnd_Finish)
+    { log_user_errorf("%S can't be \"%S\", so it is as it was.", uishell_list_string(row.label), uishell_list_string(saves)); }
   }
   if(end != UIShell_ListEditEnd_None)
   {
@@ -491,6 +512,7 @@ uishell_list_item_key(Arena *arena, WheelhouseListRow *row)
     case WHEELHOUSE_LIST_COMMAND: { return push_str8f(arena, "command/%S", id); }
     case WHEELHOUSE_LIST_SETTING: { return push_str8f(arena, "setting/%S/%S", cfg_node_from_id(row->owner)->string, id); }
     case WHEELHOUSE_LIST_PROJECT: { return push_str8f(arena, "project/%S", id); }
+    case WHEELHOUSE_LIST_NOTICE:  { return push_str8f(arena, "notice/%S", id); }
     case WHEELHOUSE_LIST_THEME:   { return push_str8f(arena, "theme/%S", id); }
     case WHEELHOUSE_LIST_VIEW:    { return push_str8f(arena, "view/%S", id); }
     case WHEELHOUSE_LIST_FOLDER:
@@ -511,6 +533,8 @@ uishell_list_row_parts(Arena *arena, WheelhouseListRow *row, String8 query)
     .open = row->open,
     .code = row->code,
     .along = row->along,
+    .from = uishell_list_string(row->from),
+    .here = (UIShell_ListHere)row->here,
     .reverts = row->reverts,
     .writes_code_default = row->declared && row->reverts,
   };
@@ -524,6 +548,7 @@ uishell_list_row_parts(Arena *arena, WheelhouseListRow *row, String8 query)
       parts.bindings = id;
     }break;
     case WHEELHOUSE_LIST_THEME: { parts.icon = RD_IconKind_Palette; }break;
+    case WHEELHOUSE_LIST_NOTICE: { parts.icon = RD_IconKind_WarningBig; parts.bad = 1; }break;
     case WHEELHOUSE_LIST_PROJECT: { parts.icon = rd_icon_kind_from_code_name(str8_lit("recent_project")); }break;
     case WHEELHOUSE_LIST_FOLDER:
     case WHEELHOUSE_LIST_FILE:
@@ -637,7 +662,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
   }
 
   //- The rows. What one does is kept for after them, as it may change them.
-  typedef enum RowAct { RowAct_None, RowAct_Press, RowAct_Choose, RowAct_Open, RowAct_Run, RowAct_Move, RowAct_Revert, RowAct_WriteDefault } RowAct;
+  typedef enum RowAct { RowAct_None, RowAct_Press, RowAct_Choose, RowAct_Open, RowAct_Run, RowAct_Move, RowAct_Revert, RowAct_Here, RowAct_WriteDefault } RowAct;
   RowAct act = RowAct_None;
   WheelhouseListRow act_row = {0};
   U64 act_index = 0;
@@ -675,6 +700,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
       if(sig.runs)        { row_act = RowAct_Run; }
       if(sig.moves)       { row_act = RowAct_Move; }
       if(sig.reverts)     { row_act = RowAct_Revert; }
+      if(sig.here)        { row_act = RowAct_Here; }
       if(sig.writes_code_default) { row_act = RowAct_WriteDefault; }
       if(row_act != RowAct_None) { act = row_act; act_row = row; act_index = i; act_along = sig.along; }
     }
@@ -719,6 +745,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
         if(wheelhouse_list_moved(list->core, act_index, act_along, &saves)) { rd_cfg_setting_write(owner, id, uishell_list_string(saves)); }
       }break;
       case RowAct_Revert: { rd_cfg_setting_write(owner, id, str8_zero()); }break;
+      case RowAct_Here: { rd_user_setting_differs(owner, id, act_row.here == WHEELHOUSE_LIST_HERE_CAN_DIFFER); }break;
       case RowAct_WriteDefault:
       {
         RD_TweakNode *tweak = rd_tweak_node_lookup(id);

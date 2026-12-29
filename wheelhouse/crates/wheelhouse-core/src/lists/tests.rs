@@ -8,7 +8,8 @@ const THEMES: [&str; 3] = ["Default (Dark)", "Solarized (Dark)", "Solarized (Lig
 fn saved<'a>(name: &str, text: &'a [(&'static str, &'a str)]) -> Query<'a> {
     let (name, value) = text.iter().find(|(of, _)| *of == name).copied().unwrap_or(("", ""));
     let mut levels = [None; LEVELS.len()];
-    levels[Level::User as usize] = Some(value);
+    levels[Level::Device as usize] = Some(value);
+    levels[Level::You as usize] = Some("");
     Query { name, want: Want::Text, kind: "user", look: "", levels, own: true, declared: None }
 }
 
@@ -83,12 +84,12 @@ fn a_setting_shows_its_value_and_what_it_was_saved_as_when_that_cannot_be_read()
         let row = row(&list, id);
         (list.text(&row.value), list.text(&row.typed), row.reverts)
     };
-    assert_eq!(shown("tab_width"), ("14", "14", true));
-    assert_eq!(shown("panel_gap"), ("0.1+0.1 (0.75)", "0.1+0.1", true));
+    assert_eq!(shown("tab_width"), ("14", "14", false));
+    assert_eq!(shown("panel_gap"), ("0.1+0.1 (0.75)", "0.1+0.1", false));
     assert_eq!(shown("animation_speed"), ("1.0", "1.0", false));
-    assert_eq!(shown("row_padding"), ("0.3", ".3", true));
-    assert_eq!(shown("scrolling_animations"), ("false", "false", true));
-    assert_eq!(shown("theme"), ("Mine", "Mine", true));
+    assert_eq!(shown("row_padding"), ("0.3", ".3", false));
+    assert_eq!(shown("scrolling_animations"), ("false", "false", false));
+    assert_eq!(shown("theme"), ("Mine", "Mine", false));
 }
 
 #[test]
@@ -168,4 +169,34 @@ fn a_folder_opens_by_its_path() {
     assert!(!list.file(false, folder, "", 0));
     assert!(!list.file(true, folder, "b", 0));
     assert_eq!(list.rows().len(), 2);
+}
+
+#[test]
+fn a_setting_says_where_its_value_comes_from_and_whether_this_device_differs() {
+    let mut you = settings::Settings::default();
+    you.write("tab_style", "line", false);
+    you.write("panel_gap", "0.5", false);
+    let own = [("panel_gap", "0.25"), ("code_font", "mono.ttf")];
+    let mut list = List::default();
+    list.begin("");
+    list.settings("user", 1, |name| you.with_you(&Query { name: find_name(name), ..saved(name, &own) }));
+    let shown = |id: &str| {
+        let row = row(&list, id);
+        (list.text(&row.value), row.from, row.here, row.reverts)
+    };
+    assert_eq!(shown("panel_gap"), ("0.25", "This device", Here::Differs, false));
+    assert_eq!(shown("tab_style"), ("line", "You", Here::CanDiffer, true));
+    assert_eq!(shown("tab_gap"), ("0.4", "Default", Here::CanDiffer, false));
+    assert_eq!(shown("code_font"), ("mono.ttf", "This device", Here::Nothing, true));
+    // A window without a size of its own says whose it has.
+    let mut levels = [None; LEVELS.len()];
+    (levels[Level::Window as usize], levels[Level::Device as usize], levels[Level::You as usize]) = (Some(""), Some(""), Some(""));
+    you.write("font_size", "13", false);
+    list.begin("");
+    list.settings("window", 1, |name| {
+        let name = settings::listed("window").find(|setting| setting.name == name).unwrap().name;
+        you.with_you(&Query { name, want: Want::Text, kind: "window", look: "", levels, own: true, declared: None })
+    });
+    let row = row(&list, "font_size");
+    assert_eq!((list.text(&row.value), row.from, row.here, row.reverts), ("13", "You", Here::Nothing, false));
 }

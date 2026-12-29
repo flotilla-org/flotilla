@@ -15,45 +15,64 @@ typedef enum UIShell_ConfigPart
 }
 UIShell_ConfigPart;
 
-// Writes `bucket_name`'s `part` to `dst_path` as a `kind` file, followed by
-// `extra`, already in the file's syntax.
-internal void
-uishell_write_config_data(Arena *arena, String8 dst_path, String8 bucket_name, UIShell_ConfigPart part, String8 kind, String8 extra)
+internal B32
+uishell_replace_file(Arena *arena, String8 path, String8 data)
 {
-  if(dst_path.size != 0)
+  B32 exists = (properties_from_file_path(path).created != 0);
+  String8 temp_path = push_str8f(arena, "%S.temp", path);
+  String8 overwritten_path = push_str8f(arena, "%S.old", path);
+  B32 temp_write_good = write_data_to_file_path(temp_path, data);
+  B32 old_del_good    = (temp_write_good && delete_file_at_path(overwritten_path));
+  B32 old_move_good   = (temp_write_good && (!exists || move_file_path(overwritten_path, path)));
+  B32 new_move_good   = (old_move_good && move_file_path(path, temp_path));
+  if(new_move_good && exists)
   {
-    B32 dst_exists = (properties_from_file_path(dst_path).created != 0);
-    String8 temp_path = push_str8f(arena, "%S.temp", dst_path);
-    String8 overwritten_path = push_str8f(arena, "%S.old", dst_path);
-    CFG_Node *tree_root = cfg_node_child_from_string(cfg_node_root(), bucket_name);
-    String8List strings = {0};
-    str8_list_pushf(arena, &strings, "%s%s %S file\n\n", RD_APP_CONFIG_MAGIC, BUILD_VERSION_STRING_LITERAL, kind);
-    for(CFG_Node *child = tree_root->first; child != &cfg_nil_node; child = child->next)
-    {
-      B32 is_window = str8_match(child->string, str8_lit("window"), 0);
-      if((part == UIShell_ConfigPart_Settings && is_window) || (part == UIShell_ConfigPart_Windows && !is_window)) { continue; }
-      // The Dashboard's windows leave each workspace's arrangement to
-      // the core's records, keeping only this device's part of it.
-      String8 root_path = str8_chop_last_slash(dst_path);
-      str8_list_push(arena, &strings, part == UIShell_ConfigPart_Windows ?
-                     uishell_workspace_store_window_text(arena, root_path, child) :
-                     cfg_string_from_tree(arena, root_path, child));
-    }
-    str8_list_push(arena, &strings, extra);
-    String8 data = str8_list_join(arena, &strings, 0);
-    B32 temp_write_good = write_data_to_file_path(temp_path, data);
-    B32 old_del_good    = (temp_write_good && delete_file_at_path(overwritten_path));
-    B32 old_move_good   = (temp_write_good && (!dst_exists || move_file_path(overwritten_path, dst_path)));
-    B32 new_move_good   = (old_move_good && move_file_path(dst_path, temp_path));
-    if(new_move_good && dst_exists)
-    {
-      delete_file_at_path(overwritten_path);
-    }
-    else if(!new_move_good && old_move_good && dst_exists)
-    {
-      move_file_path(dst_path, overwritten_path);
-    }
+    delete_file_at_path(overwritten_path);
   }
+  else if(!new_move_good && old_move_good && exists)
+  {
+    move_file_path(path, overwritten_path);
+  }
+  return new_move_good;
+}
+
+// `bucket_name`'s `part` as a file at `dst_path` has it.
+internal String8
+uishell_config_data(Arena *arena, String8 dst_path, String8 bucket_name, UIShell_ConfigPart part)
+{
+  CFG_Node *tree_root = cfg_node_child_from_string(cfg_node_root(), bucket_name);
+  String8List strings = {0};
+  for(CFG_Node *child = tree_root->first; child != &cfg_nil_node; child = child->next)
+  {
+    B32 is_window = str8_match(child->string, str8_lit("window"), 0);
+    if((part == UIShell_ConfigPart_Settings && is_window) || (part == UIShell_ConfigPart_Windows && !is_window)) { continue; }
+    // The Dashboard's windows leave each workspace's arrangement to
+    // the core's records, keeping only this device's part of it.
+    String8 root_path = str8_chop_last_slash(dst_path);
+    str8_list_push(arena, &strings, part == UIShell_ConfigPart_Windows ?
+                   uishell_workspace_store_window_text(arena, root_path, child) :
+                   cfg_string_from_tree(arena, root_path, child));
+  }
+  return str8_list_join(arena, &strings, 0);
+}
+
+// Writes `data` to `dst_path` as a `kind` file.
+internal void
+uishell_write_config_data(Arena *arena, String8 dst_path, String8 kind, String8 data)
+{
+  if(dst_path.size == 0) { return; }
+  uishell_replace_file(arena, dst_path, push_str8f(arena, "%s%s %S file\n\n%S", RD_APP_CONFIG_MAGIC, BUILD_VERSION_STRING_LITERAL, kind, data));
+}
+
+// Notes what the user file at `path` has of this device's settings.
+internal void
+uishell_user_file_note(String8 path, String8 settings)
+{
+  UIShell_Dashboard *d = &uishell_dashboard;
+  if(!d->user_file_arena) { d->user_file_arena = arena_alloc(); }
+  arena_clear(d->user_file_arena);
+  d->user_file_path = push_str8_copy(d->user_file_arena, path);
+  d->user_file_settings = push_str8_copy(d->user_file_arena, settings);
 }
 
 internal B32
@@ -181,9 +200,13 @@ uishell_dispatch_config_command(String8 name)
       {
         cfg_node_insert_child(rd_state->cfg, file_root, file_root->last, n->v);
       }
-      rd_glass_migrate_cfg(file_root);
     }
-    if(file_is_okay && is_user) { uishell_dashboard_load_windows(file_root, file_path); }
+    if(file_is_okay && is_user)
+    {
+      uishell_you_open(file_root);
+      uishell_dashboard_load_windows(file_root, file_path);
+      uishell_user_file_note(file_path, uishell_config_data(scratch.arena, file_path, file_root_key, UIShell_ConfigPart_Settings));
+    }
     
     // Repair loaded placements before selection/layout readers retain nodes.
     if(file_is_okay) { rd_dock_restore_layouts(); }
@@ -212,15 +235,6 @@ uishell_dispatch_config_command(String8 name)
         {
           uishell_push_cmd_current(reset_cmd);
         }
-      }
-    }
-    
-    if(file_is_okay && is_user)
-    {
-      CFG_NodePtrList all_keybindings = cfg_node_child_list_from_string(scratch.arena, file_root, str8_lit("keybindings"));
-      if(all_keybindings.count == 0)
-      {
-        uishell_push_cmd_current(str8_lit("reset_to_default_bindings"));
       }
     }
     
@@ -382,9 +396,16 @@ uishell_dispatch_config_command(String8 name)
     Temp scratch = scratch_begin(0, 0);
     UIShell_Dashboard *dashboard = &uishell_dashboard;
     B32 has_dashboard = dashboard->presentation_path.size != 0;
-    uishell_write_config_data(scratch.arena, rd_state->user_path, str8_lit("user"),
-                              has_dashboard ? UIShell_ConfigPart_Settings : UIShell_ConfigPart_All, str8_lit("user"),
-                              dashboard->user_file_windows);
+    uishell_you_save();
+    String8 settings = uishell_config_data(scratch.arena, rd_state->user_path, str8_lit("user"),
+                                           has_dashboard ? UIShell_ConfigPart_Settings : UIShell_ConfigPart_All);
+    // An older build may still open the file, so it isn't touched for nothing.
+    if(!has_dashboard || !str8_match(dashboard->user_file_path, rd_state->user_path, 0) || !str8_match(dashboard->user_file_settings, settings, 0) ||
+       properties_from_file_path(rd_state->user_path).created == 0)
+    {
+      uishell_write_config_data(scratch.arena, rd_state->user_path, str8_lit("user"), push_str8f(scratch.arena, "%S%S", settings, dashboard->user_file_windows));
+      uishell_user_file_note(rd_state->user_path, settings);
+    }
     if(has_dashboard)
     {
       uishell_dashboard_save_identity();
@@ -397,16 +418,16 @@ uishell_dispatch_config_command(String8 name)
         rd_presentation_sweep(window);
         for(CFG_Node *c = window->first; c != &cfg_nil_node; c = c->next) { rd_presentation_sweep(c); }
       }
-      uishell_write_config_data(scratch.arena, dashboard->presentation_path, str8_lit("user"), UIShell_ConfigPart_Windows,
-                                str8_lit("presentation"), str8_zero());
+      uishell_write_config_data(scratch.arena, dashboard->presentation_path, str8_lit("presentation"),
+                                uishell_config_data(scratch.arena, dashboard->presentation_path, str8_lit("user"), UIShell_ConfigPart_Windows));
     }
     scratch_end(scratch);
   }
   else if(str8_match(name, str8_lit("write_project_data"), 0))
   {
     Temp scratch = scratch_begin(0, 0);
-    uishell_write_config_data(scratch.arena, rd_state->project_path, str8_lit("project"), UIShell_ConfigPart_All,
-                              str8_lit("project"), str8_zero());
+    uishell_write_config_data(scratch.arena, rd_state->project_path, str8_lit("project"),
+                              uishell_config_data(scratch.arena, rd_state->project_path, str8_lit("project"), UIShell_ConfigPart_All));
     scratch_end(scratch);
   }
   else
@@ -574,8 +595,6 @@ uishell_register_app_cmd_packs(void)
     .cmd_count = uishell_app_file_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_app_file_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_app_file_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_app_file_cmd_pack_binding_count,
-    .binding_from_index = uishell_app_file_cmd_pack_binding_from_index,
     .menu_specs = uishell_app_file_menu_specs,
     .dispatch = uishell_dispatch_file_command,
   };
@@ -585,8 +604,6 @@ uishell_register_app_cmd_packs(void)
     .cmd_count = uishell_app_config_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_app_config_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_app_config_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_app_config_cmd_pack_binding_count,
-    .binding_from_index = uishell_app_config_cmd_pack_binding_from_index,
     .dispatch = uishell_dispatch_config_command,
   };
   local_persist UIShell_CmdPack app_viewer_pack =
@@ -595,8 +612,6 @@ uishell_register_app_cmd_packs(void)
     .cmd_count = uishell_app_viewer_cmd_pack_cmd_count,
     .cmd_info_from_index = uishell_app_viewer_cmd_pack_cmd_info_from_index,
     .cmd_info_from_string = uishell_app_viewer_cmd_pack_cmd_info_from_string,
-    .binding_count = uishell_app_viewer_cmd_pack_binding_count,
-    .binding_from_index = uishell_app_viewer_cmd_pack_binding_from_index,
     .dispatch = uishell_dispatch_viewer_command,
   };
 

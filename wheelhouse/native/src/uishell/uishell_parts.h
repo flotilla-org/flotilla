@@ -271,6 +271,16 @@ struct UIShell_ListField
 
 // A row of a list a person searches: what it is, and for a setting its value
 // and what changes it.
+// What a setting's row offers: a value of its own on this device, or the same
+// as everywhere again.
+typedef enum UIShell_ListHere
+{
+  UIShell_ListHere_Nothing,
+  UIShell_ListHere_CanDiffer,
+  UIShell_ListHere_Differs,
+}
+UIShell_ListHere;
+
 typedef struct UIShell_ListRow UIShell_ListRow;
 struct UIShell_ListRow
 {
@@ -298,6 +308,11 @@ struct UIShell_ListRow
   // An action's button, and that it can't be used now.
   String8 action;
   B32 refused;
+  // Where its value comes from, such as "This device".
+  String8 from;
+  UIShell_ListHere here;
+  // It says something is wrong.
+  B32 bad;
   B32 reverts;
   B32 writes_code_default;
   // Every other row.
@@ -319,6 +334,8 @@ struct UIShell_ListRowSignal
   B32 edits;
   B32 runs;
   B32 reverts;
+  // What `here` offers was taken.
+  B32 here;
   B32 writes_code_default;
   // Its switch or slider was moved, to `along`.
   B32 moves;

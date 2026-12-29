@@ -8,13 +8,17 @@ use std::sync::OnceLock;
 use foldhash::fast::FixedState;
 
 mod number;
+pub mod shortcuts;
 mod table;
 #[cfg(test)]
 mod tests;
+mod you;
 
 use crate::FastHashMap;
 use number::{read_amount, read_count, read_switch};
-use table::SCOPES;
+use shortcuts::Platform;
+use table::{SCOPES, THEMES};
+pub use you::{Old, Problem, Shortcut, You};
 
 /// What a setting holds, with its default and the range a slider gives it.
 /// A saved value outside the range is still used.
@@ -52,10 +56,19 @@ pub enum Kind {
     HostAction(&'static str),
 }
 
+/// Whose a user's setting is: the person's, the same on every device, or this
+/// device's alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    You,
+    Device,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Setting {
     pub name: &'static str,
     pub kind: Kind,
+    pub part: Part,
     /// Its name in lists.
     pub label: &'static str,
     pub description: &'static str,
@@ -67,7 +80,7 @@ pub struct Setting {
 }
 
 const fn setting(name: &'static str, kind: Kind) -> Setting {
-    Setting { name, kind, label: "", description: "", shown_when: None, inherited: false, revertible: true }
+    Setting { name, kind, part: Part::You, label: "", description: "", shown_when: None, inherited: false, revertible: true }
 }
 const fn switch(name: &'static str, default: bool) -> Setting {
     setting(name, Kind::Switch { default })
@@ -110,6 +123,10 @@ impl Setting {
     }
     const fn about(mut self, description: &'static str) -> Self {
         self.description = description;
+        self
+    }
+    const fn on_device(mut self) -> Self {
+        self.part = Part::Device;
         self
     }
     const fn shown_with(mut self, switch: &'static str) -> Self {
@@ -174,10 +191,14 @@ pub enum Level {
     Panel,
     Workspace,
     Window,
-    User,
+    /// This device, for all the person's windows.
+    Device,
+    /// The person, on every device: read from what they changed ([`You`]),
+    /// never from what the host says is saved.
+    You,
     Project,
 }
-pub const LEVELS: [Level; 6] = [Level::View, Level::Panel, Level::Workspace, Level::Window, Level::User, Level::Project];
+pub const LEVELS: [Level; 7] = [Level::View, Level::Panel, Level::Workspace, Level::Window, Level::Device, Level::You, Level::Project];
 
 impl Level {
     fn name(self) -> &'static str {
@@ -186,8 +207,21 @@ impl Level {
             Level::Panel => "panel",
             Level::Workspace => "workspace",
             Level::Window => "window",
-            Level::User => "user",
+            Level::Device | Level::You => "user",
             Level::Project => "project",
+        }
+    }
+
+    /// What a settings page calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Level::View => "This View",
+            Level::Panel => "This panel",
+            Level::Workspace => "This workspace",
+            Level::Window => "This window",
+            Level::Device => "This device",
+            Level::You => "You",
+            Level::Project => "This project",
         }
     }
 }
@@ -216,21 +250,22 @@ pub struct Query<'a> {
     pub want: Want,
     /// The View's kind, for Level::View.
     pub kind: &'a str,
-    /// The user's `look`, as saved.
+    /// This device's own `look`, if it has one: else it is the person's.
     pub look: &'a str,
     /// Each level's saved text, in LEVELS' order: None for a level that
     /// takes no part, and empty where it has no value.
     pub levels: [Option<&'a str>; LEVELS.len()],
-    /// Only the first level taking part counts, as an editor of that level's
-    /// settings shows them, unless the setting is `inherited`.
+    /// Only the first scope taking part counts, as an editor of its settings
+    /// shows them, unless the setting is `inherited`.
     pub own: bool,
     /// The default of an amount declared in code, which no scope lists.
     pub declared: Option<f32>,
 }
 
-/// Reads settings, and remembers which unreadable values it has reported.
-#[derive(Default)]
+/// Reads settings, holds what the person changed, and remembers which
+/// unreadable values it has reported.
 pub struct Settings {
+    you: You,
     reported: HashSet<u64, FixedState>,
     message: String,
 }
@@ -249,39 +284,153 @@ pub struct Reading<'a> {
 #[derive(Debug, PartialEq, Eq)]
 pub struct WrongType;
 
+impl Default for Settings {
+    fn default() -> Self {
+        Self::new(Platform::default())
+    }
+}
+
+/// Where a value a person gave a setting went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// It is in [`You`].
+    You,
+    /// It is this device's, for the host to save.
+    Device,
+    /// It isn't of the setting's type, so nothing changed.
+    Nowhere,
+}
+
 impl Settings {
+    pub fn new(platform: Platform) -> Self {
+        Self { you: You::new(platform), reported: HashSet::default(), message: String::new() }
+    }
+
+    pub fn you(&self) -> &You {
+        &self.you
+    }
+    pub fn you_mut(&mut self) -> &mut You {
+        &mut self.you
+    }
+
+    /// Gives one of the user's settings `value`; an empty one goes back to
+    /// what it has without. It changes this device where the setting is the
+    /// device's, or where this device already differs (`differs`).
+    pub fn write(&mut self, name: &str, value: &str, differs: bool) -> Written {
+        let setting = find(Level::You.name(), name);
+        if differs || setting.is_some_and(|setting| setting.part == Part::Device) || is_theme_file(name, value) {
+            return Written::Device;
+        }
+        if value.is_empty() {
+            self.you.set(name, None);
+            return Written::You;
+        }
+        // What no scope lists is an amount declared in code.
+        let text = match setting {
+            Some(setting) => you::canonical(setting, value),
+            None => read_amount(value).map(|amount| value_text(&Value::Amount(amount))),
+        };
+        let Some(text) = text else { return Written::Nowhere };
+        let default = setting.is_some_and(|setting| you::is_default(setting, &text, self.you.get("look").unwrap_or_default()));
+        self.you.set(name, Some(text.as_str()).filter(|_| !default));
+        Written::You
+    }
+
+    /// The user's setting `name` as text, where this device has none of its own.
+    pub fn text(&self, name: &str) -> Option<String> {
+        let setting = find(Level::You.name(), name)?;
+        let mut levels = [None; LEVELS.len()];
+        levels[Level::You as usize] = Some("");
+        let query = Query { name, want: you::want_of(setting), kind: "", look: "", levels, own: true, declared: None };
+        Some(value_text(&value_of(&self.with_you(&query))))
+    }
+
+    /// Reads a host's older settings into [`You`], once.
+    pub fn import(&mut self, old: &Old) {
+        let settings: Vec<_> = old.settings.iter().copied().filter(|(name, value)| !is_theme_file(name, value)).collect();
+        self.you.import(&Old { settings: &settings, ..*old }, |you, name, value| {
+            find(Level::You.name(), name).is_some_and(|setting| you::is_default(setting, value, you.get("look").unwrap_or_default()))
+        });
+    }
+
+    /// `query`, with what the person changed at their level.
+    pub fn with_you<'a>(&'a self, query: &Query<'a>) -> Query<'a> {
+        with_you(&self.you, query)
+    }
+
     /// The value of the first level that has one, else the default. A value
     /// that isn't of the setting's type gives the default too.
     pub fn read<'a>(&'a mut self, query: &Query<'a>) -> Result<Reading<'a>, WrongType> {
-        let (value, level, unreadable) = resolve(query)?;
-        let message = unreadable.and_then(|(level, text)| self.report(query, level, text, value));
+        let Self { you, reported, message } = self;
+        let query = with_you(you, query);
+        let (value, level, unreadable) = resolve(&query)?;
+        let message = unreadable.and_then(|(level, text)| report(reported, message, &query, level, text, value));
         Ok(Reading { value, level, message })
     }
+}
 
-    fn report(&mut self, query: &Query, level: Level, text: &str, default: Value) -> Option<&str> {
-        let setting = setting_of(query);
-        // What no scope lists is a View's own state, not a setting of the user's.
-        if setting.is_none() && query.declared.is_none() {
-            return None;
-        }
-        if !self.reported.insert(FixedState::default().hash_one((level, query.name, text))) {
-            return None;
-        }
-        let label = setting.map(|setting| setting.label).filter(|label| !label.is_empty()).unwrap_or(query.name);
-        let needs = match query.want {
-            Want::Switch => "on or off (1 or 0)",
-            Want::Count => "a whole number",
-            Want::Amount | Want::Text => "a number",
-        };
-        self.message.clear();
-        let _ = write!(self.message, "The {} setting {label} is \"{text}\", but it needs {needs}. Using its default, ", level.name());
-        let _ = match default {
-            Value::Switch(on) => write!(self.message, "{}.", if on { "on" } else { "off" }),
-            Value::Count(n) => write!(self.message, "{n}."),
-            Value::Amount(x) => write!(self.message, "{x}."),
-            Value::Text(t) => write!(self.message, "{t}."),
-        };
-        Some(&self.message)
+fn report<'a>(
+    reported: &mut HashSet<u64, FixedState>,
+    message: &'a mut String,
+    query: &Query,
+    level: Level,
+    text: &str,
+    default: Value,
+) -> Option<&'a str> {
+    let setting = setting_of(query);
+    // What no scope lists is a View's own state, not a setting of the user's.
+    if setting.is_none() && query.declared.is_none() {
+        return None;
+    }
+    if !reported.insert(FixedState::default().hash_one((level, query.name, text))) {
+        return None;
+    }
+    let label = setting.map(|setting| setting.label).filter(|label| !label.is_empty()).unwrap_or(query.name);
+    let needs = match query.want {
+        Want::Switch => "on or off (1 or 0)",
+        Want::Count => "a whole number",
+        Want::Amount | Want::Text => "a number",
+    };
+    message.clear();
+    let _ = write!(message, "The {} setting {label} is \"{text}\", but it needs {needs}. Using its default, ", level.name());
+    let _ = match default {
+        Value::Switch(on) => write!(message, "{}.", if on { "on" } else { "off" }),
+        Value::Count(n) => write!(message, "{n}."),
+        Value::Amount(x) => write!(message, "{x}."),
+        Value::Text(t) => write!(message, "{t}."),
+    };
+    Some(message)
+}
+
+fn with_you<'a>(you: &'a You, query: &Query<'a>) -> Query<'a> {
+    let mut query = *query;
+    let own = |name: &str| you.get(name).unwrap_or_default();
+    if let Some(saved) = &mut query.levels[Level::You as usize] {
+        *saved = own(query.name);
+    }
+    if query.look.is_empty() {
+        query.look = own("look");
+    }
+    query
+}
+
+/// Whether `value` names a theme by its file, which another device may not have.
+pub fn is_theme_file(name: &str, value: &str) -> bool {
+    name == "theme" && !value.is_empty() && !THEMES.contains(&value)
+}
+
+/// Whose the user's setting `name` is; what no scope lists is the person's.
+pub fn part_of(name: &str) -> Part {
+    find(Level::You.name(), name).map_or(Part::You, |setting| setting.part)
+}
+
+/// `value` as text that is read as it.
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::Switch(on) => (*on as u8).to_string(),
+        Value::Count(count) => count.to_string(),
+        Value::Amount(amount) => amount.to_string(),
+        Value::Text(text) => (*text).to_owned(),
     }
 }
 
@@ -291,8 +440,7 @@ type Resolved<'a> = (Value<'a>, Option<Level>, Option<(Level, &'a str)>);
 fn resolve<'a>(query: &Query<'a>) -> Result<Resolved<'a>, WrongType> {
     let mut query = *query;
     if query.own && !setting_of(&query).is_some_and(|setting| setting.inherited) {
-        let first = query.levels.iter().position(Option::is_some);
-        query.levels.iter_mut().enumerate().filter(|(n, _)| Some(*n) != first).for_each(|(_, text)| *text = None);
+        query.levels = own_levels(&query);
     }
     let default = default_of(&query)?;
     let saved = LEVELS.into_iter().zip(query.levels).find_map(|(level, text)| Some((level, text.filter(|text| !text.is_empty())?)));
@@ -309,9 +457,22 @@ pub fn value_of<'a>(query: &Query<'a>) -> Value<'a> {
     resolve(query).map_or(Value::Text(""), |(value, ..)| value)
 }
 
-/// What the first level taking part has saved.
+/// The levels of the first scope taking part.
+fn own_levels<'a>(query: &Query<'a>) -> [Option<&'a str>; LEVELS.len()] {
+    let first = LEVELS.into_iter().zip(query.levels).find_map(|(level, text)| text.map(|_| level.name()));
+    let mut levels = query.levels;
+    levels.iter_mut().zip(LEVELS).filter(|(_, level)| Some(level.name()) != first).for_each(|(text, _)| *text = None);
+    levels
+}
+
+/// What the first scope taking part has saved.
 pub fn own_saved<'a>(query: &Query<'a>) -> Option<&'a str> {
-    query.levels.into_iter().flatten().next().filter(|text| !text.is_empty())
+    own_levels(query).into_iter().flatten().find(|text| !text.is_empty())
+}
+
+/// The level a value comes from; None for a default.
+pub fn level_of(query: &Query) -> Option<Level> {
+    resolve(query).ok().and_then(|(_, level, _)| level)
 }
 
 /// The settings lists show for `scope`: those it inherits, then its own.
@@ -341,7 +502,7 @@ fn default_of<'a>(query: &Query<'a>) -> Result<Value<'a>, WrongType> {
     for scope in scopes(query) {
         let Some(setting) = find(scope, query.name) else { continue };
         let own = own_default(query.want, setting)?;
-        let look = if scope == Level::User.name() { look_default(query) } else { None };
+        let look = if scope == Level::You.name() { look_default(query.name, query.want, query.look) } else { None };
         if let Some(value) = look.or(own) {
             return Ok(value);
         }
@@ -368,17 +529,17 @@ fn own_default(want: Want, setting: &Setting) -> Result<Option<Value<'static>>, 
     })
 }
 
-fn look_default(query: &Query) -> Option<Value<'static>> {
-    let look = if query.look.is_empty() {
-        match find(Level::User.name(), "look")?.kind {
+fn look_default(name: &str, want: Want, look: &str) -> Option<Value<'static>> {
+    let look = if look.is_empty() {
+        match find(Level::You.name(), "look")?.kind {
             Kind::Text { default: Some(default) } => default,
             _ => return None,
         }
     } else {
-        query.look
+        look
     };
-    let (_, _, text) = table::LOOKS.iter().find(|(of, name, _)| *name == query.name && of.eq_ignore_ascii_case(look))?;
-    parse(query.want, text)
+    let (_, _, text) = table::LOOKS.iter().find(|(of, set, _)| *set == name && of.eq_ignore_ascii_case(look))?;
+    parse(want, text)
 }
 
 pub fn parse(want: Want, text: &str) -> Option<Value<'_>> {

@@ -601,17 +601,14 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
   U32 failures = 0;
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
-  B32 had_setting = setting != &cfg_nil_node;
-  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
-  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
+  String8 old_setting = str8_copy(scratch.arena, rd_device_setting(user, str8_lit("tab_style")));
   rd_tab_list_plan_hook = uishell_tab_list_capture;
   F32 border = Max(1.f, floor_f32(rd_setting_f32_from_name(str8_lit("panel_border_px"))));
   for EachElement(style_idx, rd_tab_style_presets)
   {
     RD_TabStyle *style_info = &rd_tab_style_presets[style_idx];
     String8 style = style_info->name;
-    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+    rd_device_setting_write(user, str8_lit("tab_style"), style);
     for EachIndex(edge_idx, RD_TabEdge_COUNT)
     {
       RD_TabEdge edge_kind = (RD_TabEdge)edge_idx;
@@ -936,8 +933,7 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
     }
   }
   rd_tab_list_plan_hook = 0;
-  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
-  else { cfg_node_release(rd_state->cfg, setting); }
+  rd_device_setting_write(user, str8_lit("tab_style"), old_setting);
   ui_select_state(saved_ui);
   ui_state_release(test_ui);
   scratch_end(scratch);
@@ -960,11 +956,8 @@ uishell_tab_list_rotated_transform_diagnostics(RD_WindowState *ws)
   U32 failures = 0;
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
-  B32 had_setting = setting != &cfg_nil_node;
-  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
-  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
-  cfg_node_new_replacef(rd_state->cfg, setting, "rotated");
+  String8 old_setting = str8_copy(scratch.arena, rd_device_setting(user, str8_lit("tab_style")));
+  rd_device_setting_write(user, str8_lit("tab_style"), str8_lit("rotated"));
   CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
   RD_PanelAddress panels[2];
   panels[0] = rd_fixture_leaf(rd_fixture_owner(owner));
@@ -1033,8 +1026,7 @@ uishell_tab_list_rotated_transform_diagnostics(RD_WindowState *ws)
       }
     }
   }
-  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
-  else { cfg_node_release(rd_state->cfg, setting); }
+  rd_device_setting_write(user, str8_lit("tab_style"), old_setting);
   cfg_node_release(rd_state->cfg, owner);
   ui_select_state(saved_ui);
   ui_state_release(test_ui);
@@ -1075,10 +1067,7 @@ uishell_tab_density_diagnostics(RD_WindowState *ws)
   U32 failures = 0;
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
-  B32 had_setting = setting != &cfg_nil_node;
-  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
-  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
+  String8 old_setting = str8_copy(scratch.arena, rd_device_setting(user, str8_lit("tab_style")));
   rd_tab_list_plan_hook = uishell_tab_list_capture;
   String8 styles[] = {str8_lit("body"), str8_lit("line"), str8_lit("side_list"), str8_lit("rotated")};
   char *shrink_phases[] = {"full", "shrunk", "icons", "scrolled behind the chip", "not as the policy says"};
@@ -1090,7 +1079,7 @@ uishell_tab_density_diagnostics(RD_WindowState *ws)
     RD_TabStyle *style_info = rd_tab_style_from_name(style);
     B32 rotated = style_info->side_text == RD_TabSideText_Rotated;
     B32 share = style_info->crowding == RD_TabCrowding_Share;
-    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+    rd_device_setting_write(user, str8_lit("tab_style"), style);
 
     //- A side strip's width steps across the thresholds.
     {
@@ -1245,8 +1234,7 @@ uishell_tab_density_diagnostics(RD_WindowState *ws)
     }
   }
   rd_tab_list_plan_hook = 0;
-  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
-  else { cfg_node_release(rd_state->cfg, setting); }
+  rd_device_setting_write(user, str8_lit("tab_style"), old_setting);
   ui_select_state(saved_ui);
   ui_state_release(test_ui);
   scratch_end(scratch);
@@ -1393,10 +1381,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
   U32 failures = 0;
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *setting = cfg_node_child_from_string(user, str8_lit("tab_style"));
-  B32 had_setting = setting != &cfg_nil_node;
-  String8 old_setting = str8_copy(scratch.arena, setting->first->string);
-  if(!had_setting) { setting = cfg_node_new(rd_state->cfg, user, str8_lit("tab_style")); }
+  String8 old_setting = str8_copy(scratch.arena, rd_device_setting(user, str8_lit("tab_style")));
   rd_tab_list_plan_hook = uishell_tab_list_capture;
   F32 rate = 0.4f;
   struct { char *style; RD_TabEdge edge; } cases[] =
@@ -1410,7 +1395,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
     RD_TabEdge edge_kind = cases[c].edge;
     String8 edge = rd_tab_edge_names[edge_kind];
     B32 body = rd_tab_style_from_name(style)->selected == RD_TabTreatment_Body && uishell_tab_list_framed();
-    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+    rd_device_setting_write(user, str8_lit("tab_style"), style);
     CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
     RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
@@ -1508,7 +1493,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
     String8 style = crowd_styles[c];
     RD_TabStyle *style_info = rd_tab_style_from_name(style);
     B32 body = style_info->selected == RD_TabTreatment_Body && uishell_tab_list_framed();
-    cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
+    rd_device_setting_write(user, str8_lit("tab_style"), style);
     CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
     RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
@@ -1548,8 +1533,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
 
   rd_tab_list_reduce_motion_force = -1;
   rd_tab_list_plan_hook = 0;
-  if(had_setting) { cfg_node_new_replacef(rd_state->cfg, setting, "%S", old_setting); }
-  else { cfg_node_release(rd_state->cfg, setting); }
+  rd_device_setting_write(user, str8_lit("tab_style"), old_setting);
   ui_select_state(saved_ui);
   ui_state_release(test_ui);
   scratch_end(scratch);
@@ -1947,7 +1931,7 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   if(uishell_panel_look.size)
   {
     CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("look")), uishell_panel_look);
+    rd_device_setting_write(user, str8_lit("look"), uishell_panel_look);
   }
   U32 failures = 0;
   UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_look(ws); }

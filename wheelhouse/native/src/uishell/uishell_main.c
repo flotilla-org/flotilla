@@ -53,6 +53,7 @@
 #include "uishell/uishell_meta.h"
 #include "uishell/uishell_lists.h"
 #include "uishell/uishell_dashboard.h"
+#include "uishell/uishell_you.h"
 #include "ingress.h"
 #if defined(WHEELHOUSE_ACCESSKIT)
 # include "accesskit.h"
@@ -120,6 +121,7 @@ internal B32 uishell_ambient_capture(void);
 #include "uishell/uishell_popup_diagnostics.c"
 #include "uishell/uishell_glass_diagnostics.c"
 #include "uishell/uishell_dashboard.c"
+#include "uishell/uishell_you.c"
 #include "uishell/uishell_subscriptions.c"
 #include "uishell/uishell_suite.c"
 #include "uishell/uishell_logical_state.c"

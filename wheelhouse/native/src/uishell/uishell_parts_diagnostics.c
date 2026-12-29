@@ -322,14 +322,11 @@ uishell_diag_places_moved(UIShell_DiagPlaces before, UI_Box *root, UI_Box *asked
 #define PartsCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL page parts: %s (line %d)\n", label, __LINE__); failures++; } \
                                           else { fprintf(stderr, "PASS page parts: %s\n", label); } } while(0)
 
-// Sets the user's own `name`; an empty value takes it away.
+// Sets this device's own `name`; an empty value takes it away.
 internal void
 uishell_look_diag_set(String8 name, String8 value)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  CFG_Node *setting = cfg_node_child_from_string(user, name);
-  if(value.size) { cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, user, name), value); }
-  else if(setting != &cfg_nil_node) { cfg_node_release(rd_state->cfg, setting); }
+  rd_device_setting_write(rd_user_cfg(), name, value);
 }
 
 typedef struct UIShell_LookDiagPanel UIShell_LookDiagPanel;
@@ -381,10 +378,9 @@ uishell_look_diagnostics(RD_WindowState *ws)
   ui_select_state(test_ui);
   String8 names[] = {str8_lit("look"), str8_lit("panel_gap")};
   String8 saved[ArrayCount(names)];
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
   for EachElement(i, names)
   {
-    saved[i] = push_str8_copy(scratch.arena, cfg_node_child_from_string(user, names[i])->first->string);
+    saved[i] = push_str8_copy(scratch.arena, rd_device_setting(rd_user_cfg(), names[i]));
     uishell_look_diag_set(names[i], str8_zero());
   }
   CFG_Node *owner = cfg_node_new(rd_state->cfg, cfg_node_from_id(ws->cfg_id), str8_lit("workspace"));
@@ -420,16 +416,13 @@ uishell_look_diagnostics(RD_WindowState *ws)
   //- The ground, from the theme or made from its background.
   {
     Access *access = access_open();
-    CFG_Node *colors = cfg_node_new(rd_state->cfg, cfg_node_root(), str8_lit("theme_color"));
-    cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, colors, str8_lit("tags")), str8_lit("ground background"));
-    cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, colors, str8_lit("value")), str8_lit("0x00ff00ff"));
-    CFG_NodePtrList own = {0};
-    cfg_node_ptr_list_push(scratch.arena, &own, colors);
+    RD_ThemeColor color = {str8_lit("ground background"), 0x00ff00ff};
+    RD_ThemeColorArray own = {&color, 1};
     String8 themes[] = {str8_lit("Default (Dark)"), str8_lit("Default (Light)")};
     B32 made = 1, kept = 1;
     for EachElement(i, themes) for(U32 given = 0; given < 2; given += 1)
     {
-      UI_Theme *theme = rd_theme_from_name_and_colors(scratch.arena, access, themes[i], given ? own : (CFG_NodePtrList){0}, 1);
+      UI_Theme *theme = rd_theme_from_name_and_colors(scratch.arena, access, themes[i], given ? own : (RD_ThemeColorArray){0}, 1);
       UI_IconInfo icons = ws->ui->icon_info;
       UI_AnimationInfo animation = {0};
       UI_EventList events = {0};
@@ -444,7 +437,6 @@ uishell_look_diagnostics(RD_WindowState *ws)
       if(given) { kept &= uishell_parts_diag_same_color(title_bar, ground) && uishell_parts_diag_same_color(ground, v4f32(0, 1, 0, 1)); }
       else { made &= uishell_parts_diag_same_color(title_bar, ground) && uishell_look_contrast(ground, background) >= 1.05f && uishell_look_contrast(ground, background) < 1.3f; }
     }
-    cfg_node_release(rd_state->cfg, colors);
     access_close(access);
     PartsCheck(made, "a theme with no ground gets one a step from its background");
     PartsCheck(kept, "a theme's own ground is used, under the title bar too");
@@ -546,7 +538,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
     for EachElement(t, themes) for EachElement(wi, widths)
     {
       Temp scratch = scratch_begin(&arena, 1);
-      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (CFG_NodePtrList){0}, 1);
+      d->theme = rd_theme_from_name_and_colors(arena, access, str8_cstring(themes[t].theme), (RD_ThemeColorArray){0}, 1);
       d->rect = r2f32p(0, 0, widths[wi], 720);
       d->sample.menu_open = 1;
       d->sample.reach = 0;

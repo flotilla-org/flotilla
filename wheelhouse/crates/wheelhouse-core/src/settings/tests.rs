@@ -1,3 +1,4 @@
+use super::shortcuts::{Chord, DefaultShortcut, DEFAULTS, KEYS, SHIFT, SUPER};
 use super::*;
 
 fn query<'a>(name: &'a str, want: Want) -> Query<'a> {
@@ -20,12 +21,17 @@ fn read(query: Query) -> Value<'static> {
 
 #[test]
 fn the_most_specific_level_with_a_value_wins() {
+    let mut settings = Settings::default();
     let mut q = query("font_size", Want::Count);
     assert_eq!(read(q), Value::Count(11));
     for (n, level) in LEVELS.into_iter().enumerate().rev() {
-        let text = ["20", "21", "22", "23", "24", "25"][n];
-        q = at(q, level, text);
-        assert_eq!(read(q), Value::Count(20 + n as u64), "{level:?}");
+        let text = ["20", "21", "22", "23", "24", "25", "26"][n];
+        match level {
+            Level::You => assert_eq!(settings.write("font_size", text, false), Written::You),
+            level => q = at(q, level, text),
+        }
+        let reading = settings.read(&q).unwrap();
+        assert_eq!((reading.value, reading.level), (Value::Count(20 + n as u64), Some(level)));
     }
 }
 
@@ -33,7 +39,7 @@ fn the_most_specific_level_with_a_value_wins() {
 fn a_default_is_the_first_taking_part_levels_that_has_one() {
     let mut q = query("theme", Want::Text);
     assert_eq!(read(q), Value::Text("Default (Dark)"));
-    q.levels[Level::User as usize] = None;
+    (q.levels[Level::Device as usize], q.levels[Level::You as usize]) = (None, None);
     assert_eq!(read(q), Value::Text("None"));
 }
 
@@ -46,25 +52,25 @@ fn the_look_is_the_default_of_what_it_shapes() {
     q.look = "classic";
     assert_eq!(read(q), Value::Amount(0.0));
     q.look = "cards";
-    assert_eq!(read(at(q, Level::User, "0.2")), Value::Amount(0.2));
+    assert_eq!(read(at(q, Level::Device, "0.2")), Value::Amount(0.2));
     assert_eq!(read(query("tab_gap", Want::Amount)), Value::Amount(0.4));
 }
 
 #[test]
 fn an_unreadable_value_gives_the_default_and_is_reported_once() {
     let mut settings = Settings::default();
-    let bad = at(query("panel_gap", Want::Amount), Level::User, "0.1+0.1");
+    let bad = at(query("panel_gap", Want::Amount), Level::Device, "0.1+0.1");
     let first = settings.read(&bad).unwrap();
     assert_eq!(first.value, Value::Amount(0.75));
     assert_eq!(first.message, Some("The user setting Panel Gap is \"0.1+0.1\", but it needs a number. Using its default, 0.75."));
     assert_eq!(settings.read(&bad).unwrap(), Reading { value: Value::Amount(0.75), level: None, message: None });
-    let other = at(query("panel_gap", Want::Amount), Level::User, "wide");
+    let other = at(query("panel_gap", Want::Amount), Level::Device, "wide");
     assert!(settings.read(&other).unwrap().message.is_some());
 }
 
 #[test]
 fn an_editor_shows_a_levels_own_value_but_what_a_view_inherits() {
-    let mut line_wrapping = at(query("line_wrapping", Want::Switch), Level::User, "0");
+    let mut line_wrapping = at(query("line_wrapping", Want::Switch), Level::Device, "0");
     line_wrapping.own = true;
     assert_eq!(read(line_wrapping), Value::Switch(true));
     let mut font_size = at(query("font_size", Want::Count), Level::Window, "14");
@@ -84,15 +90,15 @@ fn an_amount_declared_in_code_takes_its_default_from_there() {
     let mut q = query("coverflow_fov", Want::Amount);
     q.declared = Some(0.25);
     assert_eq!(read(q), Value::Amount(0.25));
-    assert_eq!(read(at(q, Level::User, "0.5")), Value::Amount(0.5));
-    assert_eq!(read(at(q, Level::User, "?")), Value::Amount(0.25));
+    assert_eq!(read(at(q, Level::Device, "0.5")), Value::Amount(0.5));
+    assert_eq!(read(at(q, Level::Device, "?")), Value::Amount(0.25));
 }
 
 #[test]
 fn a_setting_is_only_read_as_its_own_type() {
     assert_eq!(Settings::default().read(&query("animations", Want::Amount)), Err(WrongType));
     assert_eq!(read(at(query("font_size", Want::Amount), Level::Window, "12.5")), Value::Amount(12.5));
-    assert_eq!(read(at(query("animations", Want::Text), Level::User, "1")), Value::Text("1"));
+    assert_eq!(read(at(query("animations", Want::Text), Level::Device, "1")), Value::Text("1"));
 }
 
 #[test]
@@ -163,4 +169,323 @@ fn a_setting_is_a_path_in_the_scopes_that_have_it_as_one() {
     for (scope, name) in [("terminal", "command"), ("text", "cwd"), ("nothing", "path"), ("", "")] {
         assert!(!is_path(scope, name), "{scope} {name}");
     }
+}
+
+/// A file as a person would find it, with every kind of change in it.
+const FILE: &str = r##"// What you've changed in Wheelhouse. Anything not here has its default.
+theme "Solarized (Light)"
+font_size 13
+workspace_animations false
+agent_opens_as "terminal"
+panel_gap 0.25
+tab_style "line"
+
+shortcuts {
+    goto_line remove="main+g" add="main+l"
+    search_backwards remove="main+r"
+}
+"##;
+
+fn loaded(text: &str) -> Settings {
+    let mut settings = Settings::default();
+    settings.you_mut().load(Some(text));
+    settings
+}
+
+fn written(settings: &mut Settings) -> String {
+    let text = settings.you_mut().save(None).unwrap();
+    settings.you_mut().saved(&text);
+    assert!(!settings.you().unsaved());
+    text
+}
+
+fn yours(settings: &Settings, name: &str) -> Option<String> {
+    settings.you().get(name).map(str::to_owned)
+}
+
+fn keys(you: &You, command: &str) -> Vec<String> {
+    you.shortcuts().iter().filter(|shortcut| shortcut.command == command).map(|shortcut| shortcut.chord.to_string()).collect()
+}
+
+fn chord(text: &str) -> Option<Chord> {
+    Some(Chord::parse(text).unwrap())
+}
+
+#[test]
+fn the_agreed_file_reads_and_is_kept_as_it_is() {
+    let mut settings = loaded(FILE);
+    assert_eq!(settings.you().problems(), []);
+    for (name, value) in [
+        ("theme", "Solarized (Light)"),
+        ("font_size", "13"),
+        ("workspace_animations", "0"),
+        ("agent_opens_as", "terminal"),
+        ("panel_gap", "0.25"),
+        ("tab_style", "line"),
+    ] {
+        assert_eq!(yours(&settings, name).as_deref(), Some(value));
+    }
+    assert_eq!(keys(settings.you(), "goto_line"), ["ctrl+l"]);
+    assert_eq!(keys(settings.you(), "search_backwards"), [""; 0]);
+    assert_eq!(keys(settings.you(), "find_prev"), ["ctrl+f3", "shift+f3"]);
+    assert_eq!(settings.you_mut().save(Some(FILE)), None);
+    // Every change made again, from nothing, gives the file again.
+    let mut settings = Settings::default();
+    for (name, value) in [
+        ("theme", "Solarized (Light)"),
+        ("font_size", "13"),
+        ("workspace_animations", "0"),
+        ("agent_opens_as", "terminal"),
+        ("panel_gap", ".25f"),
+        ("tab_style", "line"),
+    ] {
+        assert_eq!(settings.write(name, value, false), Written::You);
+    }
+    settings.you_mut().change_shortcut("goto_line", chord("main+g"), chord("main+l"));
+    settings.you_mut().change_shortcut("search_backwards", chord("ctrl+r"), None);
+    assert_eq!(written(&mut settings), FILE);
+}
+
+#[test]
+fn a_change_writes_its_own_line_and_putting_it_back_removes_it() {
+    let mut settings = loaded(FILE);
+    settings.write("animations", "0", false);
+    assert_eq!(written(&mut settings), FILE.replace("\n\nshort", "\nanimations false\n\nshort"));
+    settings.write("animations", "1", false);
+    assert_eq!(written(&mut settings), FILE);
+    settings.write("panel_gap", "0.5", false);
+    assert_eq!(written(&mut settings), FILE.replace("0.25", "0.5"));
+    // The look's default is the default.
+    settings.write("panel_gap", "0.75", false);
+    assert_eq!(written(&mut settings), FILE.replace("panel_gap 0.25\n", ""));
+    settings.write("theme", "", false);
+    let text = written(&mut settings);
+    assert!(text.starts_with("// What you've changed in Wheelhouse. Anything not here has its default.\nfont_size 13\n"), "{text}");
+    for name in ["font_size", "workspace_animations", "agent_opens_as", "tab_style"] {
+        settings.write(name, "", false);
+    }
+    settings.you_mut().reset_shortcuts();
+    let text = written(&mut settings);
+    assert_eq!(text, FILE.split_inclusive('\n').next().unwrap());
+}
+
+#[test]
+fn a_value_that_is_not_of_its_type_changes_nothing() {
+    let mut settings = loaded(FILE);
+    assert_eq!(settings.write("panel_gap", "wide", false), Written::Nowhere);
+    assert_eq!(settings.write("font_size", "big", false), Written::Nowhere);
+    assert!(!settings.you().unsaved());
+}
+
+#[test]
+fn what_is_the_devices_is_never_read_from_you() {
+    let mut settings = loaded("automation \"off\"\naccessibility \"off\"\ndeny_application_clipboard_writes true\nanimations false\n");
+    for name in ["automation", "accessibility", "deny_application_clipboard_writes", "automation_terminal_text", "main_font"] {
+        assert_eq!(part_of(name), Part::Device);
+        assert_eq!(yours(&settings, name), None);
+        assert_eq!(settings.write(name, "x", false), Written::Device);
+    }
+    assert_eq!(settings.read(&query("automation", Want::Text)).unwrap().value, Value::Text("full"));
+    let lines: Vec<_> = settings.you().problems().iter().map(|problem| (problem.line, problem.stops_saving)).collect();
+    assert_eq!(lines, [(1, false), (2, false), (3, false)]);
+    settings.write("animations", "", false);
+    assert!(written(&mut settings).contains("automation \"off\""));
+}
+
+#[test]
+fn a_device_that_differs_wins_and_is_the_one_that_changes() {
+    let mut settings = loaded(FILE);
+    let here = at(query("font_size", Want::Count), Level::Device, "15");
+    assert_eq!(settings.read(&here).unwrap().level, Some(Level::Device));
+    assert_eq!(settings.write("font_size", "16", true), Written::Device);
+    assert_eq!(yours(&settings, "font_size").as_deref(), Some("13"));
+    let same = settings.read(&query("font_size", Want::Count)).unwrap();
+    assert_eq!((same.value, same.level), (Value::Count(13), Some(Level::You)));
+}
+
+#[test]
+fn a_theme_from_a_file_stays_on_the_device() {
+    let mut settings = loaded(FILE);
+    assert_eq!(settings.write("theme", "mine.wheelhouse_theme", false), Written::Device);
+    assert_eq!(settings.write("theme", "Grove", false), Written::You);
+    settings.import(&Old { settings: &[("theme", "mine.wheelhouse_theme")], ..Old::default() });
+    assert_eq!(yours(&settings, "theme").as_deref(), Some("Grove"));
+}
+
+static ONE_MORE: &[DefaultShortcut] = &[
+    DefaultShortcut { command: "goto_line", mac: Some("main+g"), other: Some("main+g") },
+    DefaultShortcut { command: "search_backwards", mac: Some("main+r"), other: Some("main+r") },
+    DefaultShortcut { command: "fly", mac: Some("main+j"), other: Some("main+j") },
+    DefaultShortcut { command: "dive", mac: Some("main+l"), other: Some("main+l") },
+];
+
+#[test]
+fn a_new_default_shortcut_reaches_a_person_who_has_a_file() {
+    let mut you = You::with_defaults(Platform::Other, ONE_MORE);
+    you.load(Some(FILE));
+    assert_eq!(keys(&you, "fly"), ["ctrl+j"]);
+    // One whose keys the person gave to something else is theirs.
+    let first = you.shortcuts().iter().find(|shortcut| shortcut.chord == chord("ctrl+l").unwrap());
+    assert_eq!(first.unwrap().command, "goto_line");
+    assert_eq!(you.save(Some(FILE)), None);
+}
+
+#[test]
+fn a_shortcut_is_the_same_on_a_mac_unless_it_names_a_key_exactly() {
+    let mut you = You::new(Platform::Mac);
+    you.load(Some("shortcuts {\n    open add=\"ctrl+j\" remove=\"main+o\"\n    fly add=\"shift+main+k\"\n}\n"));
+    assert_eq!(keys(&you, "open"), ["ctrl+j"]);
+    assert_eq!(keys(&you, "fly"), ["super+shift+k"]);
+    // Recorded with Cmd held, it is written for either.
+    you.load(None);
+    you.change_shortcut("fly", None, Chord::pressed("K", SUPER | SHIFT, Platform::Mac));
+    assert!(you.save(None).unwrap().contains("fly add=\"main+shift+k\""));
+    // One default, whatever its keys are here.
+    for platform in [Platform::Mac, Platform::Other] {
+        let mut you = You::new(platform);
+        you.load(Some("shortcuts {\n    toggle_arrange remove=\"main+e\"\n}\n"));
+        assert_eq!(keys(&you, "toggle_arrange"), [""; 0]);
+    }
+}
+
+#[test]
+fn shortcuts_change_are_removed_and_are_put_back() {
+    let mut you = You::new(Platform::Other);
+    let block = |you: &mut You| you.save(None).unwrap().split_once("shortcuts {\n").map(|(_, block)| block.to_owned());
+    you.change_shortcut("goto_line", chord("ctrl+g"), chord("main+l"));
+    assert_eq!(block(&mut you).as_deref(), Some("    goto_line remove=\"main+g\" add=\"main+l\"\n}\n"));
+    you.change_shortcut("goto_line", chord("ctrl+l"), chord("alt+l"));
+    assert_eq!(block(&mut you).as_deref(), Some("    goto_line remove=\"main+g\" add=\"alt+l\"\n}\n"));
+    you.change_shortcut("open", chord("ctrl+o"), None);
+    you.change_shortcut("goto_line", chord("alt+l"), chord("ctrl+g"));
+    assert_eq!(block(&mut you).as_deref(), Some("    open remove=\"main+o\"\n}\n"));
+    you.change_shortcut("open", None, chord("ctrl+o"));
+    assert_eq!(block(&mut you), None);
+    assert_eq!((keys(&you, "goto_line"), keys(&you, "open")), (vec!["ctrl+g".to_owned()], vec!["ctrl+o".to_owned()]));
+    // Already there: nothing to say.
+    you.change_shortcut("open", None, chord("main+o"));
+    assert_eq!(block(&mut you), None);
+}
+
+#[test]
+fn unknown_settings_and_comments_are_kept() {
+    let text = "// mine\nwarp_factor 9 level=\"high\" // fast\nanimations false // tired\n// next\nholodeck {\n    program \"beach\"\n}\nshortcuts {\n    // a note\n    engage add=\"main+shift+e\" hold=true\n}\n// end\n";
+    let mut settings = loaded(text);
+    assert_eq!(settings.you().problems(), []);
+    settings.write("animations", "", false);
+    settings.write("look", "classic", false);
+    settings.you_mut().change_shortcut("open", chord("ctrl+o"), None);
+    let expected = text
+        .replace("animations false // tired\n", "")
+        .replace("shortcuts {", "look \"classic\"\nshortcuts {")
+        .replace("hold=true\n", "hold=true\n    open remove=\"main+o\"\n");
+    assert_eq!(written(&mut settings), expected);
+}
+
+#[test]
+fn a_mistake_is_reported_with_its_line_and_the_rest_loads() {
+    for (line, bad, says) in [
+        (6, "panel_gap 0.25 \"", "\"panel_gap 0.25 \"\" can't be read."),
+        (6, "panel_gap = 0.25", "\"panel_gap = 0.25\" can't be read."),
+        (6, "panel_gap wide", "\"panel_gap wide\" can't be read."),
+        (6, "panel_gap \"wide\"", "Panel Gap needs a number."),
+        (6, "font_size 12.5", "Text Size needs a whole number."),
+        (6, "animations \"off\"", "Animations needs true or false."),
+        (6, "tab_style \"\u{fffd}\"", "\"tab_style \"\u{fffd}\"\" can't be read."),
+        (6, "}", "\"}\" can't be read."),
+        (6, "theme_color \"text\" \"grey\"", "a theme color needs its name and a color, such as \"text\" \"#e5e5e5ff\"."),
+    ] {
+        for ending in ["\n", "\r\n"] {
+            let text = FILE.replace("panel_gap 0.25", bad).replace('\n', ending);
+            let mut settings = loaded(&text);
+            assert_eq!(settings.you().problems(), [Problem { line, message: says.into(), stops_saving: true }]);
+            assert_eq!(yours(&settings, "tab_style").as_deref(), Some("line"));
+            assert_eq!(keys(settings.you(), "goto_line"), ["ctrl+l"]);
+            // It survives a change, which is in use all the same.
+            settings.write("animations", "0", false);
+            assert_eq!(yours(&settings, "animations").as_deref(), Some("0"));
+            assert_eq!(settings.you_mut().save(Some(&text)), None);
+            assert!(settings.you().unsaved());
+        }
+    }
+    let settings = loaded(&FILE.replace("main+l", "main+banana").replace("font_size 13", "font_size big"));
+    assert_eq!(
+        settings.you().report("you.kdl").unwrap(),
+        "you.kdl, line 3: \"font_size big\" can't be read. There is 1 more like it. The rest is in use, and nothing is saved there until it's fixed."
+    );
+    assert_eq!(settings.you().problems()[1].line, 10);
+    let settings = loaded(FILE.trim_end().trim_end_matches('}'));
+    assert_eq!(settings.you().problems()[0].line, 9);
+    assert_eq!(keys(settings.you(), "goto_line"), ["ctrl+l"]);
+}
+
+#[test]
+fn a_file_changed_meanwhile_is_read_again_before_it_is_written() {
+    let mut settings = loaded(FILE);
+    settings.write("tab_style", "body", false);
+    settings.you_mut().change_shortcut("open", chord("ctrl+o"), None);
+    let now = FILE.replace("font_size 13", "font_size 14");
+    let text = settings.you_mut().save(Some(&now)).unwrap();
+    assert_eq!(
+        text,
+        now.replace("tab_style \"line\"", "tab_style \"body\"").replace("main+r\"\n", "main+r\"\n    open remove=\"main+o\"\n")
+    );
+    assert_eq!(yours(&settings, "font_size").as_deref(), Some("14"));
+    // A mistake fixed while Wheelhouse runs lets what was changed be saved.
+    let mut settings = loaded(&FILE.replace("13", "thirteen"));
+    settings.write("tab_style", "body", false);
+    assert_eq!(settings.you_mut().save(Some(FILE)).unwrap(), FILE.replace("\"line\"", "\"body\""));
+}
+
+#[test]
+fn old_settings_come_over_as_what_differs_from_the_defaults() {
+    // As an old file has them: every default shortcut there was, less two
+    // that are newer or were removed, one changed, and one that never worked.
+    let mut shortcuts: Vec<_> = DEFAULTS
+        .iter()
+        .filter_map(|default| Some((default.command, default.chord(Platform::Other)?.on(Platform::Other))))
+        .filter(|(command, _)| !["toggle_arrange", "new", "goto_line"].contains(command))
+        .collect();
+    shortcuts.push(("goto_line", chord("main+l").unwrap()));
+    shortcuts.push(("fly", chord("ctrl+f").unwrap()));
+    let mut settings = Settings::default();
+    settings.import(&Old {
+        settings: &[
+            ("panel_gap", "0.75"),
+            ("panel_ground", "0"),
+            ("look", "classic"),
+            ("animations", "1"),
+            ("tab_width", "0x4"),
+            ("row_padding", "wide"),
+            ("automation", "off"),
+            ("current_path", "/tmp"),
+            ("crt_curvature", "0.25f"),
+        ],
+        colors: &[("text", 0xe5e5e5ff)],
+        shortcuts: &shortcuts,
+    });
+    let expected = concat!(
+        "// What you've changed in Wheelhouse. Anything not here has its default.\n",
+        "look \"classic\"\npanel_gap 0.75\ntab_width 4\ncrt_curvature 0.25\ntheme_color \"text\" \"#e5e5e5ff\"\n\n",
+        "shortcuts {\n    goto_line add=\"main+l\"\n}\n"
+    );
+    assert_eq!(written(&mut settings), expected);
+    assert_eq!(keys(settings.you(), "new"), ["ctrl+n"]);
+    assert_eq!(settings.you().colors(), [("text".to_owned(), 0xe5e5e5ff)]);
+    // Nothing to carry over is still said, so it isn't looked for again.
+    let mut settings = Settings::default();
+    settings.import(&Old::default());
+    assert!(settings.you().unsaved());
+}
+
+#[test]
+fn every_default_shortcut_names_a_key_and_no_two_share_one() {
+    for platform in [Platform::Mac, Platform::Other] {
+        let you = You::new(platform);
+        let named = DEFAULTS.iter().filter(|default| if platform == Platform::Mac { default.mac } else { default.other }.is_some()).count();
+        assert_eq!(you.shortcuts().len(), named);
+        let chords: HashSet<_> = you.shortcuts().iter().map(|shortcut| shortcut.chord).collect();
+        assert_eq!(chords.len(), named);
+    }
+    assert!(KEYS.iter().all(|key| Chord::parse(key).is_some_and(|chord| chord.to_string() == *key)));
 }

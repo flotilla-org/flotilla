@@ -3,7 +3,8 @@
 //! `workspace/<id>` ([`WorkspaceRecord`](crate::workspace::WorkspaceRecord)). The host decides where each record is stored and
 //! when it is written; the core never touches the filesystem. A record is
 //! its struct serialised as JSON: private to this core, unversioned, and
-//! free to change from one build to the next.
+//! free to change from one build to the next. A person's settings are the
+//! exception, text they may edit ([`You`](crate::settings::You)).
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,

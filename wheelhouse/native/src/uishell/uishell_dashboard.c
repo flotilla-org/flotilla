@@ -12,6 +12,7 @@
 //     dashboard.record, workspace-<id>.record  the core's records (uishell_sidebar_records.c)
 //     subscriptions.wheelhouse         its provider subscriptions (uishell_subscriptions.c)
 //     windows/<Window ID>/             records of the process's other windows
+//   <shared>/you.kdl                 the person's settings and shortcuts (uishell_you.c)
 //   <device>/
 //     last_dashboard                   the directory opened last
 //     presentation/<Dashboard ID>.wheelhouse   its windows, and this device's part of their workspaces
@@ -142,6 +143,8 @@ uishell_dashboard_open(String8 dashboard, String8 folder)
   d->id = push_str8_copy(d->arena, id);
   d->device_dir = push_str8_copy(d->arena, device);
   d->presentation_path = push_str8f(d->arena, "%S/presentation/%S.wheelhouse", device, id);
+  d->you_path = push_str8f(d->arena, "%S/" UISHELL_YOU_FILE_NAME, shared);
+  d->you_is_open = 0;
   d->identity_saved = 0;
   scratch_end(scratch);
   uishell_subscriptions_load();

@@ -5,8 +5,8 @@ use hegel::TestCase;
 use std::collections::BTreeMap;
 use wheelhouse_core::{sidebar::IntentReceipt, stream::SubscriptionId, Sidebar};
 
-use crate::patches;
 use crate::types::{Delta, Intent, ListOp, Op, Receipt, SectionView, View};
+use crate::{patches, Settings};
 
 const CONFIG: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 const FACTS: &str = include_str!("../../../data/sidebar/fixture.jsonl");
@@ -381,4 +381,35 @@ fn name_and_mood_intents_through_the_binding_are_the_cores() {
             (Some("Build".into()), None, false),
         ]
     );
+}
+
+/// The file wheelhouse-ffi's tests/you.rs reads through the C interface, and
+/// what both must read from it.
+#[test]
+fn a_persons_settings_read_as_they_do_in_the_app() {
+    let file = include_str!("../../../data/settings/you.kdl");
+    let mut settings = Settings::new(false, Some(file.to_owned()));
+    let shortcuts = settings.shortcut_list();
+    for line in include_str!("../../../data/settings/you.reads").lines() {
+        let (what, rest) = line.split_once(' ').unwrap();
+        match what {
+            "report" => assert_eq!(settings.report("you.kdl").as_deref(), Some(rest)),
+            // A page has no theme colors yet.
+            "color" => {}
+            "shortcut" => {
+                let (command, keys) = rest.split_once(' ').unwrap();
+                let keys = keys.replace("main", "ctrl");
+                assert!(shortcuts.iter().any(|shortcut| shortcut.command == command && shortcut.keys == keys), "{rest}");
+            }
+            _ => {
+                let (name, value) = rest.split_once(' ').unwrap();
+                assert_eq!(settings.read(name).as_deref(), Some(value), "{name}");
+            }
+        }
+    }
+    assert!(settings.write("tab_style", "body"));
+    assert_eq!(settings.save(Some(file.to_owned())), None);
+    let mended = file.replace("tab_width = 4", "tab_width 4");
+    let saved = settings.save(Some(mended.clone())).unwrap();
+    assert_eq!(saved, mended.replace("\n\nshortcuts", "\ntab_style \"body\"\n\nshortcuts"));
 }

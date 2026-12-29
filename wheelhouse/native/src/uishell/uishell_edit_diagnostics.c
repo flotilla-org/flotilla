@@ -47,32 +47,26 @@ uishell_edit_transport_state(void *user, U32 *connection, U32 *role)
   *role = transport->role;
 }
 
+// The shipped shortcuts, with copy moved to Alt+K where `rebound`, and one
+// more command where `extra` names it.
 internal void
-uishell_edit_bindings(Arena *arena, CFG_State *cfg, CFG_Node *user, B32 rebound)
+uishell_edit_bindings(Arena *arena, B32 rebound, CFG_NamedBinding extra)
 {
-  CFG_Node *old = cfg_node_child_from_string(user, str8_lit("keybindings"));
-  if(old != &cfg_nil_node) { cfg_node_release(cfg, old); }
-  CFG_Node *bindings = cfg_node_new(cfg, user, str8_lit("keybindings"));
-  for(U64 i = 0; i < ArrayCount(uishell_shell_ui_event_default_binding_table); i++)
-  {
-    UIShell_DefaultBinding b = uishell_shell_ui_event_default_binding_table[i];
-    if(rebound && str8_match(b.string, str8_lit("copy"), 0)) { continue; }
-    CFG_Node *binding = cfg_node_new(cfg, bindings, str8_zero());
-    cfg_node_new(cfg, binding, b.string);
-    cfg_node_new(cfg, binding, wm_key_cfg_name_table[b.binding.key]);
-    if(b.binding.modifiers & WM_Modifier_Ctrl) { cfg_node_new(cfg, binding, str8_lit("ctrl")); }
-    if(b.binding.modifiers & WM_Modifier_Super) { cfg_node_new(cfg, binding, str8_lit("super")); }
-    if(b.binding.modifiers & WM_Modifier_Shift) { cfg_node_new(cfg, binding, str8_lit("shift")); }
-    if(b.binding.modifiers & WM_Modifier_Alt) { cfg_node_new(cfg, binding, str8_lit("alt")); }
-  }
+  CFG_Binding none = {0};
+  WheelhouseSettings *saved = rd_state->settings;
+  rd_state->settings = wheelhouse_settings_new();
+  rd_state->key_map = 0;
+  rd_key_map_refresh();
   if(rebound)
   {
-    CFG_Node *binding = cfg_node_new(cfg, bindings, str8_zero());
-    cfg_node_new(cfg, binding, str8_lit("copy"));
-    cfg_node_new(cfg, binding, str8_lit("k"));
-    cfg_node_new(cfg, binding, str8_lit("alt"));
+    CFG_KeyMapNodePtrList copies = cfg_key_map_node_ptr_list_from_name(arena, rd_state->key_map, str8_lit("copy"));
+    for(CFG_KeyMapNodePtr *n = copies.first; n != 0; n = n->next) { rd_shortcut_change(str8_lit("copy"), n->v->binding, none); }
+    rd_shortcut_change(str8_lit("copy"), none, (CFG_Binding){WM_Key_K, WM_Modifier_Alt});
   }
-  rd_state->key_map = cfg_key_map_from_cfg(arena);
+  if(extra.name.size != 0) { rd_shortcut_change(extra.name, none, extra.binding); }
+  rd_key_map_refresh();
+  wheelhouse_settings_free(rd_state->settings);
+  rd_state->settings = saved;
 }
 
 // Drive the same registry loop as rd_frame_build, including run_command expansion.
@@ -291,13 +285,7 @@ uishell_edit_command_diagnostics(B32 native)
   // #152 latch and text consumer. Only activation text belongs to the shortcut.
   for(U64 w = 0; w < 2; w++)
   {
-    uishell_edit_bindings(arena, state.cfg, user, 0);
-    CFG_Node *bindings = cfg_node_child_from_string(user, str8_lit("keybindings"));
-    CFG_Node *binding = cfg_node_new(state.cfg, bindings, str8_zero());
-    cfg_node_new(state.cfg, binding, str8_lit("search"));
-    cfg_node_new(state.cfg, binding, str8_lit("k"));
-    cfg_node_new(state.cfg, binding, str8_lit("alt"));
-    state.key_map = cfg_key_map_from_cfg(arena);
+    uishell_edit_bindings(arena, 0, (CFG_NamedBinding){str8_lit("search"), {WM_Key_K, WM_Modifier_Alt}});
     RD_WindowState *ws = &windows[w];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[w][0]));
     RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[w][0]));
@@ -388,13 +376,7 @@ uishell_edit_command_diagnostics(B32 native)
   {
     RD_WindowState *ws = &windows[0];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[0][0]));
-    uishell_edit_bindings(arena, state.cfg, user, 0);
-    CFG_Node *bindings = cfg_node_child_from_string(user, str8_lit("keybindings"));
-    CFG_Node *binding = cfg_node_new(state.cfg, bindings, str8_zero());
-    cfg_node_new(state.cfg, binding, str8_lit("terminal_scroll_page_up"));
-    cfg_node_new(state.cfg, binding, wm_key_cfg_name_table[WM_Key_PageUp]);
-    cfg_node_new(state.cfg, binding, str8_lit("super"));
-    state.key_map = cfg_key_map_from_cfg(arena);
+    uishell_edit_bindings(arena, 0, (CFG_NamedBinding){str8_lit("terminal_scroll_page_up"), {WM_Key_PageUp, WM_Modifier_Super}});
     WM_Event press = {.kind = WM_EventKind_Press, .window = ws->os, .key = WM_Key_PageUp, .modifiers = WM_Modifier_Super};
     EditCheck(!uishell_route_edit_activation(arena, ws, &press, 1));
     EditCheck(uishell_route_command_activation(arena, ws, &press, 1, 1));
@@ -425,7 +407,7 @@ uishell_edit_command_diagnostics(B32 native)
   for(U64 w = 0; w < 2; w++)
   for(U64 p = 0; p < 2; p++)
   {
-    uishell_edit_bindings(arena, state.cfg, user, rebound);
+    uishell_edit_bindings(arena, rebound, (CFG_NamedBinding){0});
     RD_WindowState *ws = &windows[w];
     UIShell_EditTransport *t = &terminals[w][p];
     UI_Key key = ui_key_make(100+w*2+p);
@@ -540,13 +522,7 @@ uishell_edit_command_diagnostics(B32 native)
   // Kitty event-types can encode named-key releases. A rebound host F5 must
   // never reach that real terminal key consumer, while an independent F6 does.
   {
-    uishell_edit_bindings(arena, state.cfg, user, 0);
-    CFG_Node *bindings = cfg_node_child_from_string(user, str8_lit("keybindings"));
-    CFG_Node *binding = cfg_node_new(state.cfg, bindings, str8_zero());
-    cfg_node_new(state.cfg, binding, str8_lit("copy"));
-    cfg_node_new(state.cfg, binding, str8_lit("f5"));
-    cfg_node_new(state.cfg, binding, str8_lit("alt"));
-    state.key_map = cfg_key_map_from_cfg(arena);
+    uishell_edit_bindings(arena, 0, (CFG_NamedBinding){str8_lit("copy"), {WM_Key_F5, WM_Modifier_Alt}});
     RD_WindowState *ws = &windows[0];
     UIShell_EditTransport *t = &terminals[0][0];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[0][0]));
@@ -668,7 +644,7 @@ uishell_edit_command_diagnostics(B32 native)
     for(U64 rebound = 0; rebound < 2; rebound++)
     for(U64 editor = 0; editor < 2; editor++)
     {
-      uishell_edit_bindings(arena, state.cfg, user, rebound);
+      uishell_edit_bindings(arena, rebound, (CFG_NamedBinding){0});
       RD_WindowState *ws = &windows[0];
       UIShell_EditTransport *t = &terminals[0][0];
       UI_Key key = ui_key_make(700+editor);

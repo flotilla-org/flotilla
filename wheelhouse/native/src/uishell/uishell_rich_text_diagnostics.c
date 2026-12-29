@@ -3487,7 +3487,7 @@ uishell_agent_view_screenshots(RD_WindowState *ws)
   Arena *arena = arena_alloc();
   Access *access = access_open();
   B32 ok = uishell_agent_view_screenshots_in(ws, str8_zero());
-  ws->theme = rd_theme_from_name_and_colors(arena, access, str8_lit("Default (Light)"), (CFG_NodePtrList){0}, 1);
+  ws->theme = rd_theme_from_name_and_colors(arena, access, str8_lit("Default (Light)"), (RD_ThemeColorArray){0}, 1);
   ok &= uishell_agent_view_screenshots_in(ws, str8_lit("-light"));
   ws->theme = saved;
   access_close(access);

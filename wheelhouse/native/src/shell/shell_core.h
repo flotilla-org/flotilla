@@ -546,13 +546,6 @@ struct UIShell_CmdList
   U64 count;
 };
 
-typedef struct UIShell_DefaultBinding UIShell_DefaultBinding;
-struct UIShell_DefaultBinding
-{
-  String8 string;
-  CFG_Binding binding;
-};
-
 typedef struct UIShell_AppCmdInfo UIShell_AppCmdInfo;
 struct UIShell_AppCmdInfo
 {
@@ -572,8 +565,6 @@ struct UIShell_AppCmdInfo
 typedef U64 UIShell_CmdPackCmdCountFunction(void);
 typedef UIShell_AppCmdInfo UIShell_CmdPackCmdInfoFromIndexFunction(U64 idx);
 typedef UIShell_AppCmdInfo UIShell_CmdPackCmdInfoFromStringFunction(String8 string);
-typedef U64 UIShell_CmdPackBindingCountFunction(void);
-typedef UIShell_DefaultBinding UIShell_CmdPackBindingFromIndexFunction(U64 idx);
 typedef RD_AppMenuSpecList UIShell_CmdPackMenuSpecsFunction(void);
 typedef B32 UIShell_CmdPackDispatchFunction(String8 name);
 
@@ -586,8 +577,6 @@ struct UIShell_CmdPack
   UIShell_CmdPackCmdCountFunction *cmd_count;
   UIShell_CmdPackCmdInfoFromIndexFunction *cmd_info_from_index;
   UIShell_CmdPackCmdInfoFromStringFunction *cmd_info_from_string;
-  UIShell_CmdPackBindingCountFunction *binding_count;
-  UIShell_CmdPackBindingFromIndexFunction *binding_from_index;
   UIShell_CmdPackMenuSpecsFunction *menu_specs;
   UIShell_CmdPackDispatchFunction *dispatch;
 };
@@ -1147,7 +1136,10 @@ struct RD_State
   RD_AmbiguousPathNode **ambiguous_path_slots;
 
   // rjf: key map (constructed from-scratch each frame)
+  // The shortcuts by name and by keys, built again when You's generation moves.
+  Arena *key_map_arena;
   CFG_KeyMap *key_map;
+  U64 key_map_generation;
 
   // rjf: slot -> font tag map (constructed from-scratch each frame)
   FNT_Tag font_slot_table[RD_FontSlot_COUNT];
@@ -1262,7 +1254,8 @@ struct RD_State
   // rjf: bind change
   Arena *bind_change_arena;
   B32 bind_change_active;
-  CFG_ID bind_change_binding_id;
+  // The keys being changed, or none for a new shortcut.
+  CFG_Binding bind_change_binding;
   String8 bind_change_cmd_name;
 };
 
@@ -1461,7 +1454,13 @@ internal WheelhouseText rd_setting_text(String8 string);
 internal WheelhouseSettingQuery rd_setting_query_from_cfg(String8 name, CFG_Node *cfg);
 internal WheelhouseSettingValue rd_setting_read(WheelhouseSettingQuery *query, U32 want);
 internal RD_GlassLevel rd_glass_level(UI_Theme *theme);
-internal void rd_glass_migrate_cfg(CFG_Node *root);
+internal CFG_Node *rd_user_cfg(void);
+internal String8 rd_device_setting(CFG_Node *user, String8 name);
+internal void rd_device_setting_write(CFG_Node *user, String8 name, String8 value);
+internal void rd_user_setting_differs(CFG_Node *user, String8 name, B32 differs);
+internal String8 rd_user_setting(String8 name);
+internal void rd_shortcut_change(String8 command, CFG_Binding was, CFG_Binding now);
+internal void rd_key_map_refresh(void);
 internal U64 rd_setting_u64_from_name(String8 name);
 internal F32 rd_setting_f32_from_name(String8 name);
 
@@ -1552,7 +1551,7 @@ internal void rd_view_setting_clear(RD_ViewAddress view, String8 name);
 // View's presentation settings are its Presentation State's.
 internal CFG_Node *rd_cfg_setting_child(CFG_Node *cfg, String8 name);
 internal CFG_Node *rd_cfg_setting_home(CFG_Node *cfg, String8 name);
-internal void rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value);
+internal B32 rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value);
 // The nil state if nothing has asked for the View's yet: this makes none.
 internal RD_ViewState *rd_view_state_from_view__existing(RD_ViewAddress view);
 internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);
@@ -1826,10 +1825,26 @@ internal void rd_set_completion(UI_Key field, String8 sources, String8 query);
 
 //- rjf: colors
 internal MD_Node *rd_theme_tree_from_name(Arena *arena, Access *access, String8 theme_name);
-internal CFG_NodePtrList rd_theme_color_cfgs_from_user_project(Arena *arena);
+// Colors laid over a theme's: the tags a color is for, and 0xrrggbbaa.
+typedef struct RD_ThemeColor RD_ThemeColor;
+struct RD_ThemeColor
+{
+  String8 tags;
+  U32 rgba;
+};
+
+typedef struct RD_ThemeColorArray RD_ThemeColorArray;
+struct RD_ThemeColorArray
+{
+  RD_ThemeColor *v;
+  U64 count;
+};
+
+internal B32 rd_theme_color_from_cfg(CFG_Node *cfg, RD_ThemeColor *color_out);
+internal RD_ThemeColorArray rd_theme_colors_from_user_project(Arena *arena);
 internal String8 rd_window_theme_name_from_settings(void);
-internal UI_Theme *rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, CFG_NodePtrList colors_cfgs, B32 fallback_to_default);
-internal UI_Theme *rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, CFG_NodePtrList colors_cfgs, UI_Theme *fallback_theme);
+internal UI_Theme *rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 theme_name, RD_ThemeColorArray colors, B32 fallback_to_default);
+internal UI_Theme *rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, RD_ThemeColorArray colors, UI_Theme *fallback_theme);
 internal Vec4F32 rd_rgba_from_code_color_slot(RD_CodeColorSlot slot);
 internal RD_CodeColorSlot rd_code_color_slot_from_txt_token_kind(TXT_TokenKind kind);
 

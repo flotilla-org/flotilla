@@ -2,83 +2,70 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
-internal CFG_KeyMap *
-cfg_key_map_from_cfg(Arena *arena)
+internal WM_Key
+cfg_key_from_name(String8 name)
 {
-  Temp scratch = scratch_begin(&arena, 1);
-  CFG_KeyMap *key_map = push_array(arena, CFG_KeyMap, 1);
+  for EachEnumVal(WM_Key, k)
   {
-    key_map->name_slots_count = 4096;
-    key_map->name_slots = push_array(arena, CFG_KeyMapSlot, key_map->name_slots_count);
-    key_map->binding_slots_count = 4096;
-    key_map->binding_slots = push_array(arena, CFG_KeyMapSlot, key_map->binding_slots_count);
-    
-    //- rjf: gather & parse all explicitly stored keybinding sets
-    CFG_NodePtrList keybindings_cfg_list = cfg_node_top_level_list_from_string(scratch.arena, str8_lit("keybindings"));
-    for(CFG_NodePtrNode *n = keybindings_cfg_list.first; n != 0; n = n->next)
+    if(str8_match(name, wm_key_cfg_name_table[k], StringMatchFlag_CaseInsensitive)) { return k; }
+  }
+  return WM_Key_Null;
+}
+
+internal CFG_NamedBindingArray
+cfg_old_bindings_from_cfg(Arena *arena, CFG_Node *root)
+{
+  CFG_NamedBindingArray bindings = {0};
+  U64 cap = 0;
+  for(CFG_Node *set = root->first; set != &cfg_nil_node; set = set->next)
+  {
+    if(!str8_match(set->string, str8_lit("keybindings"), 0)) { continue; }
+    for(CFG_Node *n = set->first; n != &cfg_nil_node; n = n->next) { cap += 1; }
+  }
+  bindings.v = push_array(arena, CFG_NamedBinding, cap);
+  for(CFG_Node *set = root->first; set != &cfg_nil_node; set = set->next)
+  {
+    if(!str8_match(set->string, str8_lit("keybindings"), 0)) { continue; }
+    for(CFG_Node *n = set->first; n != &cfg_nil_node; n = n->next)
     {
-      CFG_Node *keybindings_root = n->v;
-      for(CFG_Node *keybinding = keybindings_root->first; keybinding != &cfg_nil_node; keybinding = keybinding->next)
+      CFG_NamedBinding binding = {0};
+      for(CFG_Node *child = n->first; child != &cfg_nil_node; child = child->next)
       {
-        String8 name = {0};
-        CFG_Binding binding = {0};
-        U64 key_count = 0, name_count = 0;
-        B32 nested = 0;
-        for(CFG_Node *child = keybinding->first; child != &cfg_nil_node; child = child->next)
-        {
-          nested |= child->first != &cfg_nil_node;
-          if(0){}
-          else if(str8_match(child->string, str8_lit("ctrl"), 0))   { binding.modifiers |= WM_Modifier_Ctrl; }
-          else if(str8_match(child->string, str8_lit("alt"), 0))    { binding.modifiers |= WM_Modifier_Alt; }
-          else if(str8_match(child->string, str8_lit("shift"), 0))  { binding.modifiers |= WM_Modifier_Shift; }
-          else if(str8_match(child->string, str8_lit("accel"), 0))  { binding.modifiers |= WM_Modifier_Accel; }
-          else if(str8_match(child->string, str8_lit("super"), 0) ||
-                  str8_match(child->string, str8_lit("cmd"), 0) ||
-                  str8_match(child->string, str8_lit("command"), 0))
-          {
-            binding.modifiers |= WM_Modifier_Super;
-          }
-          else
-          {
-            WM_Key key = WM_Key_Null;
-            for EachEnumVal(WM_Key, k)
-            {
-              if(str8_match(child->string, wm_key_cfg_name_table[k], StringMatchFlag_CaseInsensitive))
-              {
-                key = k;
-                break;
-              }
-            }
-            if(key != WM_Key_Null)
-            {
-              key_count += 1;
-              binding.key = key;
-            }
-            else
-            {
-              name_count += 1;
-              name = child->string;
-            }
-          }
-        }
-        if(name.size != 0)
-        {
-          U64 name_hash = u64_djb2_hash_from_str8(name);
-          U64 binding_hash = u64_djb2_hash_from_str8(str8_struct(&binding));
-          U64 name_slot_idx = name_hash%key_map->name_slots_count;
-          U64 binding_slot_idx = binding_hash%key_map->binding_slots_count;
-          CFG_KeyMapNode *n = push_array(arena, CFG_KeyMapNode, 1);
-          n->cfg_id = keybinding->id;
-          n->name = push_str8_copy(arena, name);
-          n->binding = binding;
-          n->native_shortcut_eligible = key_count == 1 && name_count == 1 && !nested;
-          SLLQueuePush_N(key_map->name_slots[name_slot_idx].first, key_map->name_slots[name_slot_idx].last, n, name_hash_next);
-          SLLQueuePush_N(key_map->binding_slots[binding_slot_idx].first, key_map->binding_slots[binding_slot_idx].last, n, binding_hash_next);
-        }
+        String8 s = child->string;
+        WM_Key key = WM_Key_Null;
+        if(str8_match(s, str8_lit("ctrl"), 0))       { binding.binding.modifiers |= WM_Modifier_Ctrl; }
+        else if(str8_match(s, str8_lit("alt"), 0))   { binding.binding.modifiers |= WM_Modifier_Alt; }
+        else if(str8_match(s, str8_lit("shift"), 0)) { binding.binding.modifiers |= WM_Modifier_Shift; }
+        else if(str8_match(s, str8_lit("accel"), 0)) { binding.binding.modifiers |= WM_Modifier_Accel; }
+        else if(str8_match(s, str8_lit("super"), 0) || str8_match(s, str8_lit("cmd"), 0) || str8_match(s, str8_lit("command"), 0))
+        { binding.binding.modifiers |= WM_Modifier_Super; }
+        else if((key = cfg_key_from_name(s)) != WM_Key_Null) { binding.binding.key = key; }
+        else { binding.name = push_str8_copy(arena, s); }
       }
+      if(binding.name.size != 0 && binding.binding.key != WM_Key_Null) { bindings.v[bindings.count++] = binding; }
     }
   }
-  scratch_end(scratch);
+  return bindings;
+}
+
+internal CFG_KeyMap *
+cfg_key_map_from_bindings(Arena *arena, CFG_NamedBindingArray bindings)
+{
+  CFG_KeyMap *key_map = push_array(arena, CFG_KeyMap, 1);
+  key_map->name_slots_count = 4096;
+  key_map->name_slots = push_array(arena, CFG_KeyMapSlot, key_map->name_slots_count);
+  key_map->binding_slots_count = 4096;
+  key_map->binding_slots = push_array(arena, CFG_KeyMapSlot, key_map->binding_slots_count);
+  for EachIndex(i, bindings.count)
+  {
+    CFG_KeyMapNode *n = push_array(arena, CFG_KeyMapNode, 1);
+    n->name = push_str8_copy(arena, bindings.v[i].name);
+    n->binding = bindings.v[i].binding;
+    CFG_KeyMapSlot *name_slot = &key_map->name_slots[u64_djb2_hash_from_str8(n->name)%key_map->name_slots_count];
+    CFG_KeyMapSlot *binding_slot = &key_map->binding_slots[u64_djb2_hash_from_str8(str8_struct(&n->binding))%key_map->binding_slots_count];
+    SLLQueuePush_N(name_slot->first, name_slot->last, n, name_hash_next);
+    SLLQueuePush_N(binding_slot->first, binding_slot->last, n, binding_hash_next);
+  }
   return key_map;
 }
 
@@ -145,7 +132,7 @@ cfg_native_menu_binding_for_owner(CFG_KeyMap *key_map, String8 command, B32 term
     for(CFG_KeyMapNode *n = key_map->name_slots[slot].first; n; n = n->name_hash_next)
     {
       if((terminal && !cfg_terminal_edit_binding_eligible(n->binding)) ||
-         !str8_match(n->name, command, 0) || !n->native_shortcut_eligible ||
+         !str8_match(n->name, command, 0) ||
          wm_menu_codepoint_from_key(n->binding.key) == 0 ||
          (n->binding.modifiers & ~(WM_Modifier_Ctrl|WM_Modifier_Super|WM_Modifier_Shift|WM_Modifier_Alt)))
       {
@@ -182,69 +169,32 @@ cfg_command_from_menu_or_binding(Arena *arena, CFG_KeyMap *key_map, WM_Event *ev
   return result;
 }
 
-// The shell and policy tests share the actual event consumption/config mutation
-// seam. A native menu open cancels the entire batch before any key can be saved.
-internal B32
-cfg_process_binding_recording(CFG_State *cfg, B32 *active, CFG_ID binding_id, String8 command, WM_EventList *events)
+// The shell and policy tests share how a shortcut is recorded from events. A
+// native menu open cancels the entire batch before any key can be recorded.
+internal CFG_BindingRecording
+cfg_record_binding(WM_EventList *events, CFG_Binding *binding_out)
 {
-  B32 changed = 0;
-  if(wm_events_cancel_key_recording(events))
+  if(wm_events_cancel_key_recording(events) || wm_key_press(events, wm_window_zero(), 0, WM_Key_Esc))
+  { return CFG_BindingRecording_Canceled; }
+  if(wm_key_press(events, wm_window_zero(), 0, WM_Key_Delete)) { return CFG_BindingRecording_Removed; }
+  for(WM_Event *event = events->first; event != 0; event = event->next)
   {
-    changed = *active;
-    *active = 0;
-    return changed;
-  }
-  if(*active)
-  {
-    if(wm_key_press(events, wm_window_zero(), 0, WM_Key_Esc))
+    if(event->kind == WM_EventKind_Press &&
+       event->key != WM_Key_Return &&
+       event->key != WM_Key_Backspace &&
+       event->key != WM_Key_LeftMouseButton &&
+       event->key != WM_Key_RightMouseButton &&
+       event->key != WM_Key_MiddleMouseButton &&
+       event->key != WM_Key_Ctrl &&
+       event->key != WM_Key_Alt &&
+       event->key != WM_Key_Shift)
     {
-      changed = 1;
-      *active = 0;
-    }
-    if(wm_key_press(events, wm_window_zero(), 0, WM_Key_Delete))
-    {
-      changed = 1;
-      cfg_node_release(cfg, cfg_node_from_id(binding_id));
-      *active = 0;
-    }
-    for(WM_Event *event = events->first, *next = 0; event != 0 && *active; event = next)
-    {
-      next = event->next;
-      if(event->kind == WM_EventKind_Press &&
-         event->key != WM_Key_Esc &&
-         event->key != WM_Key_Return &&
-         event->key != WM_Key_Backspace &&
-         event->key != WM_Key_Delete &&
-         event->key != WM_Key_LeftMouseButton &&
-         event->key != WM_Key_RightMouseButton &&
-         event->key != WM_Key_MiddleMouseButton &&
-         event->key != WM_Key_Ctrl &&
-         event->key != WM_Key_Alt &&
-         event->key != WM_Key_Shift)
-      {
-        *active = 0;
-        CFG_Node *binding = cfg_node_from_id(binding_id);
-        if(binding == &cfg_nil_node)
-        {
-          CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-          CFG_Node *keybindings = cfg_node_child_from_string_or_alloc(cfg, user, str8_lit("keybindings"));
-          binding = cfg_node_new(cfg, keybindings, str8_lit(""));
-        }
-        cfg_node_release_all_children(cfg, binding);
-        cfg_node_new(cfg, binding, command);
-        cfg_node_new(cfg, binding, wm_key_cfg_name_table[event->key]);
-        if(event->modifiers & WM_Modifier_Ctrl)  { cfg_node_new(cfg, binding, str8_lit("ctrl")); }
-        if(event->modifiers & WM_Modifier_Shift) { cfg_node_new(cfg, binding, str8_lit("shift")); }
-        if(event->modifiers & WM_Modifier_Alt)   { cfg_node_new(cfg, binding, str8_lit("alt")); }
-        if(event->modifiers & WM_Modifier_Super) { cfg_node_new(cfg, binding, str8_lit("super")); }
-        U32 codepoint = wm_codepoint_from_modifiers_and_key(event->modifiers, event->key);
-        wm_text(events, event->window, codepoint);
-        wm_eat_event(events, event);
-        changed = 1;
-        break;
-      }
+      *binding_out = (CFG_Binding){event->key, event->modifiers};
+      U32 codepoint = wm_codepoint_from_modifiers_and_key(event->modifiers, event->key);
+      wm_text(events, event->window, codepoint);
+      wm_eat_event(events, event);
+      return CFG_BindingRecording_Recorded;
     }
   }
-
-  return changed;
+  return CFG_BindingRecording_Waiting;
 }

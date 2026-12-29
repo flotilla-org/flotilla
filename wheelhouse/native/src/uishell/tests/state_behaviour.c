@@ -443,8 +443,8 @@ state_drawn_in(CFG_Node *workspace, String8 name)
   Temp scratch = scratch_begin(0, 0);
   UI_Theme window_theme = {0};
   Access *access = access_open();
-  UI_Theme *drawn = rd_workspace_theme_from_cfg(scratch.arena, access, workspace, (CFG_NodePtrList){0}, &window_theme);
-  UI_Theme *named = name.size ? rd_theme_from_name_and_colors(scratch.arena, access, name, (CFG_NodePtrList){0}, 0) : &window_theme;
+  UI_Theme *drawn = rd_workspace_theme_from_cfg(scratch.arena, access, workspace, (RD_ThemeColorArray){0}, &window_theme);
+  UI_Theme *named = name.size ? rd_theme_from_name_and_colors(scratch.arena, access, name, (RD_ThemeColorArray){0}, 0) : &window_theme;
   access_close(access);
   B32 result = named && (name.size ? drawn != &window_theme && drawn->hash == named->hash : drawn == &window_theme);
   scratch_end(scratch);
@@ -3621,7 +3621,7 @@ entry_point(CmdLine *cmdline)
                str8_find_needle(record, 0, str8_lit("Notes"), 0) < record.size);
     StateCheck(file_path_exists(push_str8f(scratch.arena, "%S/dashboard.record", dashboard_a)));
     String8 user = data_from_file_path(scratch.arena, rd_state->user_path);
-    StateCheck(str8_find_needle(user, 0, str8_lit("keybindings"), 0) < user.size &&
+    StateCheck(user.size != 0 && str8_find_needle(user, 0, str8_lit("keybindings"), 0) == user.size &&
                str8_find_needle(user, 0, str8_lit("\nwindow:"), 0) == user.size);
   }
 
@@ -3688,6 +3688,128 @@ entry_point(CmdLine *cmdline)
     StateCheck(str8_find_needle(user, 0, str8_lit("Before Dashboards"), 0) < user.size);
     String8 presentation = data_from_file_path(scratch.arena, dashboard->presentation_path);
     StateCheck(str8_find_needle(presentation, 0, str8_lit("Before Dashboards"), 0) == presentation.size);
+  }
+
+  //- An older build's user file opens with the settings, colors and shortcuts
+  // it had, which move to the person's own file. The older build may still
+  // open it, so it is byte for byte as it was, and stays so until a setting
+  // of this device's changes; then what the older build had is still in it.
+  {
+    rd_autosave();
+    state_pump();
+    rd_window_state_release(ws);
+    String8 user_path = push_str8_copy(scratch.arena, rd_state->user_path), project_path = push_str8_copy(scratch.arena, rd_state->project_path);
+    String8 last_dashboard = push_str8_copy(scratch.arena, dashboard->dir);
+    String8 old_dir = push_str8f(scratch.arena, "%S/older", dir), you_path = push_str8f(scratch.arena, "%S/you.kdl", old_dir);
+    String8 old_path = push_str8f(scratch.arena, "%S/user", old_dir);
+    make_directory(old_dir);
+#define StateMain (OS_MAC ? "super" : "ctrl")
+    String8 theirs = push_str8f(scratch.arena,
+      "theme: \"Solarized (Light)\"\nanimations: 1\nworkspace_animations: 0\npanel_gap: 0.25f\nbackground_blur: 0\ncrt_curvature: 0.25\n"
+      "code_font: \"/fonts/mono.ttf\"\nautomation: \"off\"\ntheme_color:\n{\n  tags: \"tab recessed\"\n  value: 0x191919ff\n}\n"
+      "keybindings:\n{\n  {open o %s}\n  {goto_line l %s}\n  {fly k %s shift}\n  {accept return}\n}\n", StateMain, StateMain, StateMain);
+#undef StateMain
+    String8 old = push_str8f(scratch.arena, "%s0.0.1 user file\n\n%S", RD_APP_CONFIG_MAGIC, theirs);
+    write_data_to_file_path(old_path, old);
+    uishell_dashboard_open(str8_zero(), old_dir);
+    UISHELL_APP_INITIAL_LOAD(old_path, str8_zero());
+    state_pump();
+    ws = state_open_window(&theme);
+    CFG_Node *user = rd_user_cfg();
+    StateCheck(str8_match(rd_user_setting(str8_lit("theme")), str8_lit("Solarized (Light)"), 0));
+    StateCheck(str8_match(rd_user_setting(str8_lit("glass")), str8_lit("tint"), 0));
+    StateCheck(str8_match(rd_user_setting(str8_lit("code_font")), str8_lit("/fonts/mono.ttf"), 0));
+    StateCheck(str8_match(rd_user_setting(str8_lit("automation")), str8_lit("off"), 0));
+    UIShell_RegsScope(.window = ws->cfg_id)
+    {
+      StateCheck(!rd_setting_b32_from_name(str8_lit("workspace_animations")) && rd_setting_b32_from_name(str8_lit("animations")));
+      StateCheck(rd_setting_f32_from_name(str8_lit("panel_gap")) == 0.25f);
+    }
+    RD_ThemeColorArray colors = rd_theme_colors_from_user_project(scratch.arena);
+    StateCheck(colors.count == 1 && str8_match(colors.v[0].tags, str8_lit("tab recessed"), 0) && colors.v[0].rgba == 0x191919ff);
+    struct { char *name; CFG_Binding binding; } shortcuts[] =
+    {
+      {"goto_line", {WM_Key_L, WM_Modifier_Accel}},
+      {"fly", {WM_Key_K, WM_Modifier_Accel|WM_Modifier_Shift}},
+      // One the file lacks, which can't be told from one that is newer.
+      {"goto_line", {WM_Key_G, WM_Modifier_Accel}},
+      {"open_palette", {WM_Key_F1, 0}},
+    };
+    rd_key_map_refresh();
+    for EachElement(i, shortcuts)
+    {
+      WM_Event press = {.kind = WM_EventKind_Press, .key = shortcuts[i].binding.key, .modifiers = shortcuts[i].binding.modifiers};
+      StateCheck(str8_match(cfg_command_from_menu_or_binding(scratch.arena, rd_state->key_map, &press), str8_cstring(shortcuts[i].name), 0));
+    }
+    for(U32 save = 0; save < 2; save += 1)
+    {
+      rd_autosave();
+      state_pump();
+      StateCheck(str8_match(data_from_file_path(scratch.arena, old_path), old, 0));
+      if(save == 0) { uishell_cmd("write_user_data"); }
+    }
+    String8 yours = data_from_file_path(scratch.arena, you_path);
+    StateCheck(str8_match(yours, str8_lit(
+      "// What you've changed in Wheelhouse. Anything not here has its default.\n"
+      "theme \"Solarized (Light)\"\nworkspace_animations false\npanel_gap 0.25\ncrt_curvature 0.25\nglass \"tint\"\n"
+      "theme_color \"tab recessed\" \"#191919ff\"\n\n"
+      "shortcuts {\n    goto_line add=\"main+l\"\n    fly add=\"main+shift+k\"\n}\n"), 0));
+
+    // A setting changed writes its own line, and put back takes it out.
+    state_setting_edit(user, str8_lit("tab_style"), str8_lit("line"));
+    rd_autosave();
+    state_pump();
+    String8 changed = data_from_file_path(scratch.arena, you_path);
+    StateCheck(changed.size == yours.size + str8_lit("tab_style \"line\"\n").size &&
+               str8_find_needle(changed, 0, str8_lit("\ntab_style \"line\"\n"), 0) < changed.size);
+    state_setting_edit(user, str8_lit("tab_style"), str8_zero());
+    rd_autosave();
+    state_pump();
+    StateCheck(str8_match(data_from_file_path(scratch.arena, you_path), yours, 0));
+    StateCheck(str8_match(data_from_file_path(scratch.arena, old_path), old, 0));
+
+    // On this device only: the user file has it, beside all it had.
+    rd_user_setting_differs(user, str8_lit("panel_gap"), 1);
+    state_setting_edit(user, str8_lit("panel_gap"), str8_lit("0.5"));
+    rd_autosave();
+    state_pump();
+    String8 device = data_from_file_path(scratch.arena, old_path);
+    StateCheck(str8_match(data_from_file_path(scratch.arena, you_path), yours, 0));
+    StateCheck(!str8_match(device, old, 0) && str8_find_needle(device, 0, str8_lit("this_device:"), 0) < device.size);
+    CFG_NodePtrList was = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, str8_zero(), theirs);
+    for EachNode(n, CFG_NodePtrNode, was.first)
+    {
+      String8 text = str8_skip_chop_whitespace(cfg_string_from_tree(scratch.arena, old_dir, n->v));
+      StateCheck(text.size != 0 && str8_find_needle(device, 0, text, 0) < device.size);
+      cfg_node_release(rd_state->cfg, n->v);
+    }
+    // It reads so after a restart, and is the same as everywhere again.
+    ws = state_restart(ws, &theme, str8_zero());
+    user = rd_user_cfg();
+    StateCheck(str8_match(rd_user_setting(str8_lit("panel_gap")), str8_lit("0.5"), 0));
+    rd_user_setting_differs(user, str8_lit("panel_gap"), 0);
+    StateCheck(str8_match(rd_user_setting(str8_lit("panel_gap")), str8_lit("0.25"), 0));
+    rd_autosave();
+    state_pump();
+
+    // A mistake made in the file by hand: the rest is in use, and it stays.
+    String8 slip = push_str8f(scratch.arena, "%Slook = classic\n", yours);
+    write_data_to_file_path(you_path, slip);
+    uishell_dashboard_open(dashboard->dir, old_dir);
+    UISHELL_APP_INITIAL_LOAD(old_path, str8_zero());
+    state_pump();
+    StateCheck(str8_find_needle(uishell_you_report(), 0, str8_lit("line 13: \"look = classic\" can't be read."), 0) < uishell_you_report().size);
+    StateCheck(str8_match(rd_user_setting(str8_lit("theme")), str8_lit("Solarized (Light)"), 0));
+    state_setting_edit(rd_user_cfg(), str8_lit("tab_style"), str8_lit("line"));
+    rd_autosave();
+    state_pump();
+    StateCheck(str8_match(rd_user_setting(str8_lit("tab_style")), str8_lit("line"), 0));
+    StateCheck(str8_match(data_from_file_path(scratch.arena, you_path), slip, 0));
+
+    uishell_dashboard_open(last_dashboard, dir);
+    UISHELL_APP_INITIAL_LOAD(user_path, project_path);
+    state_pump();
+    ws = state_open_window(&theme);
   }
 
   //- A new Dashboard's first frame draws its sidebar before anything else
