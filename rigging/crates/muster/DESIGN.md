@@ -343,8 +343,8 @@ removal. If a person has no device left, their code puts them back.
 
 In both, a keeper **stays with what it already counted, sets the newcomer aside without counting it,
 and says so**. A keeper that has neither `Recover` first counts neither. Keepers can therefore differ
-here for a while. A `Settle` ends that: every keeper then counts only what the settled changes
-include. A current member signs it, and for a disputed recovery it must be someone else. If two
+here for a while. A `Settle` ends that, but for the exceptions below: every keeper then counts only
+what the settled changes include. A current member signs it, and for a disputed recovery it must be someone else. If two
 `Settle`s disagree, only what both include counts, until a later one follows both.
 
 **A `Settle` vouches for what it follows** and ends the rest of what the gone devices signed. What one
@@ -354,8 +354,8 @@ that. What a `Settle` says rests only on what it follows and names, so it says t
 keeper.
 
 The library drafts a `Settle` only if it does what was asked. The first to leave a change out can't
-follow it at all, so if something to be kept rests on that change, the draft is refused, and whoever
-signs keeps both or ends both. They can also end changes that count so far, such as what a stolen
+follow it at all, so if something to be kept can't stand without that change, the draft is refused,
+naming both, and whoever signs keeps both or ends both. They can also end changes that count so far, such as what a stolen
 phone did before anyone knew. An adding by one person's lost device, agreed to by another's, needs a
 `Settle` about each.
 
@@ -363,7 +363,7 @@ phone did before anyone knew. An adding by one person's lost device, agreed to b
 without going by what came first, and reports what differs. So keepers that have the same changes and
 report nothing agree on the fleet: who is in it, their names and devices, and what counts. (A disputed
 list of someone no longer in the fleet isn't reported, so which of their keys `who` still knows can
-differ.) Two things follow:
+differ.) Four things follow:
 
 - A `Settle` closes a question only if a newcomer could believe whoever made it. If the lost device is
   what added James, his `Settle` about it counts where he was already in, but stays reported until
@@ -372,7 +372,14 @@ differ.) Two things follow:
   nothing in the record shows which is right. Each keeper goes by its side and keeps reporting it.
   People have to agree which it is, or start a new roster.
 - Nobody can settle a dispute if that would show they had been removed themselves, such as by someone
-  whom the disputed person vouched for. Someone else has to.
+  whom the disputed person vouched for. Nor does a `Settle` bring round a keeper that goes by the
+  other side and had already heard that side remove its author. Another member has to settle, and if
+  there is none, the fleet starts a new roster.
+- Everyone's place goes back to the first person's. If they are removed and one of their devices is
+  gone, a newcomer can't tell whether they or that device added the others. It believes the first
+  person over those others, and once they settle, it reports nothing. Keepers that were there stay
+  with the removal and keep reporting it. A fleet that has removed its first person should start a new
+  roster before it takes in new keepers.
 
 **A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
 shows it back, and only for what it does after that. The device can write that `Settle` itself: it

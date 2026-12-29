@@ -576,7 +576,9 @@ impl<S: Store> Keeper<S> {
         let start = path.last().expect("a first change").place;
         let present = list.devices(start, None).present;
         let passed_over = DeviceList::passed_over(path);
-        let lost = |key: &Key| !passed_over.is_empty() && list.came_only_by(&passed_over, key);
+        // If the dispute was settled like this before, what stands of the other side was kept.
+        let as_before = roster.view.starts.get(person).is_some_and(|(before, _)| *before == start);
+        let lost = |key: &Key, counts: bool| !(as_before && counts) && !passed_over.is_empty() && list.came_only_by(&passed_over, key);
         // What it says of the devices it brings back, and of those still listed, must be whole. The
         // others can wait for another settlement.
         let mut must = roster.speakers(person, Some(&choices.keep));

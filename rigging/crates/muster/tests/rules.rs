@@ -365,7 +365,11 @@ mod flows {
         };
         let neither = choose(&keeper, &[], &[]).expect("a draft");
         let both = choose(&keeper, &[&bad, &good], &[]).expect("a draft");
-        assert_eq!(choose(&keeper, &[&good], &[]).unwrap_err(), Refusal::KeepsAlso(vec![bad.clone()]), "good follows bad");
+        assert_eq!(
+            choose(&keeper, &[&good], &[]).unwrap_err(),
+            Refusal::KeepsAlso { left_out: vec![bad.clone()], kept: vec![good.clone()] },
+            "good follows bad"
+        );
         for (settling, stands) in [(neither, false), (both, true)] {
             let mut keeper = copy(&keeper);
             keep(&mut keeper, settling);
@@ -384,7 +388,7 @@ mod flows {
         let removed =
             device_change(&there, &robert, &secret("kiwi"), DeviceAction::RemoveDevice { device: key("phone") }).expect("a draft");
         keep(&mut there, removed);
-        assert_eq!(choose(&there, &[], &[&bad]).unwrap_err(), Refusal::KeepsAlso(vec![bad.clone()]));
+        assert_eq!(choose(&there, &[], &[&bad]).unwrap_err(), Refusal::KeepsAlso { left_out: vec![bad.clone()], kept: vec![good.clone()] });
         let end = choose(&there, &[], &[&bad, &good]).expect("a draft");
         keep(&mut there, end);
         assert_eq!(there.member(&lab, &mallory), None);
@@ -415,7 +419,7 @@ mod flows {
             // james can say which, from any keeper.
             if !knew_the_fleet {
                 let refused = settlement(&late, &lab, (&james, "studio"), &robert, Some(&real), &[]).unwrap_err();
-                assert_eq!(refused, Refusal::KeepsAlso(vec![joined.clone()]), "that james was added");
+                assert_eq!(refused, Refusal::KeepsAlso { left_out: vec![joined.clone()], kept: vec![] }, "that james was added");
             }
             let keeping: Vec<_> = if knew_the_fleet { vec![] } else { vec![joined.clone()] };
             let settled = settlement(&late, &lab, (&james, "studio"), &robert, Some(&real), &keeping).expect("a draft");
@@ -1021,6 +1025,76 @@ mod flows {
             assert!(keeper.member(&lab, &sam).is_some(), "{device}");
             assert_eq!(keeper.unsettled(&lab).count(), 0);
         }
+    }
+
+    /// The tablet's side lost, but james kept that it had added sam. Settling again mustn't end that.
+    #[test]
+    fn what_was_kept_of_the_side_that_lost_stays() {
+        for by in ["james", "robert"] {
+            let Lab { mut keeper, robert, james, lab, .. } = lab();
+            let mut other = common::keeper();
+            other.receive(everything(&keeper)).expect("memory");
+            let laptops = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+            let tablets = recover(&other, &robert, "kiwi code", "third", &["tablet"]).expect("a draft");
+            keep(&mut other, tablets);
+            let sam = person(&mut other, "sam");
+            let sams = add_person(&mut other, &lab, (&robert, "tablet"), (&sam, "sam"), "sam");
+            let laptops = keep(&mut keeper, laptops);
+            keeper.receive(everything(&other)).expect("memory");
+            settle_keeping(&mut keeper, &lab, (&james, "studio"), &robert, Some(&laptops), &[sams]);
+            assert!(keeper.member(&lab, &sam).is_some());
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+            let by = if by == "james" { (&james, "studio") } else { (&robert, "laptop") };
+            for recovery in [None, Some(&laptops)] {
+                if by.0 == &james || recovery.is_none() {
+                    settle(&mut keeper, &lab, by, &robert, recovery);
+                }
+                assert!(keeper.member(&lab, &sam).is_some());
+                assert_eq!(keeper.unsettled(&lab).count(), 0);
+            }
+        }
+    }
+
+    /// james settled without having heard of the rename, and after what the thief did.
+    #[test]
+    fn a_refusal_names_what_was_to_be_kept_too() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let mut other = common::keeper();
+        other.receive(everything(&keeper)).expect("memory");
+        let rename = RosterAction::RenamePerson { person: james.clone(), name: name("jim") };
+        let honest = roster_change(&keeper, &lab, &robert, "phone", rename).expect("a draft");
+        let honest = keep(&mut keeper, honest);
+        let mallory = person(&mut other, "mallory");
+        let add = RosterAction::AddPerson { offer: person_offer(&lab, &mallory, "mal", "mallory") };
+        let thiefs = keep(&mut other, raw_roster(&lab, &[&joined], &robert, "phone", add));
+        settle(&mut other, &lab, (&james, "studio"), &robert, None);
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        keeper.receive(everything(&other)).expect("memory");
+        let refused = settlement(&keeper, &lab, (&robert, "kiwi"), &robert, None, &[]).expect_err("it can't do both");
+        assert_eq!(refused, Refusal::KeepsAlso { left_out: vec![thiefs], kept: vec![honest.clone()] });
+        let choices = Choices { end: [honest].into(), ..Choices::default() };
+        let settled = choose(&keeper, &lab, (&robert, "kiwi"), &robert, &choices).expect("a draft");
+        keep(&mut keeper, settled);
+        assert_eq!(keeper.member(&lab, &mallory), None);
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
+    }
+
+    /// Shown back once, it stays back, however often it is approved after that.
+    #[test]
+    fn a_returned_device_can_be_approved_once_more() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        settle(&mut keeper, &lab, (&robert, "phone"), &robert, None);
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let rename = RosterAction::RenamePerson { person: james.clone(), name: name("jim") };
+        let rename = roster_change(&keeper, &lab, &robert, "phone", rename).expect("a draft");
+        keep(&mut keeper, rename);
+        assert_eq!(keeper.member(&lab, &james).map(|member| member.name.clone()), Some(name("jim")));
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
     }
 
     /// It was never off the list, so there is nothing to settle.

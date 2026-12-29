@@ -381,7 +381,8 @@ impl Roster {
 
     /// What a settlement about `person` by `by` follows, for the changes the person's devices
     /// signed to stand as `choices` has it. `present` are the devices it finds listed, `gone` those
-    /// it shows gone, and `lost` those of a recovery it passes over. Of any others it says nothing,
+    /// it shows gone, and `lost` those of a recovery it passes over, given
+    /// whether what they signed counts. Of any others it says nothing,
     /// for want of room, and leaves what they signed to another settlement.
     ///
     /// What it is the first to leave out it can't follow, even through an honest change. What an
@@ -392,7 +393,7 @@ impl Roster {
         person: &PersonId,
         present: impl Fn(&Key) -> bool,
         gone: impl Fn(&Key) -> bool,
-        lost: impl Fn(&Key) -> bool,
+        lost: impl Fn(&Key, bool) -> bool,
         choices: &Choices,
     ) -> Result<Settling, Refusal> {
         let graph = &self.graph;
@@ -406,7 +407,7 @@ impl Roster {
         // Whether it stands only on what came before the device went, or came back.
         let relies = |signers: &[Author], place: usize| {
             let before = |who: &Author| present(&who.device) && self.view.from_before.contains(&(place, who.clone()));
-            signers.iter().any(|who| gone(&who.device) || before(who))
+            signers.iter().any(|who| gone(&who.device) || lost(&who.device, false) || before(who))
         };
         for (place, node) in graph.nodes.iter().enumerate().skip(1) {
             let signers = [Some(node.what.author().clone()), node.what.agreed()].into_iter().flatten().filter(|who| who.person == *person);
@@ -414,12 +415,13 @@ impl Roster {
             let left_out = left_out_by(place).next().is_some();
             // A device that only this settlement puts on the list again wasn't heard until now.
             let unheard = signers.iter().any(|who| {
-                lost(&who.device) || {
+                lost(&who.device, self.view.standing[place] == Standing::Counts) || {
                     let said = (place, (*who).clone());
                     self.view.unheard.contains(&said) && (left_out || self.view.from_away.contains(&said) || !present(&who.device))
                 }
             });
-            let later = !signers.is_empty() && signers.iter().all(|who| !present(&who.device) && !gone(&who.device) && !lost(&who.device));
+            let later =
+                !signers.is_empty() && signers.iter().all(|who| !present(&who.device) && !gone(&who.device) && !lost(&who.device, false));
             let chosen = end.contains(&place) || keep.contains(&place);
             let about_other = node.what.settles().is_some_and(|(about, _)| about != person);
             if !chosen && self.undecided(place) && !(unheard && about_other) {
@@ -463,15 +465,18 @@ impl Roster {
                 && (outside || counts(place) && self.follows_removals(place, &by.person, &self.view.might))
         };
         let mut needed: BTreeSet<_> = settling.with.iter().collect();
+        let mut needing: BTreeSet<_> = settling.with.iter().filter(|place| follows_first(*place).next().is_some()).collect();
         needed.extend(before.iter().filter_map(|place| left_out_by(*place).rfind(|by| follows_first(*by).next().is_none())));
         for (place, node) in graph.nodes.iter().enumerate() {
-            let in_the_way = || {
-                node.what.settles().is_some_and(|(about, _)| about == person)
-                    && counts(place)
-                    && settling.with.iter().any(|with| !graph.follows(place, with))
-            };
-            if in_the_way() {
+            if !counts(place) || node.what.settles().is_none_or(|(about, _)| about != person) {
+                continue;
+            }
+            let without: Vec<_> = settling.with.iter().filter(|with| !graph.follows(place, *with)).collect();
+            if !without.is_empty() {
                 needed.insert(place);
+                if follows_first(place).next().is_some() {
+                    needing.extend(without);
+                }
             }
         }
         // Of someone set aside with whoever added them, that they were added has to be kept. Of
@@ -483,7 +488,8 @@ impl Roster {
         needed.extend(adds);
         let also: BTreeSet<_> = needed.iter().flat_map(|place| follows_first(*place)).collect();
         if !also.is_empty() {
-            return Err(Refusal::KeepsAlso(also.into_iter().map(|place| graph.nodes[place].id.clone()).collect()));
+            let ids = |places: BTreeSet<usize>| places.into_iter().map(|place| graph.nodes[place].id.clone()).collect();
+            return Err(Refusal::KeepsAlso { left_out: ids(also), kept: ids(needing) });
         }
         let known = (0..graph.nodes.len())
             .filter(|place| counts(*place) || if_possible.contains(*place) || self.view.standing[*place] == Standing::NotUnderstood)
@@ -857,6 +863,7 @@ impl<'a> Rules<'a> {
             }
             // More of what surely counts never ends any of it. If it ever did, stopping still matters
             // more: these changes are stored, and would be worked out again at every start.
+            debug_assert!(next.includes(&surely), "more counting never ends any of it");
             surely.add_all(&next);
         }
     }

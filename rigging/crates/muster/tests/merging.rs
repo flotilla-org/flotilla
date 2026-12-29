@@ -304,7 +304,11 @@ impl World {
                         |(device, recovery)| {
                             let settle = |keep: &[ChangeId]| settlement(keeper, &self.fleet, (person, device), about, recovery, keep);
                             match settle(&[]) {
-                                Err(Refusal::KeepsAlso(also)) => settle(&also).ok(),
+                                Err(Refusal::KeepsAlso { left_out, kept }) => settle(&left_out).ok().or_else(|| {
+                                    let end = kept.into_iter().collect();
+                                    let choices = Choices { recovery: recovery.cloned(), end, ..Choices::default() };
+                                    choose(keeper, &self.fleet, (person, device), about, &choices).ok()
+                                }),
                                 // What a device did before it was gone can be what removes whoever
                                 // settles. Then they have to end that.
                                 Err(Refusal::WouldNotCount) => {
