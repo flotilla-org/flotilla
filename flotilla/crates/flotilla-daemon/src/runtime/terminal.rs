@@ -1,6 +1,11 @@
 //! Terminal resource runtime and confirmed input delivery.
 
-use std::{collections::BTreeSet, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, PoisonError},
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use chrono::Utc;
@@ -8,13 +13,13 @@ use flotilla_agent::adapter::AgentAdapter;
 use flotilla_agent::adapter::AgentAdapterRegistry;
 use flotilla_agent::adapter::AgentLaunchRequest;
 use flotilla_agent::adapter::AgentRequirement;
-use flotilla_agent::{CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
+use flotilla_agent::{attachable::terminal_hook_id, CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
 use flotilla_agent_connector::TUI_SHAPE;
 use flotilla_credentials::crew_git_identity_environment;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_environment::environment::VesselAgent;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_protocol::TerminalStatus;
+use flotilla_protocol::{AgentHookTerminalRef, TerminalStatus};
 use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::terminal_actuator::{
@@ -1146,6 +1151,19 @@ impl TerminalProvider for TerminalControllerRuntime {
 
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
         self.cleanup_session_artifacts(launch, &self.start_of(launch)?).await
+    }
+
+    fn forget(&self, name: &str) {
+        let terminal = AgentHookTerminalRef { namespace: self.state.namespace.clone(), session_name: launched(name).to_owned() };
+        let agent = terminal_hook_id(None, Some(&terminal));
+        let mut agents = self.state.daemon.agent_state_store().lock().unwrap_or_else(PoisonError::into_inner);
+        if agents.get(&agent).is_none() {
+            return;
+        }
+        agents.remove(&agent);
+        if let Err(error) = agents.save() {
+            warn!(session = name, %error, "an ended session's agent state could not be dropped from the file");
+        }
     }
 
     async fn pool_sessions(&self, launch: &TerminalRecord) -> Result<Vec<String>, String> {
