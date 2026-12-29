@@ -233,6 +233,7 @@ pub struct ShallowWater {
 #[derive(Default, Debug, PartialEq)]
 pub struct Mesh {
     pub shallow: Option<ShallowWater>,
+    refraction_crest: f32,
     pub lake: Option<LakeWake>,
     pub discs: DiscSet,
     pub gravel: GravelPatch,
@@ -323,6 +324,14 @@ impl LocalLight {
 }
 
 impl Mesh {
+    /// Allow ordinary water at level zero to refract surfaces up to this
+    /// height above the mean plane. Include wake lift in the upper bound.
+    /// Zero restores the stock capture. ShallowWater owns its own limit.
+    pub fn set_refraction_crest(&mut self, metres: f32) {
+        assert!(metres.is_finite() && metres >= 0.);
+        self.refraction_crest = metres;
+    }
+
     /// Test once on upload. A common positive projection bounds the
     /// interpolated normal away from zero anywhere inside each triangle.
     #[cfg(feature = "opaque-terrain")]

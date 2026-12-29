@@ -169,12 +169,40 @@ enum WaterPass {
     Refraction(f32),
 }
 
+#[derive(Clone, Copy)]
+struct WaterPlane {
+    level: f32,
+    crest: f32,
+    shallow: bool,
+}
+
+impl WaterPlane {
+    fn from_mesh(mesh: &Mesh) -> Self {
+        match mesh.shallow {
+            Some(p) => Self {
+                level: p.level,
+                crest: p.crest,
+                shallow: true,
+            },
+            None => Self {
+                level: 0.,
+                crest: mesh.refraction_crest,
+                shallow: false,
+            },
+        }
+    }
+
+    fn uniform(self) -> [f32; 4] {
+        [self.level, self.crest, u32::from(self.shallow) as f32, 0.]
+    }
+}
+
 impl WaterPass {
-    fn for_step(step: plan::Step, surface: Option<crate::ShallowWater>) -> Self {
-        let level = surface.map_or(0., |s| s.level);
+    fn for_step(step: plan::Step, surface: WaterPlane) -> Self {
+        let level = surface.level;
         match step {
             plan::Step::Reflection => Self::Reflection(level),
-            plan::Step::Refraction => Self::Refraction(level + surface.map_or(0., |s| s.crest)),
+            plan::Step::Refraction => Self::Refraction(level + surface.crest),
             _ => Self::Direct,
         }
     }
@@ -216,16 +244,38 @@ impl Bounds {
 }
 
 #[test]
+fn ordinary_crests_expand_refraction_without_switching_to_shallow_shading() {
+    let mut mesh = Mesh::default();
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [0.; 4]);
+    mesh.set_refraction_crest(0.12);
+    let plane = WaterPlane::from_mesh(&mesh);
+    assert_eq!(plane.uniform(), [0., 0.12, 0., 0.]);
+    let bed = WaterPass::for_step(plan::Step::Refraction, plane);
+    let plank = Bounds {
+        lo: Vec3::splat(0.056),
+        hi: Vec3::splat(0.068),
+    };
+    assert!(plank.visible(Vec3::ZERO, None, bed));
+    assert!(!plank.visible(Vec3::Y * 0.07, None, bed));
+    mesh.shallow = Some(crate::ShallowWater {
+        level: 1.,
+        crest: 0.01,
+    });
+    assert_eq!(WaterPlane::from_mesh(&mesh).uniform(), [1., 0.01, 1., 0.]);
+}
+
+#[test]
 fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
     let body = Bounds {
         lo: Vec3::new(-1., -0.1, 0.2),
         hi: Vec3::new(1., 0.1, 0.5),
     };
     let view = Some(glam::Mat4::IDENTITY);
-    let plane = Some(crate::ShallowWater {
+    let plane = WaterPlane {
+        shallow: true,
         level: 0.60,
         crest: 0.016,
-    });
+    };
     let mirror = WaterPass::for_step(plan::Step::Reflection, plane);
     let bed = WaterPass::for_step(plan::Step::Refraction, plane);
     assert!(body.visible(Vec3::Y * 0.6, view, mirror));
@@ -323,7 +373,7 @@ impl StaticGeometry {
 #[derive(Clone, Copy)]
 struct Prepared {
     shadow: Option<ShadowVolume>,
-    shallow: Option<crate::ShallowWater>,
+    plane: WaterPlane,
     scene_lighting: SceneLighting,
     rings: [[f32; 4]; 4],
     study: Option<crate::Study>,
@@ -1796,7 +1846,7 @@ impl Renderer {
         let needs_water = self.needs_water(mesh);
         let frame = Prepared {
             shadow,
-            shallow: mesh.shallow,
+            plane: WaterPlane::from_mesh(mesh),
             scene_lighting: SceneLighting {
                 strips: mesh.lights.len() as u32,
                 fill: u32::from(mesh.lights.iter().any(|l| l.radiance[3] > 0.)),
@@ -2039,7 +2089,7 @@ impl Renderer {
             || viewport.is_some_and(|(origin, _)| origin != [0, 0]);
         let Prepared {
             shadow,
-            shallow,
+            plane,
             scene_lighting,
             rings,
             study,
@@ -2153,7 +2203,7 @@ impl Renderer {
             downwelling: self.medium.rows()[0],
             light_colors: [colors.direct, colors.ground, colors.sky, colors.rim]
                 .map(|[r, g, b]| [r, g, b, 0.]),
-            water_plane: shallow.map_or([0.; 4], |p| [p.level, p.crest, 1., 0.]),
+            water_plane: plane.uniform(),
             scene_lighting,
             rings,
             centers: self.pair.centers,
@@ -2658,7 +2708,7 @@ impl Renderer {
             let clip = pass_clip.filter(|_| fixed);
             let mirror = step == Step::Reflection;
             let submerged = step == Step::Refraction;
-            let water_pass = WaterPass::for_step(step, shallow);
+            let water_pass = WaterPass::for_step(step, plane);
             let visible = |i: u32| {
                 if station.is_some_and(|selected| selected != i) {
                     return false;
@@ -2829,7 +2879,7 @@ impl Renderer {
             if draw_water {
                 if let Some(lake) = &self.lake {
                     #[cfg(feature = "lakeside-shaders")]
-                    let specialize = lake.uniform_lake && shallow.is_some();
+                    let specialize = lake.uniform_lake && plane.shallow;
                     #[cfg(feature = "lakeside-shaders")]
                     if specialize {
                         r.set_pipeline(self.lake_surface.lens(reversed));
