@@ -83,31 +83,50 @@ fn guide( _S2 : pixelInput_0, @builtin(position) clip_1 : vec4<f32>) -> Covered_
 {
     var _S3 : Surface_0 = Surface_0( clip_1, _S2.point_1, _S2.normal_1, _S2.paint_1, _S2.station_1, _S2.transfer_1 );
     var result_0 : Covered_0;
-    var _S4 : f32 = _S2.point_1.w;
-    var _S5 : u32;
-    if((_S4 < 16.5f))
+    var _S4 : f32 = _S2.point_1.w - 15.0f;
+    var _S5 : f32 = _S2.normal_1.w;
+    var samples_0 : f32;
+    if((_S5 < 0.0f))
     {
-        _S5 = u32(1);
+        var cell_0 : vec2<u32> = (vec2<u32>(clip_1.xy) & (vec2<u32>(u32(1))));
+        var _S6 : u32 = cell_0.y;
+        samples_0 = floor(-1.0f - _S5 + (f32((((cell_0.x) ^ (_S6))) * u32(2) + _S6) + 0.5f) * 0.25f);
     }
     else
     {
-        if((_S4 < 17.5f))
+        samples_0 = _S4;
+    }
+    var _S7 : u32;
+    if((samples_0 < 0.5f))
+    {
+        _S7 = u32(0);
+    }
+    else
+    {
+        if((samples_0 < 1.5f))
         {
-            _S5 = u32(9);
+            _S7 = u32(1);
         }
         else
         {
-            if((_S4 < 18.5f))
+            if((samples_0 < 2.5f))
             {
-                _S5 = u32(13);
+                _S7 = u32(9);
             }
             else
             {
-                _S5 = u32(15);
+                if((samples_0 < 3.5f))
+                {
+                    _S7 = u32(13);
+                }
+                else
+                {
+                    _S7 = u32(15);
+                }
             }
         }
     }
-    result_0.mask_0 = _S5;
+    result_0.mask_0 = _S7;
     result_0.color_0 = ghostColor_0(_S3);
     return result_0;
 }

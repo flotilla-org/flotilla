@@ -88,7 +88,7 @@ Validated on the logged-in macOS 26.6 arm64 desktop with Apple Swift 6.4
 
 ```sh
 scripts/build-helper.sh
-cargo test --locked --test live_macos -- --ignored --nocapture
+buck2 run //luchs:luchs-test-live_macos -- --ignored --nocapture
 ```
 
 `native_ping_reload_and_watch` passed. It received real 32x32 WebKit frames,
@@ -130,8 +130,8 @@ retain logical input geometry across scaled CPU allocation replacements.
 
 ```sh
 scripts/build-helper.sh
-cargo test --locked --test live_macos -- --ignored --nocapture
-cargo test --locked --test capture_policy --test helper_protocol
+buck2 run //luchs:luchs-test-live_macos -- --ignored --nocapture
+buck2 test //luchs:luchs-test-capture_policy //luchs:luchs-test-helper_protocol
 ```
 
 All four native tests passed: ping/reload/watch over the inherited socketpair,
@@ -151,7 +151,7 @@ lifecycle tests check that recycled vectors retain their allocation pointers.
 ### SDL viewer and native editing
 
 ```sh
-cargo build --workspace --locked --features backend-macos # in Jackstay
+buck2 build //jackstay:jackstay
 cmake -S tools/capture-viewer-sdl -B build/viewer
 cmake --build build/viewer
 # in luchs:
@@ -264,11 +264,11 @@ The production helper was used with its transparent, mouse-ignoring window.
 
 ```sh
 scripts/build-helper.sh
-cargo build --workspace --locked
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo fmt --all --check
-cargo test --locked --test live_macos -- --ignored --nocapture
+buck2 build //luchs:
+buck2 test //luchs:
+buck2/lint.py clippy //luchs:
+buck2/lint.py fmt
+buck2 run //luchs:luchs-test-live_macos -- --ignored --nocapture
 LUCHS_INPUT_TRACE=1 LUCHS_CONSOLE_LOG=/tmp/luchs-input-native.log \
   target/debug/luchs --endpoint=luchs-input-acceptance-2 --size=800x600 \
   testdata/interactive.html
@@ -346,7 +346,7 @@ physical binding and the retained holds after partial cleanup failure.
 The review follow-up passed all 48 ordinary Rust tests, the locked workspace
 build, clippy with warnings denied, formatting, Swift compilation and native
 recovery checks. All six live helper tests passed with
-`cargo test --locked --test live_macos -- --ignored --nocapture --test-threads=1`.
+`buck2 run //luchs:luchs-test-live_macos -- --ignored --nocapture --test-threads=1`.
 An earlier parallel run hit `EINVAL` while the existing slow-load HTTP fixture
 set its accepted socket's timeout; the sequential rerun passed that fixture and
 the other five tests. The native input test now verifies both Line and Page
@@ -367,13 +367,14 @@ resolved that mismatch.
 
 ```sh
 # Jackstay
-cargo build --locked -p jackstay --features backend-macos
+buck2 build //jackstay:jackstay
 cmake -S tools/capture-viewer-sdl -B build/viewer
 cmake --build build/viewer
 # Luchs
 scripts/build-helper.sh
-cargo test --workspace --locked
-cargo test --locked --test live_macos --test live_macos_affordances -- --ignored --nocapture
+buck2 test //luchs:
+buck2 run //luchs:luchs-test-live_macos -- --ignored --nocapture
+buck2 run //luchs:luchs-test-live_macos_affordances -- --ignored --nocapture
 target/debug/luchs --endpoint=luchs-affordances-live --size=800x600 testdata/affordances.html
 # Use the endpoint printed by Luchs:
 capture-viewer-sdl --source-socket "$source_path" --observe \
@@ -504,8 +505,8 @@ native events; it never dispatches JavaScript events.
 
 ```sh
 scripts/build-helper.sh
-cargo test --locked --test live_macos_affordances \
-  native_host_motion_delivers_trusted_dom_hover -- --ignored --nocapture
+buck2 run //luchs:luchs-test-live_macos_affordances -- \
+  native_host_motion_delivers_trusted_dom_hover --ignored --nocapture
 ```
 
 Before the fix, two runs failed in 3.51 and 3.40 seconds: the host received
@@ -624,7 +625,7 @@ helper's timing window.
 Reproduce the fixtures and commands with:
 
 ```sh
-cargo build --release --locked
+buck2 build -c flotilla.release=true //luchs:
 scripts/build-helper.sh target/release
 measurement=$(mktemp -d)
 cat > "$measurement/static.html" <<'HTML'
@@ -683,8 +684,8 @@ that merged commit. Its source tree is identical to the reviewed pin.
 
 ```sh
 scripts/build-helper.sh
-cargo test --locked --test presentation
-cargo test --locked --test live_macos_presentation -- --ignored --nocapture
+buck2 test //luchs:luchs-test-presentation
+buck2 run //luchs:luchs-test-live_macos_presentation -- --ignored --nocapture
 # Build the matching Jackstay library with backend-macos, then its SDL viewer.
 target/debug/luchs --endpoint=luchs-resize-focus-live --stats --size=800x600 testdata/presentation.html
 capture-viewer-sdl --source-endpoint luchs-resize-focus-live --typing cooperative --affordances required --log-affordances
@@ -749,8 +750,9 @@ All 12 ignored live macOS tests passed sequentially:
 
 ```sh
 scripts/build-helper.sh
-cargo test --locked --test live_macos --test live_macos_affordances \
-  --test live_macos_presentation -- --ignored --nocapture --test-threads=1
+for test in live_macos live_macos_affordances live_macos_presentation; do
+  buck2 run //luchs:luchs-test-$test -- --ignored --nocapture --test-threads=1
+done
 scripts/test-hover-window.sh
 ```
 
@@ -865,13 +867,13 @@ These are fresh results; earlier dated sections retain their original scope.
 
 ```sh
 # Jackstay, at the main revision above:
-cargo build --workspace --locked --features backend-macos
+buck2 build //jackstay:
 cmake -S tools/capture-viewer-sdl -B build/viewer
 cmake --build build/viewer
 ctest --test-dir build/viewer --output-on-failure
 
 # Luchs, at the main revision above:
-cargo build --release --locked
+buck2 build -c flotilla.release=true //luchs:
 scripts/build-helper.sh target/release
 install -d "$HOME/.local/bin"
 install target/release/luchs target/release/luchs-webview-capture \

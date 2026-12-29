@@ -739,3 +739,16 @@ a one-second preroll. Both windows sample it and hold its final pose.
 The boat carries the recording. Waves do not feed back into the springs.
 The mount command hides the instrument for comparison while the recorded
 loads continue. This does not simulate lifting a case off a live deck.
+
+### Fixed rack on the launch
+
+The launch now keeps a four-foot roof rack when the panel is removed.
+The shared panel has no knowledge of the boat. The rack is one static
+rigid placement per launch, in the same basis as the deck. The suspension
+experiment still supplies its own posts. The pool and bench have no rack.
+The bent tubes are visual geometry outside the control footprint. They
+do not add pick targets or collision volumes.
+
+Compare the chase and overhead images from the publication trial above.
+Check the shoes under the plate, the air over the windscreen, both strips
+of deck under the flanges and the empty rack after detaching the panel.

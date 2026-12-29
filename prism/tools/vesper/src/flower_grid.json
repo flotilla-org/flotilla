@@ -1,8 +1,8 @@
 {
   "PETAL_COLS": 24,
   "PETAL_ROWS": 48,
-  "PIN_COLS": 7,
+  "PIN_COLS": 12,
   "STEM_ROWS": 16,
-  "HEAD_ROWS": 6,
+  "HEAD_ROWS": 8,
   "PINS": 377
 }

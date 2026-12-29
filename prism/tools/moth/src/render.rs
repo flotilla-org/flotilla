@@ -246,7 +246,7 @@ impl Bench {
             );
             [shell, metal]
         };
-        let vertices = gpu::buffer(d, "Orrery", 1024 * 1024, BufferUsages::VERTEX);
+        let vertices = gpu::buffer(d, "Orrery", STREAM_BYTES, BufferUsages::VERTEX);
         Self {
             forward: build(false, Stage::World),
             reverse: guest.then(|| build(true, Stage::World)),

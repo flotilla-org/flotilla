@@ -2,7 +2,6 @@
 pub mod environment;
 pub mod factories;
 pub mod platform;
-pub mod rust_build_limits;
 #[cfg(test)]
 mod test_config;
 

@@ -17,7 +17,15 @@ float4 ghostColor(Surface s) {
 [shader("fragment")]
 Covered guide(Surface s) {
     Covered result;
-    result.mask=s.point.w<16.5 ? 1u : (s.point.w<17.5 ? 9u : (s.point.w<18.5 ? 13u : 15u));
+    // Optional continuous sample count in the guide-only roughness
+    // channel. Nested masks keep back faces from filling the same holes.
+    float samples=s.point.w-15.;
+    if(s.normal.w<0.) {
+        uint2 cell=uint2(s.clip.xy)&1u;
+        float threshold=(float((cell.x^cell.y)*2u+cell.y)+.5)*.25;
+        samples=floor(-1.-s.normal.w+threshold);
+    }
+    result.mask=samples<.5 ? 0u : (samples<1.5 ? 1u : (samples<2.5 ? 9u : (samples<3.5 ? 13u : 15u)));
     result.color=ghostColor(s);
     return result;
 }

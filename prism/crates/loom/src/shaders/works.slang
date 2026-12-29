@@ -276,6 +276,19 @@ float4 cloth_cast(uint v : SV_VertexID) : SV_Position {
     let c = corner(v);
     return frame.light.apply(float4(c.x * HALF, -.6, -110. * c.y, 1.));
 }
+// Eight-end satin ties satisfy (end + 3 * pick) mod 8 == 0. Beyond
+// individual yarn resolution the three shortest reciprocal lattice pairs
+// still describe the indentations where the long floats pass underneath.
+// Filter each pair in screen space, including at oblique viewing angles.
+float satin_ties(float2 at) {
+    let center = (at - .5) / 8.;
+    let phase = float3(center.x + 3. * center.y, 3. * center.x + center.y, 2. * (center.x - center.y));
+    let x = ddx(phase);
+    let y = ddy(phase);
+    let response = exp(-6. * (x*x + y*y));
+    return dot(cos(phase * (2. * PI)), response) * .25;
+}
+
 [shader("fragment")]
 float4 cloth_shade(Cloth o) : SV_Target {
     let e = normalize(frame.eye.xyz - o.p);
@@ -293,32 +306,48 @@ float4 cloth_shade(Cloth o) : SV_Target {
     // Which system of threads lies on top here, one or the other up close
     // and nearly all of one beyond that, since floats spread over their ties.
     let warpFace = over == (up > 0.) ? 1. : 0.;
-    let share = lerp(lerp(.95, .035, bare), warpFace, near);
+    let ties = satin_ties(at) * (1. - near);
+    let ground = up > 0. ? bare : 1. - bare;
+    let average = lerp(.95, .035, ground);
+    // A binding point exposes a small flash of the opposite yarn.
+    let share = saturate(lerp(average, warpFace, near) + ties * (.235 * ground - .145));
     // Silk is never quite even. Every end and pick keeps its own weight.
     let end = noise(float2(at.x * .9, at.y * .004)) - .5;
     let pick = noise(float2(at.x * .006, at.y * .8)) - .5;
-    let uneven = 1. + .20 * end * share + .26 * pick * (1. - share);
+    // Bundle thickness follows the same ends and picks as the draw.
+    // It travels with the advancing cloth instead of sliding through it.
+    let slub = float2(noise(at * float2(.195,.009)), noise(at * float2(.008,.17))) - .5;
+    let fibre = lerp(slub.y, slub.x, share);
+    let uneven = 1. + .20 * end * share + .26 * pick * (1. - share) + .28 * fibre;
     let tone = lerp(madder, ivory, share) * uneven;
     // Tension draws shallow ridges along the warp.
     let calm = smoothstep(-1., -26., o.p.z);
     let bend = noise(o.p.xz * .05) * 1.4;
     let ridge = float2(noise(float2(o.p.x * .11 + bend, o.p.z * .022)), noise(float2((o.p.x + .35) * .11 + bend, o.p.z * .022)));
     let roll = float2(noise(o.p.xz * .035 + 9.), noise((o.p.xz + float2(0., .5)) * .035 + 9.));
-    let slope = float2((ridge.y - ridge.x) * 2.4, (roll.y - roll.x) * 5.) * calm;
+    // Loose lanes and weft compression turn the two systems of floats
+    // in different directions. The first pick stays taut at the reed.
+    let tension = float2(noise(at * float2(.029,.004)),noise(at * float2(.003,.022))) - .5;
+    let slope = (float2((ridge.y - ridge.x) * 2.4, (roll.y - roll.x) * 5.)
+               + float2(.145,.082) * tension + .042 * slub) * calm;
     let bed = float3(-slope.x, up, -slope.y);
     let round = lerp(float3(f.x * .25, 0., f.y * .8), float3(f.x * .8, 0., f.y * .25), warpFace) * near;
     let n = normalize(bed + round);
     let lit = map_light(o.p + float3(0., .05 * up, 0.), true);
-    let hollow = 1. - .5 * near * max(f.x * f.x * f.x * f.x, f.y * f.y * f.y * f.y);
+    let hollow = (1. - .5 * near * max(f.x * f.x * f.x * f.x, f.y * f.y * f.y * f.y)) * (1. - .28 * ties);
     // Satin shines across its floats, so figure and ground trade places as
     // the surface rolls. Warp floats run along Z, weft floats along X.
     let h = normalize(l + e);
     let alongWarp = dot(normalize(float3(0., slope.y * 1.6, 1.)), h);
     let alongWeft = dot(normalize(float3(1., slope.x * 1.6, 0.)), h);
+    // The broad dyed reflection carries a narrower silk glint. Suppress
+    // the glint directly over the ties where the yarn rolls under.
     let sheenWarp = pow(max(1. - alongWarp * alongWarp, 0.), 16.);
     let sheenWeft = pow(max(1. - alongWeft * alongWeft, 0.), 16.);
     let gloss = ivory * sheenWarp * share + lerp(madder, float3(1., .30, .22), .22) * sheenWeft * (1. - share);
-    let c = frame.directLight.rgb * lit * (tone * max(dot(n, l), 0.) * .40 + gloss * .15 * uneven) * hollow
+    let sharp = lerp(pow(sheenWeft, 4.), pow(sheenWarp, 4.), share);
+    let glint = lerp(float3(1.,.38,.24),ivory,share) * sharp * (.10 + .095 * fibre) * saturate(1. - 1.7 * ties);
+    let c = frame.directLight.rgb * lit * (tone * max(dot(n, l), 0.) * .37 + (gloss * .14 + glint) * uneven) * hollow
         + (ambient(o.p, n) + float3(.05, .04, .035)) * tone * hollow;
     return float4(c, 1.);
 }

@@ -1,6 +1,7 @@
 """Jackstay's hand-written Buck targets; the generated BUCK calls `targets()`.
 
     //jackstay:jackstay-c             the C ABI: the headers beside the library
+    //jackstay:smoke-swift            the C ABI imported by a Swift program (macOS)
     //jackstay:capture-viewer-sdl     the SDL reference viewer (Linux, macOS)
     //jackstay:capture-viewer-d3d11   the D3D11 reference viewer (Windows)
     //jackstay:smoke-viewer           the viewer's offline smoke (SDL dummy driver)
@@ -147,6 +148,32 @@ def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = Fa
     )
 
 def targets():
+    # Jackstay's cdylib under the install name Swift programs link
+    # and check (scripts/smoke-swift.sh, luchs's helper). Buck names it after its target
+    # (lib<package>_<name>), so set the id and re-sign ad hoc: changing a
+    # load command invalidates the linker's signature, which arm64 requires
+    # (install_name_tool(1), codesign(1)).
+    native.genrule(
+        name = "libjackstay",
+        out = "libjackstay.dylib",
+        cmd = " && ".join([
+            "cp $(location :jackstay[cdylib]) $OUT",
+            "chmod u+w $OUT",
+            "/usr/bin/xcrun install_name_tool -id @rpath/libjackstay.dylib $OUT",
+            "/usr/bin/xcrun codesign --force --sign - $OUT",
+        ]),
+        target_compatible_with = ["prelude//os:macos"],
+        visibility = ["PUBLIC"],
+    )
+
+    script_test(
+        name = "smoke-swift",
+        cmd = ["scripts/smoke-swift.sh", "$(location :libjackstay)", "$(location :jackstay-example-swift_writer_export)"],
+        srcs = ["scripts/smoke-swift.sh"] + native.glob(["scripts/swift/**", "crates/jackstay/include/**"]),
+        target_compatible_with = ["prelude//os:macos"],
+        visibility = ["PUBLIC"],
+    )
+
     # The frame description and the linked hand-over, as a browser and an
     # iPhone client build them. The iOS one is a library only, so any host can
     # build it.

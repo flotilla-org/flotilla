@@ -72,22 +72,28 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
             let lip = bank * (1. - gouge);
             let vein = (8. * z + 1.5 * (x * 4.).sin()).sin();
             let grain = (47. * x + 2. * vein + 3. * lip).cos();
-            let rise = lip * (0.128 + 0.014 * vein) - gouge * 0.184;
+            // A centre rib and two fine shoulders leave witness marks in
+            // the swept footprint. Reversals reuse the deepest impression.
+            let rib = smooth((0.072 - x.abs()) / 0.045) * gouge;
+            let score = smooth(1. - (x.abs() - 0.215).abs() / 0.045) * gouge;
+            let rise = lip * (0.128 + 0.014 * vein) - gouge * 0.174 - 0.052 * rib - 0.012 * score;
             let y = 1. + rise + (0.004 * vein + 0.0016 * grain) * (1. - gouge);
             let p = v(x, y, z);
             let core = v(x.clamp(-1.42, 1.42), y - 0.23, z.clamp(-1.47, 1.47));
             let delta = p - core;
             let p = core + 0.23 * delta.normalize();
-            let grain_tint = 0.04 * grain + 0.05 * vein;
+            let grain_tint = 0.038 * grain + 0.063 * vein;
+            let wet = (rib + 0.48 * score).min(1.);
             let col = v(1.06, 0.235, 0.094)
                 .lerp(v(0.33, 0.023, 0.067), gouge)
                 .lerp(v(1.44, 0.48, 0.17), lip)
+                .lerp(v(0.028, 0.004, 0.018), wet)
                 * (1. + grain_tint);
             let id = mesh.vertex(
                 p,
                 Vec3::Y,
                 col,
-                0.44 - 0.19 * gouge,
+                0.49 - 0.17 * gouge - 0.14 * wet,
                 0.045 + glow * lip * 0.22,
                 0.,
             );
@@ -120,13 +126,18 @@ pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
         .into_iter()
         .map(|i| (start + i) as u32)
         .collect::<Vec<_>>();
+    let crown = prev.clone();
     for ring in 1..=5 {
-        let theta = ring as f32 * std::f32::consts::FRAC_PI_2 / 5.;
+        let blend = ring as f32 / 5.;
         let mut next = Vec::with_capacity(prev.len());
-        for &idx in &prev {
+        for &idx in &crown {
             let p = Vec3::from_slice(&mesh.vertices[idx as usize].position);
             let q = v(p.x.clamp(-1.42, 1.42), 0.77, p.z.clamp(-1.47, 1.47));
-            let n = (p - q).with_y(0.).normalize() * theta.sin() + Vec3::Y * theta.cos();
+            // The upper grid already wraps down the shoulder. Continue
+            // from its actual normal, including the steeper corners.
+            let spoke = p - q;
+            let wall = spoke.with_y(0.).normalize();
+            let n = spoke.normalize().lerp(wall, blend).normalize();
             next.push(mesh.vertex(q + 0.23 * n, n, v(1.06, 0.235, 0.094), 0.46, 0.04, 0.));
         }
         connect(mesh, &prev, &next);
@@ -459,6 +470,29 @@ mod tests {
         assert!(mixed == render(&[partial, touch, touch]));
         assert!(deep == render(&[touch, [0.51, 0.9, 1.]]));
         check(&mixed);
+    }
+
+    #[test]
+    fn press_shoulder_faces_outwards_on_every_side_and_corner() {
+        let mut mesh = Mesh::default();
+        press(&mut mesh, [0.; 8], &[]);
+        for tri in mesh.indices[6 * N * N..].chunks_exact(3) {
+            let point = |id: u32| Vec3::from_slice(&mesh.vertices[id as usize].position);
+            let a = point(tri[0]);
+            let face = (point(tri[1]) - a).cross(point(tri[2]) - a);
+            assert!(face.dot(a.with_y(0.)) > 0., "{a:?} {face:?}");
+        }
+    }
+
+    #[test]
+    fn ribs_are_confined_to_the_swept_path() {
+        let mut mesh = Mesh::default();
+        press(&mut mesh, [0.; 8], &[[0.25, 0.75, 1.]]);
+        let height = |i: usize, j: usize| mesh.vertices[j * STRIDE + i].position[1];
+        let m = N / 2;
+        assert!(height(m, m) + 0.05 < height(m + 4, m));
+        assert!(height(m + 4, m) < 0.83);
+        assert!(height(m, m + 35) > 0.99);
     }
 
     #[test]

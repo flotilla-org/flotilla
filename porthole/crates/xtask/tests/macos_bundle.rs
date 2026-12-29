@@ -5,10 +5,8 @@ use std::{
 };
 
 use xtask::{
-    macos_bundle::{
-        MetadataPackage, build_command_args, own_packages, parse_apple_development_identity, profile_name, validate_sign_identity,
-    },
-    macos_helper::buck_build_args,
+    build::{BINARIES, buck_args},
+    macos_bundle::{parse_apple_development_identity, profile_name, validate_sign_identity},
 };
 
 fn workspace_root() -> PathBuf {
@@ -22,13 +20,12 @@ fn workspace_root() -> PathBuf {
 #[test]
 fn refresh_requires_bridge_before_replacing_existing_bundle() {
     let root = tempfile::tempdir().unwrap();
-    let target_dir = root.path().join("custom artifacts");
-    fs::write(root.path().join("Cargo.toml"), "[workspace]\nresolver = \"3\"\n").unwrap();
+    let target_dir = root.path().join("target");
     let existing_bundle = target_dir.join("debug/Porthole.app/keep-existing-bundle");
     for path in [
         target_dir.join("debug/portholed"),
         target_dir.join("debug/porthole"),
-        target_dir.join("buck/PortholeHelper"),
+        target_dir.join("debug/PortholeHelper"),
         existing_bundle.clone(),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -37,7 +34,6 @@ fn refresh_requires_bridge_before_replacing_existing_bundle() {
     let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["bundle", "--platform", "macos", "--refresh", "--sign", "test identity"])
         .env_remove("JACKSTAY_BRIDGE_BIN")
-        .env("CARGO_TARGET_DIR", &target_dir)
         .current_dir(root.path())
         .output()
         .unwrap();
@@ -72,71 +68,32 @@ fn profile_name_defaults_to_debug() {
 }
 
 #[test]
-fn build_command_for_debug_packages() {
-    let packages = ["porthole".to_owned(), "portholed".to_owned()];
+fn each_binary_is_built_by_buck_to_its_place() {
+    let out = Path::new("target").join("debug").join("porthole");
+    let place = out.to_string_lossy();
     assert_eq!(
-        build_command_args(false, &packages),
-        vec!["build", "-p", "porthole", "-p", "portholed", "--locked"]
+        buck_args(false, "//porthole:porthole-bin-porthole", &out),
+        [
+            "build",
+            "--materializations",
+            "all",
+            "//porthole:porthole-bin-porthole",
+            "--out",
+            &place
+        ]
     );
-}
-
-#[test]
-fn build_command_for_release_packages() {
-    let packages = ["porthole".to_owned()];
     assert_eq!(
-        build_command_args(true, &packages),
-        vec!["build", "-p", "porthole", "--locked", "--release"]
-    );
-}
-
-// In the monorepo tree the workspace holds every project; only Porthole's are built.
-#[test]
-fn own_packages_are_those_beneath_porthole() {
-    let tree = PathBuf::from("/tree");
-    let package = |name: &str, path: &str| MetadataPackage {
-        name: name.to_owned(),
-        manifest_path: tree.join(path),
-    };
-    let packages = [
-        package("portholed", "porthole/crates/portholed/Cargo.toml"),
-        package("jackstay", "jackstay/crates/jackstay/Cargo.toml"),
-        package("porthole", "porthole/crates/porthole/Cargo.toml"),
-        package("porthole-extra", "porthole-extra/crates/porthole-extra/Cargo.toml"),
-    ];
-    assert_eq!(own_packages(&packages, &tree.join("porthole")), vec!["porthole", "portholed"]);
-}
-
-// This checkout's own workspace: every package of Porthole's, and nothing else. The packages
-// come from the tree's dependency graph, which buck2/regenerate.sh writes from `cargo metadata`
-// and checks is current: Buck names it in FLOTILLA_WORKSPACE_GRAPH, and under Cargo it is in
-// buck2/ at the tree's root. Their directories are tree-relative, so they are placed under a
-// tree that does not exist, as `own_packages_are_those_beneath_porthole` does.
-#[test]
-fn own_packages_of_this_checkout() {
-    let graph = std::env::var_os("FLOTILLA_WORKSPACE_GRAPH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| workspace_root().join("../buck2/workspace-graph.json"));
-    let graph: serde_json::Value = serde_json::from_str(&fs::read_to_string(graph).unwrap()).unwrap();
-    let tree = PathBuf::from("/tree");
-    let packages: Vec<MetadataPackage> = graph
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter_map(|(key, package)| {
-            Some(MetadataPackage {
-                name: key.split(' ').next().unwrap().to_owned(),
-                manifest_path: tree.join(package["directory"].as_str()?).join("Cargo.toml"),
-            })
-        })
-        .collect();
-    let own = own_packages(&packages, &tree.join("porthole"));
-    for name in ["jackstay-bridge", "porthole", "portholed", "xtask"] {
-        assert!(own.iter().any(|package| package == name), "{name} missing from {own:?}");
-    }
-    assert!(
-        !own.iter()
-            .any(|package| package.starts_with("jackstay") && package != "jackstay-bridge"),
-        "{own:?}"
+        buck_args(true, "//porthole:porthole-bin-porthole", &out),
+        [
+            "build",
+            "--materializations",
+            "all",
+            "-c",
+            "flotilla.release=true",
+            "//porthole:porthole-bin-porthole",
+            "--out",
+            &place
+        ]
     );
 }
 
@@ -197,17 +154,14 @@ fn library_rejects_conflicting_signing_options_before_building() {
 fn unsigned_refresh_assembles_without_security_or_codesign() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path();
-    fs::create_dir(root.join(".cargo")).unwrap();
-    fs::write(root.join(".cargo/config.toml"), "[build]\ntarget-dir = \"custom artifacts\"\n").unwrap();
-    fs::write(root.join("Cargo.toml"), "[workspace]\nresolver = \"3\"\n").unwrap();
     for relative in [
         "apps/macos/bundle/Info.plist",
         "apps/macos/bundle/Resources/icon.png",
         "apps/macos/bundle/LaunchAgents/work.flotilla.porthole.daemon.plist",
-        "custom artifacts/debug/porthole",
-        "custom artifacts/debug/portholed",
-        "custom artifacts/debug/jackstay-bridge",
-        "custom artifacts/buck/PortholeHelper",
+        "target/debug/porthole",
+        "target/debug/portholed",
+        "target/debug/jackstay-bridge",
+        "target/debug/PortholeHelper",
     ] {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -215,8 +169,6 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
     }
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_xtask"))
         .current_dir(root)
-        .env_remove("CARGO_TARGET_DIR")
-        .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("JACKSTAY_BRIDGE_BIN")
         .args(["bundle", "--platform", "macos", "--refresh", "--unsigned"])
         .output()
@@ -225,24 +177,10 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
     let stdout = String::from_utf8_lossy(&result.stdout);
     assert!(stdout.contains("Central signing and promotion are required"));
     assert!(!stdout.contains("install/restart:"));
-    // Refresh assembles from the target directory set in Cargo configuration.
-    for name in ["PortholeHelper", "porthole", "portholed", "jackstay-bridge"] {
+    for (name, _) in BINARIES {
         assert_eq!(
-            fs::read_to_string(root.join("custom artifacts/debug/Porthole.app/Contents/MacOS").join(name)).unwrap(),
+            fs::read_to_string(root.join("target/debug/Porthole.app/Contents/MacOS").join(name)).unwrap(),
             "fixture"
         );
     }
-}
-
-#[test]
-fn helper_is_built_by_buck_into_the_target_directory() {
-    assert_eq!(
-        buck_build_args(Path::new("build-output")),
-        vec![
-            "build",
-            "//porthole:PortholeHelper",
-            "--out",
-            &Path::new("build-output").join("buck").join("PortholeHelper").to_string_lossy(),
-        ]
-    );
 }

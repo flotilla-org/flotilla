@@ -30,5 +30,3 @@ runs:
         targets: ${{ inputs.targets }}
     - shell: bash
       run: bash "$GITHUB_ACTION_PATH/../assert.sh"
-    - shell: bash
-      run: bash "$GITHUB_ACTION_PATH/../remove-others.sh"

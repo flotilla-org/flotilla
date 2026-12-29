@@ -1,4 +1,5 @@
-# Rust through rustup: the manager plus a read-only default toolchain
+# Rust through rustup: the manager plus a read-only default toolchain, and the
+# packages the flotilla tree's Buck2 build and tests take from the host
 # (ADR 0062, B5). A repo's rust-toolchain.toml stays the single source of
 # truth; other versions install on demand under the provider's $HOME. The
 # runtime design is described in Dockerfile.fragment and prelude.d/40-rust.sh.
@@ -50,6 +51,13 @@ probe: |
   (cd "$work" && test "$(rustc --version | cut -d ' ' -f 2)" = 1.99.0 \
       && rustc --edition 2021 --crate-type rlib --target wasm32-unknown-unknown -o "$work/libready.rlib" lib.rs)
   rm -rf "$work"
+  # What the tree's Buck2 build and tests take from the host.
+  pkg-config --exists libpipewire-0.3 sdl2 vpx vulkan x11 xext xrandr xrender gl egl freetype2 wayland-client wayland-protocols
+  test -f /usr/include/libyuv.h
+  for tool in /usr/sbin/sshd Xvfb xauth wayland-scanner; do
+      command -v "$tool" >/dev/null || { echo "missing $tool" >&2; exit 1; }
+  done
+  test -z "$(ls /etc/ssh/ssh_host_* 2>/dev/null)"
 context_files:
   - prelude.d/40-rust.sh
 build_secrets: []

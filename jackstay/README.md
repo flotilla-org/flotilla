@@ -48,13 +48,12 @@ before and after the delay; native mode delays GPU submission and then retains
 the frame until actual completion. Apply the option to an authorized live source
 for capture acceptance; synthetic mode only checks the consumer machinery.
 
-Build just the Rust library with `cargo build -p jackstay --locked`. For macOS
-native capture consumers, add `--features backend-macos`; for Linux native
-transport add `--features backend-linux`. On Windows the library, shared memory,
-the acquisition arena, the named-pipe setup channel and the acquisition,
-handshake and input C ABI ([Local Endpoints](docs/design/local-endpoints.md),
-ABI 0.9) build and are tested. `--features backend-windows` adds the D3D11 arena
-backend and Windows.Graphics.Capture sessions
+Build just the Rust library with `buck2 build //jackstay:jackstay`, or the C library with
+`buck2 build '//jackstay:jackstay[cdylib]'`. Each platform's build has its native backend:
+macOS native capture, Linux native transport, or on Windows the D3D11 arena
+backend and Windows.Graphics.Capture sessions beside the shared memory, the
+acquisition arena, the named-pipe setup channel and the acquisition, handshake and
+input C ABI ([Local Endpoints](docs/design/local-endpoints.md), ABI 0.9)
 ([D3D11 backend](docs/design/acquisition-d3d11.md)), and ABI 0.10's D3D11
 consumer calls. The SDL viewer supports macOS and Linux; its native
 presentation mode is Metal-only. Linux native reference checks use the Vulkan
@@ -102,15 +101,11 @@ and direct Katzensteg integration are separate later milestones.
 
 On macOS, `import Jackstay` exposes the C ABI through
 `crates/jackstay/include/module.modulemap`. Build the CPU library and put the
-dylib beside the Swift executable. The commands use Python 3 from the Xcode
-command line tools:
+dylib beside the Swift executable. From `jackstay/`:
 
 ```sh
-cargo build --locked -p jackstay --release
-target_dir="$(cargo metadata --format-version 1 --no-deps --locked |
-  python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 mkdir -p build/swift
-cp "${target_dir}/release/libjackstay.dylib" build/swift/
+buck2 build -c flotilla.release=true //jackstay:libjackstay --out build/swift/libjackstay.dylib
 otool -D build/swift/libjackstay.dylib # install name: @rpath/libjackstay.dylib
 swiftc main.swift -I crates/jackstay/include -L build/swift -ljackstay \
   -Xlinker -rpath -Xlinker @executable_path -o build/swift/main
@@ -137,18 +132,14 @@ CPU-only builds need no native backend feature; use `--features backend-macos`
 when native capture is required. This uses the existing `cdylib` output and
 avoids adding a static archive to every platform's builds.
 
-Run `scripts/smoke-swift.sh` for the macOS CI check: a Rust producer exports a
+`buck2 test //jackstay:smoke-swift` is the macOS CI check: a Rust producer exports a
 payload object and reserves a slot, the Swift child calls `ft_cpu_writer_import`,
 `ft_cpu_writer_slot_view` and `ft_cpu_writer_destroy`, and Rust verifies the
 written bytes after the child exits. Keep the export and reservation alive until
 delegate writes finish; never reuse a slot while the delegate is writing it.
 The check also verifies the dylib install name and executable rpath, requires
 loading to fail when the packaged dylib is removed, and requires Swift to reject
-a disposable header copy with a broken handshake include. On macOS, `cargo test`
-runs this script through the `swift_bindings` integration test with an isolated
-Cargo target directory. Each invocation builds the CPU library and exporter
-again in that fresh directory, adding a debug build to both the CPU-only and
-native-feature CI test passes.
+a disposable header copy with a broken handshake include.
 
 ## Origin and license
 

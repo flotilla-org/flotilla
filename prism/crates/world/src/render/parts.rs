@@ -399,8 +399,6 @@ impl Parts {
             if indices.is_empty() {
                 continue;
             }
-            r.set_vertex_buffer(0, part.vertices.slice(..));
-            r.set_index_buffer(part.indices.slice(..), IndexFormat::Uint32);
             let visible = |i: u32| {
                 let index = i as usize;
                 if let WaterPass::Refraction(limit) = water {
@@ -414,10 +412,18 @@ impl Parts {
                 }
                 self.bounds[index].is_none_or(|b| b.visible(Vec3::ZERO, view, water))
             };
+            let mut bound = false;
             let mut run = batch.instances.start;
             for i in batch.instances.clone() {
                 let owner = self.owners[i as usize];
                 let skip = capture.is_some_and(|pair| owner != Some(pair)) || !visible(i);
+                // Most parts can be dry in a refraction pass. Avoid encoding
+                // buffer state until this pass actually needs an instance.
+                if !bound && !skip {
+                    r.set_vertex_buffer(0, part.vertices.slice(..));
+                    r.set_index_buffer(part.indices.slice(..), IndexFormat::Uint32);
+                    bound = true;
+                }
                 let next = owner.unwrap_or(0);
                 if skip || (bindings.is_some() && selected != next) {
                     if run < i {

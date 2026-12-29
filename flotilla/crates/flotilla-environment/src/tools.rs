@@ -8,11 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
 
-use crate::{composition::Composition, rust_build_limits};
+use crate::composition::Composition;
 
 /// One version of the tools: what it holds, and the name that says so.
 #[derive(Clone)]
@@ -30,10 +29,7 @@ impl Version {
     pub fn new(composition: &Composition, files: impl IntoIterator<Item = (PathBuf, PathBuf, String)>) -> Self {
         let recorded = files.into_iter().map(|(path, source, sha256)| (path, (source, sha256))).collect::<BTreeMap<_, _>>();
         let mut name = Sha256::new();
-        // The build limits count too: a vessel is sent them only with another version.
-        let scripts = rust_build_limits::SCRIPTS.iter().flat_map(|(script, contents)| [script.as_bytes(), contents.as_bytes()]);
-        for part in recorded.iter().flat_map(|(path, (_, sha256))| [path.as_os_str().as_encoded_bytes(), sha256.as_bytes()]).chain(scripts)
-        {
+        for part in recorded.iter().flat_map(|(path, (_, sha256))| [path.as_os_str().as_encoded_bytes(), sha256.as_bytes()]) {
             name.update((part.len() as u64).to_le_bytes());
             name.update(part);
         }
@@ -46,7 +42,7 @@ impl Version {
 
     /// The directories a vessel has of the published tools, relative to where they are published.
     pub fn directories(&self) -> impl Iterator<Item = &Path> {
-        [Path::new("tools"), Path::new(rust_build_limits::DIRECTORY)].into_iter().chain(self.exposed.iter().map(PathBuf::as_path))
+        std::iter::once(Path::new("tools")).chain(self.exposed.iter().map(PathBuf::as_path))
     }
 
     /// The stable entry points: what each exposed directory holds directly.
@@ -69,25 +65,6 @@ impl Version {
     }
 }
 
-/// Write the build limits where vessels' variables name them. They lie beside the versions, not in
-/// one: `current` may come to name a version of an older release, which would have none, and a
-/// vessel's builds need them still.
-fn write_build_limits(root: &Path) -> io::Result<()> {
-    let directory = root.join(rust_build_limits::DIRECTORY);
-    fs::create_dir_all(&directory)?;
-    for (script, contents) in rust_build_limits::SCRIPTS {
-        let destination = directory.join(script);
-        if fs::read(&destination).is_ok_and(|held| held == contents.as_bytes()) {
-            continue;
-        }
-        let staged = directory.join(".next");
-        fs::write(&staged, contents)?;
-        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
-        fs::rename(staged, destination)?;
-    }
-    Ok(())
-}
-
 /// How an entry point at `link` (relative to where the tools are published) names the current version.
 fn current_from(link: &Path) -> PathBuf {
     let depth = link.parent().map_or(0, |parent| parent.components().count());
@@ -106,7 +83,6 @@ pub fn publish(root: &Path, version: &Version) -> io::Result<PathBuf> {
         version.write(&staging)?;
         fs::rename(&staging, &target)?;
     }
-    write_build_limits(root)?;
     let links = version.entry_points();
     for path in &links {
         fs::create_dir_all(root.join(path).parent().expect("an entry point has a parent"))?;
@@ -356,11 +332,6 @@ mod tests {
         write_source(&source, b"new");
         assert_ne!(publish(&root, &version(&source)).unwrap(), first);
         assert_eq!(fs::read(root.join("bin/flotilla")).unwrap(), b"new");
-        for (script, contents) in rust_build_limits::SCRIPTS {
-            let script = root.join(rust_build_limits::DIRECTORY).join(script);
-            assert_eq!(fs::read_to_string(&script).unwrap(), contents);
-            assert_eq!(fs::metadata(script).unwrap().permissions().mode() & 0o777, 0o755);
-        }
     }
 
     // #3874 acceptance: a tool and a companion tree added only to the
@@ -390,6 +361,24 @@ mod tests {
         assert!(fs::symlink_metadata(root.join("bin/extra")).is_err(), "retired entry point removed");
         assert!(fs::symlink_metadata(root.join("share/extra/data")).is_err(), "retired companion removed");
         assert_eq!(fs::read(root.join("bin/cleat")).unwrap(), b"tools");
+    }
+
+    // Releases until #5004 published a folder of Cargo limits beside the versions. Containers they
+    // made still mount it, and their variables name its rustc wrapper, so it must stay.
+    #[test]
+    fn an_earlier_releases_build_limits_stay_for_the_containers_that_mount_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("provider");
+        let source = temp.path().join("source");
+        write_source(&source, b"old");
+        publish(&root, &version(&source)).unwrap();
+        let wrapper = root.join("rust-build-limits/rustc-wrapper");
+        fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        fs::write(&wrapper, b"wrapper").unwrap();
+        write_source(&source, b"new");
+        publish(&root, &version(&source)).unwrap();
+        prune(&root, |_| true).unwrap();
+        assert_eq!(fs::read(wrapper).unwrap(), b"wrapper");
     }
 
     // A publish that fails part way leaves the current version selected and whole, and what it

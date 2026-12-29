@@ -35,9 +35,10 @@ against it when it changes.
 
 ## Build
 
-The C application lives in `native/` (`native/src` and its build scripts); the Rust
-crates (the sidebar core, its C ABI and the ingress) are the root Cargo workspace in
-`crates/`. Builds write to `build/` at the repo root, whichever directory you run them from.
+The C application lives in `native/`; the Rust crates (the sidebar core, its C ABI and the
+ingress) are in `crates/`. Buck2 builds both (`targets.bzl`; `buck2/README.md` at the tree's
+root). `native/build.sh` and `native\build.bat` fetch the pinned Buck2, build a target and put
+it in `build/`, whichever directory you run them from.
 
 On macOS/Linux:
 
@@ -62,15 +63,12 @@ native\build wheelhouse
 native\run_tests
 ```
 
-`native/build.bat` builds the tree's Cargo workspace, including `cleat\` and
-`jackstay\` (the default `..\cleat` and `..\jackstay` are the tree's own; override with `WHEELHOUSE_CLEAT_DIR` /
-`WHEELHOUSE_JACKSTAY_DIR`) and copies their DLLs, including
-`ghostty-vt.dll`, next to the executable. Cleat's default `ghostty-vt` feature needs
-`tools\prepare-ghostty-vt.ps1` run in the Cleat checkout first. `native\run_tests` runs the
+`native\build` puts `wheelhouse.exe` in `build\` with the files it loads: `ghostty-vt.dll`,
+`conpty.dll` and `OpenConsole.exe`. `native\run_tests` runs the
 sidebar, scroll-region, preview, tooltip, panel and terminal-glyph diagnostics, each with
 throwaway `--user`/`--project` files. Colour emoji come from Segoe UI Emoji; the
 terminal-glyph diagnostic fails, naming the missing family, on a host without it.
-After `native\build wheelhouse meta`, `python tools/check-generated.py` fails if committed
+After `native\build meta`, `python tools/check-generated.py` fails if committed
 metagen output is stale.
 
 Windows CI runs `buck2 test //wheelhouse:`: the checks against the built app
@@ -78,9 +76,8 @@ Windows CI runs `buck2 test //wheelhouse:`: the checks against the built app
 locally (see `ci/README.md`).
 
 Terminal panes on Windows need Cleat's bundled ConPTY: the inbox ConPTY drops Kitty
-graphics. `native/build.bat` runs the Cleat checkout's `tools\prepare-conpty.ps1`, which fetches
-and verifies the package pinned in Cleat's `tools\conpty.toml` on first use. It then copies
-`conpty.dll`, `OpenConsole.exe` and `conpty-LICENSE.txt` next to `wheelhouse.exe`. Cleat
+graphics. The build puts the pinned `conpty.dll`, `OpenConsole.exe` and `conpty-LICENSE.txt`
+(`//cleat:conpty`) next to `wheelhouse.exe`. Cleat
 uses them only from the executable's directory, and only when both binaries are there.
 `tools\check-windows-conpty.ps1` opens an in-process pane and checks that it runs under
 that `OpenConsole.exe`. Pass `-Expect inbox` to run it with `CLEAT_CONPTY=inbox`, which
@@ -91,7 +88,9 @@ The executable is `build/wheelhouse` (`build/wheelhouse.exe` on Windows). Build 
 
 Internal source names and existing configuration storage still use `uishell`.
 
-The native-build CI workflow builds against the tree's own `cleat/` and `jackstay/`. It builds on macOS and Windows with Ghostty and on Linux with Cleat’s no-VT variant, runs the UI diagnostics and the Jackstay session acceptance on all three, and on Windows checks that committed metagen output is current and that an in-process pane runs under the bundled ConPTY. The Core workflow runs `cargo test` for wheelhouse's packages (and those affected by a change) on Linux, macOS and Windows. On Windows, the tests with known Windows failures are ignored, and each ignore names its issue. Ghostty on Linux is not covered by these jobs. Local builds use the tree's `cleat/` and `jackstay/`, which are the same commit as `wheelhouse/`, so a Cleat change and its Wheelhouse change land in one PR; Cleat builds only while its provider ABI matches the one `native/src/uishell/uishell_terminal_provider.h` requires. A new UI diagnostic goes in `ci/ui-diagnostics.toml`.
+`buck2.yml` builds and tests the app on Linux, macOS and Windows for each pull request that can
+affect it. The app, `cleat/` and `jackstay/` are one commit, so a Cleat change and its Wheelhouse
+change land in one PR. A new UI diagnostic goes in `ci/ui-diagnostics.toml`.
 
 ## Terminal hyperlinks
 
@@ -105,9 +104,7 @@ policy, Cleat requirements, and interactive validation steps.
 **Open Jackstay Source** opens a video panel with optional keyboard and pointer
 input, on Windows, macOS and Linux. Sources are named by Local Endpoint (ADR 0011):
 a named pipe on Windows, a Unix socket elsewhere. The consumer session is Jackstay's,
-built into the core library behind Wheelhouse's `wh_js_*` facade; builds read
-Jackstay's C headers from the tree's `jackstay/` (`../jackstay`;
-`WHEELHOUSE_JACKSTAY_DIR` overrides it). See [Jackstay views](docs/design/jackstay-view.md)
+built into the core library behind Wheelhouse's `wh_js_*` facade. See [Jackstay views](docs/design/jackstay-view.md)
 for endpoint configuration, focus behaviour and acceptance checks.
 
 ## Web views
@@ -247,7 +244,7 @@ or focuses its own workspace. Close it with the toolbar control to make the
 example available again. The facts and status in this fixture are examples,
 not live git or Flotilla information.
 
-The sidebar core (`crates/wheelhouse-core`), its C ABI (`crates/wheelhouse-ffi`, C ABI 20) and the ingress (`crates/wheelhouse-ingress`) are members of this repo's Cargo workspace, with the lockfile at the root. Their Cargo output goes to `target/` unless `CARGO_TARGET_DIR` (or `WHEELHOUSE_ANDAMENTO_TARGET_DIR`) says otherwise. The build explicitly selects the native Rust target rather than the core's WASM default. The browser binding (`crates/wheelhouse-wasm`) is a member too; the page that uses it is in `web/` (`pnpm install`, then `pnpm dev` to run it or `pnpm test` for its browser test). The multi-terminal resource list lives in `data/sidebar/resources.json`, with the primary first. This is host-side fixture data; dynamic terminal resource discovery and updates are not implemented yet. Fixture inputs live in `data/sidebar/`; the build embeds them into the executable.
+The sidebar core (`crates/wheelhouse-core`), its C ABI (`crates/wheelhouse-ffi`, C ABI 20) and the ingress (`crates/wheelhouse-ingress`) are Buck targets of this project, linked into the app. The browser binding is `crates/wheelhouse-wasm`; the page that uses it is in `web/` (`pnpm install`, then `pnpm dev` to run it or `pnpm test` for its browser test). The multi-terminal resource list lives in `data/sidebar/resources.json`, with the primary first. This is host-side fixture data; dynamic terminal resource discovery and updates are not implemented yet. Fixture inputs live in `data/sidebar/`; the build embeds them into the executable.
 
 On macOS (or Linux with a display), run the native workspace bridge checks with:
 
@@ -361,11 +358,9 @@ layouts are retained.
 
 `WHEELHOUSE_BIN` selects an existing binary and skips the build. `WHEELHOUSE_SIDEBAR_CONFIG` overrides the KDL
 template. `WHEELHOUSE_GIT_WATCHER_BIN` selects an existing watcher and skips its build;
-otherwise the launcher builds the native target of the workspace's `wheelhouse-git-watcher`
-crate. `--no-build` reuses both binaries, and `--no-git` omits the watcher entirely. The
+otherwise the launcher builds it (`native/build.sh watcher`). `--no-build` reuses both binaries, and `--no-git` omits the watcher entirely. The
 launcher defaults to debug builds; for release `--no-build` use `WHEELHOUSE_BIN` and
-`WHEELHOUSE_GIT_WATCHER_BIN` to select the release binaries. Normal `WHEELHOUSE_CLEAT_*`
-build overrides also apply.
+`WHEELHOUSE_GIT_WATCHER_BIN` to select the release binaries.
 
 `python3 tools/test-native-sidebar.py /path/to/libwheelhouse_ffi.dylib` (or `.so`) checks
 the hierarchy, opening capability, and shared Open/Focus identity through the real C

@@ -11,11 +11,10 @@ porthole launching cleat/agents with remote attachment remain #118.
 
 ## Run and validate
 
-Build from a Windows PowerShell with Rust/MSVC installed:
+Build from a Windows PowerShell with Rust/MSVC installed, after `buck2/fetch-tools.sh` in Git Bash:
 
 ```powershell
-cargo build --workspace --locked
-cargo build -p porthole-adapter-windows --example desktop_fixture --locked
+powershell -NoProfile -File scripts\build-windows.ps1
 Get-Process -Id $PID | Select-Object Id, SessionId
 Get-Process explorer | Select-Object Id, SessionId
 powershell -NoProfile -File scripts\manual-windows-smoke.ps1
@@ -176,8 +175,8 @@ capture runs inside portholed, which already lives in the interactive session.
 Evidence, including the human-coordinated lock and RDP check, is in
 [2026-09-25-windows-native-capture-evidence.md](2026-09-25-windows-native-capture-evidence.md).
 `scripts/windows-native-capture-smoke.ps1` repeats the live check against an
-isolated daemon, and `cargo test -p portholed --lib native_session_windows --
---ignored` runs the injected lock, disconnect and device-loss test on an
+isolated daemon, and `buck2 run //porthole:portholed-unittest --
+native_session_windows --ignored` runs the injected lock, disconnect and device-loss test on an
 interactive desktop.
 
 Windows enforces session/desktop and integrity restrictions per operation.

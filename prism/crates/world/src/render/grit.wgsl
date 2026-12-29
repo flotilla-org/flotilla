@@ -104,8 +104,18 @@ fn place(@builtin(global_invocation_id) g:vec3u) {
         // No holes during a seek. Transient construction doesn't evict a hot tile.
         model=grain(info.cell.xy,level);
     }
+    // Shortest arc from world up to the support normal. Keep cached
+    // shapes local, since the same cell can acquire a different slope.
+    let tilt=unpack2x16snorm(bitcast<u32>(info.cell.w));
+    let q=normalize(vec4f(tilt.y,0.,-tilt.x,1.));
     for(var v=0u;v<20u;v++){
         var vertex=model[v];
+        if info.cell.w!=0 {
+            let p=vertex.p.xyz;
+            let n=vertex.n.xyz;
+            vertex.p=vec4f(p+2.*cross(q.xyz,cross(q.xyz,p)+q.w*p),25.);
+            vertex.n=vec4f(n+2.*cross(q.xyz,cross(q.xyz,n)+q.w*n),vertex.n.w);
+        }
         vertex.p=vec4f(info.centre.xyz+info.centre.w*vertex.p.xyz,25.);
         vertices[g.x*20+v]=vertex;
     }

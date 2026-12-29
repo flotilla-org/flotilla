@@ -2,7 +2,7 @@
 //! were when the core took them over (#516), behind the core's own types,
 //! so that the equivalence tests (tests/) can apply each edit to both and
 //! compare. The C is native/src/shell/tests/arrangement_oracle.c, built by
-//! build.rs on Linux and macOS (where CI runs `cargo test`); elsewhere this
+//! build.rs on Linux and macOS; elsewhere this
 //! crate is empty.
 //!
 //! Tabs are numbers from 1. Every call holds one lock: the oracle keeps its

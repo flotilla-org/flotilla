@@ -1,0 +1,68 @@
+{
+ "key_wide": {
+  "w": 1344,
+  "h": 768,
+  "seed": 3,
+  "text": "Cinematic night view of a huge circular pit inside a grassy earthwork ring in Ireland, ringed by carved standing stones. The floor of the pit is a solid living carpet of thousands of small black pigs packed shoulder to shoulder, orange firelight blazing up through the cracks between them from a bottomless burning shaft below. Two duellists in tall bronze Celtic masks and heavy hide cloaks stand on the backs of the pigs facing each other. One points and a ring of burning tally strokes hangs in the air, the ground beneath the other bursting open in a geyser of sparks and fire. Deep teal moonlit sky, volumetric smoke, embers, dramatic low key lighting, stylised game key art, painterly but detailed."
+ },
+ "key_fall": {
+  "w": 1344,
+  "h": 768,
+  "seed": 5,
+  "text": "Looking down a colossal circular stone shaft glowing white-gold at the bottom, a masked figure in a hide cloak falling away from the camera with arms spread, carved spiral stone ledge crowded with small black pigs with glowing eyes, streams of embers rushing upwards, green-blue will-o-the-wisp magic spiralling around the falling figure, stylised game key art, painterly but detailed, dramatic light."
+ },
+ "pig": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 2,
+  "text": "A small stocky wild black piglet boar standing squarely on four separated legs, ragged bristle crest along its spine, long snout, pointed ears, short tusks, coal-black hide with thin glowing ember-orange cracks along its flanks. Single object, centred, whole object in frame with a margin, three-quarter view from slightly above, plain pure white background, soft even studio lighting, no cast shadow, no reflection, no text. Stylised hand-painted 3D game character render."
+ },
+ "saffron": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 4,
+  "text": "Full body Iron Age Irish sorcerer duellist standing upright in a relaxed A-pose, arms held away from the body at forty-five degrees, legs slightly apart, facing the camera. Tall smooth bronze mask with La Tene spiral engraving and narrow eye slits, tall boar-bristle crest, saffron-yellow wool tunic to the knee with woven border, short boar-hide mantle on the shoulders, bronze torc and arm rings, bare forearms with dark woad spirals, leather wrapped boots. Empty hands. Single character, centred, whole body in frame with a margin, front view, plain pure white background, soft even studio lighting, no cast shadow, no text. Stylised hand-painted 3D game character render."
+ },
+ "woad": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 6,
+  "text": "Full body Iron Age Irish sorcerer duellist standing upright in a relaxed A-pose, arms held away from the body at forty-five degrees, legs slightly apart, facing the camera. Pale silver mask shaped like a solemn long face with spiral engraving and round eye holes, two curved bronze horns, deep woad-blue wool tunic to the knee with woven border, short grey raven-feather mantle on the shoulders, silver torc and arm rings, leather wrapped boots. Empty hands. Single character, centred, whole body in frame with a margin, front view, plain pure white background, soft even studio lighting, no cast shadow, no text. Stylised hand-painted 3D game character render."
+ },
+ "stone_a": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 1,
+  "text": "A tall weathered prehistoric Irish standing stone, narrow and slightly leaning, carved with large deep triple spirals and concentric circles, patches of lichen and moss, chipped edges. Single object, centred, whole object in frame with a margin, three-quarter view, plain pure white background, soft even studio lighting, no cast shadow, no ground, no text. Stylised hand-painted 3D game prop render."
+ },
+ "stone_b": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 8,
+  "text": "A broad squat weathered prehistoric standing stone with a rough broken top, one corner edge cut with a single long column of plain short parallel straight notches like tally marks, moss at the base, lichen, chipped grey rock. No letters, no writing. Single object, centred, whole object in frame with a margin, three-quarter view, plain pure white background, soft even studio lighting, no cast shadow, no ground, no grass, no text. Stylised hand-painted 3D game prop render."
+ },
+ "kerb": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 3,
+  "text": "A long low horizontal prehistoric Irish passage-tomb kerbstone, rounded boulder shape three times wider than tall, whole front face carved with flowing spirals and lozenges, weathered grey stone with moss. Single object, centred, whole object in frame with a margin, three-quarter view from slightly above, plain pure white background, soft even studio lighting, no cast shadow, no ground, no text. Stylised hand-painted 3D game prop render."
+ },
+ "spear": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 2,
+  "text": "A short heavy throwing spear lying diagonally, dark twisted blackthorn shaft, long leaf-shaped bronze head with spiral engraving, red wool binding and two small feathers. Single object, centred, whole object in frame with a margin, plain pure white background, soft even studio lighting, no cast shadow, no text. Stylised hand-painted 3D game prop render."
+ },
+ "wall": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 7,
+  "text": "Seamless tileable texture of an ancient dry stone wall, long flat dark grey stones in irregular horizontal courses, deep black gaps, roots and soot stains, some stones carved with small spirals, flat front view, even lighting, hand-painted game texture, no perspective."
+ },
+ "turf": {
+  "w": 1024,
+  "h": 1024,
+  "seed": 9,
+  "text": "Seamless tileable top-down texture of rough short Irish grass, clover and moss with small stones and bare trampled earth patches, flat even lighting, hand-painted game texture, no perspective."
+ }
+}

@@ -246,6 +246,13 @@ Spine none(){
     s.a=float3(0.,.3,0.); s.b=s.a; s.c=s.a; s.ra=0.; s.rb=0.; s.bulge=0.; s.mat=LIMB; s.weight=0.;
     return s;
 }
+// The lamp lives in its owner's mouth. The same suspension point drives
+// the hanging body, its pool on the roof and the reflected yawn.
+float3 lamp(Level L){
+    let w=caught(L.beat.y-1.75);
+    let sway=.018*sin(L.beat.x*PI*12./SECONDS)+.05*L.beat.z;
+    return float3(sway,.548+.02*(L.body.x-1.)-.012*w,-.265+.4*sway);
+}
 Spine spine(uint l,uint j){
     let L=levels[l];
     let k=kind(l);
@@ -302,10 +309,9 @@ Spine spine(uint l,uint j){
     }else if(j==8u||j==9u){
         // The moon hangs by a thread from the roof.
         let w=caught(L.beat.y-1.75);
-        let sway=.018*sin(L.beat.x*PI*12./SECONDS)+.05*L.beat.z;
+        let c=lamp(L);
         let roof=float3(0.,.86*lerp(1.,L.body.x,.9),-.26);
-        let c=float3(sway,.548+.02*(L.body.x-1.)-.012*w,-.265+.4*sway);
-        if(j==8u){s.a=roof; s.b=(roof+c)*.5+float3(-.4*sway,0.,0.); s.c=c; s.ra=.034; s.rb=.013; s.mat=STALK;}
+        if(j==8u){s.a=roof; s.b=(roof+c)*.5+float3(-.4*c.x,0.,0.); s.c=c; s.ra=.034; s.rb=.013; s.mat=STALK;}
         else{s.a=c-float3(0.,.046+.012*w,0.); s.c=c+float3(0.,.046+.02*w,0.); s.b=c; s.bulge=.046*(1.-.12*w); s.mat=DROP;}
     }else return none();
     return s;
@@ -504,7 +510,14 @@ float3 night(uint l,uint mat,float4 at,float3 q){
     if(mat==UPPER) return hex(n.cloud);
     if(mat==DROP){
         let e=float3(sin(PI*at.x)*cos(at.y),-cos(PI*at.x),sin(PI*at.x)*sin(at.y));
-        return e.z>.1?borrowed(hex(n.moon),hex(n.ink),deep,e.xy*1.05,at.z):hex(n.moon);
+        // A cut-paper crescent and three dimples leave room for the face.
+        let gold=hex(n.moon);
+        let ochre=lerp(gold,hex(n.hill),.43);
+        let rim=edge(.92-length(e.xy-float2(.18,.16)));
+        let dimple=min(length(e.xy-float2(-.56,-.36))-.102,
+                   min(length(e.xy-float2(-.37,-.50))-.055,length(e.xy-float2(.46,.59))-.073));
+        let paper=lerp(gold,ochre,max(.78*rim,edge(dimple)));
+        return e.z>.1?borrowed(paper,hex(n.ink),deep,e.xy*1.05,at.z):paper;
     }
     if(mat==STALK) return hex(n.sky);
     if(mat==STEM) return hex(n.ink);
@@ -629,6 +642,36 @@ float4 ink(Surface o):SV_Target{
         dayC=lerp(base,base*float3(.78,.50,.66),(mat==LINING?0.:shade));
         nightC=night(l,mat,o.at,o.q);
         if(mat==LOWER||mat==BUD||mat==TONGUE) nightC=lerp(nightC,nightC*.60+hex(n0.ink)*.35,shade);
+    }
+    // Moonlight on the back wall, in layers of flat ink. On the way
+    // back from the moon the yawn lights each crown at its own distance.
+    if(bright<1.&&mat!=STALK&&mat!=DROP){
+        let L=levels[l];
+        let delta=lamp(L)-o.q;
+        let span=length(delta);
+        let gold=hex(n0.moon);
+        let delay=L.beat.y-1.75;
+        if(mat==LINING){
+            let pool=span-.025*caught(delay);
+            let band=1.-smoothstep(.153,.158,pool);
+            let border=1.-smoothstep(.177,.182,pool);
+            let stipple=saturate(.5+(.29-dot2)/wd);
+            let paper=.068*band+.042*border*stipple;
+            nightC=lerp(nightC,gold,paper);
+        }else{
+            let fromLamp=roll(delta/max(span,.0001),L.spin.xy);
+            let incidence=dot(fromLamp,n);
+            let wave=saturate(caught(delay-2.4*span));
+            let facing=saturate(dot(n,view));
+            let gleam=smoothstep(.41,.49,incidence+.19*wave);
+            let rim=1.-smoothstep(.19+.28*wave,.27+.28*wave,facing);
+            let volume=saturate(.5+(.34-dot2)/wd);
+            let bounce=1./(1.+6.*span*span);
+            let amount=gleam*rim*(.48+.21*volume+.29*wave);
+            // Keep the path legible as the wake crosses the ground.
+            let wash=mat==TONGUE?.10*max(0.,incidence)*wave:0.;
+            nightC=lerp(nightC,gold,bounce*(amount+wash));
+        }
     }
     var c=lerp(nightC,dayC,bright);
     // Dawn arrives in four flat bands ahead of the light itself.

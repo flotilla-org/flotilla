@@ -68,7 +68,7 @@ The coder writes `responses.json`. Every finding needs exactly one response:
 
 ```json
 [
-  {"name": "cargo test --workspace --locked", "outcome": "passed"},
+  {"name": "buck2 test //flotilla:flotilla-crew-unittest", "outcome": "passed"},
   {"name": "visual inspection", "outcome": "failed", "details_url": "https://example.test/run/1"}
 ]
 ```

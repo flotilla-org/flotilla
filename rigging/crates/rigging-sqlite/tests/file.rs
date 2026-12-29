@@ -164,14 +164,34 @@ fn a_store_is_this_accounts_alone() {
 fn a_store_others_could_read_is_made_private() {
     use std::os::unix::fs::PermissionsExt;
     let allow = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("permissions");
+    // With what SQLite keeps beside it, which takes the file's permissions when it is made.
+    let all_private = |path: &Path| {
+        let files = everything(path);
+        assert_eq!(files.len(), 3, "the store, its log and the log's index: {:?}", fs::read_dir(path.parent().expect("directory")));
+        files.iter().for_each(|(file, _)| assert_private(file));
+    };
     let (_directory, path) = place();
     let directory = path.parent().expect("directory");
     drop(open(&path, &LOG).expect("open"));
     allow(&path, 0o644);
     allow(directory, 0o755);
-    open(&path, &LOG).expect("open");
-    assert_private(&path);
+    let db = open(&path, &LOG).expect("open");
     assert_private(directory);
+    all_private(&path);
+    add(&db, "a").expect("write");
+    all_private(&path);
+
+    // The log of a process that died, its last write still in it.
+    let (_other, left) = place();
+    fs::create_dir(left.parent().expect("directory")).expect("directory");
+    for suffix in ["", "-wal"] {
+        let name = |path: &Path| PathBuf::from(format!("{}{suffix}", path.display()));
+        fs::copy(name(&path), name(&left)).expect("copy");
+        allow(&name(&left), 0o644);
+    }
+    let db = open(&left, &LOG).expect("open");
+    all_private(&left);
+    assert_eq!(count(&db), 1);
 }
 
 /// One from before this crate, in SQLite's older mode, which another process is reading.
@@ -237,10 +257,16 @@ fn a_refused_files_log_is_left_too() {
         fs::copy(name(&path), name(&left)).expect("copy");
     }
     let log = PathBuf::from(format!("{}-wal", left.display()));
-    let before = (fs::read(&left).expect("read"), fs::read(&log).expect("read"));
-    assert!(!before.1.is_empty());
+    #[cfg(unix)]
+    for path in [&left, &log] {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).expect("permissions");
+    }
+    let now = || [&left, &log].map(|path| (fs::read(path).expect("read"), fs::metadata(path).expect("metadata").permissions()));
+    let before = now();
+    assert!(!before[1].0.is_empty());
     assert!(matches!(open(&left, &LOG), Err(Error::Later { found: 3, .. })));
-    assert!((fs::read(&left).expect("read"), fs::read(&log).expect("read")) == before, "changed");
+    assert!(now() == before, "changed");
 }
 
 #[test]

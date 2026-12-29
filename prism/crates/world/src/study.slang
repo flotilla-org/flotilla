@@ -11,10 +11,15 @@ float meld(float a, float b, float k) {
 }
 
 // Pinch and roll three pairs of lobes around the long axis.
-float porcelain(float3 p, Patch c) {
+float3 slipFrame(float3 p, Patch c) {
     float t = c.beat;
     p.xz = rotate(p.xz, t*.41 + p.y*(1.35+.52*sin(.63*t)+.48*c.tension));
     p.y *= 1.06 + .085*c.swell;
+    return p;
+}
+float porcelain(float3 p, Patch c) {
+    float t = c.beat;
+    p = slipFrame(p,c);
     float r = .32 + .085*c.swell;
     float d = 10.;
     for (int i=-1; i<=1; i++) {
@@ -29,14 +34,14 @@ float porcelain(float3 p, Patch c) {
 }
 
 // A torsion spring folded into repeating octahedra with diagonal braces.
-float jewels(float3 p, Patch c) {
+float2 setting(float3 p, Patch c) {
     float t = c.beat;
     p.xz = rotate(p.xz, .32*t + p.y*(.72 + .28*cos(t*.52)+.5*c.tension));
     p.y += .09*sin(5.*p.z + 3.14159*t);
     p.y /= 1. - .12*c.swell;
-    float bound = abs(p.y)-1.29;
+    float end = abs(p.y)-1.14;
     float level = p.y/.38;
-    float row = round(level);
+    float row = clamp(round(level),-3.,3.);
     p.y -= row*.38;
     float a = atan2(p.z,p.x);
     float sector = 2.*3.14159265/9.;
@@ -44,10 +49,17 @@ float jewels(float3 p, Patch c) {
     p.x -= .47 + .066*cos(level*1.6-1.35*t)+.099*c.swell;
     p = abs(p);
     float gem = (p.x+p.y+p.z - (.106+.045*c.swell+.037*cos(2.*row+t)))*.57735;
-    float wire = min(min(length(p.xy),length(p.xz)),length(float2(p.x,(p.y-p.z)*.707)));
-    return max(bound,min(gem,wire-.009));
+    // One continuous hoop per row. The axial supports terminate inside
+    // the end stones. Keep the whole gem, even at maximum compression.
+    float brace = min(length(p.xz),length(float2(p.x,(p.y-p.z)*.707)));
+    float wire = min(length(p.xy),max(end,brace))-.011;
+    return float2(gem,wire);
 }
 
+float jewels(float3 p, Patch c) {
+    float2 pair = setting(p,c);
+    return min(pair.x,pair.y);
+}
 
 float field(float3 p, Patch c, bool crystal) {
     return crystal ? jewels(p,c) : porcelain(p,c);
@@ -72,15 +84,33 @@ float3 material(float3 p, float3 ray, Patch c, bool crystal, float3 mist) {
         float3 ink = lerp(float3(.012,.69,.84),float3(1.6,.34,.044),gold);
         float facet = pow(saturate(dot(n,key)*.5+.5),3.);
         col = ink*(.055+.71*facet+rim*1.7+.63*c.glow*ao);
-        col *= .48 + 1.45*smoothstep(-.4,.8,p.z);
+        float2 pair = setting(p,c);
+        if (pair.y < pair.x) {
+            col = float3(.37,.49,.56)*(.09+facet+.42*rim)+ink*.17;
+        } else {
+            float bevel = 1.-smoothstep(.0,.016,abs(pair.x-pair.y));
+            col += float3(.96,.64,.21)*bevel;
+        }
+        col *= .16 + 1.84*smoothstep(-.53,.6,-dot(ray,p));
         col += mist;
     } else {
-        float3 grain = float3(1.,.38,.12);
-        float rings = length(p.xy+float2(.17,.12))+p.z*.22+.044*sin(6.*p.y+c.beat*.52);
-        n = normalize(n+.043*cos(rings*155.)*grain);
+        // Throwing lines follow the rolled clay. Limit the relief where
+        // the projected pitch is too small for the lens.
+        float3 q = slipFrame(p,c);
+        float rings = q.y+.17*q.z+.045*sin(7.*q.x+2.*q.y);
+        float phase = rings*123.+1.2*sin(21.*rings);
+        float3 grain = normalize(float3(.32*cos(7.*q.x+2.*q.y),1.,.17));
+        grain.xz = rotate(grain.xz,-c.beat*.41-p.y*(1.35+.52*sin(.63*c.beat)+.48*c.tension));
+        float resolve = saturate(-dot(ray,n)*1.7-.18);
+        n = normalize(n+grain*(.043*cos(phase)*resolve+.045*sin(rings*31.)));
         float light = saturate(.53+.56*dot(n,key));
         float3 clay = lerp(float3(.27,.006,.137),float3(1.62,.52,.21),light*light);
+        float slip = smoothstep(.26,.72,sin(8.*rings+.95*sin(4.*q.x-3.*q.z)));
+        clay = lerp(clay,float3(1.22,.73,.46)*(.17+.92*light),slip*.46);
+        clay *= 1.+.028*resolve*sin(phase);
         col = clay*(.19+.93*light)*(.14+.92*ao);
+        float glaze = pow(saturate(dot(reflect(ray,n),normalize(float3(-.28,.95,-.22)))),6.);
+        col += float3(.84,.52,.29)*glaze*ao*(.35+.44*slip);
         col += float3(.09,.64,1.15)*rim*(.33+c.glow);
     }
     float3 r = reflect(ray,n);
@@ -111,17 +141,23 @@ StudySample study(float4 position:SV_Position, uint sample:SV_SampleIndex) {
     float3 bg = crystal ? float3(.001,.004,.014) : float3(.022,.006,.032);
     bg += (crystal ? float3(.0,.072,.082) : float3(.19,.024,.01))
         * exp(-1.5*length(uv+float2(.5,-.66)));
-    float distance = length(ro)-1.65;
+    // Closest approach to the twist axis origin. The 1.65 envelope
+    // includes the displaced crowns and the decaying lattice halo.
+    float nearest = -dot(ro,ray);
+    float3 foot = ro+nearest*ray;
+    float span2 = 1.65*1.65-dot(foot,foot);
+    float halfChord = sqrt(max(0.,span2));
+    float distance = nearest-halfChord;
     float aura = 0.;
     float3 p = ro;
     bool hit = false;
-    for (int i=0;i<(crystal ? 160 : 100);i++) {
+    for (int i=0;span2>=0. && i<(crystal ? 160 : 100);i++) {
         p = ro + distance*ray;
         float d = field(p,c,crystal);
         if (d < .001) { hit = true; break; }
         if (crystal) aura += exp(-48.*d)*d;
         distance += d*(crystal ? .46 : .58);
-        if (distance > length(ro)+1.65) break;
+        if (distance > nearest+halfChord) break;
     }
     float3 mist = aura*float3(.02,.39,.57)*(.7+c.glow);
     StudySample result;

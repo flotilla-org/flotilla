@@ -6,7 +6,7 @@ reference set. It needs a Metal or Vulkan adapter, and no window or display.
 From the repository root:
 
 ```sh
-cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-visual
+buck2 run -c flotilla.release=true //prism:prism-world--performance-example-visual -- /tmp/prism-visual
 ```
 
 The directory must not already hold a run. It receives
@@ -32,11 +32,18 @@ Run the command on both, copy `reduced/` from the first to the second, and
 name it there:
 
 ```sh
-cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-card --reference /tmp/from-the-mac/reduced
+buck2 run -c flotilla.release=true //prism:prism-world--performance-example-visual -- /tmp/prism-card --reference /tmp/from-the-mac/reduced
 ```
 
 To replace the reference set in `reference/`, copy `reduced/` over it after
 looking at the images. `adapter.txt` in the set says what drew it.
+
+The six `studies-*` images were drawn on Apple M4 with Metal. They cover
+the twisted slip lines in Clay and the end stones of Lattice at three poses.
+For changes to the spring, check that the top and bottom hoops connect,
+no wire projects beyond an end stone and the backs of the hoops remain
+distinct from the near links. The original Vulkan attribution in
+`adapter.txt` does not apply to this subset.
 
 ## The limits
 

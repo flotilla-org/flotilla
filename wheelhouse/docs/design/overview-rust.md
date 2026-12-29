@@ -36,9 +36,9 @@ call them ship separately. No new view or preference is enabled here.
 Run these from the repository root.
 
 ```sh
-cargo test --locked -p wheelhouse-core --lib overview
-cargo test --locked -p wheelhouse-core --test allocations -- --nocapture
-cargo test --locked -p wheelhouse-ffi --test overview_allocations -- --nocapture
+buck2 run //wheelhouse:wheelhouse-core-unittest -- overview
+buck2 run //wheelhouse:wheelhouse-core-test-allocations -- --nocapture
+buck2 run //wheelhouse:wheelhouse-ffi-test-overview_allocations -- --nocapture
 ```
 
 The adapter test uses a two-workspace sidebar and the ordinary frame API.

@@ -1,18 +1,19 @@
 """Wheelhouse's native app under Buck2 (#4944); the generated BUCK calls `targets()`.
 
     //wheelhouse:wheelhouse          the native app (Linux, macOS, Windows)
-    //wheelhouse:wheelhouse-release  the same, its C optimised as native/build.sh's `release`
+    //wheelhouse:wheelhouse-release  the same, its C optimised
                                      (with -c flotilla.release=true, its Rust too)
+    //wheelhouse:wheelhouse-prism  the app with the optional Prism client (macOS);
+                                   -pages, -controls and -pages-controls add its optional parts
     //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned and without Tender
                                      (native/package-mac.sh finishes it)
     //wheelhouse:wheelhouse-windows  wheelhouse.exe with the bundled ConPTY beside it
     //wheelhouse:metagen-out         metagen's generated sources
     //wheelhouse:shaders             tools/generate-shaders.py's outputs
 
-native/build.sh and native/build.bat build the same app with Cargo; they stay
-until Buck has run beside them for a while. The Rust crates (wheelhouse-ffi,
-cleat, jackstay, ...) link into the executable as Rust libraries rather than
-as the DLLs and shared objects the scripts build.
+native/build.sh and native/build.bat build these targets into build/. The Rust
+crates (wheelhouse-ffi, cleat, jackstay, ...) link into the executable as Rust
+libraries.
 """
 
 load(":checks.bzl", "checks")
@@ -23,6 +24,9 @@ STAGE = "$(exe //buck2:stage)"
 
 # The commit the app reports (BUILD_GIT_HASH), from -c flotilla.tree_commit=.
 TREE_COMMIT = read_config("flotilla", "tree_commit", "") or "unknown"
+
+# Extra C compiler flags for one build (native/build.sh's WHEELHOUSE_CFLAGS).
+EXTRA_CFLAGS = read_config("wheelhouse", "cflags", "").split()
 
 # A Linux host whose X11, GL, FreeType and Wayland development files are
 # unpacked under a directory rather than installed in /usr names it here.
@@ -36,7 +40,7 @@ def native_tree(files, overrides = {}):
     tree.update(overrides)
     return tree
 
-# native/build.sh's gcc_common, less its -I flags.
+# gcc's flags for the app's C.
 GCC_FLAGS = [
     "-g",
     "-D_GNU_SOURCE",
@@ -56,7 +60,7 @@ GCC_FLAGS = [
     "-Dgnu_printf=printf",
 ]
 
-# native/build.sh's clang_common, less its -I flags.
+# clang's.
 CLANG_FLAGS = [
     "-g",
     "-D_GNU_SOURCE",
@@ -83,7 +87,7 @@ CLANG_FLAGS = [
     "-Dgnu_printf=printf",
 ]
 
-# native/build.bat's cl_common, less its /I flags.
+# cl.exe's.
 MSVC_FLAGS = ["/nologo", "/FC", "/Z7", "/Zc:preprocessor", "/utf-8"]
 
 def _hash_flags(prefix):
@@ -92,19 +96,27 @@ def _hash_flags(prefix):
         '{}DBUILD_GIT_HASH_FULL="{}"'.format(prefix, TREE_COMMIT),
     ]
 
-# Debug, as the scripts build without `release`.
+# The default build.
 DEBUG_FLAGS = select({
     "DEFAULT": ["-O0", "-DBUILD_DEBUG=1"],
     "prelude//os:windows": ["/Od", "/Ob1", "/DBUILD_DEBUG=1"],
 })
 
-# The scripts' `release`: their C optimised. Build it with
-# `-c flotilla.release=true` (toolchains/BUCK) for the Rust libraries' release
-# profile too, as native/build.sh's `release` builds them with `--release`.
+# The release build's C. Build it with `-c flotilla.release=true` (toolchains/BUCK)
+# for the Rust libraries' release profile too, as native/build.sh's `release` does.
 RELEASE_FLAGS = select({
     "DEFAULT": ["-O2", "-DBUILD_DEBUG=0"],
     "prelude//os:windows": ["/O2", "/DBUILD_DEBUG=0"],
 })
+
+# The app with the optional Prism client, by the parts it adds: its C flags. Each links
+# wheelhouse-ffi's variant of the same name (VARIANTS, buck2/gen_first_party.py).
+PRISM_APPS = {
+    "prism": ["-DWH_PRISM=1"],
+    "prism-controls": ["-DWH_PRISM=1"],
+    "prism-pages": ["-DWH_PRISM=1", "-DWH_PRISM_PAGES=1"],
+    "prism-pages-controls": ["-DWH_PRISM=1", "-DWH_PRISM_PAGES=1"],
+}
 
 # What Wheelhouse.app runs, beside each other as `flotilla` looks for its
 # siblings; wheelhouse-suite's PROGRAMS are the ones beside wheelhouse.
@@ -123,10 +135,10 @@ MACOS_MINIMUM = "-mmacosx-version-min=13.0"
 
 C_FLAGS = select({
     "DEFAULT": GCC_FLAGS + _hash_flags("-"),
-    # native/build.sh compiles everything as Objective-C on macOS.
+    # macOS compiles everything as Objective-C.
     "prelude//os:macos": CLANG_FLAGS + _hash_flags("-") + ["-x", "objective-c", MACOS_MINIMUM],
     "prelude//os:windows": MSVC_FLAGS + _hash_flags("/"),
-})
+}) + EXTRA_CFLAGS
 
 LINUX_SYSTEM_INCLUDES = (
     ["-isystem", LINUX_SYSROOT + "/usr/include"] if LINUX_SYSROOT else []
@@ -134,7 +146,7 @@ LINUX_SYSTEM_INCLUDES = (
 
 LINUX_LIBS = ["-lpthread", "-lm", "-lrt", "-ldl"]
 
-# native/build.sh's macOS link line.
+# The macOS link line.
 MACOS_LINK_FLAGS = [
     MACOS_MINIMUM,
     "-lpthread",
@@ -322,7 +334,7 @@ def targets():
     )
 
     # The Wayland window manager's protocol code, from the host's protocol XML
-    # and wayland-scanner, as native/build.sh makes it.
+    # and wayland-scanner.
     native.genrule(
         name = "wayland-protocols",
         srcs = ["tools/wayland-include.py"],
@@ -348,27 +360,29 @@ def targets():
     )
 
     # --- the native app -------------------------------------------------------
-    native.cxx_library(
-        name = "rust-c",
-        exported_headers = {
-            "accesskit.h": "crates/wheelhouse-accesskit/include/accesskit.h",
-            "ingress.h": "crates/wheelhouse-ingress/include/ingress.h",
-            "wheelhouse.h": "crates/wheelhouse-ffi/include/wheelhouse.h",
-        },
-        header_namespace = "",
-        exported_deps = [
-            ":wheelhouse-ffi",
-            ":jackstay-libs",
-            ":wheelhouse-ingress",
-            ":wheelhouse-accesskit",
-            ":wheelhouse-git-watcher",
-            "//cleat:cleat-c",
-            "//jackstay:jackstay-c",
-            "//binnacle:binnacle-c",
-        ],
-    )
+    for name, ffi in [("rust-c", ":wheelhouse-ffi")] + [("rust-c-" + prism, ":wheelhouse-ffi--" + prism) for prism in PRISM_APPS]:
+        native.cxx_library(
+            name = name,
+            exported_headers = {
+                "accesskit.h": "crates/wheelhouse-accesskit/include/accesskit.h",
+                "ingress.h": "crates/wheelhouse-ingress/include/ingress.h",
+                "wheelhouse.h": "crates/wheelhouse-ffi/include/wheelhouse.h",
+            },
+            header_namespace = "",
+            exported_deps = [
+                ffi,
+                ":jackstay-libs",
+                ":wheelhouse-ingress",
+                ":wheelhouse-accesskit",
+                ":wheelhouse-git-watcher",
+                "//cleat:cleat-c",
+                "//jackstay:jackstay-c",
+                "//binnacle:binnacle-c",
+            ],
+            target_compatible_with = [] if ffi == ":wheelhouse-ffi" else ["prelude//os:macos"],
+        )
 
-    # data/logo.rc: the executable's icon and manifest (build.bat's rc step).
+    # data/logo.rc: the executable's icon and manifest .
     # link.exe gets the .res itself, as build.bat gives it, not the prelude's
     # windows_resource object: link converts every .res in one cvtres run with
     # the manifest /MANIFEST:EMBED makes, while a cvtres object beside that
@@ -390,7 +404,7 @@ def targets():
         src = "native/src/natvis/base.natvis",
     )
 
-    # The host libraries native/build.sh links, as a dependency so they come
+    # The host's libraries, as a dependency so they come
     # after the objects that use them on ld's left-to-right search.
     native.cxx_library(
         name = "system-libs",
@@ -410,8 +424,7 @@ def targets():
 
     # What Jackstay's Linux backend needs from the host, for every C link of
     # wheelhouse-ffi: Buck builds Jackstay with that backend, and the session
-    # in wheelhouse-ffi reaches its PipeWire shim (native/build.sh's Cargo build
-    # leaves the backend off). --no-as-needed, so the library stays wherever
+    # in wheelhouse-ffi reaches its PipeWire shim. --no-as-needed, so the library stays wherever
     # the link line puts it relative to the Rust archives that use it.
     native.cxx_library(
         name = "jackstay-libs",
@@ -430,7 +443,15 @@ def targets():
         "-Wl,-rpath-link," + LINUX_SYSROOT + "/usr/lib/x86_64-linux-gnu",
     ] if LINUX_SYSROOT else []
 
-    for name, optimisation in [("wheelhouse", DEBUG_FLAGS), ("wheelhouse-release", RELEASE_FLAGS)]:
+    # wheelhouse-prism's overview draws through prism-overview, in Metal.
+    for name, optimisation, rust, compatible in [
+        ("wheelhouse", DEBUG_FLAGS, ":rust-c", []),
+        ("wheelhouse-release", RELEASE_FLAGS, ":rust-c", []),
+    ] + [
+        ("wheelhouse-" + prism + suffix, optimisation + flags, ":rust-c-" + prism, ["prelude//os:macos"])
+        for prism, flags in PRISM_APPS.items()
+        for suffix, optimisation in [("", DEBUG_FLAGS), ("-release", RELEASE_FLAGS)]
+    ]:
         native.cxx_binary(
             name = name,
             srcs = ["buck2/uishell_unity.c", "buck2/shell_embed_unity.c"],
@@ -450,7 +471,8 @@ def targets():
             }),
             # PIC: gcc links a PIE by default.
             link_style = "static_pic",
-            deps = [":rust-c", ":system-libs"],
+            deps = [rust, ":system-libs"],
+            target_compatible_with = compatible,
             visibility = ["PUBLIC"],
         )
 
@@ -482,27 +504,42 @@ def targets():
         target_compatible_with = ["prelude//os:macos"],
     )
 
+    # The process whose frames it shows and whose input it counts, on Jackstay's own library.
+    native.cxx_binary(
+        name = "jackstay-native-source",
+        srcs = ["tools/jackstay-native-source.c"],
+        compiler_flags = ["-Wall", "-Wextra", "-Werror"],
+        linker_flags = select({
+            "DEFAULT": [],
+            "prelude//os:macos": MACOS_LINK_FLAGS,
+        }),
+        link_style = "static_pic",
+        deps = ["//jackstay:jackstay", "//jackstay:jackstay-c"],
+        target_compatible_with = ["prelude//os:macos"],
+    )
+
     # --- Windows: the bundled ConPTY beside the executable ---------------------
     # Cleat loads conpty.dll only from the host executable's directory, and
     # only with OpenConsole.exe beside it; otherwise panes fall back to the
     # inbox ConPTY, which drops Kitty graphics (cleat ADR 0006).
-    native.genrule(
-        name = "wheelhouse-windows",
-        out = "wheelhouse",
-        cmd = " ".join([
-            STAGE,
-            "--put $(location :wheelhouse)=wheelhouse.exe",
-            "--put $(location //cleat:conpty)/runtimes/win-x64/native/conpty.dll=conpty.dll",
-            "--put $(location //cleat:conpty)/build/native/runtimes/x64/OpenConsole.exe=OpenConsole.exe",
-            "--put $(location //cleat:conpty-licence)=conpty-LICENSE.txt",
-            # Cleat links Ghostty's DLL on Windows, as native/build.bat copies it.
-            "--put $(location //cleat/ghostty:ghostty-vt-install[dll])=ghostty-vt.dll",
-            _collect(WINDOWS_APP_FILES),
-            "-- {python} -c pass",
-        ]),
-        target_compatible_with = ["prelude//os:windows"],
-        visibility = ["PUBLIC"],
-    )
+    for suffix in ["", "-release"]:
+        native.genrule(
+            name = "wheelhouse-windows" + suffix,
+            out = "wheelhouse",
+            cmd = " ".join([
+                STAGE,
+                "--put $(location :wheelhouse{})=wheelhouse.exe".format(suffix),
+                "--put $(location //cleat:conpty)/runtimes/win-x64/native/conpty.dll=conpty.dll",
+                "--put $(location //cleat:conpty)/build/native/runtimes/x64/OpenConsole.exe=OpenConsole.exe",
+                "--put $(location //cleat:conpty-licence)=conpty-LICENSE.txt",
+                # Cleat links Ghostty's DLL on Windows, so its DLL goes beside the app.
+                "--put $(location //cleat/ghostty:ghostty-vt-install[dll])=ghostty-vt.dll",
+                _collect(WINDOWS_APP_FILES),
+                "-- {python} -c pass",
+            ]),
+            target_compatible_with = ["prelude//os:windows"],
+            visibility = ["PUBLIC"],
+        )
 
     checks()
     web()

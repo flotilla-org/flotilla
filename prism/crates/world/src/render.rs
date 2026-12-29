@@ -330,6 +330,7 @@ struct Prepared {
     end: u32,
     water: [u32; 2],
     needs_water: bool,
+    water_bounds: Option<Bounds>,
     instances: u32,
     alternate_stations: bool,
     posed: [u32; 2],
@@ -568,6 +569,7 @@ pub struct Renderer {
     host_halo: bool,
     composite: Option<composite::Composite>,
     water_filter: bool,
+    visible_water: bool,
     contour: bool,
     visibility: visibility::Visibility,
     submitted: [u64; 2],
@@ -834,6 +836,11 @@ impl Renderer {
 
     pub fn primary_control_draws(&self) -> u32 {
         self.control_calls
+    }
+
+    /// Enable conservative per-lens planar culling from the next full preparation.
+    pub fn set_water_visibility(&mut self, enabled: bool) {
+        self.visible_water = enabled;
     }
 
     pub fn set_budget(&mut self, device: &Device, queue: &Queue, hz: Option<u32>) -> bool {
@@ -1338,6 +1345,7 @@ impl Renderer {
             composite: None,
             contour: options.contour,
             water_filter: options.water_filter,
+            visible_water: false,
             visibility: Default::default(),
             submitted: [0; 2],
             control_calls: 0,
@@ -1785,6 +1793,7 @@ impl Renderer {
         self.prepare_assemblies(d, q, e, mesh);
         self.prepare_lighting(d, q, mesh);
         self.prepare_pairs(d, q, mesh);
+        let needs_water = self.needs_water(mesh);
         let frame = Prepared {
             shadow,
             shallow: mesh.shallow,
@@ -1798,7 +1807,12 @@ impl Renderer {
             study: mesh.study,
             end: mesh.indices.len() as u32,
             water: [mesh.water_indices.start, mesh.water_indices.end],
-            needs_water: self.needs_water(mesh),
+            needs_water,
+            water_bounds: if self.visible_water && needs_water {
+                plan::water_bounds(mesh, lighting.bend)
+            } else {
+                None
+            },
             instances: mesh.placements.len() as u32,
             alternate_stations: mesh.alternate_stations,
             posed: [mesh.posed.start, mesh.posed.end],
@@ -1838,6 +1852,7 @@ impl Renderer {
                 && self.parts.empty()
         );
         encode(&self.vertices);
+        frame.water_bounds = None;
         frame.sun.time = seconds;
         self.invalidate_resolves();
         self.shadows.invalidate();
@@ -1873,6 +1888,7 @@ impl Renderer {
     fn write_vertices(&mut self, q: &Queue, first: usize, changed: &[crate::Vertex]) {
         if !changed.is_empty() {
             self.rigid_active = false;
+            self.prepared.as_mut().unwrap().water_bounds = None;
             // A partial update can introduce water. Only a full preparation
             // can establish that the remaining vertices are dry again.
             if !self.prepared.as_ref().unwrap().needs_water
@@ -2030,6 +2046,7 @@ impl Renderer {
             end,
             water,
             needs_water,
+            water_bounds,
             instances,
             alternate_stations,
             posed,
@@ -2095,6 +2112,16 @@ impl Renderer {
             _ if reverse => crate::roll_projection(depth::projection(camera, aspect), aspect, roll),
             _ => camera.matrix_with_roll(aspect, roll),
         };
+        // Unknown contributors and GPU-controlled camera transforms keep
+        // the complete capture plan. The full clip includes any cropped lens.
+        let needs_water = needs_water
+            && (anchor.is_some()
+                || !view.is_finite()
+                || water_bounds.is_none_or(|bounds| {
+                    bounds.visible(Vec3::ZERO, Some(view), WaterPass::Direct)
+                })
+                || self.builtins.active().any(|l| l.may_sample_water())
+                || layers.iter().any(|l| l.may_sample_water()));
         let finish = self.finishes[slot];
         let sun = lighting.direction;
         let center = if lighting.shaft[3] > 0. {

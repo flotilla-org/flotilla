@@ -5,10 +5,8 @@ by a test's, so the command routing and UI collaborators stay real.
 
     shell_harness.py docking_integration|state_behaviour|frame_loop OUT
 
-writes the harness's source to OUT; Buck compiles it (targets.bzl's
-docking-integration-harness, state-behaviour-harness and frame-loop-harness),
-and tools/test-docking-integration.py and tools/test-state-behaviour.py import
-harness_source() to compile it themselves after native/build.sh.
+writes the harness's source to OUT; Buck compiles it (native_checks.bzl's
+docking-integration-harness, state-behaviour-harness and frame-loop-harness).
 """
 from pathlib import Path
 import re

@@ -705,6 +705,17 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, space:
             transfer::apply(&mut shell, include_bytes!("transfer/shell-1.light"));
             transfer::apply(&mut wheel, include_bytes!("transfer/wheel-1.light"));
         }
+        // Keep the unoccupied shell bake valid for both seats.
+        driver::seated(
+            &mut shell,
+            driver::Cockpit {
+                seat: v(steering_hub(side).x, 0.5825, -0.139),
+                helmet_top: roof(side) - 0.081,
+                hub: steering_hub(side),
+                rim: WHEEL_RIM,
+            },
+            color,
+        );
         Kit { shell, wheel }
     });
     let mut m = Model {
@@ -759,6 +770,11 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, space:
 
 // Local axes match the suspension model. Both cars share the tub and
 // controls while the headrests and cage follow the individual roof.
+const WHEEL_RIM: f32 = 0.155;
+fn steering_hub(side: usize) -> Vec3 {
+    v(if side == 0 { -0.336 } else { 0.336 }, 0.905, 0.033)
+}
+
 fn cockpit(m: &mut Model, side: usize, trim: Finish) {
     let h = roof(side);
     let suede = Shading::Plain.finish(v(0.081, 0.091, 0.142), 0.86, 0.);
@@ -848,7 +864,8 @@ fn cockpit(m: &mut Model, side: usize, trim: Finish) {
         }
     }
     // Instrument binnacle and shift lights behind a stitched steering rim.
-    let x = if side == 0 { -0.336 } else { 0.336 };
+    let hub = steering_hub(side);
+    let x = hub.x;
     m.block(v(x, 0.873, 0.227), v(0.397, 0.103, 0.183), BLACK);
     for i in -6..=6 {
         m.block(
@@ -857,7 +874,6 @@ fn cockpit(m: &mut Model, side: usize, trim: Finish) {
             stitch,
         );
     }
-    let hub = v(x, 0.905, 0.033);
     let ring = |a: f32, r: f32| {
         let (s, c) = surface::sin_cos(a);
         X * c * r + (Y - Z * 0.25) * s * r
@@ -867,7 +883,7 @@ fn cockpit(m: &mut Model, side: usize, trim: Finish) {
         m.skin([20, 3, 60][i], 12, material, |u, t| {
             let a = TAU * (cuts[i] + u * (cuts[i + 1] - cuts[i]));
             let (s, c) = surface::sin_cos(t * TAU);
-            hub + ring(a, 0.155 + 0.016 * c) + Z * 0.016 * s
+            hub + ring(a, WHEEL_RIM + 0.016 * c) + Z * 0.016 * s
         });
     }
     for a in [0., 0.5, 0.75] {

@@ -70,6 +70,7 @@ fn edge(
 #[cfg(feature = "racing")]
 pub(super) fn build(frame: &SurfaceFrame, mesh: &mut Mesh) {
     let (history, tick, ground, pool) = (frame.history, frame.tick, frame.ground, frame.pool);
+    shed_tread_water(frame, &mut mesh.spray);
     let out = &mut mesh.sheets;
     let mut older: [Option<Edge>; WHEELS * 2] = [None; WHEELS * 2];
     let mut last: [Option<usize>; WHEELS * 2] = [None; WHEELS * 2];
@@ -93,6 +94,97 @@ pub(super) fn build(frame: &SurfaceFrame, mesh: &mut Mesh) {
             }
         }
     }
+}
+
+// The liquid sheet ends at the shoreline. The tread keeps shedding its film
+// for roughly 1.5 revolutions at 22 m/s. Reconstruct each release from the
+// archived wheel, without injecting fictitious pressure into the water.
+#[cfg(feature = "racing")]
+fn shed_tread_water(frame: &SurfaceFrame, spray: &mut Vec<crate::Spray>) {
+    // Nine prior contacts plus 26 airborne ticks fit the 36-tick race history.
+    const DRAIN: usize = 10;
+    const FLIGHT_TICKS: usize = 26;
+    let mut wet = [[0.; WHEELS]; DRAIN];
+    for (birth, contacts, records) in frame
+        .history
+        .iter()
+        .rev()
+        .take(FLIGHT_TICKS + DRAIN - 1)
+        .rev()
+    {
+        let Some(wheels) = records
+            .notes(frame.scope)
+            .get::<super::dynamics::Tyres>()
+            .and_then(|start| contacts.get(start.0..start.0 + WHEELS))
+        else {
+            wet.fill([0.; WHEELS]);
+            continue;
+        };
+        wet.rotate_right(1);
+        let age = (frame.tick - birth) as f32 / 60.;
+        for (i, p) in wheels.iter().enumerate() {
+            let immersion = (-p.sole.y / 0.12).clamp(0., 1.);
+            wet[0][i] = immersion;
+            if age >= 0.43 || immersion >= 0.5 {
+                continue;
+            }
+            // Model 8 mm of grooves emerging from the water as a full
+            // charge, throwing at most half as hard as a submerged tyre.
+            // Only add the residual above what the contact already emits.
+            let carried = wet
+                .iter()
+                .enumerate()
+                .skip(1)
+                .map(|(t, row)| {
+                    let fill = ((row[i] - immersion) * (0.12 / 0.008)).clamp(0., 1.);
+                    fill * 0.5 * (1. - t as f32 / DRAIN as f32)
+                })
+                .fold(0_f32, f32::max);
+            if carried <= immersion {
+                continue;
+            }
+            let motion = p.velocity.with_y(0.);
+            let Some(axis) = Vec3::Y.cross(motion).try_normalize() else {
+                continue;
+            };
+            let source = p.sole.with_y(p.sole.y.max(0.)) - Vec3::Z * (age * frame.speed);
+            let power = (motion.length() * 0.1).min(1.4) * (carried - immersion);
+            super::Fluid::spindrift(
+                spray,
+                frame.ground,
+                (source, motion.clamp_length_max(30.) / 60., axis),
+                age,
+                power,
+                *birth,
+            );
+        }
+    }
+}
+
+#[cfg(feature = "racing")]
+#[test]
+fn tread_drains_after_crossing_without_new_sheet_or_pressure() {
+    use crate::{Input, World, RACE};
+    let mut live = World::default();
+    let mut hidden = World::default();
+    for tick in 0..=40 {
+        let input = Input {
+            ground: Ground::road(if tick < 3 { &[0.; 256] } else { &[1.; 256] }),
+            state: [tick as f32 / 60., 0., 0., 0., 0., 0., 6., 0.],
+            fingers: [None; 2],
+        };
+        live.extract(&RACE, &input);
+        if tick == 7 {
+            hidden.extract(&RACE, &input);
+            assert_eq!(live.output.mesh.spray, hidden.output.mesh.spray);
+            assert!(live.output.mesh.sheets.is_empty());
+            assert!(live.output.mesh.spray.len() > live.fluid.spray.len());
+            assert_eq!(live.fluid.impulses.len(), 3 * WHEELS);
+        } else {
+            hidden.advance_hidden(&RACE, &input, &[], &[], false);
+        }
+    }
+    assert!(live.output.mesh.spray.is_empty());
 }
 
 #[cfg(feature = "racing")]

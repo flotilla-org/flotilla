@@ -15,6 +15,7 @@ pub struct Instrument {
     pub revision: u64,
     pub preset: u8,
     history: Vec<Stroke>,
+    emerging: BTreeMap<Id, f32>,
 }
 impl Instrument {
     pub fn new(n: u8) -> Self {
@@ -33,6 +34,7 @@ impl Instrument {
             revision: 1,
             preset: n,
             history: vec![],
+            emerging: BTreeMap::new(),
         };
         s.routes[0] = s
             .layout
@@ -57,9 +59,22 @@ impl Instrument {
     pub fn tick(&mut self, dt: f32) {
         self.phase += dt * (0.16 + 4.5 * self.channel(0));
         self.time += dt;
+        self.emerging.retain(|_, age| {
+            *age += dt.max(0.);
+            *age < Self::RISE
+        });
     }
+    // One short lift after a refit. An unchanged seat keeps its own age
+    // through successive dabs. Flights supply their own absolute poses.
+    const RISE: f32 = 0.20;
     pub fn size(&self, id: Id) -> f32 {
-        self.growth.get(&id).copied().unwrap_or(1.)
+        if let Some(&life) = self.growth.get(&id) {
+            return life;
+        }
+        self.emerging.get(&id).map_or(1., |age| {
+            let u = age / Self::RISE;
+            0.03 + 0.97 * u * u * (3. - 2. * u)
+        })
     }
     pub fn pick(&self, p: Vec2) -> Option<Id> {
         self.layout
@@ -105,8 +120,15 @@ impl Instrument {
             return;
         };
         let a = *path.last().unwrap();
+        let before = self.layout.clone();
         self.wax.dab(a, p, *r, *cut);
         refit(&mut self.layout, &self.wax, a, p, *r);
+        self.emerging.retain(|id, _| self.layout.contains_key(id));
+        for &id in self.layout.keys() {
+            if !before.contains_key(&id) {
+                self.emerging.insert(id, 0.);
+            }
+        }
         if p != a {
             path.push(p);
         }
@@ -118,6 +140,7 @@ impl Instrument {
             for stroke in &self.history {
                 self.wax.apply(stroke);
             }
+            self.emerging.clear();
             self.layout = fit(&self.wax);
             self.refresh();
         }

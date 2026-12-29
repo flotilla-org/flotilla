@@ -45,24 +45,22 @@ src/metal.rs also holds the C ABI of the native client (`wh_prism_*`,
 
 ## Checks
 
-From the monorepo root run
+From the tree's root run
 
 ```sh
-cargo test --locked -p prism-overview
-cargo test --locked -p wheelhouse-core --lib overview
-cargo test --locked -p wheelhouse-core --test allocations
-cargo test --locked -p wheelhouse-ffi --features prism --lib overview
-cargo test --locked -p wheelhouse-ffi --features prism --test overview_allocations
+buck2 test //wheelhouse:prism-overview //wheelhouse:prism-overview-unittest
+buck2 test //wheelhouse:wheelhouse-core-unittest //wheelhouse:wheelhouse-core-test-allocations
+buck2 test //wheelhouse:wheelhouse-ffi--prism-unittest //wheelhouse:wheelhouse-ffi--prism-test-overview_allocations
 # On a Mac with Metal
-cargo test --locked -p prism-overview --lib -- --ignored --test-threads=1
+buck2 run //wheelhouse:prism-overview-unittest -- --ignored --test-threads=1
 ```
 
 The tests of the worker, its pool and its leases run on wgpu's noop device,
 which needs no graphics card. On a Mac the ignored tests repeat them on
 Metal. Only the comparison of rendered pixels has no such version. It needs a card,
 and today a Mac, because Metal is the one GPU backend wgpu is built with here.
-[check-prism.sh](../../ci/check-prism.sh) is what CI runs on a Mac. It also
-builds the client with Prism.
+CI's macOS job also builds the client with Prism (`//wheelhouse:wheelhouse-prism`), and
+[check_prism.py](../../ci/check_prism.py) checks that the ordinary one stays free of it.
 
 The native window wiring, ordinary-host fallback, curved pages and
 interrupted camera transitions have separate acceptance checks in the
@@ -131,12 +129,12 @@ It compares eight primary frames for each layout between inline independent
 and retained shared scenes, checks camera movement and source reuse in both
 windows and verifies the instrument visibly changes Scatter. Add `--audit` to
 recheck existing captures. Run the lighting and geometry reference comparisons
-with `WH_CONTROL_STUDY=lights cargo test -p prism-overview --features control-study --lib world::controls -- --ignored --test-threads 1 --nocapture`
+with `WH_CONTROL_STUDY=lights buck2 run //wheelhouse:prism-overview--controls-unittest -- world::controls --ignored --test-threads 1 --nocapture`
 and repeat with `WH_CONTROL_STUDY=1`.
 
 For matched Metal images, run
-`cargo test --locked -p prism-overview --lib retained_scenery_across_cameras -- --ignored --nocapture`.
-Repeat with `--features control-study` before the test filter and each panel setting.
+`buck2 run //wheelhouse:prism-overview-unittest -- retained_scenery_across_cameras --ignored --nocapture`.
+Repeat with `//wheelhouse:prism-overview--controls-unittest` and each panel setting.
 The comparison covers both layouts, seven poses, five differently sized or oriented
 views, a held image, and CPU and GPU motion. It compares the shared retained
 scene against a full inline CPU preparation for each view. Those upload counts

@@ -6,7 +6,7 @@
 //! capture status change with the session's raw WTS state and the adapters.
 //!
 //! ```text
-//! cargo run -p jackstay --features backend-windows --example wgc_session_watch -- --seconds 600 --log wgc-watch.log
+//! buck2 run //jackstay:jackstay-example-wgc_session_watch -- --seconds 600 --log wgc-watch.log
 //! ```
 //!
 //! It only captures the window it creates, and closes it on exit.

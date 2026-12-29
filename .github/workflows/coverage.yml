@@ -74,9 +74,12 @@ jobs:
             ${{ runner.os }}-cargo-coverage-v3-${{ steps.rust-pin.outputs.version }}-
       - name: Generate coverage report
         run: |
+          # flotilla's own packages, not the whole tree's.
+          mapfile -t packages < <(cargo metadata --no-deps --locked --format-version 1 \
+            | jq -r --arg flotilla "$GITHUB_WORKSPACE/flotilla/" '.packages[] | select(.manifest_path | startswith($flotilla)) | "-p\(.name)"')
           # Line coverage only; branch coverage is intentionally disabled.
-          cargo llvm-cov $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project flotilla) --html --locked --remap-path-prefix
-          cargo llvm-cov $(python3 "$GITHUB_WORKSPACE/flotilla/ci/affected/selection.py" --all --project flotilla) --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
+          cargo llvm-cov "${packages[@]}" --html --locked --remap-path-prefix
+          cargo llvm-cov "${packages[@]}" --json --no-run --locked --output-path target/llvm-cov/html/coverage.json
       - name: Add badge JSON
         run: |
           PERCENT=$(jq -r '.data[0].totals.lines.percent | floor' target/llvm-cov/html/coverage.json)

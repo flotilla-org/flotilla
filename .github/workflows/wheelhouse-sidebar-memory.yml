@@ -24,27 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  select:
-    name: 'wheelhouse: select'
-    runs-on: ubuntu-latest
-    outputs:
-      selected: ${{ steps.gate.outputs.selected }}
-    defaults:
-      run:
-        working-directory: .
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-      - id: gate
-        env:
-          EVENT: ${{ github.event_name }}
-        run: bash flotilla/ci/affected/select-project.sh wheelhouse
-
   sidebar-memory:
     name: 'wheelhouse: Scheduled sidebar memory regression'
-    needs: select
-    if: needs.select.outputs.selected == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

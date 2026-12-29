@@ -34,6 +34,78 @@ impl Needs {
     }
 }
 
+/// Bound the ordinary indexed surface once, in the same space as the lens.
+/// A changed pose or geometry outside this stream needs its own proof.
+pub(super) fn water_bounds(mesh: &Mesh, bend: crate::Bend) -> Option<Bounds> {
+    if !bend.is_straight()
+        || mesh.lake.is_some()
+        || mesh.study.is_some()
+        || !mesh.placements.is_empty()
+        || !mesh.assemblies.is_empty()
+        || !mesh.rigid.is_empty()
+        || !mesh.trackside.is_empty()
+        || mesh.articulation.is_some()
+    {
+        return None;
+    }
+    let mut bounds = Bounds {
+        lo: Vec3::splat(f32::INFINITY),
+        hi: Vec3::splat(f32::NEG_INFINITY),
+    };
+    for face in mesh.indices.as_chunks::<3>().0 {
+        let mut min = f32::INFINITY;
+        let mut max = f32::NEG_INFINITY;
+        for &i in face {
+            let mut tag = mesh.vertices.get(i as usize)?.position[3];
+            if !tag.is_finite() {
+                return None;
+            }
+            if tag >= crate::material::WORLD_OFFSET {
+                tag -= crate::material::WORLD_OFFSET;
+            }
+            min = min.min(tag);
+            max = max.max(tag);
+        }
+        // Material tags interpolate. A triangle can shade as water even
+        // when neither endpoint does. Include the whole triangle.
+        if min <= 1.5 && max >= 0.5 {
+            for &i in face {
+                let p = Vec3::from_slice(&mesh.vertices[i as usize].position);
+                if !p.is_finite() {
+                    return None;
+                }
+                bounds.lo = bounds.lo.min(p);
+                bounds.hi = bounds.hi.max(p);
+            }
+        }
+    }
+    bounds.lo.is_finite().then_some(bounds)
+}
+
+#[test]
+fn water_culling_is_specific_to_each_lens_and_keeps_grazing_edges() {
+    let mut mesh = Mesh::default();
+    for [x, y, tag] in [[2., 0., 33.], [3., 0., 33.], [3., 1., 33.]] {
+        mesh.vertices.push(Vertex {
+            position: [x, y, 0.5, tag],
+            normal: [0.; 4],
+            color: [0.; 4],
+        });
+    }
+    mesh.indices.extend([0, 1, 2]);
+    let bounds = water_bounds(&mesh, crate::Bend::default()).unwrap();
+    let visible = |x| {
+        let view = glam::Mat4::from_translation(Vec3::X * x);
+        bounds.visible(Vec3::ZERO, Some(view), WaterPass::Direct)
+    };
+    assert!(!visible(0.));
+    assert!(visible(-1.));
+    assert!(visible(-2.));
+    assert!(water_bounds(&mesh, crate::Bend::at(0.)).is_none());
+    mesh.vertices[0].position[0] = f32::NAN;
+    assert!(water_bounds(&mesh, crate::Bend::default()).is_none());
+}
+
 // Solver output has an explicit span. External hosts can also supply raw
 // vertices, including material codes offset by 32 on a sampled route.
 pub(super) fn water_vertex(v: &Vertex) -> bool {
@@ -239,5 +311,93 @@ fn dry_wet_dry_on_one_renderer() -> Result<(), Box<dyn std::error::Error>> {
         assert!(timing.labels().eq(expected));
         timing.report(&d, &q, i)?;
     }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "pass-timing"))]
+#[test]
+#[ignore = "requires GPU timestamp queries"]
+fn visible_water_matches_full_captures() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{block_on, camera, timing::Timing, Sun};
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
+    let (d, q) = block_on(adapter.request_device(&DeviceDescriptor {
+        required_features: Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    }))?;
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(&d, format);
+    renderer.timing = Some(Timing::new(&d));
+    let size = Extent3d {
+        width: 128,
+        height: 80,
+        depth_or_array_layers: 1,
+    };
+    let texture = d.create_texture(&TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let target = texture.create_view(&Default::default());
+    let bytes = u64::from(size.width * size.height * 4);
+    let read = buffer(&d, 6 * bytes, BufferUsages::MAP_READ);
+    let mut mesh = Mesh::default();
+    for [x, z] in [[-3., -2.], [-3., 2.], [3., 2.], [3., -2.]] {
+        mesh.vertices.push(Vertex {
+            position: [x, 0., z, 1.],
+            normal: [0., 1., 0., 0.5],
+            color: [0., 0.5, 1., 0.],
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 2, 3, 0]);
+    let sun = Sun {
+        bend: Default::default(),
+        direction: Vec3::Y,
+        shaft: [0.; 4],
+        time: 0.,
+        speed: 0.,
+    };
+    for i in 0..6 {
+        let mut e = d.create_command_encoder(&Default::default());
+        renderer.set_water_visibility(i >= 3);
+        let mut lens = camera(0);
+        if i % 3 == 1 {
+            lens.eye.x += 100.;
+            lens.target.x += 100.;
+        }
+        renderer.draw(&d, &q, &mut e, &target, 128, 80, &mesh, lens, sun);
+        e.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            TexelCopyBufferInfo {
+                buffer: &read,
+                layout: TexelCopyBufferLayout {
+                    offset: i as u64 * bytes,
+                    bytes_per_row: Some(4 * size.width),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        q.submit([e.finish()]);
+        let timing = renderer.timing.as_mut().unwrap();
+        for name in ["Prism reflection", "Prism refraction"] {
+            assert_eq!(timing.labels().any(|p| p == name), i != 4);
+        }
+        timing.report(&d, &q, i)?;
+    }
+    read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+    d.poll(PollType::wait_indefinitely())?;
+    let pixels = read.slice(..).get_mapped_range()?;
+    let (full, culled) = pixels.split_at(3 * bytes as usize);
+    assert!(full == culled, "culling changed the output");
+    assert!(full[..bytes as usize] != full[bytes as usize..2 * bytes as usize]);
     Ok(())
 }
