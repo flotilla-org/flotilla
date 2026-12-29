@@ -496,7 +496,7 @@ impl<S: Store> Keeper<S> {
     /// refuse it, or not count it, later. For a settlement, see [`Keeper::draft_settlement`].
     pub fn draft_roster_change(&self, fleet: &FleetId, by: &Author, action: RosterAction, at: &str) -> Result<Unsigned, Refusal> {
         let after = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?.heads(by, &action)?;
-        self.draft(fleet, by, action, after, None, at)
+        self.draft(fleet, by, action, after, None, at).map(|(draft, _)| draft)
     }
 
     fn draft(
@@ -507,7 +507,7 @@ impl<S: Store> Keeper<S> {
         after: BTreeSet<ChangeId>,
         settling: Option<&Settling>,
         at: &str,
-    ) -> Result<Unsigned, Refusal> {
+    ) -> Result<(Unsigned, BTreeSet<ChangeId>), Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
         let change = RosterChange { roster: Some(fleet.clone()), after, by: by.clone(), at: at.to_owned(), action };
         let draft = Unsigned::new(ROSTER_CHANGE, &change, roster_change_signers(&change)?)?;
@@ -523,8 +523,8 @@ impl<S: Store> Keeper<S> {
             _ => Refusal::NotAllHeld,
         })?;
         roster.check_draft(&node)?;
-        roster.try_out(ChangeId::of(&draft.message()), node, settling, &self.lists)?;
-        Ok(draft)
+        let ended = roster.try_out(ChangeId::of(&draft.message()), node, settling, &self.lists)?;
+        Ok((draft, ended))
     }
 
     /// The changes in a fleet that a device of the person's signed and that a settlement can bring
@@ -550,6 +550,30 @@ impl<S: Store> Keeper<S> {
         choices: &Choices,
         at: &str,
     ) -> Result<Unsigned, Refusal> {
+        let mut choices = choices.clone();
+        loop {
+            let (draft, ended) = self.draft_choices(fleet, by, person, &choices, at)?;
+            if ended.is_empty() {
+                return Ok(draft);
+            }
+            // It has to keep these by name. With something chosen to end, they may rest on that, and
+            // then it is for whoever settles to say.
+            if !choices.end.is_empty() || ended.is_subset(&choices.keep) {
+                return Err(Refusal::SettlesOtherwise(ended.into_iter().collect()));
+            }
+            choices.keep.extend(ended);
+        }
+    }
+
+    /// One try at it, with the changes that counted and that it would end without being asked to.
+    fn draft_choices(
+        &self,
+        fleet: &FleetId,
+        by: &Author,
+        person: &PersonId,
+        choices: &Choices,
+        at: &str,
+    ) -> Result<(Unsigned, BTreeSet<ChangeId>), Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
         let list = self.lists.get(person).ok_or(Refusal::NotHeld)?;
         let paths = list.paths();
@@ -592,6 +616,10 @@ impl<S: Store> Keeper<S> {
         let heads = list.settled_heads(path, &must, &may).ok_or(Refusal::TooMuchToFollow)?;
         let shown = list.as_of(&heads).expect("changes in the list");
         let settling = roster.settlement(by, person, |key| present.contains_key(key), |key| shown.shows_gone(key), lost, choices)?;
+        let unanswered = roster.unanswered(person, path, &settling, &choices.end);
+        if !unanswered.is_empty() {
+            return Err(Refusal::KeepsAlso { left_out: unanswered.into_iter().collect(), kept: vec![] });
+        }
         self.draft(fleet, by, RosterAction::Settle { person: person.clone(), heads }, settling.after.clone(), Some(&settling), at)
     }
 }

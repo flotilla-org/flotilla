@@ -166,6 +166,9 @@ pub(crate) struct View {
     /// The devices back after a time off their person's list, each with the settlements that show so
     /// and follow every one that shows it gone.
     shown_back: BTreeMap<Author, Vec<usize>>,
+    /// The settlements that count and pick another recovery than each of these, and that none for
+    /// it has answered.
+    opposed: BTreeMap<(PersonId, usize), Vec<usize>>,
     /// Changes by devices on their person's list.
     by_listed: Places,
     /// People brought in with the word of a device on their list.
@@ -417,9 +420,7 @@ impl Roster {
         // Whether it stands only on what came before the device went, or came back.
         let relies = |signers: &[Author], place: usize| {
             let before = |who: &Author| present(&who.device) && self.view.from_before.contains(&(place, who.clone()));
-            // What some settlement left out can be back by one that this makes needless.
-            let left_out = !signers.is_empty() && ever_left_out_by(place).next().is_some();
-            left_out || signers.iter().any(|who| gone(&who.device) || lost(&who.device, false) || before(who))
+            signers.iter().any(|who| gone(&who.device) || lost(&who.device, false) || before(who))
         };
         for (place, node) in graph.nodes.iter().enumerate().skip(1) {
             let signers = [Some(node.what.author().clone()), node.what.agreed()].into_iter().flatten().filter(|who| who.person == *person);
@@ -499,7 +500,10 @@ impl Roster {
         }
         needed.extend(adds);
         // A device that is back speaks only after what shows it, so that is kept as well.
-        if let Some(shown) = self.view.shown_back.get(by) {
+        // About their own list, this settlement shows it itself.
+        if by.person != *person
+            && let Some(shown) = self.view.shown_back.get(by)
+        {
             needed.extend(shown.iter().rfind(|place| follows_first(**place).next().is_none()).or(shown.last()));
         }
         let also: BTreeSet<_> = needed.iter().flat_map(|place| follows_first(*place)).collect();
@@ -521,14 +525,25 @@ impl Roster {
         Ok(settling)
     }
 
-    /// Tries `node` out: whether it would count, and what `settling` is about stand as asked.
+    /// What keeps a settlement of `person`'s list along `path` from following those that count and
+    /// pick another way, unless `end` says to end it. It would leave the dispute open.
+    pub fn unanswered(&self, person: &PersonId, path: &[Start], settling: &Settling, end: &BTreeSet<ChangeId>) -> BTreeSet<ChangeId> {
+        let past = self.graph.up_to(&settling.after).expect("changes in the graph");
+        let opposed = path.iter().filter_map(|start| self.view.opposed.get(&(person.clone(), start.place))).flatten();
+        let unfollowed = opposed.filter(|place| !past.contains(**place));
+        let what = unfollowed.flat_map(|place| settling.without.iter().filter(|without| self.graph.follows(*place, *without)));
+        what.map(|place| self.graph.nodes[place].id.clone()).filter(|id| !end.contains(id)).collect()
+    }
+
+    /// Tries `node` out: whether it would count, and what `settling` is about stand as asked. The
+    /// answer is what counted, that the person said, and that would end though nobody asked.
     pub fn try_out(
         &self,
         id: ChangeId,
         node: RosterNode,
         settling: Option<&Settling>,
         lists: &BTreeMap<PersonId, DeviceList>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<BTreeSet<ChangeId>, Refusal> {
         let mut after = self.clone();
         let past = self.graph.up_to(&node.change.after).ok_or(Refusal::NotAllHeld)?;
         let signed = Signed { payload_type: String::new(), payload: Bytes(vec![]), signatures: vec![] };
@@ -540,24 +555,20 @@ impl Roster {
             let here = self.view.people.contains_key(&author.person);
             return Err(if here { Refusal::WouldNotCount } else { Refusal::NoLongerInTheFleet(author.person.clone()) });
         }
-        let otherwise: Vec<_> = settling
-            .into_iter()
-            .flat_map(|settling| {
-                // Nothing the person said that counted ends without whoever settles asking for it.
-                let about = after.graph.nodes.last().expect("the draft").what.settles().map(|(person, _)| person);
-                let theirs = |place: &usize| {
-                    let what = &self.graph.nodes[*place].what;
-                    settling.with.contains(*place)
-                        || !settling.without.contains(*place)
-                            && [Some(what.author().clone()), what.agreed()].into_iter().flatten().any(|who| Some(&who.person) == about)
-                };
-                let ended = (0..self.graph.nodes.len()).filter(theirs).filter(|place| counts(self, *place) && !counts(&after, *place));
-                let ended = ended.collect::<Vec<_>>().into_iter();
-                ended.chain(settling.without.iter().filter(|place| !settling.may_count.contains(*place) && counts(&after, *place)))
-            })
-            .map(|place| self.graph.nodes[place].id.clone())
-            .collect();
-        if otherwise.is_empty() { Ok(()) } else { Err(Refusal::SettlesOtherwise(otherwise)) }
+        let Some(settling) = settling else { return Ok(BTreeSet::new()) };
+        let id = |place: usize| self.graph.nodes[place].id.clone();
+        let about = after.graph.nodes.last().expect("the draft").what.settles().map(|(person, _)| person);
+        let theirs = |place: usize| {
+            let what = &self.graph.nodes[place].what;
+            [Some(what.author().clone()), what.agreed()].into_iter().flatten().any(|who| Some(&who.person) == about)
+        };
+        let ended = (0..self.graph.nodes.len())
+            .filter(|place| settling.with.contains(*place) || !settling.without.contains(*place) && theirs(*place))
+            .filter(|place| counts(self, *place) && !counts(&after, *place));
+        let ended: BTreeSet<_> = ended.map(id).collect();
+        let still: Vec<_> =
+            settling.without.iter().filter(|place| !settling.may_count.contains(*place) && counts(&after, *place)).map(id).collect();
+        if still.is_empty() { Ok(ended) } else { Err(Refusal::SettlesOtherwise(ended.into_iter().chain(still).collect())) }
     }
 
     /// Changes signed by a device of the person's that wasn't heard: it was gone, or a settlement
@@ -1119,6 +1130,13 @@ impl<'a> Rules<'a> {
                         view.settled_on.insert(((*person).clone(), start.place));
                     }
                 }
+            }
+            for start in of.paths.iter().flat_map(|path| &path.starts).filter(|start| start.rivals.len() > 1) {
+                let picks: Vec<_> = self.picks(person, start).filter(|(place, _)| counts.contains(*place)).collect();
+                let (these, others): (Vec<_>, Vec<_>) = picks.into_iter().partition(|(_, picked)| *picked == start.place);
+                let these: Vec<_> = these.into_iter().map(|(place, _)| place).collect();
+                let others = others.into_iter().map(|(place, _)| place).filter(|place| !self.overridden(*place, &these, &counts));
+                view.opposed.insert(((*person).clone(), start.place), others.collect());
             }
             // Those that no settlement decides, here or anywhere: all of them if there is no way through.
             let elsewhere = of.paths.iter().find(|path| anywhere.on_path(person, path, &counts_anywhere, &might_anywhere));
