@@ -1252,17 +1252,14 @@ mod tests {
         assert_eq!(place.running().await, Ok(true));
 
         server.kill().expect("end it");
-        let gone = async {
-            while place.running().await != Ok(false) {
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+        // SAFETY: `ended` is a valid place for what `waitid` reports.
+        let waited = unsafe {
+            let mut ended = std::mem::zeroed::<libc::siginfo_t>();
+            libc::waitid(libc::P_PID, server.id() as libc::id_t, &mut ended, libc::WEXITED | libc::WNOWAIT)
         };
-        let read_as_gone = tokio::time::timeout(std::time::Duration::from_secs(10), gone).await;
-        // SAFETY: the null signal only asks whether the process is there.
-        let uncollected = unsafe { libc::kill(server.id() as libc::pid_t, 0) } == 0;
+        assert_eq!(waited, 0, "it has exited, and is left uncollected");
+        assert_eq!(place.running().await, Ok(false), "not collected");
         server.wait().expect("collect it");
-        assert!(uncollected, "nothing collected it before the last look");
-        read_as_gone.expect("a server that has exited reads as gone");
         assert_eq!(place.running().await, Ok(false), "collected");
     }
 
