@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{provider_ffi::*, runtime::RuntimeLayout, server::SessionService};
+use cleat::{host_ffi::*, runtime::RuntimeLayout, server::SessionService};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -116,7 +116,7 @@ fn controller_ends_term_resistant_session_watcher_cannot() {
         wait(|| cleat_session_role(fixture.controller) == CLEAT_ROLE_CONTROLLER);
         fixture.watcher = cleat_session_attach(
             fixture.provider,
-            &CleatSessionDesc { cols: 80, rows: 24, id: b"ending".as_ptr(), id_len: 6, role: CLEAT_ROLE_WATCHER, ..Default::default() },
+            &CleatAttachDesc { cols: 80, rows: 24, id: b"ending".as_ptr(), id_len: 6, role: CLEAT_ROLE_WATCHER, ..Default::default() },
         );
         assert!(!fixture.watcher.is_null());
         wait(|| cleat_session_role(fixture.watcher) == CLEAT_ROLE_WATCHER);

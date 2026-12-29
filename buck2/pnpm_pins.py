@@ -35,6 +35,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # The lockfiles a Buck target installs.
 LOCKFILES = [
     "binnacle/web/pnpm-lock.yaml",
+    "cleat/crates/cleat-client-web/web/pnpm-lock.yaml",
     "drydock/hosts/typescript/pnpm-lock.yaml",
     "fearnought/web/pnpm-lock.yaml",
     "wheelhouse/web/pnpm-lock.yaml",

@@ -82,7 +82,7 @@ RD_VocabInfo uishell_vocab_info_table[50] =
 {str8_lit_comp("output"), str8_lit_comp("outputs"), str8_lit_comp("Output"), str8_lit_comp("Outputs"), RD_IconKind_List},
 {str8_lit_comp("command"), str8_lit_comp("commands"), str8_lit_comp("Command"), str8_lit_comp("Commands"), RD_IconKind_Palette},
 {str8_lit_comp("tab_command"), str8_lit_comp("tab_commands"), str8_lit_comp("Tab Command"), str8_lit_comp("Tab Commands"), RD_IconKind_Palette},
-{str8_lit_comp("user_settings"), str8_lit_comp(""), str8_lit_comp("User Settings"), str8_lit_comp(""), RD_IconKind_Gear},
+{str8_lit_comp("user_settings"), str8_lit_comp(""), str8_lit_comp("Settings"), str8_lit_comp(""), RD_IconKind_Gear},
 {str8_lit_comp("project_settings"), str8_lit_comp(""), str8_lit_comp("Project Settings"), str8_lit_comp(""), RD_IconKind_Gear},
 {str8_lit_comp("keybinding"), str8_lit_comp("keybindings"), str8_lit_comp("Keybinding"), str8_lit_comp("Keybindings"), RD_IconKind_Null},
 };

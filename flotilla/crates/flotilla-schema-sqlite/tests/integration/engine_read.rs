@@ -63,7 +63,8 @@ fn key(index: &Index, table: &Table, row: &Row) -> Option<Vec<Value>> {
     holds.then(|| index.columns().map(|name| column(table, row, name).clone()).collect())
 }
 
-type Rows = BTreeMap<(KindCode, String), Vec<Vec<Row>>>;
+/// Each record's rows and version.
+type Rows = BTreeMap<(KindCode, String), (u64, Vec<Vec<Row>>)>;
 
 fn held_rows(source: &mut Store) -> Rows {
     let mut read = source.read().expect("read");
@@ -72,28 +73,37 @@ fn held_rows(source: &mut Store) -> Rows {
         for id in read.identity_page(LOCAL, set.code, None, 1000).expect("identities") {
             if let Some(mut snapshot) = read.load_snapshot(id).expect("snapshot") {
                 snapshot.rows.sort();
-                held.insert((set.code, snapshot.name), snapshot.rows.tables);
+                held.insert((set.code, snapshot.name), (snapshot.version, snapshot.rows.tables));
             }
         }
     }
     held
 }
 
-/// Every record and every declared index, by each number of its leading columns, as `read` answers.
+/// Every record, every kind at its home and every declared index, by each number of its leading columns, as `read` answers.
 fn answers_as_held(backend: &str, read: &impl EngineRead, held: &Rows) {
-    for ((kind, name), tables) in held {
+    for ((kind, name), (version, tables)) in held {
         let record = read.find(RecordName { kind: *kind, name, home: LOCAL }).expect("find").expect("held");
         assert_eq!(&rows_of(&record, tables.len()), tables, "{backend}: {kind} {name}");
+        assert_eq!(record.version().expect("version"), *version, "{backend}: {kind} {name}");
         let copies: Vec<_> = read.copies(*kind, name).expect("copies").map(|copy| copy.expect("copy").name().identity()).collect();
         assert_eq!(copies, [record.name().identity()], "{backend}");
         assert!(read.find(RecordName { kind: *kind, name, home: "elsewhere" }).expect("find").is_none(), "{backend}");
         assert!(read.find(RecordName { kind: *kind, name: "absent", home: LOCAL }).expect("find").is_none(), "{backend}");
     }
     for set in registry().iter() {
+        let names: Vec<&str> = held.keys().filter(|(kind, _)| *kind == set.code).map(|(_, name)| name.as_str()).collect();
+        for prefix in names.iter().copied().chain(["", "absent"]) {
+            let found = read.prefixed_of(set.code, prefix, LOCAL).expect("prefixed");
+            let got: Vec<String> = found.map(|held| held.expect("held").name().name.to_owned()).collect();
+            let want: Vec<&str> = names.iter().copied().filter(|name| name.starts_with(prefix)).collect();
+            assert_eq!(got, want, "{backend}: {} from {prefix:?}", set.kind);
+            assert_eq!(read.prefixed_of(set.code, prefix, "elsewhere").expect("prefixed").count(), 0, "{backend}");
+        }
         for index in &set.indexes {
             let at = set.tables.iter().position(|table| table.name == index.table).expect("its table");
             let mut keyed: Vec<(Vec<Value>, &str)> = Vec::new();
-            for ((_, name), tables) in held.iter().filter(|((kind, _), _)| *kind == set.code) {
+            for ((_, name), (_, tables)) in held.iter().filter(|((kind, _), _)| *kind == set.code) {
                 keyed.extend(tables[at].iter().filter_map(|row| key(index, &set.tables[at], row)).map(|key| (key, name.as_str())));
             }
             keyed.sort();
@@ -114,9 +124,14 @@ fn answers_as_held(backend: &str, read: &impl EngineRead, held: &Rows) {
                         true => Vec::new(),
                         false => keyed.iter().filter(|(key, _)| key.starts_with(prefix)).collect(),
                     };
-                    let found =
-                        read.indexed(set.code, &index.name, eq).unwrap_or_else(|error| panic!("{backend}: {}: {error}", index.name));
-                    let got: Vec<String> = found.map(|held| held.expect("held").name().name.to_owned()).collect();
+                    let walked = |eq, down| -> Vec<String> {
+                        let found = read.indexed(set.code, &index.name, eq, down);
+                        let found = found.unwrap_or_else(|error| panic!("{backend}: {}: {error}", index.name));
+                        found.map(|held| held.expect("held").name().name.to_owned()).collect()
+                    };
+                    let (got, mut down) = (walked(eq, false), walked(eq, true));
+                    down.reverse();
+                    assert_eq!(down, got, "{backend}: {} {} under {prefix:?} from its end", set.kind, index.name);
                     assert_eq!(got.len(), want.len(), "{backend}: {} {} under {prefix:?}", set.kind, index.name);
                     // Records of one key are in no promised order.
                     let mut rest = &got[..];

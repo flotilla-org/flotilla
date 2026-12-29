@@ -1,0 +1,14 @@
+{
+  "name": "@flotilla-org/cleat-client-web",
+  "version": "0.1.0",
+  "description": "A browser attaches to a real Cleat daemon through cleat-client",
+  "private": true,
+  "type": "module",
+  "license": "MIT OR Apache-2.0",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "~1.64.1"
+  }
+}

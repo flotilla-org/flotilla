@@ -342,7 +342,7 @@ fn told(daemon: &InProcessDaemon, read: &flotilla_engine_store::views::ViewRead,
     }
     let name = address.name();
     let crew = crew_at(daemon, address);
-    let held = read.named::<Sessions>(name);
+    let held = read.named::<Sessions>(name).map_err(unread)?;
     let named = held.found.into_iter().filter(|session| {
         let spec = session.value.spec();
         let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return false };

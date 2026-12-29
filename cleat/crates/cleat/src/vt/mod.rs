@@ -134,7 +134,7 @@ pub trait VtEngine {
         false
     }
     /// Consume live writes and loss counts independently of rendering.
-    fn drain_clipboard(&mut self) -> (Vec<crate::clipboard::ClipboardEvent>, u64) {
+    fn drain_clipboard(&mut self) -> (Vec<cleat_protocol::clipboard::ClipboardEvent>, u64) {
         (Vec::new(), 0)
     }
     fn feed(&mut self, bytes: &[u8]) -> Result<(), String>;

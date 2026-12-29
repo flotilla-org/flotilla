@@ -9,7 +9,7 @@ use std::{
 };
 
 use cleat::{
-    provider_ffi::{
+    host_ffi::{
         cleat_provider_close, cleat_provider_open, cleat_session_create, cleat_session_destroy, CleatProviderDesc, CleatSessionDesc,
         CleatStr, CLEAT_PROVIDER_ABI_VERSION, CLEAT_PROVIDER_BACKEND_DAEMON, CLEAT_PROVIDER_BACKEND_IN_PROCESS,
         CLEAT_PROVIDER_VT_PASSTHROUGH,

@@ -3,10 +3,13 @@
 //! process, or runs a terminal emulator, so it builds for phones and browsers.
 
 pub mod build_info;
+pub mod clipboard;
+pub mod codec;
 pub mod image_backing;
 pub mod image_delivery;
 #[cfg(feature = "local-images")]
 pub mod local_image;
+pub mod message;
 pub mod packet;
 pub mod program_status;
 pub mod protocol;

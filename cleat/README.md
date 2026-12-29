@@ -77,15 +77,15 @@ Proxy never starts a daemon. When the selected daemon is unreachable it exits
 non-zero with a one-line reason on stderr and writes nothing to stdout, which
 is the data channel.
 
-A provider host chooses its transport with `cleat_provider_open_transport`
-(daemon backend only):
+A provider host chooses its transport with `cleat_provider_open_transport`:
 
 - `CLEAT_TRANSPORT_UNIX_SOCKET` connects to a socket path, such as a forwarded
   socket. It reconnects with backoff, like the local runtime transport.
 - `CLEAT_TRANSPORT_COMMAND` runs an argv, such as `ssh host cleat proxy`, whose
-  stdio carries the packet stream. The command is the transport: when it exits,
-  the provider's sessions disconnect and it is not respawned. Its last stderr
-  line becomes the reported error.
+  stdio carries the packet stream. The command is the transport: when it fails,
+  the provider's sessions disconnect and it is not started again. One that ended
+  without an error, as an update of its daemon makes it, is. Its last stderr line
+  becomes the reported error.
 
 Both declare a remote output context. The admission warning goes to the
 provider's diagnostics rather than to stderr or rendered content.
@@ -93,7 +93,7 @@ provider's diagnostics rather than to stderr or rendered content.
 the transport is connected, the last error, and whether it is still retrying;
 `cleat_provider_transport_state_json` gives the same as JSON with the kind. Sessions over
 a remote transport report hosting as `remote:<kind>`. They cannot be created,
-ended or adopted, and transfer redirects are not followed.
+ended or adopted.
 
 **Routes.** Cleat chooses no route to a remote daemon. The client, or an
 orchestrator that knows the topology, arranges one (ssh, a jump host, an exec
@@ -115,6 +115,29 @@ Rust callers use `cleat::proxy_command`.
 or reach the socket controls the sessions behind it: for `ssh host cleat proxy`,
 SSH is the authentication, and the remote account's access is the boundary.
 Both transports are Unix only.
+
+### The client library
+
+`crates/cleat-client` is the client half of Cleat: connections, attachments and
+views, the directory, input and reconnecting. It builds without the daemon or a
+terminal engine, and for iOS and the browser.
+
+- `client::Client` is the logic. It takes and gives messages
+  (`cleat_protocol::message`) and the time, and does no I/O.
+- `wire::Wire` turns one connection's bytes into messages and back, for a
+  transport that hands over what arrives, such as a WebSocket.
+- `connection::Connection` runs a client over any blocking byte stream
+  (`transport::Open`), with a thread that reads.
+
+Its C interface is `crates/cleat-client/include/cleat_client.h`, which a program
+can link alone. `crates/cleat/include/cleat_host.h` includes it and adds, to the
+same handles, starting and ending sessions, running terminals in the program's
+own process, and moving sessions between the two; that needs `cleat` itself.
+
+Three programs prove it against a real daemon: `tools/test-client.sh` runs a C
+program that links the client alone, `tools/test-client-ios.sh` runs the same
+one in the iOS simulator (it needs a Mac with Xcode), and `buck2 test
+//cleat:client-web-chromium` a page.
 
 ## Terminal hyperlinks
 
@@ -210,7 +233,7 @@ A daemon is the process boundary for one named session set. The default daemon i
 - `--cmd CMD`: a command line run by that shell as `$SHELL -lc CMD` (`cmd.exe /D /C CMD` on Windows), so login profiles apply and may change the environment, including `PATH`.
 - `cleat launch [ID] [OPTIONS] -- PROGRAM [ARG]...`: an argv executed directly, with no shell and no profile. Each argument arrives unchanged. `PROGRAM` without a path separator is searched on the `PATH` of the session's own environment (after `--env-clear` and `--env`), not the daemon's; a program that is not found fails the launch. On Windows the arguments are quoted for the program's argv parser and a bare name gains `.exe`; one not found on that `PATH` also fails the launch (run batch files as `cmd /D /C file.cmd`). Only a child environment without `PATH` leaves the search to CreateProcessW. `--cmd` and an argv are mutually exclusive.
 
-The HTTP create request (`POST /sessions`, a `SessionMetadata` body) carries the argv as `"argv": ["PROGRAM", "ARG", ...]` alongside `"cmd": null`; `list`/`inspect` JSON reports it in the same field, which is absent for shell sessions. Provider hosts set `cleat_session_desc.argv`/`argc` (ABI 12).
+The HTTP create request (`POST /sessions`, a `SessionMetadata` body) carries the argv as `"argv": ["PROGRAM", "ARG", ...]` alongside `"cmd": null`; `list`/`inspect` JSON reports it in the same field, which is absent for shell sessions. Provider hosts set `cleat_session_desc.argv`/`argc`.
 
 **Screen queries.** `cleat inspect ID --screen` exposes the region tree as JSON (`--json` is optional); add `--select 'region:has(cursor):last-match'` to return matching nodes with cell coordinates and named regex captures. `--text-only` prints physical rows. `cleat wait ID --select SEL` waits until the current screen matches, alongside the existing OR conditions. Selector syntax is stable for version 1; waits are advisory. See [screen queries and the shared CLI/HTTP schema](docs/screen-queries.md).
 
