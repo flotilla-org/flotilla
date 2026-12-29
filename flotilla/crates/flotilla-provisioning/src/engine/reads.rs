@@ -206,6 +206,14 @@ impl Reading {
         self.read.unreadable(record.kind, &record.name, &record.home).map_or(Ok(()), |unreadable| Err(unreadable.error().into()))
     }
 
+    /// `error`, or, where it is that a record this build cannot decode was read in place, the refusal
+    /// a read of the whole record gives. Its readers wait for the record's next entry, and know it
+    /// by the reason held for the record.
+    fn refusal(&self, error: ReadError) -> ReadError {
+        let whole = error.unreadable.as_ref().and_then(|record| self.readable(record).err());
+        whole.unwrap_or(error)
+    }
+
     /// Every resource of kind `K` homed at `home`.
     pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Result<Selected<Found<K>>, ReadError> {
         Ok(self.read.every(home)?)
@@ -455,7 +463,7 @@ impl StoreReads {
     pub fn read<T>(&self, read: impl FnOnce(&Reading) -> Result<T, ReadError>) -> Result<T, ReadError> {
         let views = self.views()?;
         let reading = Reading { read: views.read()?, views, store: Arc::clone(&self.store) };
-        read(&reading)
+        read(&reading).map_err(|error| reading.refusal(error))
     }
 
     /// [`unreadable_of`] the views as they are now.
