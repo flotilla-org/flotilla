@@ -368,16 +368,16 @@ fn a_daemon_records_its_allocations_from_its_start_only_when_told_to() {
         };
         daemon.kill().expect("the daemon is stopped");
         daemon.wait().expect("the process");
-        let opened = std::fs::read_dir(host.state()).expect("the state directory").map(|entry| {
-            let metadata = entry.expect("an entry").metadata().expect("its metadata");
-            metadata.modified().expect("when it was written").duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos()
-        });
-        (answer, opened.min().expect("the daemon keeps state"))
+        // Not the first file of all: that is made within the tick by which a file's time runs behind
+        // the clock.
+        let store = host.state().join("engine.sqlite").metadata().expect("the daemon keeps its store").created();
+        let opened = store.expect("when it was made").duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos();
+        (answer, opened)
     };
     let ((status, body), opened) = stopped(&["--record-allocations=4096"]);
     assert_eq!(status, "HTTP/1.1 200 OK");
     let profile = flotilla_tracing::pprof::Profile::from_file(&body).expect("a profile");
-    assert!((profile.time_nanos as u128) < opened, "recording since {}, and the first state was written at {opened}", profile.time_nanos);
+    assert!((profile.time_nanos as u128) < opened, "recording since {}, and the store was made at {opened}", profile.time_nanos);
     assert_eq!(profile.period, 4096);
     assert!(profile.totals().1 > 0, "the daemon holds some of what it allocated");
     let ((status, _), _) = stopped(&[]);
