@@ -700,6 +700,41 @@ mod flows {
         }
     }
 
+    /// Not even if the thief has already settled the list as it was before the phone went.
+    #[test]
+    fn a_gone_device_cant_settle_its_return_ahead_of_time() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        let added = add_device(&mut keeper, &robert, "kiwi", "phone");
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        let settled = settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
+        let about = RosterAction::Settle { person: robert.clone(), heads: [added].into() };
+        let early = keep(&mut keeper, raw_roster(&lab, &[&settled], &robert, "phone", about));
+        let mallory = person(&mut keeper, "mallory");
+        let add = RosterAction::AddPerson { offer: person_offer(&lab, &mallory, "mal", "mallory") };
+        keep(&mut keeper, raw_roster(&lab, &[&early], &robert, "phone", add));
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        assert_eq!(keeper.member(&lab, &mallory), None);
+        settle(&mut keeper, &lab, (&robert, "kiwi"), &robert, None);
+        assert_eq!(keeper.member(&lab, &mallory), None);
+    }
+
+    /// The second time rests on what the settlement leaves out, but the first will do.
+    #[test]
+    fn whoever_was_added_twice_can_settle() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let mallory = person(&mut keeper, "mallory");
+        let mut there = copy(&keeper);
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        let bad = add_person(&mut there, &lab, (&robert, "phone"), (&mallory, "mallory"), "mal");
+        let again = RosterAction::AddPerson { offer: person_offer(&lab, &robert, "robert", "kiwi") };
+        keep(&mut there, raw_roster(&lab, &[&bad], &james, "studio", again));
+        sync(&there, &mut keeper, &lab);
+        settle(&mut keeper, &lab, (&robert, "kiwi"), &robert, None);
+        assert_eq!(keeper.member(&lab, &mallory), None);
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
+    }
+
     /// Whoever settles james's list doesn't have to keep his joining for him: he has said so.
     #[test]
     fn someones_own_agreement_is_in_nobodys_way() {
