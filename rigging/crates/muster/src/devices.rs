@@ -75,6 +75,8 @@ pub(crate) struct AsOf {
     listed: BTreeSet<Key>,
     /// None if they hold a dispute themselves.
     present: Option<BTreeSet<Key>>,
+    /// Those of them that are back after a time off the list.
+    back: BTreeSet<Key>,
 }
 
 impl AsOf {
@@ -85,6 +87,11 @@ impl AsOf {
 
     pub fn shows_listed(&self, key: &Key) -> bool {
         self.present.as_ref().is_some_and(|present| present.contains(key))
+    }
+
+    /// Whether these changes show the device with this key listed again after a time off the list.
+    pub fn shows_back(&self, key: &Key) -> bool {
+        self.back.contains(key)
     }
 }
 
@@ -209,7 +216,9 @@ impl DeviceList {
             } else {
                 let approvals = adds.iter().copied().filter(|add| within(add) && devices.counted.contains(*add));
                 let approved = approvals.filter(|place| removals.iter().all(|removal| self.graph.follows(*place, *removal)));
-                let approved = approved.filter(|place| adds.iter().any(|add| self.graph.follows(*place, *add)));
+                // One approved twice while on the list was never off it.
+                let earlier = |add: &&usize| !removals.is_empty() || !devices.counted.contains(**add);
+                let approved = approved.filter(|place| adds.iter().filter(earlier).any(|add| self.graph.follows(*place, *add)));
                 again = approved.collect();
             }
             if again.iter().next().is_some() {
@@ -317,12 +326,16 @@ impl DeviceList {
             .flat_map(|place| self.graph.nodes[place].what.adds.iter().map(|(device, _)| device.key.clone()))
             .collect();
         let mut last = self.last_starts(Some(&upto));
-        let present = match (last.next(), last.next()) {
-            (Some(start), None) => Some(self.devices(start, Some(&upto)).present.into_keys().collect()),
-            _ => None,
+        let (present, back) = match (last.next(), last.next()) {
+            (Some(start), None) => {
+                let devices = self.devices(start, Some(&upto));
+                let back = self.back_again(start, Some(&upto), &devices).into_keys().collect();
+                (Some(devices.present.into_keys().collect()), back)
+            }
+            _ => (None, BTreeSet::new()),
         };
         drop(last);
-        Some(AsOf { upto, listed, present })
+        Some(AsOf { upto, listed, present, back })
     }
 
     /// Which of `rivals` a settlement on `upto` picks: the one it holds, if it holds just one.

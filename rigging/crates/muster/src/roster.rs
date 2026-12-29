@@ -150,6 +150,8 @@ pub(crate) struct View {
     unheard: BTreeSet<(usize, Author)>,
     /// Those of them by a device that is listed now, from before it was approved again.
     from_away: BTreeSet<(usize, Author)>,
+    /// The changes, each with a device that signed it, heard only as made before the device went.
+    from_before: BTreeSet<(usize, Author)>,
     /// Changes that settlements about a person left out, each with those settlements, whether or not
     /// they count.
     left_out: BTreeMap<(PersonId, usize), BTreeSet<usize>>,
@@ -401,6 +403,11 @@ impl Roster {
         let left_out_by = |place: usize| ever_left_out_by(place).filter(|by| self.view.might.contains(*by));
         let mut settling = Settling::default();
         let mut if_possible = Places::default();
+        // Whether it stands only on what came before the device went, or came back.
+        let relies = |signers: &[Author], place: usize| {
+            let before = |who: &Author| present(&who.device) && self.view.from_before.contains(&(place, who.clone()));
+            signers.iter().any(|who| gone(&who.device) || before(who))
+        };
         for (place, node) in graph.nodes.iter().enumerate().skip(1) {
             let signers = [Some(node.what.author().clone()), node.what.agreed()].into_iter().flatten().filter(|who| who.person == *person);
             let signers: Vec<_> = signers.collect();
@@ -427,8 +434,7 @@ impl Roster {
                 if later || theirs_to_say {
                     settling.may_count.insert(place);
                 }
-            } else if keep.contains(&place) || self.view.standing[place] == Standing::Counts && signers.iter().any(|who| gone(&who.device))
-            {
+            } else if keep.contains(&place) || self.view.standing[place] == Standing::Counts && relies(&signers, place) {
                 settling.with.insert(place);
             } else if signers.iter().any(|who| gone(&who.device)) {
                 // It doesn't count now, but that may be for someone else's settlement to change.
@@ -696,8 +702,9 @@ impl<'a> Rules<'a> {
     /// made, and then each stands only without the other. So what stands is worked out first with
     /// nothing said by anyone removed at the same time, which goes for several of them together.
     ///
-    /// One already `barred_anywhere` stays so. Otherwise a removal by a recovery that the settlement
-    /// passes over doesn't bar it: this keeper may only have had that recovery first.
+    /// One already `barred_anywhere` stays so. Otherwise a later removal by a recovery that the
+    /// settlement passes over doesn't bar it: this keeper may only have had that recovery first, and
+    /// has since taken the settlement's word against it.
     fn bar(&mut self, barred_anywhere: Option<&Places>) {
         let removals: BTreeMap<_, Vec<_>> =
             self.settlements.iter().map(|settlement| (settlement.place, self.removals_at_once(settlement.place).collect())).collect();
@@ -709,10 +716,12 @@ impl<'a> Rules<'a> {
             let mut without = self.clone();
             without.grant();
             let (counts, _) = without.decide();
+            let nodes = &self.roster.graph.nodes;
             let passed_over = |place: usize, removal: usize| {
                 let settlement = self.settlements.iter().find(|settlement| settlement.place == place).expect("a settlement");
-                let by = self.roster.graph.nodes[removal].what.author();
+                let by = nodes[removal].what.author();
                 barred_anywhere.is_some_and(|barred| !barred.contains(place))
+                    && nodes[removal].arrival > nodes[place].arrival
                     && by.person == *settlement.person
                     && self.people[settlement.person].list.came_only_by(&self.people[settlement.person].disputes.concat(), &by.device)
                     && !settlement.as_of.shows_listed(&by.device)
@@ -843,10 +852,12 @@ impl<'a> Rules<'a> {
         loop {
             let might = self.counted(&surely);
             let next = self.counted(&might);
-            if next.iter().eq(surely.iter()) {
+            if surely.includes(&next) {
                 return (surely, might);
             }
-            surely = next;
+            // More of what surely counts never ends any of it. If it ever did, stopping still matters
+            // more: these changes are stored, and would be worked out again at every start.
+            surely.add_all(&next);
         }
     }
 
@@ -936,11 +947,9 @@ impl<'a> Rules<'a> {
         let back = |path: &Path| {
             path.again
                 .get(&who.device)
-                .is_none_or(|approvals| self.settlements.iter().filter(shown).any(|settlement| settlement.as_of.upto.includes(approvals)))
+                .is_none_or(|approvals| self.settlements.iter().filter(shown).any(|settlement| settlement.as_of.upto.meets(approvals)))
         };
-        self.listed_on(who, counts, might).is_some_and(back)
-            && !self.is_doubted(who)
-            && self.against(place, word, &word.about_gone, counts, might).all(shown_after)
+        self.listed_on(who, counts, might).any(back) && self.against(place, word, &word.about_gone, counts, might).all(shown_after)
     }
 
     /// What each settlement of the person's list says of the change at `place`, signed by `who`.
@@ -959,7 +968,7 @@ impl<'a> Rules<'a> {
             if gone {
                 about_gone.insert(settlement.place);
             }
-            if gone || self.shows_back(settlement, &who) {
+            if gone || settlement.as_of.shows_back(&who.device) {
                 about.insert(settlement.place);
                 if settlement.place != place && !graph.follows(settlement.place, place) && !graph.follows(place, settlement.place) {
                     left_out.insert(settlement.place);
@@ -989,12 +998,6 @@ impl<'a> Rules<'a> {
             || others() && of.is_some_and(|of| of.list.picked_against(&of.disputes, &settlement.as_of.upto, &who.device))
     }
 
-    /// Whether a settlement shows a device listed that was gone for a time, by its new approval.
-    fn shows_back(&self, settlement: &Settlement, who: &Author) -> bool {
-        let covers = |path: &Path| path.again.get(&who.device).is_some_and(|approvals| settlement.as_of.upto.includes(approvals));
-        settlement.as_of.shows_listed(&who.device) && self.people.get(&who.person).is_some_and(|of| of.paths.iter().any(covers))
-    }
-
     /// Whether the person whom a change brought in, as their device agreed in it, has since settled
     /// their list in this fleet with a device now on it, and kept the change. They then agree to be
     /// here, whatever became of the device that first said so.
@@ -1007,21 +1010,18 @@ impl<'a> Rules<'a> {
     }
 
     fn listed(&self, who: &Author, counts: &Places, might: &Places) -> bool {
-        self.listed_on(who, counts, might).is_some()
+        self.listed_on(who, counts, might).next().is_some()
     }
 
-    /// The way the person's list went, if the device is on it.
-    fn listed_on(&self, who: &Author, counts: &Places, might: &Places) -> Option<&Path> {
+    /// The ways the person's list may have gone that have the device on it.
+    fn listed_on(&self, who: &Author, counts: &Places, might: &Places) -> impl Iterator<Item = &Path> {
         let doubted = |path: &Path| {
             self.doubted.as_ref().is_some_and(|(person, recoveries)| {
                 *person == who.person && path.starts.iter().any(|start| recoveries.contains(&start.place))
             })
         };
-        self.people.get(&who.person).and_then(|of| {
-            of.paths
-                .iter()
-                .find(|path| path.present.contains_key(&who.device) && !doubted(path) && self.on_path(&who.person, path, counts, might))
-        })
+        let paths = self.people.get(&who.person).into_iter().flat_map(|of| &of.paths);
+        paths.filter(move |path| path.present.contains_key(&who.device) && !doubted(path) && self.on_path(&who.person, path, counts, might))
     }
 
     fn author_of(&self, place: usize) -> &PersonId {
@@ -1112,6 +1112,9 @@ impl<'a> Rules<'a> {
                 }
                 let heard = self.speaks(place, part, &counts, &might);
                 speaker(word, seen, vouched, heard == anywhere.speaks(place, part, &counts_anywhere, &might_anywhere));
+                if heard && !vouched {
+                    view.from_before.insert((place, word.who.clone()));
+                }
                 if !heard {
                     view.unheard.insert((place, word.who.clone()));
                     if self.listed(&word.who, &counts, &might) {

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Memory, choose, code, device_change, keeper, name, person_offer, project, roster_change, secret, settlement, worker_offer};
 use hegel::{TestCase, generators as gs};
 use muster::{
-    ChangeId, Choices, Device, DeviceAction, FleetId, Keeper, Membership, Offer, Outcome, PersonId, Refusal, RosterAction, RosterChange,
-    Signed, Standing, Unsettled, begin_fleet, begin_person,
+    ChangeId, Choices, Device, DeviceAction, DeviceChange, FleetId, Keeper, Membership, Offer, Outcome, PersonId, Refusal, RosterAction,
+    RosterChange, Signed, Standing, Unsettled, begin_fleet, begin_person,
 };
 
 const PEOPLE: usize = 3;
@@ -90,12 +90,15 @@ impl World {
     /// heard of a removal or a recovery are how a change is made too late, or dated back.
     fn act(&mut self, tc: &TestCase) {
         let at = pick(tc, self.keepers.len());
+        // Much of it is about one person, or few histories would have two things in one another's way.
         let who = pick(tc, PEOPLE);
-        let other = pick(tc, PEOPLE);
+        let other = if pick(tc, 2) == 0 { 1 } else { pick(tc, PEOPLE) };
         let by = self.devices[who][pick(tc, self.devices[who].len())].clone();
         let person = self.people[who].clone();
         let on = |world: &Self, action| roster_change(&world.keepers[at], &world.fleet, &person, &by, action);
-        let change = match pick(tc, 14) {
+        // Whose list it settles, if nothing is chosen.
+        let mut settles = None;
+        let change = match pick(tc, 18) {
             0 | 1 => {
                 let to = pick(tc, self.keepers.len());
                 let changes = self.keepers[at].lacking(&self.keepers[to].have(&self.fleet));
@@ -141,6 +144,10 @@ impl World {
                 on(self, RosterAction::RemoveWorker { worker: workers[pick(tc, workers.len())].clone() })
             }
             11 | 12 => return self.sign_by_hand(tc, at, (&person, &by), other),
+            13 | 14 => {
+                let by = self.devices[other][pick(tc, self.devices[other].len())].clone();
+                return self.sign_a_list_by_hand(tc, at, other, &by);
+            }
             _ => {
                 let keeper = &self.keepers[at];
                 let person_other = &self.people[other];
@@ -155,10 +162,17 @@ impl World {
                 let recovery = if recoveries.is_empty() { None } else { recoveries.get(pick(tc, recoveries.len() + 1)).copied() };
                 let aside = set_aside(keeper, &self.fleet);
                 let keep = if pick(tc, 2) == 0 { &aside[..] } else { &[] };
+                settles = (recovery.is_none() && keep.is_empty()).then(|| person_other.clone());
                 settlement(keeper, &self.fleet, (&person, &by), person_other, recovery, keep)
             }
         };
         let Ok(change) = change else { return };
+        let counting = |world: &Self| -> BTreeSet<_> {
+            let changes = world.keepers[at].roster_changes(&world.fleet);
+            let theirs = changes.filter(|(_, had, standing)| *standing == Standing::Counts && Some(&had.by.person) == settles.as_ref());
+            theirs.map(|(id, ..)| id.clone()).collect()
+        };
+        let counted = counting(self);
         let id = change.id();
         // Two keepers can lead one device to exactly the same change.
         if self.all.iter().all(|had| had.id() != change.id()) {
@@ -169,6 +183,7 @@ impl World {
         }
         let ended = |standing: Standing| matches!(standing, Standing::Ended | Standing::SetAside);
         assert!(!self.keepers[at].roster_changes(&self.fleet).any(|(had, _, standing)| *had == id && ended(standing)), "and counts it");
+        assert!(settles.is_none() || counted.is_subset(&counting(self)), "nothing that counted ends without a word");
     }
 
     /// What the library wouldn't draft: any device, gone or not, follows whatever it likes.
@@ -190,7 +205,38 @@ impl World {
         let after = (0..=pick(tc, 2)).map(|_| ids[pick(tc, ids.len())].clone()).collect();
         let change =
             RosterChange { roster: Some(self.fleet.clone()), after, by: common::author(by.0, by.1), at: common::AT.into(), action };
-        let change = common::forged(common::ROSTER, &change, &[by.1]);
+        self.take_forged(at, common::forged(common::ROSTER, &change, &[by.1]));
+    }
+
+    /// The same for a device list: an approval or a removal that follows any of it, or a recovery by
+    /// someone who has heard only some of it.
+    fn sign_a_list_by_hand(&mut self, tc: &TestCase, at: usize, who: usize, by: &str) {
+        let person = self.people[who].clone();
+        let held: Vec<_> = self.keepers[at].device_changes(&person).map(|(id, _)| id.clone()).collect();
+        let action = match pick(tc, 4) {
+            0 => DeviceAction::AddDevice { offer: self.offer(tc, who) },
+            1 => DeviceAction::RemoveDevice { device: secret(&self.devices[who][pick(tc, self.devices[who].len())]).key() },
+            _ => {
+                let mut heard = keeper();
+                let some = self.all.iter().filter(|change| held.contains(&change.id()) && pick(tc, 4) != 0).cloned().collect();
+                heard.receive(some).expect("memory");
+                let old = code(&self.codes[who][pick(tc, self.codes[who].len())]);
+                let new = format!("p{who} c{}", self.codes[who].len());
+                let devices = vec![self.offer(tc, who)];
+                let recover = DeviceAction::Recover { devices, code: code(&new).key() };
+                if let Ok(change) = device_change(&heard, &person, &old, recover) {
+                    self.codes[who].push(new);
+                    self.take_forged(at, change);
+                }
+                return;
+            }
+        };
+        let after = (0..=pick(tc, 2)).map(|_| held[pick(tc, held.len())].clone()).collect();
+        let change = DeviceChange { list: Some(person), after, by: secret(by).key(), at: common::AT.into(), action };
+        self.take_forged(at, common::forged(common::DEVICE, &change, &[by]));
+    }
+
+    fn take_forged(&mut self, at: usize, change: Signed) {
         // One that can't be placed yet, or ever, is no part of what the keepers share.
         let mut trial = Keeper::open(self.keepers[at].store().clone()).expect("what it kept");
         let kept = trial.receive(vec![change.clone()]).expect("memory").iter().all(|receipt| receipt.outcome == Outcome::Kept);
@@ -228,8 +274,9 @@ impl World {
             order.swap(last, pick(tc, last + 1));
         }
         let mut keeper = keeper();
+        let singly = tc.draw(gs::booleans());
         while !order.is_empty() {
-            let rest = order.split_off(1 + pick(tc, order.len()));
+            let rest = order.split_off(if singly { 1 } else { 1 + pick(tc, order.len()) });
             // Some of it comes twice.
             let piece = order.iter().chain(order.first()).cloned().collect();
             keeper.receive(piece).expect("memory");
