@@ -638,7 +638,7 @@ float4 submerged(Surface s):SV_Target {
     // Keep the dry half of the lane in the refraction buffer. Filtering
     // across zero depth must fetch the adjacent road, never clear black.
     let depth=waterline()-s.point.y;
-    if(frame.waterPlane.z>0.) {
+    if(frame.waterPlane.z>0. || frame.waterPlane.y>0.) {
         // Permit the thin margin of a crest. Never refract a dry foreground object.
         if(depth < -frame.waterPlane.y) discard;
         return float4(solid(s,frame.eye.xyz),depth);
@@ -806,7 +806,10 @@ float4 shadeWater(Surface s,bool ford) {
     let skyLight=frame.lighting.sky==SEA_SKY ? seaSky(r,.55,environmentClear(r,0.)) : skyline(r,sqrt(rayVariance));
     let reflection=reflected.rgb+(1.-reflected.a)*(ford ? environment(r,.1) : skyLight);
     let lanes=s.point.w>1.125;
-    let entry=bottom.SampleLevel(linearClamp,lanes ? project(p) : uv,0.);
+    // A moving crest meets the bank at the actual entry pixel. Its
+    // capture stores signed depth relative to the mean plane.
+    let swell=!ford && frame.waterPlane.y>0.;
+    let entry=bottom.SampleLevel(linearClamp,(lanes || swell) ? project(p) : uv,0.);
     let depth=entry.a;
     let height=depth+(p.y-waterline());
     let path=refract(-v,n,.75);
@@ -814,7 +817,8 @@ float4 shadeWater(Surface s,bool ford) {
     let exitUV=project(p+path*distanceInWater);
     let exitSample=bottom.SampleLevel(linearClamp,exitUV,0.);
     // A screen-space ray can miss at a shoreline. Fall back to the entry texel.
-    let bed=lerp(entry,exitSample,smoothstep(0.,.045,exitSample.a));
+    let exitDepth=exitSample.a+(swell ? p.y-waterline() : 0.);
+    let bed=lerp(entry,exitSample,smoothstep(0.,.045,exitDepth));
     // A shrinking footprint concentrates the same incident light on less floor.
     let light=refract(-frame.sun.xyz,n,.75);
     let hit=p.xz+light.xz*height/max(.3,-light.y);
@@ -834,6 +838,7 @@ float4 shadeWater(Surface s,bool ford) {
     // Resolve the thin film against the actual road lighting. Capillary
     // ripples, focused light and the planar reflection build up together.
     if(lanes) color=lerp(entry.rgb,color,smoothstep(0.,.048,depth+p.y));
+    if(swell) color=lerp(entry.rgb,color,smoothstep(0.,.048,height));
     if(ford) {
         // Beer-Lambert attenuation in metres. The bottom and wheel contact
         // patches come from the same rendered geometry as the main pass.
