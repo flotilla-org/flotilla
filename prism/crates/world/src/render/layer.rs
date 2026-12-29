@@ -214,7 +214,7 @@ pub enum PlanarCapture {
     /// Reflection flips winding. Write linear HDR with opaque alpha.
     Reflection { level: f32 },
     /// Project normally. Write linear HDR with signed depth (level - y)
-    /// in alpha. The upper clip limit includes the shallow crest allowance.
+    /// in alpha. The upper clip limit includes the configured crest allowance.
     Refraction { level: f32, limit: f32 },
 }
 
