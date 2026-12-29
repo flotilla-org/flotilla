@@ -183,7 +183,7 @@ fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> Res
     }
     // Every demand withdrawn: the builder is the daemon of its home.
     let (mut daemon, mut unread) = (None, None);
-    for host in state.every::<HostRecord>(home)? {
+    for host in state.every_at::<HostRecord>(home)? {
         let host = host?;
         match host.get(HostRecord::CONNECTION) {
             Ok(connection) if connection == Connection::DAEMON => {

@@ -196,7 +196,7 @@ pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: Defin
 /// The bound roots at `home`.
 pub(super) fn declaring_roots(read: &impl EngineRead, home: &str) -> Result<Vec<DeclaringRoot>, ReadError> {
     let mut roots = Vec::new();
-    for root in read.every::<RootSpec>(home)? {
+    for root in read.every_at::<RootSpec>(home)? {
         let root = root?;
         if root.get(RootSpec::STATE)? == RootLabel::Bound {
             let (host, source) = (root.get(RootSpec::HOST)?.to_owned(), root.get(RootSpec::SOURCE)?.to_owned());
