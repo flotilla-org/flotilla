@@ -180,6 +180,29 @@ async fn requests_are_operations_in_the_allocation_report() {
     assert_eq!(daemon.call(CallerAuth::Anonymous, get("/v1/allocations")).await.status, StatusCode::UNAUTHORIZED);
 }
 
+// The user starts one recording of what allocates and ends it with its profile, timed by the
+// router's clock; a crew's environment can do neither.
+#[tokio::test]
+async fn allocations_are_recorded_from_a_start_to_a_stop() {
+    let daemon = Incarnation::new();
+    let path = "/v1/allocations/recording";
+    let stop = || Request::delete(path).body(Body::empty()).expect("request");
+    for caller in [environment(), CallerAuth::Anonymous] {
+        for request in [post(path), stop()] {
+            assert!(daemon.call(caller.clone(), request).await.status.is_client_error());
+        }
+    }
+    assert_eq!(daemon.call(CallerAuth::Bearer, stop()).await.status, StatusCode::CONFLICT, "nothing to stop");
+    assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=lots"))).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(daemon.call(CallerAuth::Bearer, post(&format!("{path}?every=4096"))).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(daemon.call(CallerAuth::Socket(None), post(path)).await.status, StatusCode::CONFLICT, "one at a time");
+    daemon.clock.advance(chrono::TimeDelta::seconds(90));
+    let reply = daemon.call(CallerAuth::Bearer, stop()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let profile = flotilla_tracing::pprof::Profile::from_file(&reply.body).expect("profile");
+    assert_eq!((profile.period, profile.duration_nanos), (4096, 90_000_000_000));
+}
+
 // The resource API keeps its paths, statuses and JSON error bodies on the router, and acts
 // only for callers that are the user: an environment socket gains no store access.
 #[tokio::test]

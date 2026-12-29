@@ -88,6 +88,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
 dependencies = [
  "gimli",
+ "memmap2",
+ "object 0.40.0",
+ "rustc-demangle",
+ "typed-arena",
 ]
 
 [[package]]
@@ -1908,6 +1912,7 @@ dependencies = [
  "accesskit_macos",
  "accesskit_unix",
  "accesskit_windows",
+ "addr2line",
  "ansi_term",
  "async-stream",
  "async-trait",
@@ -2015,6 +2020,7 @@ dependencies = [
  "objc2-foundation 0.2.2",
  "objc2-io-surface",
  "objc2-metal 0.3.2",
+ "object 0.40.0",
  "object_store",
  "once_cell",
  "opentelemetry",
@@ -2046,6 +2052,7 @@ dependencies = [
  "ring",
  "rstest",
  "rusqlite",
+ "rustc-demangle",
  "rustix 1.1.6",
  "rustls",
  "rustls-native-certs",
@@ -2406,6 +2413,9 @@ name = "gimli"
 version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2b83c778dfa203a4d6e56e6669997027f9ff599f84068cb77b1384f4f2a6628b"
+dependencies = [
+ "stable_deref_trait",
+]
 
 [[package]]
 name = "glam"
@@ -4240,7 +4250,9 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
 dependencies = [
+ "flate2",
  "memchr",
+ "ruzstd",
 ]
 
 [[package]]
@@ -5821,6 +5833,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+dependencies = [
+ "twox-hash",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7169,6 +7190,12 @@ dependencies = [
  "sha1 0.11.0",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typed-arena"

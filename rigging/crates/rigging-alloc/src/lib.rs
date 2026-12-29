@@ -21,8 +21,12 @@
 //! somebody accounts for (a tracing layer, inside a span) and all the rest. Both are counted as
 //! they happen, so neither is a remainder.
 //!
+//! [`sampling`] records which code allocates, when asked to.
+//!
 //! Sizes are those asked for, not what the system rounds them up to. A resize counts as a new
 //! block and the old one freed. An allocation that fails counts nothing.
+
+pub mod sampling;
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -142,10 +146,14 @@ struct Local {
     /// The half this thread counts in; null while it holds no slot.
     counters: Cell<*const Counters>,
     holding: Cell<Holding>,
+    /// Until this thread's next sample, while a recording is made.
+    countdown: Cell<sampling::Countdown>,
 }
 
 thread_local! {
-    static LOCAL: Local = const { Local { counters: Cell::new(ptr::null()), holding: Cell::new(Holding::Nothing) } };
+    static LOCAL: Local = const {
+        Local { counters: Cell::new(ptr::null()), holding: Cell::new(Holding::Nothing), countdown: Cell::new(sampling::Countdown::NONE) }
+    };
 }
 
 impl Local {
@@ -174,6 +182,13 @@ impl Local {
         let (calls, sizes) = field(counters);
         calls.fetch_add(1, Ordering::Relaxed);
         sizes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn slot(&self) -> Option<usize> {
+        match self.holding.get() {
+            Holding::Slot(slot) => Some(slot),
+            Holding::Nothing | Holding::Shared => None,
+        }
     }
 
     fn take_slot(&self) {
@@ -308,7 +323,37 @@ pub struct CountingAllocator;
 fn allocated(block: *mut u8, bytes: usize) {
     if !block.is_null() {
         LOCAL.with(|local| local.count(|counters| (&counters.allocations, &counters.allocated_bytes), bytes));
+        if sampling::on() {
+            record_allocated(block, bytes);
+        }
     }
+}
+
+// Calls of their own, by value, so that an allocation keeps nothing for them on its stack while no
+// recording is made.
+
+#[cold]
+#[inline(never)]
+fn record_allocated(block: *mut u8, bytes: usize) {
+    LOCAL.with(|local| sampling::allocated(local.slot(), &local.countdown, block, bytes));
+}
+
+/// Before `block` goes back to the system, which may give it to another thread at once.
+#[cold]
+#[inline(never)]
+fn record_freeing(block: *mut u8) {
+    LOCAL.with(|local| sampling::freeing(local.slot(), block));
+}
+
+/// `CountingAllocator::dealloc` while a recording is made. The whole of it, so that the other
+/// keeps nothing for a call in the middle.
+#[cold]
+#[inline(never)]
+unsafe fn recorded_dealloc(block: *mut u8, layout: Layout) {
+    record_freeing(block);
+    // SAFETY: the caller's obligations are `System`'s.
+    unsafe { System.dealloc(block, layout) };
+    freed(layout.size());
 }
 
 #[inline(always)]
@@ -339,6 +384,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     #[inline(never)]
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if sampling::on() {
+            // SAFETY: as in `alloc`.
+            return unsafe { recorded_dealloc(block, layout) };
+        }
         // SAFETY: as in `alloc`.
         unsafe { System.dealloc(block, layout) };
         freed(layout.size());
@@ -346,6 +395,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     #[inline(never)]
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        // A recording loses sight of a block whose resize fails.
+        if sampling::on() {
+            record_freeing(block);
+        }
         // SAFETY: as in `alloc`.
         let resized = unsafe { System.realloc(block, layout, size) };
         if !resized.is_null() {

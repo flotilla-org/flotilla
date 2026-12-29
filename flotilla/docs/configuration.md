@@ -1579,6 +1579,33 @@ An exported span carries `alloc.bytes` and `alloc.count`, with the spans under i
 `alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,
 so under `warn` most allocations count for the named scope around them.
 
+### Which code allocates
+
+A recording says which lines of code allocated, and which still hold what they allocated:
+
+```bash
+flotilla allocations start               # record from now
+flotilla allocations stop -o heap.pb.gz  # end it and write the profile
+go tool pprof -http=: heap.pb.gz         # or open it at https://www.speedscope.app
+```
+
+`alloc_space` and `alloc_objects` are what was allocated during the recording; `inuse_space` and
+`inuse_objects` are what of it was not freed by the end. A stack is taken about once in every 512 KiB
+a thread allocates (`--every`), and the figures are estimates of the whole from those samples.
+
+The daemon records addresses and holds no line tables. `stop` names them on the machine it runs
+on, from the daemon's own program: functions, and no lines. For lines, and for a daemon on another
+machine, give it the whole program of the daemon's build, which must have the same build id. Calls in
+a library are named only where this machine has the same build of it.
+
+```bash
+flotilla allocations stop -o heap.pb.gz --symbols ./flotillad
+```
+
+A Linux fleet build keeps its own for 30 days, as the artifact
+`flotillad-symbols-linux-x86_64-gnu2.36` of the run that built the candidate. A Darwin build
+keeps none, so its profiles name functions.
+
 ## Resource manifests
 
 The fleet charter store binds a repository, branch and path to a home host:
