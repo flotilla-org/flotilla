@@ -345,7 +345,7 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
         let fold = |around: i32, stretch: f32, seed: f32| {
             let n = noise(
                 Vec2::new(p.z * stretch + seed, turn * around as f32 + warp * 1.6),
-                4096,
+                around,
             );
             1. - (2. * n - 1.).abs()
         };
@@ -354,23 +354,32 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
             * (0.55 + 0.9 * q(0.5, 9, 71.));
         let head = 1. - ease(0.24, 0.32, s);
         let mut lift = -0.075 * folds * body - 0.010 * fold(40, 5., 3.).powi(3) * head;
-        // Low dorsal hump, then a row of knuckles down to the flukes.
+        // A rounded shoulder falls away into a tapering ridge. Keep the
+        // knuckles broad enough to survive the coarse 65 mm ring spacing.
         let top = ease(0.90, 0.995, (a - PI / 2.).cos());
-        lift += top
-            * (0.34 * (-((s - 0.665) / 0.030).powi(2)).exp()
-                + 0.09
-                    * ease(0.69, 0.72, s)
-                    * (1. - ease(0.84, 0.88, s))
-                    * (0.5 + 0.5 * (s * 190.).cos()));
-        // The eye sits low and far back, inside a soft ring.
-        let side = (p.x.abs() - 0.9).max(0.);
-        let eye = Vec2::new(p.z - WHALE * (0.5 - 0.262), p.y + 0.62).length() - side * 0.;
-        lift += 0.045 * (-(eye / 0.13).powi(2)).exp() - 0.07 * (-(eye / 0.05).powi(2)).exp();
-        // Slack mouth line.
-        lift -= 0.05
-            * (-((p.y + 0.80 + 0.25 * (s - 0.1)) / 0.035).powi(2)).exp()
-            * ease(0.03, 0.05, s)
-            * (1. - ease(0.20, 0.235, s));
+        if top > 0. && s > 0.48 {
+            let shoulder = if s < 0.662 { 0.048 } else { 0.025 };
+            let mut ridge = 0.31 * (-((s - 0.662) / shoulder).powi(2)).exp();
+            for (at, height, width) in [
+                (0.707, 0.126, 0.015),
+                (0.746, 0.106, 0.014),
+                (0.781, 0.086, 0.012),
+                (0.812, 0.068, 0.011),
+                (0.840, 0.048, 0.010),
+                (0.865, 0.030, 0.009),
+            ] {
+                ridge += height * (-((s - at) / width).powi(2)).exp();
+            }
+            lift += top * ridge;
+        }
+        // Closed lid and recessed mouth corner, mirrored on both cheeks.
+        let socket = Vec2::new(p.z - WHALE * (0.5 - 0.262), p.y + 0.62);
+        let lid = (socket / Vec2::new(0.125, 0.052)).length_squared();
+        let eye = (-lid).exp();
+        lift += 0.043 * (-socket.length_squared() / 0.022).exp() - 0.063 * eye;
+        let gape = (p.y + 0.80 + 0.25 * (s - 0.1)) / 0.043;
+        let mouth = (-gape.powi(2)).exp() * ease(0.03, 0.05, s) * (1. - ease(0.20, 0.244, s));
+        lift -= 0.047 * mouth;
         let mottle = q(1.7, 26, 1.) * 0.5 + q(5.1, 61, 2.) * 0.5;
         let mut paint =
             Vec3::new(0.32, 0.315, 0.325) * (0.62 + 0.55 * mottle + 0.35 * q(13., 170, 8.));
@@ -396,12 +405,16 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
         paint += Vec3::new(0.50, 0.49, 0.48) * scar * head;
         let peel = ease(0.64, 0.74, q(0.9, 17, 12.) * 0.6 + q(3.3, 40, 14.) * 0.4);
         paint = paint.lerp(Vec3::new(0.40, 0.39, 0.38), 0.55 * peel);
-        // White lips and a pale navel.
+        // Pale lip and irregular throat blaze stay below the mouth.
         let lips = ease(-0.62, -0.95, p.y)
             * (1. - ease(0.18, 0.24, s))
             * ease(0.35, 0.6, q(2.2, 30, 33.) + 0.25);
         paint = paint.lerp(Vec3::new(0.52, 0.50, 0.47), 0.75 * lips);
-        paint *= 1. - 0.55 * folds * body;
+        let throat = ease(-0.76, -1.12, p.y)
+            * (1. - ease(0.24, 0.44, s))
+            * ease(0.71, 0.30, p.x.abs() + 0.18 * (mottle - 0.5));
+        paint = paint.lerp(Vec3::new(0.59, 0.56, 0.52), throat * 0.82);
+        paint *= (1. - 0.55 * folds * body) * (1. - 0.74 * eye) * (1. - 0.58 * mouth);
         Skin {
             paint,
             rough: 0.36 + 0.25 * mottle,
@@ -411,18 +424,23 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
     let mut m = Mesh::default();
     loft(&mut m, BODY, WHALE, rows, columns, skin);
     let first = m.vertices.len();
+    let start = m.indices.len();
     loft(&mut m, JAW, 2.9, 30, 16, |s, _, p| Skin {
-        paint: Vec3::splat(0.17).lerp(
-            Vec3::new(0.50, 0.47, 0.44),
-            ease(0.02, 0.12, p.y) * (1. - s),
+        paint: Vec3::splat(0.21).lerp(
+            Vec3::new(0.64, 0.60, 0.55),
+            ease(0.04, -0.06, p.y) * (1. - ease(0.55, 1., s)),
         ),
         rough: 0.55,
         lift: 0.,
     });
+    // Seat the lower jaw in the throat along its entire length. A straight
+    // cantilever left daylight beneath the blunt end of the head.
     for v in &mut m.vertices[first..] {
-        v.position[1] += -1.02 - 0.07 * v.position[2];
         v.position[2] += 4.35;
+        let s = 0.5 - v.position[2] / WHALE;
+        v.position[1] += along(BODY, s)[3] - 0.018 + 0.13 * ease(0.18, 0.275, s);
     }
+    normals(&mut m, first, start, Some((31, 16)));
     let dark = Vec3::new(0.25, 0.247, 0.255);
     let back = -Vec3::Z;
     for x in [1f32, -1.] {
@@ -442,22 +460,35 @@ pub fn whale(rows: usize, columns: usize) -> Mesh {
         };
         fin(&mut m, &flipper, 7);
         let fluke = Fin {
+            // The stock blends into a broad foil. The trailing edge
+            // sweeps forward to a deep median notch behind the stock.
             root: Vec3::new(0., 0., -5.75),
-            reach: Vec3::new(x * 2.05, 0., -0.12),
+            reach: Vec3::new(x * 2.05, 0., -0.06),
             chord: back,
             outline: &[
-                [-0.05, -0.34, 0.62, 0.13],
-                [0.10, -0.26, 0.78, 0.11],
-                [0.30, -0.06, 0.92, 0.08],
-                [0.55, 0.22, 0.98, 0.05],
-                [0.80, 0.56, 1.02, 0.03],
-                [0.95, 0.84, 1.08, 0.015],
-                [1., 1.04, 1.12, 0.004],
+                [0., -0.44, 0.78, 0.17],
+                [0.12, -0.36, 1.16, 0.14],
+                [0.32, -0.16, 1.20, 0.115],
+                [0.58, 0.16, 1.15, 0.085],
+                [0.82, 0.60, 1.14, 0.046],
+                [0.96, 0.98, 1.19, 0.018],
+                [1., 1.21, 1.22, 0.003],
             ],
             paint: dark,
             rough: 0.55,
         };
+        let first = m.vertices.len();
         fin(&mut m, &fluke, 7);
+        // Relax the tips and twist the outer foil. Transform the normals
+        // with the inverse transpose of this shear on both sides.
+        for v in &mut m.vertices[first..] {
+            let u = v.position[0] / fluke.reach.x;
+            let bend = -0.22 + 0.17 * (v.position[2] + 6.5);
+            v.position[1] += u * u * bend;
+            let n = Vec3::from_slice(&v.normal);
+            let slope = Vec3::new(2. * u * bend / fluke.reach.x, 0., 0.17 * u * u);
+            v.normal[..3].copy_from_slice(&(n - n.y * slope).normalize().to_array());
+        }
     }
     m
 }

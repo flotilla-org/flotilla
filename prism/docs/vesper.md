@@ -93,8 +93,8 @@ The initial author check failed Fathom's lens zoom replay at 46 s by
 ## What belongs in the host
 
 * The specimen, pigment, gravity-defying pollen and camera timing are
-  artistic choices. Opening is analytic. Petals can intersect and loose
-  pollen inherits some filament motion after release. There is no tissue
+  artistic choices. Opening is analytic. Petals can intersect. Pollen
+  detaches at the filament’s position when its sac opens. There is no tissue
   collision solve or aerodynamic simulation.
 * I used a cheap focus approximation. World fragments write inverse axial
   depth into HDR alpha. Glaze preserves that alpha, so pollen borrows

@@ -76,12 +76,12 @@ float4 leafSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
     let s=uv(v);
     return frame.light.apply(float4(blade(whorl(i),s.x,s.y),1.));
 }
-// A Fibonacci disc. Each filament ends in an ellipsoidal pollen sac.
-float3 filament(float i,float u){
+// A Fibonacci disc. The two lobes part along a longitudinal furrow.
+float openingTime(float seed){return 11.8+2.3*seed;}
+float3 filament(float i,float u,float t){
     let r=sqrt((i+.5)/float(PINS));
     let a=i*2.39996323;
     let seed=random3(i+5.);
-    let t=frame.motion.x;
     let f=smoothstep(8.+2.*(1.-r),12.+seed.y*2.,t);
     let wave=sin(t*3.2-r*7.+a+.6*seed.x);
     let radius=r*(.43+u*u*(.12+f*(.47+.13*wave)));
@@ -93,14 +93,39 @@ Surface stamen(uint v,uint i,bool cast){
     let a=float(v%(PIN_COLS+1u))*2.*PI/float(PIN_COLS);
     let u=min(1.,j/float(STEM_ROWS));
     let head=max(0.,j-float(STEM_ROWS))*PI/float(HEAD_ROWS);
-    let p=filament(float(i),u);
-    let dir=normalize(p-filament(float(i),u-.01));
-    let right=normalize(cross(dir,float3(1.,0.,0.)));
-    let n=right*cos(a)+cross(dir,right)*sin(a);
-    let radius=.011+.034*sin(head);
-    let q=p+radius*n+dir*.07*(1.-cos(head));
-    let norm=normalize(n-dir*.6*cos(head)*step(float(STEM_ROWS),j));
-    return Surface(cast?frame.light.apply(float4(q,1.)):frame.camera.apply(float4(q,1.)),q,norm,float4(u,head,2.,random3(float(i)).x));
+    let t=frame.motion.x;
+    let p=filament(float(i),u,t);
+    let dir=normalize(p-filament(float(i),u-.01,t));
+    let axis=normalize(cross(dir,float3(1.,0.,0.)));
+    let seed=random3(float(i)).x;
+    let roll=seed*PI;
+    let right=axis*cos(roll)+cross(dir,axis)*sin(roll);
+    let side=cross(dir,right);
+    let across=cos(a);
+    let around=sin(a);
+    let radialN=right*across+side*around;
+    var q=p+.011*radialN;
+    var norm=radialN;
+    var profile=u;
+    if(head>0.){
+        // Ellipse closing to a shared tip. Depress the centre as the
+        // walls separate, with the same displacement in the shadow pass.
+        let open=smoothstep(-.32,.40,t-openingTime(seed));
+        let h=.5-.5*cos(head);
+        let r=.011*(1.-h)+.039*max(0.,sin(head));
+        let width=1.+.14*open;
+        let x=across*r/.045;
+        let groove=exp(-17.*x*x);
+        let recess=(.009+.022*open)*h*groove;
+        q=p+r*(right*across*width+side*around*.89)+dir*(.14*h-recess);
+        let slope=34.*x*recess/(.045*width);
+        let axial=-.61*cos(head);
+        norm=normalize((right*across/width+side*around/.89)*sin(head)
+             +(dir-right*slope)*axial);
+        // The shaft reaches profile 1 at the base of the anther.
+        profile=1.+x;
+    }
+    return Surface(cast?frame.light.apply(float4(q,1.)):frame.camera.apply(float4(q,1.)),q,norm,float4(profile,head,2.,seed));
 }
 [shader("vertex")]
 Surface pin(uint v:SV_VertexID,uint i:SV_InstanceID){return stamen(v,i,false);}
@@ -129,9 +154,18 @@ float4 shade(Surface o):SV_Target{
     var c=float3(0.);
     if(k>1.5){
         let amber=float3(1.,.22+.39*seed,.044);
-        c=lerp(float3(.18,.014,.03),amber,x*x)*(.29+sun*1.45*abs(light));
-        c+=step(.1,u)*amber*(.36+2.*seed+sun*2.)*(.64+.36*sin(u));
-        c+=sun*shine;
+        let shaft=lerp(float3(.18,.014,.03),amber,x*x)*(.29+sun*1.45*abs(light));
+        let age=frame.motion.x-openingTime(seed);
+        let emptied=smoothstep(0.,.70,age);
+        let d=abs(x-1.);
+        let seam=exp(-43.*d*d);
+        let lip=exp(-75.*(d-.24)*(d-.24));
+        let dust=1.-.20*emptied+.28*lip;
+        let skin=amber*(.44+.72*seed+sun*(.26+.95*abs(light))+.21*rim)
+            *(.71+.29*sin(u))*dust;
+        let core=lerp(float3(1.35,.57,.075),float3(.27,.047,.008),emptied);
+        let sac=lerp(skin,core*(.66+.34*sun),seam*(.53+.36*emptied));
+        c=lerp(shaft,sac,smoothstep(0.,.32,u))+sun*shine*.74;
     }else{
         let v=x*(1.-.14*cos(5.*u))+.023*sin(7.*u+seed*5.+3.*x);
         let veins=pow(.5+.5*cos(63.*v),10.)+.45*pow(.5+.5*cos(211.*v),6.);
@@ -236,9 +270,14 @@ Dust grain(uint v:SV_VertexID,uint i:SV_InstanceID){
     let s=random3(float(i)+82.);
     let r=random3(float(i)+4371.);
     let t=frame.motion.x;
-    let age=max(0.,t-11.8-s.x*3.);
+    let pinId=float(i%PINS);
+    let release=openingTime(random3(pinId).x)+.70*s.x;
+    let age=max(0.,t-release);
     let a=6.28*s.y;
-    var p=filament(float(i%PINS),1.)+Y*.13;
+    // A released grain no longer follows its swaying parent.
+    let base=filament(pinId,1.,release);
+    let dir=normalize(base-filament(pinId,.99,release));
+    var p=base+dir*.12;
     p+=age*(radial(a+age*.37)*(.34+r.z*.78)+Y*(.17+.63*r.x));
     var strength=smoothstep(0.,.43,age)*(1.-smoothstep(3.,7.,age));
     if(i<1300u){
