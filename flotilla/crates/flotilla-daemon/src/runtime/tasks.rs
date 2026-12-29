@@ -662,6 +662,8 @@ pub(super) struct LocalFulfilmentProbe {
     observations: HostObservations,
     local_observation: StdMutex<super::discovery::LocalObservation>,
     listings: Mutex<ProbeListings>,
+    /// Why what earlier runs' detections left was not cleared, as last logged.
+    uncleared: StdMutex<Option<String>>,
 }
 
 impl LocalFulfilmentProbe {
@@ -683,12 +685,34 @@ impl LocalFulfilmentProbe {
             observations,
             local_observation: StdMutex::default(),
             listings: Mutex::default(),
+            uncleared: StdMutex::default(),
         }
     }
 
+    /// Has each provider take its detections as this host's and clear those of earlier runs. One
+    /// that cannot yet is asked again on the next tick.
+    async fn clear_earlier_runs(&self, host: &LocalHost) {
+        let mut failures = Vec::new();
+        for (_, provider) in host.registry.environment_providers.iter() {
+            let Some(detection) = provider.detection() else { continue };
+            let cleared = tokio::time::timeout(Duration::from_secs(15), detection.clear_earlier_runs(&host.profile.host_id)).await;
+            if let Err(error) = cleared.unwrap_or_else(|_| Err("timed out".into())) {
+                failures.push(format!("{}: {error}", provider.kind().implementation));
+            }
+        }
+        let failure = Some(failures.join("; ")).filter(|failure| !failure.is_empty());
+        let mut last = self.uncleared.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(error) = failure.as_ref().filter(|_| *last != failure) {
+            warn!(%error, "failed to clear what an earlier run's detections left; will retry");
+        }
+        *last = failure;
+    }
+
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, host, credentials, capability_images, scratch, observations, local_observation, listings, .. } = self;
         let host = Arc::clone(&host.borrow());
+        // Before the first detection, which must carry this host's name.
+        self.clear_earlier_runs(&host).await;
         let (profile, providers) = (&host.profile, &host.registry);
         let capability_images = host.images.as_ref().map(|images| {
             capability_images.get_or_init(|| CapabilityImages {
