@@ -7,9 +7,20 @@ pub(super) struct Composite {
     group: BindGroup,
     image: Option<(BindGroup, TextureView)>,
     armed: bool,
+    region: Option<[u32; 4]>,
 }
 
 impl Composite {
+    pub(super) fn region(&self, w: u32, h: u32) -> Option<[u32; 4]> {
+        let [x, y, width, height] = self.region?;
+        (self.armed
+            && width > 0
+            && height > 0
+            && x.checked_add(width)? <= w
+            && y.checked_add(height)? <= h)
+            .then_some([x, y, width, height])
+    }
+
     pub(super) fn capture(
         &mut self,
         encoder: &mut CommandEncoder,
@@ -44,10 +55,24 @@ impl Renderer {
                 group,
                 image: None,
                 armed: false,
+                region: None,
             }
         });
+        slot.region = None;
         slot.armed = true;
         slot.image = None;
+    }
+
+    /// Like defer_develop, but only the specified rectangle of the linear
+    /// result may be sampled via take_deferred_hdr. Include any filter
+    /// footprint in [x, y, width, height] in top-left texture pixels.
+    /// Shadows and secondary rays retain full coverage. Complex resolves
+    /// and invalid bounds fall back to full shading.
+    pub fn defer_hdr_region(&mut self, device: &Device, region: [u32; 4]) {
+        self.defer_develop(device);
+        if let Some(slot) = &mut self.composite {
+            slot.region = Some(region);
+        }
     }
 
     /// Invoke before any observer can consume a request skipped by the primary.
