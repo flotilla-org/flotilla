@@ -2,6 +2,8 @@
 
 use std::{collections::BTreeSet, ops::Range};
 
+use rigging_alloc::held::{self, HeapBytes};
+
 use crate::{code::Code, value::KindCode, OpenKind};
 
 /// Reserved suffix of the backend's readable views.
@@ -37,9 +39,10 @@ pub const RESERVED_RECORD_COLUMNS: &[&str] = &[RECORD_VERSION];
 
 /// One kind's storage. Tables are numbered in pre-order of declaration, root first; the
 /// encoder and decoder address tables by that index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct TableSet {
     /// Whether storage invariants apply; independent of generated-column metadata.
+    #[heap(skip)]
     pub mode: SchemaMode,
     pub kind: String,
     pub code: KindCode,
@@ -78,9 +81,10 @@ pub enum TableRole {
     State,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct Table {
     pub name: String,
+    #[heap(skip)]
     pub role: TableRole,
     pub parent: Option<usize>,
     /// The field this table stores, joined with its column prefix; empty for the root. Descendant
@@ -97,6 +101,7 @@ pub struct Table {
     pub guards: Vec<Guard>,
     /// Rules between columns no one optional value or tag holds together; each renders as one
     /// table CHECK, after the guards.
+    #[heap(with = held::flat)]
     pub rules: Vec<Rule>,
     /// The data enums expanded into this table's columns, outermost and nested.
     pub enums: Vec<Expansion>,
@@ -117,6 +122,7 @@ pub struct Table {
     /// What each row is about, when its rows are subjects of one address kind (#4199).
     pub subject: Option<Subject>,
     /// What its columns mean to a surface (#4438); storage reads none of it.
+    #[heap(with = held::flat)]
     pub described: Vec<Described>,
 }
 
@@ -252,17 +258,19 @@ pub enum Part {
 /// subject, and the field holding the subject's canonical address. A client opens a row by
 /// opening that address. A table of mixed kinds names none: each row's kind is its address's
 /// last segment's (binnacle#422).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct Subject {
+    #[heap(skip)]
     pub kind: Option<OpenKind<'static>>,
     pub field: String,
 }
 
 /// One column-shaped field of a row: a range of [`Table::columns`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct FieldColumns {
     /// The Rust field name, as handles name it.
     pub name: String,
+    #[heap(skip)]
     pub columns: Range<usize>,
     /// A `#[store(state)]` field: moved only by an edge, never by a spec edit.
     pub state: bool,
@@ -283,7 +291,7 @@ impl FieldColumns {
 }
 
 /// When a [`Guard`] holds.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub enum When {
     /// The controlling column holds this code: one label of a state, or one variant of a data enum.
     Is(String),
@@ -303,7 +311,7 @@ pub enum When {
 ///   otherwise every one of its columns is null.
 ///
 /// Kept structured rather than as SQL text so tests can derive the rows each CHECK must refuse.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct Guard {
     pub column: String,
     pub when: When,
@@ -339,7 +347,7 @@ impl Rule {
 
 /// The columns a data enum expands into in one table: its tag and every column its variants'
 /// data declares, nested enums and optional values included. Recorded for the schema view.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct Expansion {
     pub tag: String,
     pub columns: Vec<String>,
@@ -352,7 +360,7 @@ impl Table {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct ColumnDef {
     pub name: String,
     pub ty: ColumnType,
@@ -392,7 +400,7 @@ impl ColumnDef {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub enum ColumnType {
     Integer,
     /// Floating-point values in describe-only sources; Stored does not implement a codec for them.
@@ -421,7 +429,7 @@ pub enum ColumnType {
 /// (declared on the part struct whose rows it holds) the
 /// table's primary key `<root>, ..., pos` ends the index instead, as SQLite appends it to every
 /// index of a `WITHOUT ROWID` table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct Index {
     /// The declared name; the schema object is [`Index::object_name`], `<table>_<name>`.
     pub name: String,
@@ -438,7 +446,7 @@ pub struct Index {
 
 /// One term of a partial-index predicate. Kept structured so the DDL and every query render the
 /// same text: SQLite uses a partial index only when the query's WHERE repeats its terms.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub enum Condition {
     /// A code column holds one of `codes` (taken from the enum, never restated).
     In { column: String, codes: Vec<Code> },

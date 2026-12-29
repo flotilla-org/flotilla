@@ -3,6 +3,7 @@
 use super::{compare_numbers, filter, Weigh};
 use flotilla_protocol::table::Row;
 use flotilla_schema::{ColumnType, Filterable, Table, Timestamp};
+use rigging_alloc::held::HeapBytes;
 use rigging_condition::{Checked, Condition, Lookup, Path, Timestamp as Instant, Type, Value as Operand};
 use serde_json::{Number, Value};
 use std::{
@@ -248,7 +249,7 @@ pub(super) fn sort_value(shape: &Shape, row: &dyn Cells, at: usize) -> Result<So
 }
 
 /// What one row adds to a read's summary: taken out again when the row goes.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, HeapBytes)]
 pub(super) struct Contribution {
     /// Whether it matches the scope and every `where`.
     pub all: bool,

@@ -1,6 +1,7 @@
 use std::{fmt, str::FromStr};
 
 use rigging_address::{Grammar, Kind as OpenKind, Qualifier};
+use rigging_alloc::held::HeapBytes;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use crate::{
@@ -104,9 +105,9 @@ fn kind_of(address: &rigging_address::Address) -> Kind {
 /// the address is built, and is the address's identity: equality, ordering
 /// and hashing all use it, so ordering matches the byte order a stored prefix
 /// scan sees.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, HeapBytes)]
 #[serde(transparent)]
-pub struct Address(rigging_address::Address);
+pub struct Address(#[heap(with = rigging_address::Address::heap_bytes)] rigging_address::Address);
 
 impl Address {
     /// A Project: `project:<name>`.

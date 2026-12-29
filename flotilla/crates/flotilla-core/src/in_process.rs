@@ -1353,8 +1353,7 @@ impl InProcessDaemon {
         discovery.runner =
             Arc::new(flotilla_forge_github::forge_budget::BudgetedRunner { inner: discovery.runner, budgets: forge_budgets.clone() });
         let discovery = Arc::new(discovery);
-        let (event_tx, _) = broadcast::channel(256);
-        let event_source = Arc::new(BroadcastEventSink::new(event_tx));
+        let event_source = Arc::new(BroadcastEventSink::with_capacity(256));
         let event_sink: Arc<dyn EventSink> = event_source.clone();
         let mut repos: HashMap<flotilla_protocol::RepoIdentity, RepoState> = HashMap::new();
         let mut order = Vec::new();

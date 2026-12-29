@@ -4,7 +4,7 @@
 use super::{
     bad,
     encode::{Carrier, Sent},
-    live::opened,
+    live::{open_table, opened},
     one_table,
     read::{Judged, Opening, Said},
     row::Named,
@@ -14,6 +14,7 @@ use flotilla_protocol::table::Message;
 use flotilla_schema::Filterable;
 use flotilla_store::keyed_table::{KeyedChange, KeyedRead, KeyedShape, KeyedTable, Selection};
 use futures::{stream::BoxStream, StreamExt};
+use rigging_alloc::held::{Claim, HeapBytes};
 use rigging_condition::{Checked, Condition, Field, Literal, Operand, Relop};
 use serde_json::Value;
 use std::{
@@ -248,7 +249,16 @@ pub(super) async fn messages(
     };
     let answer = read(table.as_ref(), &query, after).await?;
     let fresh = Query { cursor: None, offset: 0, ..query.clone() };
-    let live = Live { table, query: fresh, carrier, incarnation, tally: answer.tally, sequence: answer.sequence, pending: VecDeque::new() };
+    let live = Live {
+        table,
+        query: fresh,
+        carrier,
+        incarnation,
+        tally: answer.tally,
+        sequence: answer.sequence,
+        pending: VecDeque::new(),
+        claim: open_table(),
+    };
     let opening = match resume {
         Some(resume) if resume.incarnation == live.incarnation && resume.sequence == live.sequence => {
             Opening::resumed(query, live.carrier.clone(), live.sequence, live.summary().as_ref())?
@@ -270,9 +280,15 @@ struct Live {
     /// The last change sent.
     sequence: u64,
     pending: VecDeque<Vec<u8>>,
+    /// What `tally` and `pending` hold.
+    claim: Claim,
 }
 
 impl Live {
+    fn reckon(&mut self) {
+        self.claim.set(self.tally.heap_bytes() + self.pending.heap_bytes());
+    }
+
     fn summary(&self) -> Option<Summary> {
         self.query.summarised().then(|| self.tally.summary())
     }
@@ -352,6 +368,7 @@ fn follow(
             }
             let followed = changes.as_mut()?;
             if let Some(bytes) = live.pending.pop_front() {
+                live.claim.less(bytes.capacity());
                 quiet = tokio::time::Instant::now() + PROGRESS;
                 return Some((Ok(Sent { bytes, opening: false }), Some((live, None, changes, quiet))));
             }
@@ -371,6 +388,7 @@ fn follow(
                     if let Err(error) = live.change(*sequence, before.as_ref(), after.as_ref()) {
                         return ended(error.to_string(), &live);
                     }
+                    live.reckon();
                     continue;
                 }
                 Ok(KeyedChange::Reset { .. }) => "the table was read again",

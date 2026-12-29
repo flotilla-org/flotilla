@@ -6,6 +6,11 @@
 // Remove when async_trait or Clippy stops producing this warning.
 #![allow(clippy::double_must_use)]
 
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 use std::sync::Arc;
 
 use crate::aggregator_projection::AggregatorProjectionState;

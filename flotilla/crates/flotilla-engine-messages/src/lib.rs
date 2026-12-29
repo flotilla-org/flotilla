@@ -164,6 +164,7 @@ pub struct Sessions {
     /// session, so a conversation coming back finds its session or makes one, never two.
     connections: Mutex<BTreeMap<String, usize>>,
     observed: tokio::sync::broadcast::Sender<SessionObserved>,
+    _observed_held: rigging_alloc::held::Claim,
 }
 
 /// The thread a relaunch continues, and the earliest earlier launch of its crew identified with
@@ -208,11 +209,14 @@ impl Sessions {
     fn over(home: Home<AgentSession, StoreLog>) -> Result<Self, String> {
         let names = home.log().asked(|read| crews::sessions_in(read, home.log().home(), &[AgentSessionLabel::Live]));
         let names = names.map_err(|error| format!("AgentSession home: {error}"))?;
+        let (observed, _observed_held) =
+            rigging_alloc::held::made("session observations being told", || tokio::sync::broadcast::channel(256).0);
         Ok(Self {
             home,
             live: Mutex::new(LiveSessions { names: names.into_iter().collect(), created: 0 }),
             connections: Mutex::default(),
-            observed: tokio::sync::broadcast::channel(256).0,
+            observed,
+            _observed_held,
         })
     }
 

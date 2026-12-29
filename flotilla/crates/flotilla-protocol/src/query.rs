@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
@@ -679,7 +680,7 @@ pub struct HostProvidersResponse {
 }
 
 /// Escalation rung shared by stored convoy conditions and query rows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallRung {
     Nudge,

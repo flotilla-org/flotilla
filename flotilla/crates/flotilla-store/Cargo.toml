@@ -11,6 +11,7 @@ aws-lc-provider = []
 skip-no-sandbox-tests = []
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-protocol = {workspace = true}

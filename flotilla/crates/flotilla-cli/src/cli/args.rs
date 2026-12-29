@@ -102,6 +102,8 @@ pub enum SubCommand {
     Logs(LogsArgs),
     /// Rank a running daemon's operations by what they have allocated since it started
     Allocations(AllocationsArgs),
+    /// List what each part of a running daemon holds in memory, largest first
+    Memory,
     /// Show fleet-wide host health without collapsing independent observations
     Fleet {
         #[command(subcommand)]

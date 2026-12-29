@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-config = {workspace = true}
 flotilla-environment = {workspace = true}
 flotilla-vcs = {workspace = true}
@@ -29,7 +30,6 @@ strum = {workspace = true, features = ["derive", "std"]}
 uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
-rigging-alloc = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-kind-records-testkit = {workspace = true}
 flotilla-quint-testkit = {workspace = true}

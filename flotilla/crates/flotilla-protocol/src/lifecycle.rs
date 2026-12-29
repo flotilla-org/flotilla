@@ -1,5 +1,6 @@
 //! Resource lifecycle ownership shared by resource storage and query rows.
 
+use rigging_alloc::held::HeapBytes;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +34,7 @@ impl LifecycleAuthority {
 /// How an engine-held lifecycle resource stands now (ADR 0064, #3629 layer 4): a judgement
 /// computed per key at read time from its stored state, never stored. Lost and released are
 /// both the stored Gone, told apart by the edge that ended it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(tag = "judgement", rename_all = "snake_case")]
 pub enum LifecycleReading {
     /// Requested, with no failure since its last success: being realised.

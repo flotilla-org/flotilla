@@ -33,6 +33,8 @@ use flotilla_schema::{
     Hash, KindCode, KindRegistry, Timestamp,
 };
 
+use rigging_alloc::held::{self, table, Claim, Figure, HeapBytes, Holds, Parts};
+
 use crate::{
     engine_state::MemoryState,
     error::StoreError,
@@ -151,6 +153,7 @@ type WaitingDocument = (u64, Arc<[u8]>);
 pub(crate) struct Inner {
     pub home: String,
     pub kinds: KindRegistry,
+    _kinds_held: Claim,
     pub log: Arc<SqliteLog>,
     pub options: StoreOptions,
     path: PathBuf,
@@ -266,9 +269,11 @@ impl Core {
             watermarks.insert(info.name, mark);
         }
         let positions = state.log_names().map(|name| (name.to_string(), state.through(name))).collect();
+        let kinds_held = Figure::new(DESCRIPTIONS).claim(kinds.heap_bytes(), 0);
         let inner = Inner {
             home: home.to_owned(),
             kinds,
+            _kinds_held: kinds_held,
             log,
             options,
             path: path.to_owned(),
@@ -290,7 +295,9 @@ impl Core {
             copies: AtomicU64::new(0),
             kept,
         };
-        Ok(Arc::new(Core { inner: Arc::new(inner), taking: Mutex::default() }))
+        let inner = Arc::new(inner);
+        held::register(&inner);
+        Ok(Arc::new(Core { inner, taking: Mutex::default() }))
     }
 
     /// Takes the turn to write, waiting for whoever has it.
@@ -408,6 +415,19 @@ impl Core {
                 }
             }
         }
+    }
+}
+
+/// The part that holds what is known of the kinds, whatever is stored of them.
+pub const DESCRIPTIONS: &str = "kind descriptions";
+
+impl Holds for Inner {
+    fn held(&self, parts: &mut Parts) {
+        Holds::held(&self.published(), parts);
+        let documents = lock(&self.documents);
+        let bytes = table::<(Hash, WaitingDocument)>(documents.capacity());
+        let waiting: usize = documents.values().map(|(_, bytes)| 2 * size_of::<usize>() + bytes.len()).sum();
+        parts.add("documents being written", bytes + waiting, documents.len());
     }
 }
 

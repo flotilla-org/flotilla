@@ -45,6 +45,7 @@ use flotilla_state_machines::{
     Resource,
 };
 use flotilla_store::keyed_table::{KeyedChange, KeyedRead, KeyedRows, KeyedShape, KeyedTable, Selection};
+use rigging_alloc::held::{self, Claim, Figure, HeapBytes, Tree, TreeSet};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
@@ -65,7 +66,7 @@ pub const INBOX: &str = "inbox";
 /// Changes a slow watcher may fall behind by before it reads again.
 const CHANGES: usize = 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 enum State {
     /// Open: one expecting a reply until it is answered, whoever has received it.
     Waiting,
@@ -197,7 +198,7 @@ fn stalled_in(convoy: Option<&str>) -> u64 {
 type Place<'a> = (usize, Reverse<i64>, &'a str, &'a str);
 
 /// A message's place under one key, the newest first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 struct Filed {
     key: u64,
     at: Reverse<i64>,
@@ -206,6 +207,7 @@ struct Filed {
 }
 
 /// What the table keeps of a message, beside where it is filed.
+#[derive(HeapBytes)]
 struct Held {
     state: State,
     /// Of its row as last decided, to tell whether it changed.
@@ -567,7 +569,7 @@ fn renamed(before: &ViewRead, now: &ViewRead, name: &str) -> Option<Address> {
 type Parties = (FleetRoles, BTreeSet<Address>);
 
 /// The parties the rows were judged by, and where the views stood as they were read.
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 struct Judged {
     parties: Parties,
     through: BTreeMap<String, u64>,
@@ -576,10 +578,10 @@ struct Judged {
 #[derive(Default)]
 struct Index {
     /// Each message by its number in the store.
-    held: BTreeMap<i64, Held>,
-    filed: BTreeSet<Filed>,
+    held: Tree<i64, Held>,
+    filed: TreeSet<Filed>,
     /// How many are filed under each key.
-    counts: BTreeMap<u64, u64>,
+    counts: Tree<u64, u64>,
     /// The views as the last pass read them: every message held is in them, filed as they say.
     read: Option<ViewRead>,
     notes: Option<UnloggedRead>,
@@ -595,11 +597,12 @@ impl Index {
         let letter = reader.letter(name, home)?.ok_or_else(|| format!("message {name} no longer reads as it was filed"))?;
         for filed in reader.filed(&letter, held.state) {
             self.filed.remove(&filed);
-            if let Some(count) = self.counts.get_mut(&filed.key) {
+            let left = self.counts.change(&filed.key, |count| {
                 *count -= 1;
-                if *count == 0 {
-                    self.counts.remove(&filed.key);
-                }
+                *count
+            });
+            if left == Some(0) {
+                self.counts.remove(&filed.key);
             }
         }
         Ok(Some((letter, held)))
@@ -609,20 +612,22 @@ impl Index {
     fn load(&mut self, messages: Vec<(i64, Held)>, filed: Vec<Filed>) {
         self.count(&filed);
         // Built whole rather than one at a time, which leaves the sets a third empty.
-        self.held.append(&mut messages.into_iter().collect());
-        self.filed.append(&mut filed.into_iter().collect());
+        self.held.load(messages);
+        self.filed.load(filed);
     }
 
     /// Holds message `id`, `filed` where it is.
     fn insert(&mut self, id: i64, held: Held, filed: Vec<Filed>) {
         self.count(&filed);
         self.held.insert(id, held);
-        self.filed.extend(filed);
+        for filed in filed {
+            self.filed.insert(filed);
+        }
     }
 
     fn count(&mut self, filed: &[Filed]) {
         for Filed { key, .. } in filed {
-            *self.counts.entry(*key).or_default() += 1;
+            self.counts.change_or_new(*key, |count| *count += 1);
         }
     }
 
@@ -733,12 +738,17 @@ pub struct InboxView {
     /// The kinds that say who is a person and what each fleet role is.
     party_kinds: Vec<KindCode>,
     index: Mutex<Index>,
+    /// What `index` holds.
+    figure: Arc<Figure>,
+    changes_held: Claim,
     changes: broadcast::Sender<Arc<KeyedChange>>,
 }
 
 impl InboxView {
     pub fn new(primitives: Arc<MessagePrimitives>, namespace: String, party_kinds: Vec<KindCode>) -> Arc<Self> {
-        Arc::new(Self { primitives, namespace, party_kinds, index: Mutex::default(), changes: broadcast::channel(CHANGES).0 })
+        let (changes, changes_held) = held::made("inbox changes being told", || broadcast::channel(CHANGES).0);
+        let figure = Figure::new("inbox");
+        Arc::new(Self { primitives, namespace, party_kinds, index: Mutex::default(), figure, changes, changes_held })
     }
 
     /// Keeps the table up while it runs: woken by a Message, a Convoy, one of the kinds that say who
@@ -765,6 +775,11 @@ impl InboxView {
         }
     }
 
+    /// The bytes it says it holds.
+    pub fn held_bytes(&self) -> i64 {
+        self.figure.bytes() + self.changes_held.bytes()
+    }
+
     /// None before the composition root installs them: no convoy's notes are read until then.
     fn reads(&self) -> Option<Arc<dyn LifecycleReads>> {
         self.primitives.keyed_reads().lifecycle().ok()
@@ -787,6 +802,8 @@ impl InboxView {
             // Its positions may be past changes it did not take: every home is loaded again.
             *index = Index { sequence: index.sequence, ..Index::default() };
         }
+        let trees = index.held.heap_bytes() + index.filed.heap_bytes() + index.counts.heap_bytes();
+        self.figure.set(trees + index.judged_by.heap_bytes(), index.held.len());
         caught_up
     }
 

@@ -4,6 +4,7 @@
 //! built-in's name is refused, and a stored copy an earlier generation seeded is shadowed until
 //! the import drops it. A project wanting a variant declares its own definition under a new name.
 
+use rigging_alloc::held::Built;
 use std::{collections::BTreeMap, sync::OnceLock};
 
 use serde_json::Value;
@@ -30,30 +31,34 @@ fn definition(name: String, manager: &str, spec: Value) -> BuiltinDefinition {
 /// The built-in definitions of `kind` (by its API kind name), in name order; none for a kind with
 /// no built-ins. Refused with the cause when the release's built-ins of the kind do not load.
 pub fn builtin_definitions(kind: &str) -> Result<&'static [BuiltinDefinition], String> {
-    static TEMPLATES: OnceLock<Vec<BuiltinDefinition>> = OnceLock::new();
-    static LAYERS: OnceLock<Vec<BuiltinDefinition>> = OnceLock::new();
+    static TEMPLATES: OnceLock<Built<Vec<BuiltinDefinition>>> = OnceLock::new();
+    static LAYERS: OnceLock<Built<Vec<BuiltinDefinition>>> = OnceLock::new();
     match kind {
         "WorkflowTemplate" => Ok(TEMPLATES.get_or_init(|| {
-            let mut templates: Vec<_> = builtin_workflow_templates()
-                .into_iter()
-                .map(|(name, spec)| {
-                    definition(name.to_string(), BUILTIN_MANAGER, serde_json::to_value(spec).expect("a template serializes"))
-                })
-                .collect();
-            templates.sort_by(|left, right| left.name.cmp(&right.name));
-            templates
+            Built::new("built-in definitions", Vec::len, || {
+                let mut templates: Vec<_> = builtin_workflow_templates()
+                    .into_iter()
+                    .map(|(name, spec)| {
+                        definition(name.to_string(), BUILTIN_MANAGER, serde_json::to_value(spec).expect("a template serializes"))
+                    })
+                    .collect();
+                templates.sort_by(|left, right| left.name.cmp(&right.name));
+                templates
+            })
         })),
         "ImageLayer" => {
             let stdlib = stdlib_image_layers().map_err(|error| format!("the shipped stdlib image layers do not parse: {error}"))?;
             Ok(LAYERS.get_or_init(|| {
-                let mut layers: Vec<_> = stdlib
-                    .iter()
-                    .map(|layer| {
-                        definition(layer.resource_name(), STDLIB_MANAGER, serde_json::to_value(layer).expect("a layer serializes"))
-                    })
-                    .collect();
-                layers.sort_by(|left, right| left.name.cmp(&right.name));
-                layers
+                Built::new("built-in definitions", Vec::len, || {
+                    let mut layers: Vec<_> = stdlib
+                        .iter()
+                        .map(|layer| {
+                            definition(layer.resource_name(), STDLIB_MANAGER, serde_json::to_value(layer).expect("a layer serializes"))
+                        })
+                        .collect();
+                    layers.sort_by(|left, right| left.name.cmp(&right.name));
+                    layers
+                })
             }))
         }
         _ => Ok(&[]),

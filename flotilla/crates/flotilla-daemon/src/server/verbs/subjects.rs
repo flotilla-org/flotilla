@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use flotilla_address::Address;
 use flotilla_schema::Table;
 use flotilla_verbs::Kind;
+use rigging_alloc::held::Built;
 
 use super::catalog::Subjects;
 use crate::server::tables::{Catalog, Held, Shape, TableSource};
@@ -15,23 +16,27 @@ use crate::server::tables::{Catalog, Held, Shape, TableSource};
 /// Subject rows read from the stores behind `catalog`.
 pub(crate) struct StoredSubjects {
     catalog: Catalog,
-    tables: BTreeMap<Kind<'static>, Arc<Shape>>,
+    tables: Built<BTreeMap<Kind<'static>, Arc<Shape>>>,
 }
 
 impl StoredSubjects {
     /// Describes each registered subject table once, from what its owner declared, and names
     /// each one the stores behind `catalog` cannot describe, which then serves no subject.
     pub(crate) fn new(catalog: Catalog) -> (Self, Vec<String>) {
-        let mut tables = BTreeMap::new();
         let mut failures = Vec::new();
-        for subject in catalog.subjects.iter() {
-            match TableSource::describe_subject(subject, &catalog) {
-                Ok(table) => {
-                    tables.insert(subject.kind, table);
+        let describe = || {
+            let mut tables = BTreeMap::new();
+            for subject in catalog.subjects.iter() {
+                match TableSource::describe_subject(subject, &catalog) {
+                    Ok(table) => {
+                        tables.insert(subject.kind, table);
+                    }
+                    Err(failure) => failures.push(format!("`{}` ({} subjects): {}", subject.table, subject.kind, failure.message)),
                 }
-                Err(failure) => failures.push(format!("`{}` ({} subjects): {}", subject.table, subject.kind, failure.message)),
             }
-        }
+            tables
+        };
+        let tables = Built::new("subject tables", BTreeMap::len, describe);
         (Self { catalog, tables }, failures)
     }
 }

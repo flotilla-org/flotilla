@@ -17,12 +17,13 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::BlobSyncStatus;
 use flotilla_resources::artifact::{blob_digest_of, is_blob_digest, BLOB_DIGEST_RULE};
+use rigging_alloc::held::{self, Claim, Figure, HeapBytes, Table};
 use rigging_process::atomic_write::{write_atomic_async, Durability};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Mutex, Notify};
 
 /// Failed fleet sync passes retried on a backoff before only a queued blob retries.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, HeapBytes)]
 pub struct BlobDigest(String);
 
 impl BlobDigest {
@@ -266,6 +267,7 @@ pub struct TieredBlobStore {
     unwritten: broadcast::Sender<BlobDigest>,
     /// The blobs each fleet target now holds, told to the artifacts that name them.
     uploaded: broadcast::Sender<BlobDigest>,
+    _told_held: Claim,
     /// The other hosts a blob this host's tiers miss is read from: a record replicated here may
     /// name a blob put at its home.
     peers: std::sync::OnceLock<Arc<dyn BlobPeers>>,
@@ -274,15 +276,44 @@ pub struct TieredBlobStore {
 /// How many unwritten blobs retention may fall behind by before it sweeps the stores instead.
 const UNWRITTEN: usize = 256;
 
-#[derive(Default)]
 struct SyncInventory {
     initialized: bool,
-    known: HashSet<BlobDigest>,
-    pending: HashMap<BlobDigest, HashSet<String>>,
+    known: Table<BlobDigest, ()>,
+    pending: Table<BlobDigest, HashSet<String>>,
     last_error: Option<String>,
+    figure: Arc<Figure>,
+}
+
+impl Default for SyncInventory {
+    fn default() -> Self {
+        let figure = Figure::new("blob sync");
+        Self { initialized: false, known: Table::default(), pending: Table::default(), last_error: None, figure }
+    }
 }
 
 impl SyncInventory {
+    /// Says what is held now.
+    fn reckon(&self) {
+        self.figure.set(self.known.heap_bytes() + self.pending.heap_bytes(), self.known.len());
+    }
+
+    /// Holds `digest`, wanted by the targets in `missing`.
+    fn hold(&mut self, digest: &BlobDigest, missing: HashSet<String>) {
+        self.known.insert(digest.clone(), ());
+        if missing.is_empty() {
+            self.pending.remove(digest);
+        } else {
+            self.pending.insert(digest.clone(), missing);
+        }
+        self.reckon();
+    }
+
+    fn forget(&mut self, digest: &BlobDigest) {
+        self.known.remove(digest);
+        self.pending.remove(digest);
+        self.reckon();
+    }
+
     fn status(&self) -> BlobSyncStatus {
         BlobSyncStatus { pending_count: self.pending.values().map(HashSet::len).sum(), last_error: self.last_error.clone() }
     }
@@ -318,6 +349,8 @@ impl TieredBlobStore {
         Self::with_targets(state_dir, fleet)
     }
     fn with_targets(state_dir: &Path, fleet: Vec<FleetTarget>) -> Self {
+        let ((unwritten, uploaded), _told_held) =
+            held::made("blobs being told", || (broadcast::channel(UNWRITTEN).0, broadcast::channel(UNWRITTEN).0));
         Self {
             local: Arc::new(LocalBlobStore::new(state_dir)),
             fleet,
@@ -327,8 +360,9 @@ impl TieredBlobStore {
             inventory: Mutex::new(SyncInventory::default()),
             sync_lock: Mutex::new(()),
             writing: std::array::from_fn(|_| Mutex::new(())),
-            unwritten: broadcast::channel(UNWRITTEN).0,
-            uploaded: broadcast::channel(UNWRITTEN).0,
+            unwritten,
+            uploaded,
+            _told_held,
             peers: std::sync::OnceLock::new(),
         }
     }
@@ -405,7 +439,7 @@ impl TieredBlobStore {
     /// Whether `digest`, put here, is held by every fleet target: none is left to upload it to.
     pub async fn uploaded(&self, digest: &BlobDigest) -> bool {
         let inventory = self.inventory.lock().await;
-        inventory.known.contains(digest) && !inventory.pending.contains_key(digest)
+        inventory.known.contains_key(digest) && !inventory.pending.contains_key(digest)
     }
     /// Local blobs, replicated to the fleet's `stores`.
     pub fn over(state_dir: &Path, stores: &[Arc<FleetStore>]) -> Self {
@@ -453,12 +487,7 @@ impl TieredBlobStore {
                     missing.insert(target.id.clone());
                 }
             }
-            inventory.known.insert(digest.clone());
-            if missing.is_empty() {
-                inventory.pending.remove(&digest);
-            } else {
-                inventory.pending.insert(digest, missing);
-            }
+            inventory.hold(&digest, missing);
         }
         inventory.initialized = true;
         Ok(())
@@ -467,11 +496,12 @@ impl TieredBlobStore {
         let mut inventory = self.inventory.lock().await;
         // A prior typed put may have failed after its local write and before
         // queueing. Its retry must still schedule fleet sync.
-        if inventory.known.insert(digest.clone()) {
+        if !inventory.known.contains_key(digest) {
             let missing: HashSet<_> =
                 self.fleet.iter().filter(|target| Some(target.id.as_str()) != completed_target).map(|target| target.id.clone()).collect();
-            if !missing.is_empty() {
-                inventory.pending.insert(digest.clone(), missing);
+            let wanted = !missing.is_empty();
+            inventory.hold(digest, missing);
+            if wanted {
                 self.wake.notify_one();
             }
         }
@@ -499,8 +529,7 @@ impl TieredBlobStore {
             } else {
                 let _ = tokio::fs::remove_file(self.media_types.join(digest.as_str())).await;
                 let mut inventory = self.inventory.lock().await;
-                inventory.known.remove(&digest);
-                inventory.pending.remove(&digest);
+                inventory.forget(&digest);
             }
         }
         for target in &self.fleet {
@@ -553,8 +582,7 @@ impl TieredBlobStore {
                     Ok(()) => {
                         let _ = tokio::fs::remove_file(self.media_types.join(digest.as_str())).await;
                         let mut inventory = self.inventory.lock().await;
-                        inventory.known.remove(digest);
-                        inventory.pending.remove(digest);
+                        inventory.forget(digest);
                     }
                     Err(error) => failures.push(format!("local {}: {error}", digest.as_str())),
                 },
@@ -639,14 +667,16 @@ impl TieredBlobStore {
     }
     async fn mark_synced(&self, digest: &BlobDigest, target: &str) {
         let mut inventory = self.inventory.lock().await;
-        if let Some(missing) = inventory.pending.get_mut(digest) {
+        let left = inventory.pending.change(digest, |missing| {
             missing.remove(target);
-            if missing.is_empty() {
-                inventory.pending.remove(digest);
-                // No receiver is no one to tell.
-                drop(self.uploaded.send(digest.clone()));
-            }
+            missing.len()
+        });
+        if left == Some(0) {
+            inventory.pending.remove(digest);
+            // No receiver is no one to tell.
+            drop(self.uploaded.send(digest.clone()));
         }
+        inventory.reckon();
     }
     /// Copies queued blobs to the fleet at once and whenever a blob is queued. Nothing here waits
     /// on time: a failed pass is retried with a backoff of 2 s to 5 min, ten times in a row, and
@@ -817,8 +847,7 @@ impl BlobStore for TieredBlobStore {
         let _ = tokio::fs::remove_file(self.media_types.join(digest.as_str())).await;
         {
             let mut inventory = self.inventory.lock().await;
-            inventory.known.remove(digest);
-            inventory.pending.remove(digest);
+            inventory.forget(digest);
         }
         for target in &self.fleet {
             target.store.delete(digest).await?;

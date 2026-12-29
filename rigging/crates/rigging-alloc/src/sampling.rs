@@ -20,7 +20,10 @@ use std::{
     thread,
 };
 
-use super::SLOTS;
+use super::{
+    SLOTS,
+    held::{Claim, Figure},
+};
 
 /// Frames kept of one stack, innermost first; outer ones past it are lost.
 const DEPTH: usize = 256;
@@ -134,7 +137,12 @@ struct Recording {
     /// Samples whose stack there was no room for.
     unplaced: Tally,
     not_followed: AtomicU64,
+    /// Its own tables, which the process holds as it does the rest.
+    _held: Claim,
 }
+
+/// The part a recording's own tables are, while one is made.
+pub const PART: &str = "allocation recording";
 
 /// The recording being made; null while there is none.
 static RECORDING: AtomicPtr<Recording> = AtomicPtr::new(ptr::null_mut());
@@ -362,17 +370,20 @@ pub fn start(every: u64) -> bool {
         return false;
     }
     *generation += 1;
+    let (stacks, frames, blocks) = (zeroed(STACKS), zeroed(FRAMES), zeroed(BLOCKS));
+    let bytes = size_of::<Recording>() + size_of_val(&*stacks) + size_of_val(&*frames) + size_of_val(&*blocks);
     let recording = Box::new(Recording {
         every: every.max(1),
         generation: *generation,
-        stacks: zeroed(STACKS),
+        stacks,
         stacks_used: AtomicUsize::new(0),
-        frames: zeroed(FRAMES),
+        frames,
         frames_used: AtomicUsize::new(0),
-        blocks: zeroed(BLOCKS),
+        blocks,
         blocks_used: AtomicUsize::new(0),
         unplaced: Tally::default(),
         not_followed: AtomicU64::new(0),
+        _held: Figure::new(PART).claim(bytes, 0),
     });
     // The first stack a process takes may load the unwinder.
     unwind::calls(&mut [0; DEPTH]);

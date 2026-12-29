@@ -5,12 +5,13 @@ use std::{
 };
 
 use flotilla_protocol::{AgentHarness, AgentStatus, AttachableId};
+use rigging_alloc::held::{Figure, HeapBytes};
 use serde::{Deserialize, Serialize};
 
 use flotilla_paths::path_context::DaemonHostPath;
 
 /// Persisted state for a single agent instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct AgentEntry {
     pub harness: AgentHarness,
     pub status: AgentStatus,
@@ -23,7 +24,7 @@ pub struct AgentEntry {
     pub last_event_epoch_secs: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct AgentRegistry {
     /// Primary index: attachable ID → agent state.
     #[serde(default)]
@@ -62,14 +63,22 @@ pub fn shared_in_memory_agent_state_store() -> SharedAgentStateStore {
 
 // ---------- shared state logic ----------
 
-#[derive(Debug, Clone, Default)]
 struct AgentStoreState {
     registry: AgentRegistry,
+    held: Arc<Figure>,
+}
+
+impl Default for AgentStoreState {
+    fn default() -> Self {
+        Self::from_registry(AgentRegistry::default())
+    }
 }
 
 impl AgentStoreState {
     fn from_registry(registry: AgentRegistry) -> Self {
-        Self { registry }
+        let held = Figure::new("agent sessions");
+        held.set(registry.heap_bytes(), registry.agents.len());
+        Self { registry, held }
     }
 
     fn registry(&self) -> &AgentRegistry {
@@ -77,6 +86,12 @@ impl AgentStoreState {
     }
 
     fn upsert(&mut self, attachable_id: AttachableId, entry: AgentEntry) {
+        let (held, before) = (Arc::clone(&self.held), self.registry.agents.len());
+        held.take_in(attachable_id.heap_bytes() + entry.heap_bytes(), || self.put(attachable_id, entry));
+        held.add(0, i64::from(self.registry.agents.len() > before));
+    }
+
+    fn put(&mut self, attachable_id: AttachableId, entry: AgentEntry) {
         // Clean up stale session_index entry if session_id changed
         if let Some(existing) = self.registry.agents.get(&attachable_id) {
             if let Some(ref old_sid) = existing.session_id {
@@ -92,11 +107,15 @@ impl AgentStoreState {
     }
 
     fn remove(&mut self, attachable_id: &AttachableId) {
-        if let Some(entry) = self.registry.agents.remove(attachable_id) {
+        let registry = &mut self.registry;
+        let removed = self.held.take_in(0, || {
+            let Some(entry) = registry.agents.remove(attachable_id) else { return false };
             if let Some(ref session_id) = entry.session_id {
-                self.registry.session_index.remove(session_id);
+                registry.session_index.remove(session_id);
             }
-        }
+            true
+        });
+        self.held.add(0, -i64::from(removed));
     }
 
     fn lookup_by_session_id(&self, session_id: &str) -> Option<&AttachableId> {
@@ -493,5 +512,23 @@ mod tests {
         let json = serde_json::to_string(&registry).expect("serialize");
         let decoded: AgentRegistry = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(decoded, registry);
+    }
+
+    // Behaviour: what the store says it holds is what dropping it frees, after sessions came,
+    // changed and went.
+    #[test]
+    fn the_store_claims_what_dropping_it_frees() {
+        let live = || rigging_alloc::thread().expect("counters").sum().live_bytes();
+        let mut store = InMemoryAgentStateStore::new();
+        let id = |n: usize| AttachableId::new(format!("attachable-{n:032x}"));
+        for n in 0..1_500 {
+            let session = format!("session-{:032x}", n / 2);
+            store.upsert(id(n % 500), AgentEntry { session_id: Some(session), ..sample_entry() });
+        }
+        (0..500).step_by(4).for_each(|n| store.remove(&id(n)));
+        let (claimed, before) = (store.state.held.bytes(), live());
+        drop(store);
+        let freed = before - live();
+        assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
     }
 }

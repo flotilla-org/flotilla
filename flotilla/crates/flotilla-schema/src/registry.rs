@@ -6,6 +6,8 @@ use std::{
     sync::Arc,
 };
 
+use rigging_alloc::held::{nodes, HeapBytes};
+
 use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
     descriptor::{Described, DescriptorError, TableSet},
@@ -27,6 +29,10 @@ pub struct Typed {
     /// Decodes an edge entry's arguments as the kind's edge ([`Kind::ARGUMENTS`]); `None` for a
     /// kind without edges.
     pub arguments: Option<DecodeArguments>,
+}
+
+fn typed_bytes(typed: &BTreeMap<KindCode, Typed>) -> usize {
+    nodes::<KindCode, Typed>(typed.len())
 }
 
 impl std::fmt::Debug for Typed {
@@ -60,10 +66,11 @@ pub enum RegistryError {
 
 /// Registered kinds and their validated descriptors. Codes, kind names and schema object names
 /// (tables and indexes) are unique across the registry.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, HeapBytes)]
 pub struct KindRegistry {
     kinds: BTreeMap<KindCode, TableSet>,
     /// The kinds registered by their type.
+    #[heap(with = typed_bytes)]
     typed: BTreeMap<KindCode, Typed>,
     /// The kinds earlier builds wrote that this one drops as it reads them.
     retired: BTreeSet<KindCode>,

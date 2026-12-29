@@ -11,6 +11,7 @@
 use crate::lifecycle_reads::RecordChange;
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
+use rigging_alloc::held::HeapBytes;
 
 pub use crate::clone_records::launched;
 use crate::{CheckoutSpec, RepositoryKey};
@@ -25,7 +26,7 @@ pub const HOLDER_ENDED: &str = "has ended";
 
 /// Who a checkout is held for. The holder carries no ownership: a finishing holder finds its
 /// checkouts by it and releases them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, HeapBytes)]
 pub enum CheckoutHolder {
     /// A convoy role's: the convoy, by name.
     Convoy(String),
@@ -33,7 +34,7 @@ pub enum CheckoutHolder {
 
 /// One launch of a checkout as a reader sees it: with its home's inspection, or without it
 /// (`I = ()`) for a reader that never looks at it, which then is not read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, HeapBytes)]
 pub struct CheckoutRecord<I = Option<Integration>> {
     /// The launch: `<checkout>#<n>`.
     pub name: String,

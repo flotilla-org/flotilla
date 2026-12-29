@@ -33,6 +33,7 @@ struct Inner {
     held: RwLock<BTreeMap<String, Held>>,
     /// Each repository whose discovered checkouts changed.
     changes: broadcast::Sender<RepositoryKey>,
+    _changes_held: rigging_alloc::held::Claim,
 }
 
 #[derive(Clone, Debug)]
@@ -43,7 +44,8 @@ struct Held {
 
 impl Default for DiscoveredCheckouts {
     fn default() -> Self {
-        Self(Arc::new(Inner { held: RwLock::default(), changes: broadcast::channel(256).0 }))
+        let (changes, _changes_held) = rigging_alloc::held::made("discovered checkout changes being told", || broadcast::channel(256).0);
+        Self(Arc::new(Inner { held: RwLock::default(), changes, _changes_held }))
     }
 }
 

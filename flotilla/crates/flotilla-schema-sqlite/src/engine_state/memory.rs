@@ -12,14 +12,14 @@
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Bound,
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use flotilla_schema::{
     engine::{DocumentSource, EngineState, Entry, SnapshotPart, StateError, StateRecord, Why},
-    Cause, Cell, ChangeHeader, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, RecordName as Named, Value,
+    Cause, Cell, ChangeHeader, ChangeItem, CreatedAt, Event, Hash, Identity, KindCode, KindRegistry, RecordName as Named, Value,
 };
-use imbl::{OrdMap, OrdSet};
+use rigging_alloc::held::{grown, Claim, Figure, HeapBytes, Holds, Parts};
 
 use super::{
     codec::{Codec, Held, RecordExtras},
@@ -31,9 +31,28 @@ use crate::{
     checks::check_rows,
     error::{Malformed, StoreError},
     index::{IndexKey, Plans},
+    line::DESCRIPTIONS,
     memory::{Lowered, Lowering},
+    nodes::{TreeMap, TreeSet},
     record::ResourceId,
+    trees,
 };
+
+trees!(
+    /// The nodes of every tree of the state but the indexes'.
+    pub(crate) StateTrees,
+    "record trees"
+);
+trees!(
+    /// The nodes of the indexes' trees.
+    pub(crate) IndexTrees,
+    "record index trees"
+);
+
+pub(crate) type OrdMap<K, V> = TreeMap<K, V, StateTrees>;
+type OrdSet<K> = TreeSet<K, StateTrees>;
+/// A kind's index rows, in order.
+pub(crate) type IndexRows = TreeSet<IndexRow, IndexTrees>;
 
 /// Changes kept per log for the entries that name them; an older one is read from the log.
 const CHANGES_KEPT: usize = 1024;
@@ -48,6 +67,8 @@ pub(crate) struct Schema {
     pub codec: Codec,
     lowering: Lowering,
     pub plans: Plans,
+    /// What the rest of it holds, which does not change.
+    _held: Claim,
 }
 
 impl Schema {
@@ -82,7 +103,9 @@ pub struct MemoryState {
     ids: OrdMap<i64, (Arc<Place>, Arc<str>)>,
     next_id: i64,
     /// Each kind's index rows: which index, its key, and the record.
-    indexes: OrdMap<KindCode, OrdSet<IndexRow>>,
+    indexes: OrdMap<KindCode, IndexRows>,
+    /// What the keys in `indexes` hold.
+    index_keys: usize,
     /// Each kind's held records whose state is a code this build does not declare.
     undeclared: OrdMap<KindCode, OrdSet<i64>>,
     /// How many held records' rows name each record.
@@ -108,6 +131,8 @@ struct LogState {
     unknown: OrdMap<String, Arc<Vec<u8>>>,
     /// Its newest changes, by position.
     changes: OrdMap<u64, Arc<ChangeHeader>>,
+    /// What `changes` holds beside its nodes.
+    changes_bytes: usize,
     replaced: Replaced,
 }
 
@@ -118,6 +143,8 @@ struct Replaced {
     /// none where it was not held.
     records: OrdMap<u64, (Arc<str>, Option<Arc<Placed>>)>,
     bytes: usize,
+    /// What `records` holds beside its nodes.
+    held: usize,
     /// Every entry after this position is in `records`.
     after: u64,
 }
@@ -125,12 +152,16 @@ struct Replaced {
 impl Replaced {
     fn keep(&mut self, position: u64, name: &str, before: Option<Arc<Placed>>) {
         let weight = |held: &Option<Arc<Placed>>| held.as_ref().map_or(0, |placed| placed.flat.bytes());
+        let holds = |name: &Arc<str>, held: &Option<Arc<Placed>>| name.heap_bytes() + held.as_ref().map_or(0, |placed| placed.holds());
+        let name = Arc::from(name);
         self.bytes += weight(&before);
-        self.records.insert(position, (name.into(), before));
+        self.held += holds(&name, &before);
+        self.records.insert(position, (name, before));
         while self.records.len() > REPLACED_KEPT || self.bytes > REPLACED_BYTES {
-            let Some((oldest, held)) = self.records.get_min().map(|(at, (_, held))| (*at, held.clone())) else { return };
-            self.records.remove(&oldest);
+            let Some(oldest) = self.records.get_min().map(|(at, _)| *at) else { return };
+            let Some((name, held)) = self.records.remove(&oldest) else { return };
             self.bytes -= weight(&held);
+            self.held -= holds(&name, &held);
             self.after = oldest;
         }
     }
@@ -153,6 +184,18 @@ pub(crate) enum Before<'a> {
 struct Noted {
     seq: u64,
     why: Flat,
+    /// The records it names share it.
+    _held: Claim,
+}
+
+impl Noted {
+    fn new(seq: u64, why: Flat) -> Arc<Noted> {
+        static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("newest change of each record"));
+        // The two counts of references, and the value.
+        let block = size_of::<(usize, usize, Noted)>();
+        let _held = FIGURE.claim(block + why.bytes(), 1);
+        Arc::new(Noted { seq, why, _held })
+    }
 }
 
 #[derive(Clone)]
@@ -163,6 +206,8 @@ struct KindState {
     deleted: OrdMap<Arc<str>, Gone>,
     /// The ids of both, in the order the store first held them.
     ids: OrdSet<i64>,
+    /// What both hold beside their nodes, their names among it.
+    bytes: usize,
 }
 
 /// A held record, with its place in the state.
@@ -187,6 +232,13 @@ pub(crate) struct Placed {
 }
 
 impl Placed {
+    /// What it holds, the block it is in among it. Its keys are the index's.
+    fn holds(&self) -> usize {
+        // The two counts of references, and the value.
+        let block = size_of::<(usize, usize, Placed)>();
+        block + self.flat.bytes() + size_of_val(&*self.keys) + self.extras.as_ref().map_or(0, |extras| extras.holds())
+    }
+
     /// Whether a reader finds the record unread: see [`Held::seen`].
     pub(crate) fn unread(&self, closed: bool) -> bool {
         self.marked || closed && self.extras.as_ref().is_some_and(|extras| extras.holds_values())
@@ -209,6 +261,13 @@ impl Placed {
     fn extras(&self) -> RecordExtras {
         self.extras.as_deref().cloned().unwrap_or_default()
     }
+}
+
+/// What a change kept by its position holds.
+fn change_bytes(change: &ChangeHeader) -> usize {
+    let items = change.items.iter().map(|item| item.record.name.capacity() + item.record.home.capacity() + item.revision.heap_bytes());
+    let block = size_of::<(usize, usize, ChangeHeader)>();
+    block + change.home.capacity() + change.writer.capacity() + change.items.capacity() * size_of::<ChangeItem>() + items.sum::<usize>()
 }
 
 /// A deleted record: its delete's position, and its id.
@@ -246,15 +305,20 @@ impl Found<'_> {
 
 impl MemoryState {
     pub fn new(kinds: &KindRegistry) -> MemoryState {
-        let codec = Codec::new(kinds);
-        let lowering = Lowering::over(Arc::clone(codec.tables()));
+        let ((codec, lowering, plans), bytes) = grown(|| {
+            let codec = Codec::new(kinds);
+            let lowering = Lowering::over(Arc::clone(codec.tables()));
+            (codec, lowering, Plans::of(kinds))
+        });
+        let _held = Figure::new(DESCRIPTIONS).claim(usize::try_from(bytes).unwrap_or(0), 0);
         MemoryState {
-            schema: Arc::new(Schema { codec, lowering, plans: Plans::of(kinds) }),
+            schema: Arc::new(Schema { codec, lowering, plans, _held }),
             own: None,
             logs: OrdMap::new(),
             ids: OrdMap::new(),
             next_id: 1,
             indexes: OrdMap::new(),
+            index_keys: 0,
             undeclared: OrdMap::new(),
             references: Names::default(),
             naming: Names::default(),
@@ -358,7 +422,7 @@ impl MemoryState {
     }
 
     /// `kind`'s index rows.
-    pub(crate) fn index(&self, kind: KindCode) -> Option<&OrdSet<IndexRow>> {
+    pub(crate) fn index(&self, kind: KindCode) -> Option<&IndexRows> {
         self.indexes.get(&kind)
     }
 
@@ -424,7 +488,7 @@ impl MemoryState {
     /// The newest change of this host's own naming `record`.
     pub(crate) fn naming(&self, record: &Identity) -> Option<ChangeHeader> {
         let own = self.own.as_deref()?;
-        let Noted { seq, why } = &**self.naming.get(record.into())?;
+        let Noted { seq, why, .. } = &**self.naming.get(record.into())?;
         let Why { writer, at, items } = why.why()?;
         Some(ChangeHeader { home: own.to_owned(), seq: *seq, writer, at, items })
     }
@@ -433,14 +497,14 @@ impl MemoryState {
     pub(crate) fn note_change(&mut self, change: Arc<ChangeHeader>) {
         if self.own.as_deref() == Some(change.home.as_str()) && !change.items.is_empty() {
             let why = Flat::reason(Reason { writer: &change.writer, at: change.at, items: &change.items });
-            self.note_naming(&Arc::new(Noted { seq: change.seq, why }));
+            self.note_naming(&Noted::new(change.seq, why));
         }
         let log = self.log_mut(&change.home);
-        log.changes.insert(change.seq, change);
-        if log.changes.len() > CHANGES_KEPT {
-            if let Some(oldest) = log.changes.get_min().map(|(seq, _)| *seq) {
-                log.changes.remove(&oldest);
-            }
+        log.changes_bytes += change_bytes(&change);
+        let before = log.changes.insert(change.seq, change);
+        let oldest = log.changes.get_min().map(|(seq, _)| *seq).filter(|_| log.changes.len() > CHANGES_KEPT);
+        for gone in before.into_iter().chain(oldest.and_then(|oldest| log.changes.remove(&oldest))) {
+            log.changes_bytes -= change_bytes(&gone);
         }
     }
 
@@ -479,6 +543,7 @@ impl MemoryState {
             records: OrdMap::new(),
             deleted: OrdMap::new(),
             ids: OrdSet::new(),
+            bytes: 0,
         })
     }
 
@@ -525,8 +590,14 @@ impl MemoryState {
         }
         self.move_named(kind, before.as_deref(), Some(&placed));
         let state = self.kind_mut(home, kind);
-        state.deleted.remove(&name);
+        let deleted = state.deleted.remove(&name).is_some();
         state.ids.insert(placed.id);
+        state.bytes += placed.holds();
+        match before {
+            Some(before) => state.bytes -= before.holds(),
+            None if !deleted => state.bytes += name.heap_bytes(),
+            None => {}
+        }
         state.records.insert(name, Arc::new(placed));
     }
 
@@ -550,11 +621,13 @@ impl MemoryState {
             if let Some(placed) = before {
                 for key in placed.keys.iter().filter(|key| without(key, after)) {
                     rows.remove(&(key.clone(), placed.id));
+                    self.index_keys -= key.bytes();
                 }
             }
             if let Some(placed) = after {
                 for key in placed.keys.iter().filter(|key| without(key, before)) {
                     rows.insert((key.clone(), placed.id));
+                    self.index_keys += key.bytes();
                 }
             }
         }
@@ -585,8 +658,11 @@ impl MemoryState {
     /// Takes the held record `name` out, leaving its id.
     fn unplace(&mut self, home: &str, kind: KindCode, name: &str) {
         let state = self.logs.get_mut(home).and_then(|log| log.kinds.get_mut(&kind));
-        if let Some(placed) = state.and_then(|state| state.records.remove(name)) {
-            self.move_named(kind, Some(&placed), None);
+        if let Some(state) = state {
+            if let Some((name, placed)) = state.records.remove_with_key(name) {
+                state.bytes -= name.heap_bytes() + placed.holds();
+                self.move_named(kind, Some(&placed), None);
+            }
         }
     }
 
@@ -597,7 +673,10 @@ impl MemoryState {
         self.unplace(home, kind, &name);
         let state = self.kind_mut(home, kind);
         state.ids.insert(id);
-        state.deleted.insert(name, Gone { position, id });
+        let bytes = name.heap_bytes();
+        if state.deleted.insert(name, Gone { position, id }).is_none() {
+            state.bytes += bytes;
+        }
     }
 
     /// Forgets the record `identity`, held or deleted.
@@ -605,7 +684,9 @@ impl MemoryState {
         let Some(id) = self.find(identity).id() else { return };
         self.unplace(&identity.home, identity.kind, &identity.name);
         if let Some(state) = self.log_mut(&identity.home).kinds.get_mut(&identity.kind) {
-            state.deleted.remove(identity.name.as_str());
+            if let Some((name, _)) = state.deleted.remove_with_key(identity.name.as_str()) {
+                state.bytes -= name.heap_bytes();
+            }
             state.ids.remove(&id.0);
         }
         self.ids.remove(&id.0);
@@ -706,6 +787,7 @@ impl MemoryState {
             log.replaced.forget(log.position);
         }
         (self.ids, self.next_id, self.indexes, self.undeclared) = (OrdMap::new(), 1, OrdMap::new(), OrdMap::new());
+        self.index_keys = 0;
         for (home, kind) in order.iter().map(|(_, _, home, kind, _)| (home, *kind)).collect::<BTreeSet<_>>() {
             self.kind_mut(home, kind).ids = OrdSet::new();
         }
@@ -726,6 +808,7 @@ impl MemoryState {
             Arc::make_mut(slot).id = id;
             let placed = Arc::clone(slot);
             if !placed.keys.is_empty() {
+                self.index_keys += placed.keys.iter().map(IndexKey::bytes).sum::<usize>();
                 self.indexes.entry(kind).or_default().extend(placed.keys.iter().map(|key| (key.clone(), id)));
             }
             if placed.undeclared {
@@ -733,7 +816,7 @@ impl MemoryState {
             }
             if own && placed.flat.items().next().is_some() {
                 let seq = placed.change.get().copied().unwrap_or(placed.position);
-                let change = noted.entry(seq).or_insert_with(|| Arc::new(Noted { seq, why: placed.flat.reason_alone() }));
+                let change = noted.entry(seq).or_insert_with(|| Noted::new(seq, placed.flat.reason_alone()));
                 self.note_naming(change);
             }
         }
@@ -800,7 +883,7 @@ impl MemoryState {
         {
             let state = self.log_mut(log);
             (state.position, state.unknown) = (position, unknown);
-            state.changes = OrdMap::new();
+            (state.changes, state.changes_bytes) = (OrdMap::new(), 0);
             state.replaced.forget(position);
         }
         if self.own.as_deref() == Some(log) {
@@ -829,6 +912,24 @@ impl MemoryState {
             self.forget(&identity);
         }
         Ok(())
+    }
+}
+
+/// What it holds beside its trees' nodes: its records and their names by kind, the index's keys,
+/// what is kept of each log's newest entries, and the parts it cannot read.
+impl Holds for MemoryState {
+    fn held(&self, parts: &mut Parts) {
+        for (kind, state) in self.logs.values().flat_map(|log| &log.kinds) {
+            let name = self.schema.codec.name(*kind).unwrap_or(kind.as_str());
+            parts.add(format!("{name} records"), state.bytes, state.records.len() + state.deleted.len());
+        }
+        parts.add("record index keys", self.index_keys, self.indexes.values().map(IndexRows::len).sum());
+        for log in self.logs.values() {
+            parts.add("recent changes", log.changes_bytes, log.changes.len());
+            parts.add("replaced records", log.replaced.held, log.replaced.records.len());
+            let unread = log.unknown.iter().map(|(kind, body)| kind.heap_bytes() + body.heap_bytes());
+            parts.add("records of unknown kinds", unread.sum(), log.unknown.len());
+        }
     }
 }
 

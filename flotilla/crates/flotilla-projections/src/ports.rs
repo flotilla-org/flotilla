@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentInfo, ToolInventory};
+use rigging_alloc::held::HeapBytes;
 #[async_trait]
 pub trait EnvironmentSummaries: Send + Sync {
     fn local_inventory(&self) -> ToolInventory;
@@ -14,7 +15,7 @@ use futures::stream::BoxStream;
 
 /// An AgentSession's identity: its home, and its name, which is the name of the
 /// TerminalSession record it runs in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, HeapBytes)]
 pub struct AgentSessionKey {
     pub home: NodeId,
     pub name: String,

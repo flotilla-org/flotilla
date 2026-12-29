@@ -2,6 +2,7 @@
 //! are read from, followed in the decided log at every home and told as [`RecordChange`]s, both to
 //! the port's subscribers and through cursors over the views' change index.
 
+use rigging_alloc::held::{self, Claim};
 use std::sync::Arc;
 
 use flotilla_engine_store::follow::Followed;
@@ -20,6 +21,7 @@ pub struct RecordFeed {
     codes: Vec<KindCode>,
     change: fn(Followed) -> RecordChange,
     changes: tokio::sync::broadcast::Sender<RecordChange>,
+    _held: Claim,
 }
 
 /// A followed write as the record it names: the written name at its home.
@@ -38,7 +40,8 @@ impl RecordFeed {
 
     /// The feed of the records read from `codes`, each write told as `change`.
     pub fn telling(codes: impl IntoIterator<Item = KindCode>, change: fn(Followed) -> RecordChange) -> Self {
-        Self { codes: codes.into_iter().collect(), change, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+        let (changes, _held) = held::made("record changes being told", || tokio::sync::broadcast::channel(CHANGES).0);
+        Self { codes: codes.into_iter().collect(), change, changes, _held }
     }
 
     /// The stored kinds the records are read from: a log entry of any other kind changes none.

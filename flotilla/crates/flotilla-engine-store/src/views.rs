@@ -31,9 +31,11 @@ use flotilla_schema::{
     ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
 };
 use flotilla_schema_sqlite::{
+    nodes::TreeMap,
     stream::{CommitListener, Committed},
-    MemoryReading, Moment, Packed, StoreError, StoreHandle,
+    trees, MemoryReading, Moment, Packed, StoreError, StoreHandle, DESCRIPTIONS,
 };
+use rigging_alloc::held::{self, Claim, Figure, HeapBytes, Holds, Parts};
 use tokio::sync::Notify;
 
 use crate::unreadable::{sets, texts, Selected, Unreadable};
@@ -59,6 +61,13 @@ impl Held {
     }
 }
 
+trees!(
+    /// The nodes of the change indexes, whose names are the state's.
+    ChangeTrees,
+    "change index"
+);
+trees!(UnreadableTrees, "unreadable record trees");
+
 /// What the views keep of one home beside the state, as of its watermark: persistent maps, so a
 /// reader keeps what it took while the next batch moves on.
 #[derive(Clone, Default)]
@@ -66,12 +75,14 @@ struct Partition {
     watermark: u64,
     /// Each kind's resources by the position of their last write, those deleted and not yet
     /// expunged among them: what changed since a position.
-    changes: imbl::OrdMap<KindCode, imbl::OrdMap<u64, Arc<str>>>,
+    changes: TreeMap<KindCode, TreeMap<u64, Arc<str>, ChangeTrees>, ChangeTrees>,
     /// The watermark it was last loaded from the state at: what changed before it is unknown.
     loaded_at: u64,
     /// Each kind's records this build cannot decode, held as their rows: a read that needs one is
     /// refused.
-    unreadable: imbl::OrdMap<KindCode, imbl::OrdMap<Arc<str>, Arc<Unreadable>>>,
+    unreadable: TreeMap<KindCode, TreeMap<Arc<str>, Arc<Unreadable>, UnreadableTrees>, UnreadableTrees>,
+    /// What `unreadable` holds beside its nodes; its names are the state's.
+    unreadable_bytes: usize,
 }
 
 impl Partition {
@@ -589,6 +600,7 @@ struct Moved {
 struct Inner {
     source: Arc<dyn LogSource>,
     kinds: KindRegistry,
+    _kinds_held: Claim,
     published: RwLock<Arc<Published>>,
     /// Why each unreadable record held does not read, as last logged: each is logged once.
     logged: Mutex<BTreeMap<Identity, flotilla_schema::DecodeError>>,
@@ -604,6 +616,16 @@ struct Inner {
     _listener: Mutex<Option<Arc<CommitListener>>>,
 }
 
+impl Holds for Inner {
+    fn held(&self, parts: &mut Parts) {
+        let published = Arc::clone(&self.published.read().unwrap_or_else(PoisonError::into_inner));
+        for partition in published.partitions.values() {
+            let records = partition.unreadable.values().map(TreeMap::len).sum();
+            parts.add("unreadable records", partition.unreadable_bytes, records);
+        }
+    }
+}
+
 /// The views over a [`LogSource`]: cloned freely, every clone the same.
 #[derive(Clone)]
 pub struct Views {
@@ -615,9 +637,11 @@ impl Views {
     /// materialiser on the runtime's blocking threads from now on. Blocking: it reads every record.
     pub fn open(source: Arc<dyn LogSource>, kinds: KindRegistry) -> Result<Self, StoreError> {
         let published = Arc::new(Published { moment: source.moment(), partitions: BTreeMap::new() });
+        let kinds_held = Figure::new(DESCRIPTIONS).claim(kinds.heap_bytes(), 0);
         let inner = Arc::new(Inner {
             source,
             kinds,
+            _kinds_held: kinds_held,
             published: RwLock::new(published),
             logged: Mutex::default(),
             runtime: tokio::runtime::Handle::try_current()
@@ -629,6 +653,7 @@ impl Views {
             lag: Mutex::default(),
             _listener: Mutex::default(),
         });
+        held::register(&inner);
         // Listening first: a commit while the homes load is read after.
         let listener: Arc<CommitListener> = {
             let weak = Arc::downgrade(&inner);
@@ -960,7 +985,9 @@ impl Inner {
             partition.changes.entry(kind).or_default().remove(&position);
         }
         if let Some(unreadable) = partition.unreadable.get_mut(&kind) {
-            unreadable.remove(name);
+            if let Some(gone) = unreadable.remove(name) {
+                partition.unreadable_bytes -= gone.heap_bytes();
+            }
         }
         self.settle(partition, moment, kind, name, home)
     }
@@ -990,7 +1017,10 @@ impl Inner {
                     rows,
                 };
                 self.log_once(&held);
-                partition.unreadable.entry(kind).or_default().insert(name, Arc::new(held));
+                let held = Arc::new(held);
+                partition.unreadable_bytes += held.heap_bytes();
+                let before = partition.unreadable.entry(kind).or_default().insert(name, held);
+                partition.unreadable_bytes -= before.map_or(0, |before| before.heap_bytes());
             }
         }
         Ok(())
