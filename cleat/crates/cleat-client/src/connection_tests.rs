@@ -99,6 +99,20 @@ fn any_byte_stream_carries_a_connection_and_is_opened_again() {
     stop.join().unwrap();
 }
 
+/// What the daemon sends to say that a channel's first view drives.
+fn controller(channel: u32) -> PacketFrame {
+    let state = cleat_protocol::packet::RoleState {
+        clipboard_writes: false,
+        role: ChannelRole::Controller,
+        controller: None,
+        denial_reason: None,
+        participants: Vec::new(),
+        exclusive: None,
+        fixed_size: None,
+    };
+    PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_ROLE, &state).unwrap()
+}
+
 // Many threads type at once, more than a pipe holds before it is read.
 #[test]
 fn messages_from_several_threads_arrive_whole_and_in_each_ones_order() {
@@ -112,16 +126,7 @@ fn messages_from_several_threads_arrive_whole_and_in_each_ones_order() {
     let (mut reader, mut writer) = streams.recv_timeout(SOON).unwrap();
     accept(&mut reader, &mut writer);
     woken.recv_timeout(SOON).unwrap();
-    let state = cleat_protocol::packet::RoleState {
-        clipboard_writes: false,
-        role: ChannelRole::Controller,
-        controller: None,
-        denial_reason: None,
-        participants: Vec::new(),
-        exclusive: None,
-        fixed_size: None,
-    };
-    let role = PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_ROLE, &state).unwrap();
+    let role = controller(channel);
     cleat_protocol::packet::ViewFrame::wrap(0, &role).unwrap().write(&mut writer).unwrap();
     woken.recv_timeout(SOON).unwrap();
 
@@ -177,12 +182,77 @@ fn a_panicking_caller_leaves_the_connection_usable() {
 #[test]
 fn a_command_that_fails_gives_its_own_reason_and_is_not_started_again() {
     let argv = ["sh", "-c", "echo 'ssh: no such host' >&2; exit 255"].map(String::from).to_vec();
-    let connection = Connection::open(Box::new(Command(argv)), Vec::new(), Arc::new(|| {}));
-    let deadline = Instant::now() + SOON;
+    let (wake, woken) = mpsc::sync_channel(1);
+    let wake = Arc::new(move || {
+        let _ = wake.try_send(());
+    });
+    let connection = Connection::open(Box::new(Command(argv)), Vec::new(), wake);
     while connection.read(|client| client.status().retrying) {
-        assert!(Instant::now() < deadline);
-        std::thread::sleep(Duration::from_millis(5));
+        woken.recv_timeout(SOON).unwrap();
     }
     assert_eq!(connection.read(|client| client.status().error.clone()).as_deref(), Some("ssh: no such host"));
     connection.shutdown();
+}
+
+/// Opens the one stream it was given.
+#[cfg(unix)]
+struct Given(Mutex<Option<crate::transport::LocalStream>>);
+
+#[cfg(unix)]
+impl Open for Given {
+    fn kind(&self) -> &'static str {
+        "given"
+    }
+
+    fn open(&self) -> Result<ByteStream, String> {
+        let stream = self.0.lock().unwrap().take().ok_or("already opened")?;
+        ByteStream::local(stream).map_err(|err| err.to_string())
+    }
+}
+
+// Input is left to the thread that is writing, and its sender told it is sent.
+#[cfg(unix)]
+#[test]
+fn a_shutdown_lets_accepted_input_out() {
+    let (near, mut far) = crate::transport::LocalStream::pair().unwrap();
+    let (wake, woken) = mpsc::channel();
+    let wake = Mutex::new(wake);
+    let wake: WakeFn = Arc::new(move || {
+        let _ = wake.lock().unwrap().send(());
+    });
+    let connection = Connection::open(Box::new(Given(Mutex::new(Some(near)))), Vec::new(), wake);
+    let mut request = Vec::new();
+    while !request.ends_with(b"}") {
+        let mut byte = [0];
+        far.read_exact(&mut byte).unwrap();
+        request.push(byte[0]);
+    }
+    let geometry = TerminalResizeEvent { cols: 80, rows: 24, cell_width_px: 9.0, cell_height_px: 18.0 };
+    let attach =
+        |client: &mut Client| client.attach("alpha".into(), AttachmentIdentity::default(), Some((geometry, ChannelRole::Controller)));
+    let channel = connection.act(attach).unwrap();
+    far.write_all(&opening(PROTOCOL_VERSION)).unwrap();
+    assert_eq!(PacketFrame::read(&mut far).unwrap().msg_type, MSG_CONTROL_OPEN_CHANNEL);
+    cleat_protocol::packet::ViewFrame::wrap(0, &controller(channel)).unwrap().write(&mut far).unwrap();
+    while !connection.read(|client| client.attachment(channel).is_some() && client.role(channel, 0) == Some(ChannelRole::Controller)) {
+        woken.recv_timeout(SOON).unwrap();
+    }
+
+    let input =
+        move |connection: &Connection, bytes| connection.act(|client| client.input(channel, 0, TerminalInputEvent::RawBytes(bytes)));
+    // More than the socket holds, so that this write is under way until it is read.
+    let typing = {
+        let connection = Arc::clone(&connection);
+        std::thread::spawn(move || input(&connection, vec![b'x'; 2 << 20]))
+    };
+    let mut first = [0];
+    far.read_exact(&mut first).unwrap();
+    input(&connection, b"the last word".to_vec()).unwrap();
+    let stop = std::thread::spawn(move || connection.shutdown());
+    std::thread::sleep(Duration::from_millis(100));
+    let mut rest = Vec::new();
+    far.read_to_end(&mut rest).unwrap();
+    stop.join().unwrap();
+    typing.join().unwrap().unwrap();
+    assert!(rest.windows(13).any(|window| window == b"the last word"));
 }

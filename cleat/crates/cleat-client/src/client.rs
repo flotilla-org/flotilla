@@ -309,6 +309,10 @@ impl Client {
         self.changed = true;
     }
 
+    pub fn views(&self) -> bool {
+        self.views
+    }
+
     pub fn status(&self) -> &ConnectionStatus {
         &self.status
     }

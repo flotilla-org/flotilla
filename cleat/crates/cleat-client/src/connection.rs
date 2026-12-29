@@ -31,7 +31,8 @@ use crate::{
 /// made it.
 pub type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
 
-/// How long a write under way gets to finish when the connection is shut down.
+/// How long a write under way gets to finish when the connection is shut down:
+/// it may carry input that its sender was told is sent.
 const LAST_WRITE: Duration = Duration::from_secs(1);
 
 pub struct Connection {
@@ -52,7 +53,6 @@ struct State {
     /// The client asked for a stream.
     connect: bool,
     link: Option<Arc<dyn Link>>,
-    views: bool,
     writer: Option<Box<dyn Write + Send>>,
     /// Encoded messages in the order they are to be sent.
     outgoing: VecDeque<Vec<u8>>,
@@ -75,7 +75,7 @@ impl State {
                         link.close();
                     }
                 }
-                Action::Send(message) => match wire::encode(&message, self.views) {
+                Action::Send(message) => match wire::encode(&message, self.client.views()) {
                     Ok(bytes) => self.outgoing.push_back(bytes),
                     Err(err) => result = result.and(Err(err)),
                 },
@@ -117,7 +117,6 @@ impl Connection {
                 stop: false,
                 connect: false,
                 link: None,
-                views: false,
                 writer: None,
                 outgoing: VecDeque::new(),
                 writing: false,
@@ -367,7 +366,6 @@ impl Connection {
                             self.opener.warned(warning);
                         }
                         state.writer = writer.take();
-                        state.views = connected.views;
                         state.client.connected(self.now(), connected);
                     }
                     Received::Message(message) => state.client.received(message),
