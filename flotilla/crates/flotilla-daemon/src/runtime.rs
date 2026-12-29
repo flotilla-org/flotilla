@@ -658,7 +658,7 @@ impl DaemonRuntime {
             phase(
                 "set_operator_reconciler",
                 daemon.set_operator_reconciler(Arc::new(RuntimeOperatorReconciler {
-                    state: Arc::clone(&state),
+                    state: Arc::downgrade(&state),
                     manifests,
                     local_root: profile.host_id.clone(),
                     fleet: named_fleet.clone(),
@@ -1954,8 +1954,10 @@ fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRea
 /// aboard its vessel: a session served by a feeder has no terminal to create it.
 fn feeder_sessions(daemon: &Arc<InProcessDaemon>) -> flotilla_provisioning::engine::feeders::SessionMaker {
     let sessions = Arc::clone(daemon.message_primitives().sessions());
-    let reads = daemon.lifecycle_reads();
+    // Weak: these reads hold the feeders' records, which hold this.
+    let reads = Arc::downgrade(&daemon.lifecycle_reads());
     Arc::new(move |launch, request| {
+        let reads = reads.upgrade().ok_or("the daemon has stopped")?;
         let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
         sessions.ensure_crew(launch, reads.as_ref(), Some(&request.vessel), &request.role, now)
     })

@@ -30,7 +30,6 @@ static int send_event(viewer_input *input, ft_input_event *event) {
    * Drop the rejected action without recording a hold or replaying it. */
   if (s == FT_STATUS_STALE) { fprintf(stderr, "input send: stale action dropped\n"); return 0; }
   if (s != FT_STATUS_OK) { fprintf(stderr, "input send: %d\n", s); input->failed = 1; return 0; }
-  input->sent = sequence; input->unsettled++;
   return 1;
 }
 int viewer_input_open(viewer_input *input, const char *path) {
@@ -144,7 +143,6 @@ int viewer_input_capture_scroll(viewer_input *input, SDL_Window *window, double 
 }
 static void reset_input(viewer_input *input) {
   if (ft_input_client_reset(input->client) != FT_STATUS_OK) input->failed = 1;
-  input->cancelled = input->sent; input->unsettled = 0;
   input->resetting = 1; input->scroll_ready = 0; input->buttons = 0; memset(input->keys, 0, sizeof(input->keys));
 }
 void viewer_input_event(viewer_input *input, const SDL_Event *event, SDL_Window *window) {
@@ -226,47 +224,39 @@ void viewer_input_install_scroll_capture(viewer_input *input, SDL_Window *window
   (void)window;
 #endif
 }
-static void take_statuses(viewer_input *input) {
+void viewer_input_poll(viewer_input *input) {
+  if (!input || !input->client) return;
   ft_input_status s;
   while (ft_input_client_poll(input->client, &s) == FT_STATUS_OK) {
     if (s.kind == FT_INPUT_COALESCED) {
       /* Count-only notification: the C ABI stores the count in sequence and
-       * carries no failure result. The surviving latest motion completes separately. */
-      if (!input->resetting) input->unsettled -= s.sequence;
+       * carries no failure result. This viewer keeps no in-flight list, so no
+       * retirement is needed; the surviving latest motion completes separately. */
       continue;
     }
-    if ((s.kind == FT_INPUT_COMPLETED || s.kind == FT_INPUT_REFUSED) && s.sequence > input->cancelled) input->unsettled--;
     if (s.kind == FT_INPUT_RESET) { input->config.geometry = s.geometry; input->resetting = 0; input->scroll_ready = 0; }
     if (s.kind == FT_INPUT_REFUSED || (s.kind == FT_INPUT_COMPLETED && s.result != FT_INPUT_EXECUTED)) {
       fprintf(stderr, "input operation %llu result=%d\n", (unsigned long long)s.sequence, s.result);
     }
-    if (s.kind == FT_INPUT_CLOSED) { input->closed = 1; input->closed_clean = s.clean != 0; input->closed_reason = s.reason; }
+    if (s.kind == FT_INPUT_CLOSED) { input->failed = 1; fprintf(stderr, "input closed reason=%u clean=%u\n", s.reason, s.clean); }
   }
-}
-void viewer_input_poll(viewer_input *input) {
-  if (!input || !input->client || input->closed) return;
-  take_statuses(input);
-  if (input->closed) { input->failed = 1; fprintf(stderr, "input closed reason=%u clean=%d\n", input->closed_reason, input->closed_clean); }
 }
 int viewer_input_close(viewer_input *input) {
 #ifdef __APPLE__
   if (input->scroll_monitor) { viewer_native_scroll_remove(input->scroll_monitor); input->scroll_monitor = NULL; }
 #endif
   if (!input->client) return input->failed;
-  /* Close cancels what the source has not executed, so settle that first. One
-   * limit covers both, for a source that has stopped. */
-  uint32_t start = SDL_GetTicks();
-  take_statuses(input);
-  while (input->unsettled && !input->closed && SDL_GetTicks() - start < 3000) { SDL_Delay(2); take_statuses(input); }
-  if (input->unsettled) {
-    fprintf(stderr, "input close: %llu sent events have no outcome\n", (unsigned long long)input->unsettled);
-    input->failed = 1;
+  ft_input_client_close(input->client);
+  uint32_t start = SDL_GetTicks(); int clean = 0;
+  while (SDL_GetTicks() - start < 3000) {
+    ft_input_status s;
+    if (ft_input_client_poll(input->client, &s) == FT_STATUS_OK) {
+      if (s.kind == FT_INPUT_CLOSED) { clean = s.clean; break; }
+    } else SDL_Delay(2);
   }
-  if (!input->closed) ft_input_client_close(input->client);
-  while (!input->closed && SDL_GetTicks() - start < 3000) { SDL_Delay(2); take_statuses(input); }
   ft_input_client_destroy(&input->client);
-  printf("input_cleanup=%s\n", input->closed_clean ? "completed" : "unconfirmed");
-  return input->failed || !input->closed_clean;
+  printf("input_cleanup=%s\n", clean ? "completed" : "unconfirmed");
+  return input->failed || !clean;
 }
 void viewer_input_self_test(viewer_input *input, SDL_Window *window) {
   SDL_Event e; memset(&e, 0, sizeof(e)); e.type = SDL_KEYDOWN; e.key.state = SDL_PRESSED; e.key.windowID = SDL_GetWindowID(window); e.key.keysym.scancode = SDL_SCANCODE_A; SDL_PushEvent(&e);
