@@ -38,6 +38,13 @@ cargo run --release --locked -p prism-world --features performance --example vis
 To replace the reference set in `reference/`, copy `reduced/` over it after
 looking at the images. `adapter.txt` in the set says what drew it.
 
+The six `studies-*` images were drawn on Apple M4 with Metal. They cover
+the twisted slip lines in Clay and the end stones of Lattice at three poses.
+For changes to the spring, check that the top and bottom hoops connect,
+no wire projects beyond an end stone and the backs of the hoops remain
+distinct from the near links. The original Vulkan attribution in
+`adapter.txt` does not apply to this subset.
+
 ## The limits
 
 Each view is reduced to the mean of every 4 × 4 pixel cell. Then
