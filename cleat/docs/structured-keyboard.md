@@ -137,15 +137,15 @@ Validation commands on macOS:
 
 ```sh
 cargo +nightly-2026-03-12 fmt --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+buck2/lint.py clippy //cleat:
+buck2 test //cleat:
 ./tools/prepare-ghostty-vt.sh
-cargo build -p cleat --locked --features ghostty-vt
-cargo test -p cleat --locked --features ghostty-vt ghostty_key
-cargo test -p cleat --lib --locked --no-default-features keyboard
-cargo test -p cleat --lib --locked --no-default-features attach_
-cargo test -p cleat --lib --locked --features ghostty-vt packet_keyboard
-cargo test -p cleat --lib --locked --no-default-features mouse
+buck2 build //cleat:cleat-bin-cleat
+buck2 run //cleat:cleat-unittest -- ghostty_key
+buck2 run //cleat:cleat-unittest -- keyboard
+buck2 run //cleat:cleat-unittest -- attach_
+buck2 run //cleat:cleat-unittest -- packet_keyboard
+buck2 run //cleat:cleat-unittest -- mouse
 ```
 
 The full suite includes the Ghostty encoder contracts and daemon/PTY ownership

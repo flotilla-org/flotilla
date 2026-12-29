@@ -304,9 +304,9 @@ against the real vendor, once that facility is designed; until then, none.
 Run what CI runs:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+buck2/lint.py fmt //drydock:
+buck2/lint.py clippy //drydock:
+buck2 test //drydock:
 ```
 
 No test calls the vendor. Live runs are the operator's.

@@ -23,7 +23,6 @@ import tempfile
 import time
 import uuid
 
-from cargo_target import target_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == 'win32'
@@ -243,31 +242,20 @@ def main():
                 raise
             parser.error(f'a daily driver is already using {state}')
         watcher_built = False
+        build = [str(ROOT / 'native/build.bat'), 'wheelhouse'] if WINDOWS else ['bash', 'native/build.sh', 'wheelhouse']
         if not args.no_build and 'WHEELHOUSE_BIN' not in os.environ:
-            build = [str(ROOT / 'native/build.bat'), 'wheelhouse'] if WINDOWS else ['bash', 'native/build.sh', 'wheelhouse']
-            # Build scripts treat an inherited release selector as a profile request.
-            # The launcher selects debug artifacts; Windows env keys are case-insensitive.
-            build_env = {key: value for key, value in os.environ.items() if key.lower() != 'release'}
-            subprocess.run(build, cwd=ROOT, env=build_env, check=True)
+            subprocess.run(build, cwd=ROOT, check=True)
             # The native Wheelhouse build includes wheelhouse-git-watcher.
             watcher_built = True
         if args.repo:
             if 'WHEELHOUSE_GIT_WATCHER_BIN' in os.environ:
                 args.watcher = Path(os.environ['WHEELHOUSE_GIT_WATCHER_BIN']).resolve()
             else:
-                version = subprocess.check_output(['rustc', '-vV'], text=True)
-                host = next(line.split(': ', 1)[1] for line in version.splitlines() if line.startswith('host: '))
-                manifest = ROOT / 'crates/wheelhouse-git-watcher/Cargo.toml'
-                override = os.environ.get('WHEELHOUSE_ANDAMENTO_TARGET_DIR') or os.environ.get('CARGO_TARGET_DIR')
-                target = (ROOT / override).resolve() if override else target_directory(manifest, cwd=ROOT)
-                # The host build above uses the default debug profile; keep this path in sync.
-                args.watcher = target / host / ('debug/wheelhouse-git-watcher' + EXE)
+                args.watcher = ROOT / ('build/wheelhouse-git-watcher' + EXE)
                 if not args.no_build and not watcher_built:
-                    subprocess.run(['cargo', 'build', '--manifest-path', str(manifest),
-                                    '-p', 'wheelhouse-git-watcher', '--bin', 'wheelhouse-git-watcher', '--locked', '--target', host,
-                                    '--target-dir', str(target)], cwd=ROOT, check=True)
+                    subprocess.run(build[:-1] + ['watcher'], cwd=ROOT, check=True)
             if not os.access(args.watcher, os.X_OK):
-                parser.error(f'git watcher not found: {args.watcher}; build wheelhouse-git-watcher or set WHEELHOUSE_GIT_WATCHER_BIN')
+                parser.error(f'git watcher not found: {args.watcher}; build it with native/build.sh watcher or set WHEELHOUSE_GIT_WATCHER_BIN')
         if not os.access(binary, os.X_OK):
             build_hint = 'native/build.bat wheelhouse' if WINDOWS else 'bash native/build.sh wheelhouse'
             parser.error(f'Wheelhouse binary not found: {binary}; run {build_hint}')

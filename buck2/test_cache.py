@@ -68,22 +68,25 @@ def free_ports(count):
 
 @unittest.skipUnless((platform.system(), platform.machine()) == ("Linux", "x86_64"), "the server is pinned for Linux x86_64")
 class Salt(unittest.TestCase):
-    # Outputs name the checkout and hold the toolchain's work, so a salt that lost either would
-    # hand one build another's. This `ldd` always has more to say once its first line is read.
-    def test_the_checkout_and_the_text_each_change_the_salt(self):
+    # Outputs name the checkout and hold the toolchain's work, so a salt that lost either
+    # would hand one build another's: each must change it, whatever the host prints first.
+    # This `ldd` always has more to say once its first line is read.
+    def test_the_checkout_the_pin_and_the_text_each_change_the_salt(self):
         with tempfile.TemporaryDirectory() as directory:
             ldd = Path(directory) / "ldd"
             ldd.write_text("#!/bin/sh\nseq 100000\n")
             ldd.chmod(0o755)
             env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}"}
 
-            def salt(checkout, *options):
-                script = Path(directory) / checkout / "buck2/cache.sh"
-                script.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy(BUCK2 / "cache.sh", script)
-                return subprocess.run([script, "salt", *options], env=env, check=True, capture_output=True, text=True).stdout
-            salts = [salt("a"), salt("b"), salt("a", "--salt", "x")]
+            def salt(checkout, *options, pin="1.0"):
+                tree = Path(directory) / checkout
+                (tree / "buck2").mkdir(parents=True, exist_ok=True)
+                shutil.copy(BUCK2 / "cache.sh", tree / "buck2")
+                (tree / "rust-toolchain.toml").write_text(pin)
+                return subprocess.run([tree / "buck2/cache.sh", "salt", *options], env=env, check=True, capture_output=True, text=True).stdout
+            salts = [salt("a"), salt("b"), salt("a", "--salt", "x"), salt("a", "--host"), salt("a", "--host", pin="2.0")]
             self.assertEqual(len(set(salts)), len(salts), salts)
+            self.assertEqual(salt("a", "--host"), salts[3])
 
 
 class Remote(unittest.TestCase):
@@ -174,6 +177,31 @@ class Remote(unittest.TestCase):
             return counts
         self.assertEqual(build(), (4, 4))
         self.assertEqual(build(), (0, 0))
+
+    # A vessel turns the cache on only once main has filled it for a host like its own: before,
+    # every crate would miss and lose its incremental compiles. Its edits then stay incremental.
+    def test_a_vessel_uses_the_cache_once_it_is_filled_for_its_salt(self):
+        self.serve("--allow_unauthenticated_reads")
+        address = ["--address", f"grpcs://localhost:{self.port}"]
+        config = self.here / "home" / ".buckconfig.d" / "flotilla-action-cache"
+
+        def cache(*arguments):
+            done = subprocess.run([BUCK2 / "cache.sh", *arguments], env=self.environment, capture_output=True, text=True, check=False)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout
+        writer = ["--authorization-env", "BUCK2_CACHE_AUTHORIZATION"]
+        self.assertIn("holds no build for this host", cache("crew", *address))
+        self.assertFalse(config.exists())
+        self.assertIn("reads and writes", cache("crew", *address, *writer))
+        cache("mark", *address, *writer)
+        cache("stop")
+        self.assertIn("reads only", cache("crew", *address))
+        self.assertIn("cache_uploads = false", config.read_text())
+        for crates in [["flotilla-daemon", "flotilla-crew"], ["cleat"], []]:
+            cache("editing", *crates)
+            self.assertEqual([line for line in config.read_text().splitlines() if line.startswith("incremental_crates")],
+                             [f"incremental_crates = {' '.join(crates)}"])
+        self.assertIn("holds no build for this host", cache("crew", *address, "--salt", "another host"))
 
     def test_a_server_that_is_slow_to_take_a_write_is_only_read(self):
         self.serve("--allow_unauthenticated_reads", secret=COSTLY_HASH)

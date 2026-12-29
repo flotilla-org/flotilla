@@ -161,12 +161,10 @@ packages:
 
 ```bash
 python3 ci/no_project_deps.py
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project rigging))
-cargo fmt "${pkgs[@]}" --check
-cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
-cargo test "${pkgs[@]}" --locked
-cargo clippy -p rigging-http-client --no-default-features --all-targets --locked -- -D warnings
-cargo test -p rigging-http-client --no-default-features --locked
+../buck2/fetch-tools.sh && export PATH="$PWD/../.tools/bin:$PATH"
+../buck2/lint.py fmt
+../buck2/lint.py clippy //rigging:   # rigging-http-client without TLS included
+buck2 test //rigging:
 ```
 
 `rigging-ssh`'s contract tests start a loopback `sshd`, so they need OpenSSH's server installed.

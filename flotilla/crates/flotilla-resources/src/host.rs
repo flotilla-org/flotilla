@@ -149,10 +149,6 @@ impl HostSpec {
     pub fn lease_cap(&self, realisation: Option<LeaseRealisation>) -> Option<crate::vessel_records::HostCap> {
         lease_cap(&self.connection, self.max_vessels, realisation)
     }
-
-    pub fn rust_build_jobs(&self, host_cores: usize) -> usize {
-        host_cores.max(1)
-    }
 }
 
 /// The cap a lease of `realisation` counts against on a host reached by `connection`: every live
@@ -573,30 +569,6 @@ mod vessel_cap_tests {
             assert_eq!(host.vessel_cap(realisation), capped.then_some(3), "{connection:?} {realisation:?}");
             assert_eq!(HostSpec { max_vessels: None, ..host }.vessel_cap(realisation), None);
         }
-    }
-}
-
-#[cfg(test)]
-mod build_parallelism_tests {
-    use super::HostSpec;
-
-    // Every crew can use the host's cores, independently of sizing expectations.
-    #[hegel::test]
-    fn host_build_jobs_use_all_cores(tc: hegel::TestCase) {
-        // Covers zero/one-core boundaries, small hosts and fleet-sized hosts,
-        // with zero, default and oversized crew counts.
-        let cores = tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(128));
-        let crews = tc.draw(hegel::generators::integers::<u32>().min_value(0).max_value(64));
-        let host = HostSpec { expected_concurrent_rust_crews: crews, ..Default::default() };
-        assert_eq!(host.rust_build_jobs(cores), cores.max(1));
-    }
-
-    #[test]
-    fn feta_and_small_hosts_use_all_cores() {
-        let host = HostSpec::default();
-        assert_eq!(host.rust_build_jobs(32), 32);
-        assert_eq!(host.rust_build_jobs(4), 4);
-        assert_eq!(host.rust_build_jobs(1), 1);
     }
 }
 

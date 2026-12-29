@@ -1,4 +1,4 @@
-# The one workspace of the merged tree, written by ci/monorepo/stage1.
+# The tree's one Cargo workspace. Buck2 builds it: after a change here run buck2/regenerate.sh.
 # Versions live here; each crate keeps its own features (decision 1 of #4791).
 
 [workspace]

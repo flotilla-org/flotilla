@@ -2,18 +2,13 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const test = "typescript_reference_conforms_through_main_server";
-// Buck (drydock/targets.bzl) passes the built test binary; by hand, Cargo
-// builds and runs it.
-const binary = process.env.DRYDOCK_TYPESCRIPT_CONFORMANCE_TEST;
-const runner = binary ?? "cargo";
-const args = [
-  ...(binary
-    ? []
-    : ["test", "--locked", "-p", "drydock", "--test", "typescript", "--"]),
-  "--ignored",
-  "--exact",
-  test,
-];
+// Buck builds the test binary and passes it: `buck2 test //drydock:host-ts-conformance`.
+const runner = process.env.DRYDOCK_TYPESCRIPT_CONFORMANCE_TEST;
+if (!runner) {
+  console.error("Run `buck2 test //drydock:host-ts-conformance`.");
+  process.exit(1);
+}
+const args = ["--ignored", "--exact", test];
 // The package script builds first; scripts/executable.mjs makes the
 // shebang entry point executable, so Rust can spawn it directly.
 const options = {
@@ -32,7 +27,7 @@ const listed = spawnSync(runner, [...args, "--list"], {
   encoding: "utf8",
 });
 if (listed.error) {
-  console.error(`Cannot start Cargo conformance: ${listed.error.message}`);
+  console.error(`Cannot start the conformance test: ${listed.error.message}`);
   process.exit(1);
 }
 if (listed.status !== 0) {
@@ -50,5 +45,5 @@ const result = spawnSync(runner, [...args, "--nocapture"], {
   stdio: "inherit",
 });
 if (result.error)
-  console.error(`Cannot start Cargo conformance: ${result.error.message}`);
+  console.error(`Cannot start the conformance test: ${result.error.message}`);
 process.exit(result.status ?? 1);

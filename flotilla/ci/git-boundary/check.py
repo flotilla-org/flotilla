@@ -33,8 +33,8 @@ COMPOSITION_ROOT = "crates/flotilla-daemon/src/runtime.rs"
 
 
 def integration_test_path(path):
-    # All dev-only testkits may construct real Git fixtures. The build-graph
-    # guard forbids production dependencies on them; production source inclusions
+    # All dev-only testkits may construct real Git fixtures. The boundary
+    # check (ci/boundaries) forbids production dependencies on them; production source inclusions
     # are traversed separately below and remain subject to this Git boundary.
     parts = Path(path).parts
     return bool(parts) and (parts[0] == "tests" or (len(parts) >= 4 and parts[0] == "crates" and (parts[2] == "tests" or parts[1].endswith("-testkit"))))

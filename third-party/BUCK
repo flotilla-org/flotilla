@@ -43,6 +43,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -85,6 +86,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -137,6 +139,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -244,6 +247,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -357,6 +361,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -405,6 +410,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -453,6 +459,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -505,6 +512,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -548,6 +556,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -595,6 +604,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -643,6 +653,7 @@ third_party.rust_library(
         "wincon",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -698,6 +709,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -743,6 +755,7 @@ third_party.rust_library(
         "utf8",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -785,6 +798,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -871,6 +885,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -926,6 +941,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -967,6 +983,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1008,6 +1025,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1056,6 +1074,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "windows-msvc": dict(),
     },
@@ -1102,6 +1121,7 @@ third_party.rust_library(
         "time",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1153,6 +1173,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1201,6 +1222,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1248,6 +1270,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1299,6 +1322,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1343,6 +1367,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1390,6 +1415,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :async-io-2-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     rustc_flags = ["@$(location :async-io-2-build-script-run[rustc_flags])"],
@@ -1430,6 +1456,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1453,6 +1480,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     version = "2.6.0",
@@ -1495,6 +1523,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1538,6 +1567,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1587,6 +1617,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -1633,6 +1664,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1685,6 +1717,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1731,6 +1764,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1782,6 +1816,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1826,6 +1861,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1873,6 +1909,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -1915,6 +1952,7 @@ third_party.rust_library(
     },
     features = ["proxies"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -1962,6 +2000,7 @@ third_party.rust_library(
         "zbus",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -2014,6 +2053,7 @@ third_party.rust_library(
         "wrappers",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -2057,6 +2097,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2118,6 +2159,7 @@ third_party.rust_library(
         "ws",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2196,6 +2238,7 @@ third_party.rust_library(
     },
     features = ["tracing"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2254,6 +2297,14 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":addr2line-0.27",
+                ":libc-0.2",
+                ":miniz_oxide-0.9",
+                ":object-0.40",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":addr2line-0.27",
@@ -2323,6 +2374,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2375,6 +2427,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2428,6 +2481,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2470,6 +2524,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2512,6 +2567,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2558,6 +2614,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2601,6 +2658,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2643,6 +2701,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2685,6 +2744,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2737,6 +2797,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2779,6 +2840,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2821,6 +2883,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -2957,6 +3020,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -3013,6 +3077,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3060,6 +3125,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3111,6 +3177,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3158,6 +3225,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3200,6 +3268,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3242,6 +3311,7 @@ third_party.rust_library(
     },
     features = ["runtime-dispatch-simd"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3297,6 +3367,7 @@ third_party.rust_library(
         "wasm_simd",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3339,6 +3410,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3390,6 +3462,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3435,6 +3508,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3486,6 +3560,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3527,6 +3602,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3569,6 +3645,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3619,6 +3696,7 @@ third_party.rust_library(
     },
     features = ["ratatui"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3654,6 +3732,7 @@ third_party.rust_binary(
     },
     features = ["ratatui"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3689,6 +3768,7 @@ third_party.buildscript_run(
     },
     features = ["ratatui"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3740,6 +3820,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3788,6 +3869,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3840,6 +3922,7 @@ third_party.rust_library(
     },
     features = ["chrono"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3891,6 +3974,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3932,6 +4016,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -3974,6 +4059,7 @@ third_party.rust_library(
     },
     features = ["rng"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(
             deps = [":cpufeatures-0.3"],
         ),
@@ -4044,6 +4130,9 @@ third_party.rust_library(
         "windows-link",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":iana-time-zone-0.1"],
+        ),
         "linux-x86_64": dict(
             deps = [":iana-time-zone-0.1"],
         ),
@@ -4101,6 +4190,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :chrono-tz-0.10-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4138,6 +4228,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4163,6 +4254,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4214,6 +4306,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4264,6 +4357,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4305,6 +4399,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4368,6 +4463,7 @@ third_party.rust_library(
         "usage",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4423,6 +4519,7 @@ third_party.rust_library(
         "usage",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4471,6 +4568,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4519,6 +4617,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4560,6 +4659,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4602,6 +4702,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4657,6 +4758,7 @@ third_party.rust_library(
         "track-caller",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4708,6 +4810,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :color-spantrace-0.3-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4747,6 +4850,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4772,6 +4876,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4813,6 +4918,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4864,6 +4970,7 @@ third_party.rust_library(
         "tty",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4911,6 +5018,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -4961,6 +5069,9 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(
+            features = ["default"],
+        ),
         "linux-x86_64": dict(
             features = ["default"],
         ),
@@ -5009,6 +5120,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5062,6 +5174,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5107,6 +5220,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5148,6 +5262,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5189,6 +5304,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5466,6 +5582,9 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(),
         "macos-arm64": dict(
             deps = [":libc-0.2"],
@@ -5509,6 +5628,9 @@ third_party.rust_library(
         "OUT_DIR": "$(location :cpufeatures-0.3-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(),
         "macos-arm64": dict(
             deps = [":libc-0.2"],
@@ -5543,6 +5665,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -5567,6 +5690,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -5611,6 +5735,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5653,6 +5778,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5704,6 +5830,7 @@ third_party.rust_library(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5752,6 +5879,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5801,6 +5929,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -5854,6 +5983,14 @@ third_party.rust_library(
         "windows",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":mio-1",
+                ":rustix-0.38",
+                ":signal-hook-0.3",
+                ":signal-hook-mio-0.2",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":mio-1",
@@ -5931,6 +6068,14 @@ third_party.rust_library(
         "windows",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":mio-1",
+                ":rustix-1",
+                ":signal-hook-0.3",
+                ":signal-hook-mio-0.2",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":mio-1",
@@ -6042,6 +6187,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6090,6 +6236,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6135,6 +6282,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6184,6 +6332,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(
             deps = [
                 ":cpufeatures-0.2",
@@ -6239,6 +6388,7 @@ third_party.rust_binary(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6271,6 +6421,7 @@ third_party.buildscript_run(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6361,6 +6512,7 @@ third_party.rust_library(
         "suggestions",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6410,6 +6562,7 @@ third_party.rust_library(
         "suggestions",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6458,6 +6611,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6505,6 +6659,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6547,6 +6702,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6605,6 +6761,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6659,6 +6816,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6711,6 +6869,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6764,6 +6923,7 @@ third_party.rust_library(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6811,6 +6971,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6857,6 +7018,7 @@ third_party.rust_library(
         "is_variant",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6922,6 +7084,7 @@ third_party.rust_library(
         "subtle",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -6978,6 +7141,7 @@ third_party.rust_library(
         "common": ":crypto-common-0.2",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7029,6 +7193,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7071,6 +7236,9 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -7129,6 +7297,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7176,6 +7345,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -7216,6 +7386,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7259,6 +7430,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7314,6 +7486,7 @@ third_party.rust_library(
         "verifying",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7374,6 +7547,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7434,6 +7608,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7487,6 +7662,7 @@ third_party.rust_library(
         "use_std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7541,6 +7717,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7604,6 +7781,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7693,6 +7871,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(
             deps = [":core_detect-1"],
         ),
@@ -7739,6 +7918,7 @@ third_party.rust_binary(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -7768,6 +7948,7 @@ third_party.buildscript_run(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -7812,6 +7993,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7853,6 +8035,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7902,6 +8085,7 @@ third_party.rust_library(
     },
     features = ["serde"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -7947,6 +8131,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8000,6 +8185,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8051,6 +8237,9 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -8103,6 +8292,9 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":parking-2"],
+        ),
         "linux-x86_64": dict(
             deps = [":parking-2"],
         ),
@@ -8155,6 +8347,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8206,6 +8399,7 @@ third_party.rust_library(
         "track-caller",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8248,6 +8442,7 @@ third_party.rust_binary(
         "track-caller",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8279,6 +8474,7 @@ third_party.buildscript_run(
         "track-caller",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8324,6 +8520,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8365,6 +8562,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8413,6 +8611,7 @@ third_party.rust_library(
         "variable-lookbehinds",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8464,6 +8663,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8505,6 +8705,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8548,6 +8749,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8594,6 +8796,9 @@ third_party.rust_library(
         "OUT_DIR": "$(location :filetime-0.2-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -8632,6 +8837,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8657,6 +8863,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8698,6 +8905,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8752,6 +8960,7 @@ third_party.rust_library(
         "rust_backend",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8804,6 +9013,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8854,6 +9064,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8895,6 +9106,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8946,6 +9158,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -8991,6 +9204,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9045,6 +9259,9 @@ third_party.rust_library(
         "system",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":yeslogic-fontconfig-sys-6"],
+        ),
         "linux-x86_64": dict(
             deps = [":yeslogic-fontconfig-sys-6"],
         ),
@@ -9248,6 +9465,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9294,6 +9512,7 @@ third_party.rust_library(
         "with-bigint",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9353,6 +9572,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9416,6 +9636,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9472,6 +9693,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9523,6 +9745,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9579,6 +9802,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9627,6 +9851,12 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "default",
+                "race",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "default",
@@ -9680,6 +9910,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9738,6 +9969,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9789,6 +10021,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9830,6 +10063,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9893,6 +10127,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -9955,6 +10190,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10006,6 +10242,9 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":rustix-1"],
+        ),
         "linux-x86_64": dict(
             deps = [":rustix-1"],
         ),
@@ -10062,6 +10301,9 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -10115,6 +10357,9 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -10174,6 +10419,9 @@ third_party.rust_library(
         "sys_rng",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -10231,6 +10479,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10298,6 +10547,7 @@ third_party.rust_library(
         "usize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10340,6 +10590,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10385,6 +10636,7 @@ third_party.rust_library(
         "vulkan",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "windows-msvc": dict(
             features = ["d3d12"],
@@ -10435,6 +10687,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10481,6 +10734,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10536,6 +10790,7 @@ third_party.rust_library(
     },
     features = ["num-traits"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10583,6 +10838,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10630,6 +10886,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10676,6 +10933,7 @@ third_party.rust_library(
         "inline-more",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10732,6 +10990,7 @@ third_party.rust_library(
         "raw-entry",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10792,6 +11051,7 @@ third_party.rust_library(
         "raw-entry",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10838,6 +11098,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10886,6 +11147,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10936,6 +11198,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -10984,6 +11247,7 @@ third_party.rust_library(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(
             deps = [":spin-0.9"],
         ),
@@ -11031,6 +11295,7 @@ third_party.rust_binary(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11062,6 +11327,7 @@ third_party.buildscript_run(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11103,6 +11369,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11155,6 +11422,7 @@ third_party.rust_library(
         "static-engine",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11197,6 +11465,7 @@ third_party.rust_binary(
         "static-engine",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11226,6 +11495,7 @@ third_party.buildscript_run(
         "static-engine",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11278,6 +11548,7 @@ third_party.rust_library(
         "static-engine",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11320,6 +11591,7 @@ third_party.rust_binary(
         "static-engine",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11349,6 +11621,7 @@ third_party.buildscript_run(
         "static-engine",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11392,6 +11665,9 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(
+            deps = [":rustix-1"],
+        ),
         "linux-x86_64": dict(
             deps = [":rustix-1"],
         ),
@@ -11451,6 +11727,9 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(
+            deps = [":rustix-1"],
+        ),
         "linux-x86_64": dict(
             deps = [":rustix-1"],
         ),
@@ -11508,6 +11787,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11555,6 +11835,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11613,6 +11894,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11660,6 +11942,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11717,6 +12000,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11766,6 +12050,7 @@ third_party.rust_library(
     },
     features = ["reset"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11818,6 +12103,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11869,6 +12155,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11921,6 +12208,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -11979,6 +12267,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12020,6 +12309,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12067,6 +12357,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12108,6 +12399,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12163,6 +12455,7 @@ third_party.rust_library(
         "server",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12234,6 +12527,7 @@ third_party.rust_library(
         "tls12",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -12284,6 +12578,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12351,6 +12646,12 @@ third_party.rust_library(
         "tokio",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":socket2-0.6",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":libc-0.2",
@@ -12427,6 +12728,7 @@ third_party.rust_library(
     },
     features = ["fallback"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(
             deps = [":core-foundation-sys-0.8"],
@@ -12468,6 +12770,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12521,6 +12824,7 @@ third_party.rust_library(
         "zerovec",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12570,6 +12874,7 @@ third_party.rust_library(
     },
     features = ["compiled_data"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12619,6 +12924,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12661,6 +12967,7 @@ third_party.rust_library(
     },
     features = ["compiled_data"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12709,6 +13016,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12751,6 +13059,7 @@ third_party.rust_library(
     },
     features = ["compiled_data"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12801,6 +13110,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12846,6 +13156,7 @@ third_party.rust_library(
         "baked",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12898,6 +13209,7 @@ third_party.rust_library(
     },
     features = ["compiled_data"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12950,6 +13262,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -12991,6 +13304,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13037,6 +13351,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13084,6 +13399,7 @@ third_party.rust_library(
     },
     features = ["compiled_data"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13136,6 +13452,7 @@ third_party.rust_library(
     },
     features = ["png"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13190,6 +13507,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -13240,6 +13558,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13293,6 +13612,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13335,6 +13655,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13387,6 +13708,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13433,6 +13755,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13475,6 +13798,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -13518,6 +13842,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -13568,6 +13893,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13615,6 +13941,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13675,6 +14002,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13717,6 +14045,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13758,6 +14087,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13811,6 +14141,7 @@ third_party.rust_library(
         "use_std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13858,6 +14189,7 @@ third_party.rust_library(
         "use_std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13900,6 +14232,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -13952,6 +14285,7 @@ third_party.rust_library(
         "unsafe-eval",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14008,6 +14342,7 @@ third_party.rust_library(
         "diff",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14064,6 +14399,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14115,6 +14451,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -14179,6 +14516,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14226,6 +14564,7 @@ third_party.rust_library(
         "serde_json",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -14275,6 +14614,7 @@ third_party.rust_binary(
         "serde_json",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14304,6 +14644,7 @@ third_party.buildscript_run(
         "serde_json",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14356,6 +14697,7 @@ third_party.rust_library(
         "use_pem",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -14419,6 +14761,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14470,6 +14813,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14610,6 +14954,7 @@ third_party.rust_library(
         "spin_no_std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14664,6 +15009,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14702,6 +15048,7 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14732,6 +15079,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14773,6 +15121,9 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":cfg-if-1"],
+        ),
         "linux-x86_64": dict(
             deps = [":cfg-if-1"],
         ),
@@ -14823,6 +15174,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14879,6 +15231,7 @@ third_party.rust_library(
         "vcpkg",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14900,6 +15253,7 @@ third_party.cxx_library(
         "-O3",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -14966,6 +15320,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15008,6 +15363,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15050,6 +15406,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15098,6 +15455,7 @@ third_party.rust_library(
         "no_std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -15156,6 +15514,7 @@ third_party.rust_library(
         "xdp",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -15195,6 +15554,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15236,6 +15596,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15281,6 +15642,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15333,6 +15695,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15378,6 +15741,7 @@ third_party.rust_library(
         "hashbrown",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15421,6 +15785,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15466,6 +15831,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15508,6 +15874,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15590,6 +15957,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15631,6 +15999,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15687,6 +16056,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15728,6 +16098,9 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -15773,6 +16146,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15816,6 +16190,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15850,6 +16225,7 @@ third_party.rust_binary(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15877,6 +16253,7 @@ third_party.buildscript_run(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15919,6 +16296,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -15961,6 +16339,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16008,6 +16387,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16055,6 +16435,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16113,6 +16494,7 @@ third_party.rust_library(
         "std_collections",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16159,6 +16541,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16206,6 +16589,7 @@ third_party.rust_library(
         "with-alloc",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16263,6 +16647,7 @@ third_party.rust_library(
         "with-alloc",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16321,6 +16706,9 @@ third_party.rust_library(
         "os-poll",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -16384,6 +16772,7 @@ third_party.rust_library(
         "sse_shaper_paths",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16429,6 +16818,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -16470,6 +16860,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16517,6 +16908,10 @@ third_party.rust_library(
         "wgsl-in",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["spv-out"],
+            deps = [":spirv-0.4"],
+        ),
         "linux-x86_64": dict(
             features = ["spv-out"],
             deps = [":spirv-0.4"],
@@ -16583,6 +16978,9 @@ third_party.rust_binary(
         "wgsl-in",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["spv-out"],
+        ),
         "linux-x86_64": dict(
             features = ["spv-out"],
         ),
@@ -16622,6 +17020,9 @@ third_party.buildscript_run(
         "wgsl-in",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["spv-out"],
+        ),
         "linux-x86_64": dict(
             features = ["spv-out"],
         ),
@@ -16673,6 +17074,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -16726,6 +17128,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -16770,6 +17173,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -16821,6 +17225,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -16883,6 +17288,9 @@ third_party.rust_library(
         "uio",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["ioctl"],
+        ),
         "linux-x86_64": dict(
             features = ["ioctl"],
         ),
@@ -16936,6 +17344,9 @@ third_party.rust_binary(
         "uio",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["ioctl"],
+        ),
         "linux-x86_64": dict(
             features = ["ioctl"],
         ),
@@ -16976,6 +17387,9 @@ third_party.buildscript_run(
         "uio",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["ioctl"],
+        ),
         "linux-x86_64": dict(
             features = ["ioctl"],
         ),
@@ -17024,6 +17438,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17080,6 +17495,12 @@ third_party.rust_library(
         "mio",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":inotify-0.11",
+                ":mio-1",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":inotify-0.11",
@@ -17140,6 +17561,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17229,6 +17651,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17278,6 +17701,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17337,6 +17761,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17390,6 +17815,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17440,6 +17866,7 @@ third_party.rust_binary(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17472,6 +17899,7 @@ third_party.buildscript_run(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17513,6 +17941,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17555,6 +17984,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17597,6 +18027,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17648,6 +18079,9 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["default"],
+        ),
         "linux-x86_64": dict(
             features = ["default"],
         ),
@@ -17700,6 +18134,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17745,6 +18180,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17791,6 +18227,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17850,6 +18287,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17890,6 +18328,7 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17922,6 +18361,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -17963,6 +18403,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(
             deps = [":libc-0.2"],
@@ -18942,6 +19383,7 @@ third_party.rust_library(
         "xcoff",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19013,6 +19455,7 @@ third_party.rust_library(
         "walkdir",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -19088,6 +19531,7 @@ third_party.rust_library(
         "x962",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19122,6 +19566,7 @@ third_party.rust_binary(
         "x962",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19148,6 +19593,7 @@ third_party.buildscript_run(
         "x962",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19203,6 +19649,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19287,6 +19734,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19328,6 +19776,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -19381,6 +19830,7 @@ third_party.rust_library(
         "trace",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -19434,6 +19884,7 @@ third_party.rust_library(
         "reqwest-blocking",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19499,6 +19950,7 @@ third_party.rust_library(
         "trace",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19557,6 +20009,7 @@ third_party.rust_library(
         "trace",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19615,6 +20068,7 @@ third_party.rust_library(
         "trace",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19665,6 +20119,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19706,6 +20161,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "windows-msvc": dict(),
     },
@@ -19746,6 +20202,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19791,6 +20248,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19832,6 +20290,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19889,6 +20348,7 @@ third_party.rust_library(
         "ecdsa_core": ":ecdsa-0.16",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19952,6 +20412,7 @@ third_party.rust_library(
         "ecdsa_core": ":ecdsa-0.16",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -19998,6 +20459,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20040,6 +20502,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20086,6 +20549,9 @@ third_party.rust_library(
         "OUT_DIR": "$(location :parking_lot_core-0.9-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -20129,6 +20595,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20154,6 +20621,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20196,6 +20664,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20247,6 +20716,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20297,6 +20767,7 @@ third_party.rust_library(
     },
     features = ["baked"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20343,6 +20814,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20388,6 +20860,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20443,6 +20916,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20485,6 +20959,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20531,6 +21006,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20577,6 +21053,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20620,6 +21097,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20673,6 +21151,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20714,6 +21193,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20762,6 +21242,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -20804,6 +21285,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -20846,6 +21328,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     proc_macro = True,
@@ -20892,6 +21375,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -20935,6 +21419,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -20974,6 +21459,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21016,6 +21502,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21063,6 +21550,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21109,6 +21597,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -21159,6 +21648,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21216,6 +21706,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21267,6 +21758,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21314,6 +21806,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21368,6 +21861,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21416,6 +21910,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -21464,6 +21959,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21493,6 +21989,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21513,6 +22010,7 @@ third_party.rust_binary(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21527,6 +22025,7 @@ third_party.buildscript_run(
     buildscript_rule = ":portable-atomic-1-build-script-build",
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21580,6 +22079,7 @@ third_party.rust_library(
         "heapless-cas",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21631,6 +22131,7 @@ third_party.rust_library(
         "zerovec",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21676,6 +22177,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21721,6 +22223,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21763,6 +22266,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "windows-msvc": dict(),
     },
@@ -21802,6 +22306,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21847,6 +22352,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21889,6 +22395,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21942,6 +22449,7 @@ third_party.rust_library(
         "proc-macro",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -21980,6 +22488,7 @@ third_party.rust_binary(
         "proc-macro",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22009,6 +22518,7 @@ third_party.buildscript_run(
         "proc-macro",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22050,6 +22560,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22097,6 +22608,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22155,6 +22667,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22200,6 +22713,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22259,6 +22773,7 @@ third_party.rust_library(
         "pulldown-cmark-escape",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22306,6 +22821,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22348,6 +22864,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22389,6 +22906,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -22435,6 +22953,7 @@ third_party.rust_library(
         "serialize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22490,6 +23009,7 @@ third_party.rust_library(
         "proc-macro",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22540,6 +23060,9 @@ third_party.rust_library(
         "std_rng",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -22604,6 +23127,7 @@ third_party.rust_library(
         "thread_rng",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22657,6 +23181,7 @@ third_party.rust_library(
         "thread_rng",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22704,6 +23229,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22750,6 +23276,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22806,6 +23333,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22858,6 +23386,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22900,6 +23429,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -22941,6 +23471,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23037,6 +23568,7 @@ third_party.rust_library(
         "widget-calendar",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23091,6 +23623,7 @@ third_party.rust_library(
         "underline-color",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23154,6 +23687,7 @@ third_party.rust_library(
         "crossterm_0_29": ":crossterm-0.29",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23200,6 +23734,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23249,6 +23784,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23307,6 +23843,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23412,6 +23949,7 @@ third_party.rust_library(
         "pki_types": ":rustls-pki-types-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23471,6 +24009,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23504,6 +24043,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :ref-cast-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23524,6 +24064,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PATCH": "27",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23540,6 +24081,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PATCH": "27",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23581,6 +24123,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23629,6 +24172,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -23707,6 +24251,7 @@ third_party.rust_library(
         "unicode-segment",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23788,6 +24333,7 @@ third_party.rust_library(
         "unicode-word-boundary",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23852,6 +24398,7 @@ third_party.rust_library(
         "unicode-segment",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23894,6 +24441,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -23935,6 +24483,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "windows-msvc": dict(),
     },
@@ -23984,6 +24533,28 @@ third_party.rust_library(
         "stream",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-native-certs-0.8",
+                ":rustls-pki-types-1",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":h2-0.4",
@@ -24126,6 +24697,31 @@ third_party.rust_library(
         "system-proxy",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":encoding_rs-0.8",
+                ":futures-channel-0.3",
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":mime-0.3",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-pki-types-1",
+                ":rustls-platform-verifier-0.7",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":encoding_rs-0.8",
@@ -24259,6 +24855,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -24328,28 +24925,39 @@ http_archive(
         "pregenerated/aesni-x86_64-elf.S",
         "pregenerated/aesni-x86_64-nasm.o",
         "pregenerated/aesv8-armx-ios64.S",
+        "pregenerated/aesv8-armx-linux64.S",
         "pregenerated/aesv8-gcm-armv8-ios64.S",
+        "pregenerated/aesv8-gcm-armv8-linux64.S",
         "pregenerated/armv8-mont-ios64.S",
+        "pregenerated/armv8-mont-linux64.S",
         "pregenerated/chacha-armv8-ios64.S",
+        "pregenerated/chacha-armv8-linux64.S",
         "pregenerated/chacha-x86_64-elf.S",
         "pregenerated/chacha-x86_64-nasm.o",
         "pregenerated/chacha20_poly1305_armv8-ios64.S",
+        "pregenerated/chacha20_poly1305_armv8-linux64.S",
         "pregenerated/chacha20_poly1305_x86_64-elf.S",
         "pregenerated/chacha20_poly1305_x86_64-nasm.o",
         "pregenerated/ghash-neon-armv8-ios64.S",
+        "pregenerated/ghash-neon-armv8-linux64.S",
         "pregenerated/ghash-x86_64-elf.S",
         "pregenerated/ghash-x86_64-nasm.o",
         "pregenerated/ghashv8-armx-ios64.S",
+        "pregenerated/ghashv8-armx-linux64.S",
         "pregenerated/p256-armv8-asm-ios64.S",
+        "pregenerated/p256-armv8-asm-linux64.S",
         "pregenerated/p256-x86_64-asm-elf.S",
         "pregenerated/p256-x86_64-asm-nasm.o",
         "pregenerated/sha256-armv8-ios64.S",
+        "pregenerated/sha256-armv8-linux64.S",
         "pregenerated/sha256-x86_64-elf.S",
         "pregenerated/sha256-x86_64-nasm.o",
         "pregenerated/sha512-armv8-ios64.S",
+        "pregenerated/sha512-armv8-linux64.S",
         "pregenerated/sha512-x86_64-elf.S",
         "pregenerated/sha512-x86_64-nasm.o",
         "pregenerated/vpaes-armv8-ios64.S",
+        "pregenerated/vpaes-armv8-linux64.S",
         "pregenerated/vpaes-x86_64-elf.S",
         "pregenerated/vpaes-x86_64-nasm.o",
         "pregenerated/x86_64-mont-elf.S",
@@ -24391,6 +24999,12 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":ring-0.17-ring-c-asm-elf-aarch64",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [":ring-0.17-ring-c-asm-elf-x86_84"],
         ),
@@ -24532,6 +25146,82 @@ third_party.prebuilt_cxx_library(
         "windows-msvc": dict(),
     },
     static_lib = ":ring-0.17.14.crate[pregenerated/x86_64-mont5-nasm.o]",
+    visibility = [],
+)
+
+third_party.cxx_library(
+    name = "ring-0.17-ring-c-asm-elf-aarch64",
+    srcs = [
+        ":ring-0.17.14.crate[crypto/constant_time_test.c]",
+        ":ring-0.17.14.crate[crypto/cpu_intel.c]",
+        ":ring-0.17.14.crate[crypto/crypto.c]",
+        ":ring-0.17.14.crate[crypto/curve25519/curve25519.c]",
+        ":ring-0.17.14.crate[crypto/curve25519/curve25519_64_adx.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/aes/aes_nohw.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/bn/montgomery.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/bn/montgomery_inv.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/ecp_nistz.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/gfp_p256.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/gfp_p384.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/p256.c]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/p256-nistz.c]",
+        ":ring-0.17.14.crate[crypto/limbs/limbs.c]",
+        ":ring-0.17.14.crate[crypto/mem.c]",
+        ":ring-0.17.14.crate[crypto/poly1305/poly1305.c]",
+        ":ring-0.17.14.crate[crypto/poly1305/poly1305_arm.c]",
+        ":ring-0.17.14.crate[pregenerated/aesv8-armx-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/aesv8-gcm-armv8-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/armv8-mont-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/chacha-armv8-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/chacha20_poly1305_armv8-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/ghash-neon-armv8-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/ghashv8-armx-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/p256-armv8-asm-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/sha256-armv8-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/sha512-armv8-linux64.S]",
+        ":ring-0.17.14.crate[pregenerated/vpaes-armv8-linux64.S]",
+        ":ring-0.17.14.crate[third_party/fiat/asm/fiat_curve25519_adx_mul.S]",
+        ":ring-0.17.14.crate[third_party/fiat/asm/fiat_curve25519_adx_square.S]",
+    ],
+    headers = [
+        ":ring-0.17.14.crate[crypto/curve25519/curve25519_tables.h]",
+        ":ring-0.17.14.crate[crypto/curve25519/internal.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/bn/internal.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/ecp_nistz.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/ecp_nistz384.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/ecp_nistz384.inl]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/p256-nistz.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/p256-nistz-table.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/p256_shared.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/p256_table.h]",
+        ":ring-0.17.14.crate[crypto/fipsmodule/ec/util.h]",
+        ":ring-0.17.14.crate[crypto/internal.h]",
+        ":ring-0.17.14.crate[crypto/limbs/limbs.h]",
+        ":ring-0.17.14.crate[crypto/limbs/limbs.inl]",
+        ":ring-0.17.14.crate[include/ring-core/aes.h]",
+        ":ring-0.17.14.crate[include/ring-core/asm_base.h]",
+        ":ring-0.17.14.crate[include/ring-core/base.h]",
+        ":ring-0.17.14.crate[include/ring-core/check.h]",
+        ":ring-0.17.14.crate[include/ring-core/mem.h]",
+        ":ring-0.17.14.crate[include/ring-core/target.h]",
+        ":ring-0.17.14.crate[include/ring-core/type_check.h]",
+        ":ring-0.17.14.crate[third_party/fiat/curve25519_32.h]",
+        ":ring-0.17.14.crate[third_party/fiat/curve25519_64.h]",
+        ":ring-0.17.14.crate[third_party/fiat/curve25519_64_adx.h]",
+        ":ring-0.17.14.crate[third_party/fiat/curve25519_64_msvc.h]",
+        ":ring-0.17.14.crate[third_party/fiat/p256_32.h]",
+        ":ring-0.17.14.crate[third_party/fiat/p256_64.h]",
+        ":ring-0.17.14.crate[third_party/fiat/p256_64_msvc.h]",
+        "fixups/ring/include/ring_core_generated/prefix_symbols.h",
+        "fixups/ring/include/ring_core_generated/prefix_symbols_asm.h",
+    ],
+    compiler_flags = ["-Wno-error"],
+    include_directories = ["fixups/ring/include"],
+    platform = {
+        "linux-arm64": dict(),
+    },
+    preferred_linkage = "static",
+    preprocessor_flags = ["-I$(location :ring-0.17.14.crate)/include"],
     visibility = [],
 )
 
@@ -24799,6 +25489,7 @@ third_party.rust_library(
         "num_bigint": ":num-bigint-dig-0.8",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -24864,6 +25555,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -24915,6 +25607,7 @@ third_party.rust_library(
         "crate-name",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -24964,6 +25657,7 @@ third_party.rust_binary(
         "crate-name",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -24994,6 +25688,7 @@ third_party.buildscript_run(
         "crate-name",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25048,6 +25743,7 @@ third_party.rust_library(
         "modern_sqlite",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25103,6 +25799,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25144,6 +25841,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25185,6 +25883,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25226,6 +25925,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25268,6 +25968,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25318,6 +26019,9 @@ third_party.rust_library(
         "termios",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":linux-raw-sys-0.4"],
+        ),
         "linux-x86_64": dict(
             deps = [":linux-raw-sys-0.4"],
         ),
@@ -25364,6 +26068,7 @@ third_party.rust_binary(
         "termios",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
     },
@@ -25394,6 +26099,7 @@ third_party.buildscript_run(
         "termios",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
     },
@@ -25456,6 +26162,13 @@ third_party.rust_library(
         "time",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "pipe",
+                "rand",
+            ],
+            deps = [":linux-raw-sys-0.12"],
+        ),
         "linux-x86_64": dict(
             features = [
                 "pipe",
@@ -25528,6 +26241,12 @@ third_party.rust_binary(
         "time",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "pipe",
+                "rand",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "pipe",
@@ -25576,6 +26295,12 @@ third_party.buildscript_run(
         "time",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "pipe",
+                "rand",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "pipe",
@@ -25640,6 +26365,7 @@ third_party.rust_library(
         "pki_types": ":rustls-pki-types-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25698,6 +26424,9 @@ third_party.rust_library(
         "pki_types": ":rustls-pki-types-1",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":openssl-probe-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":openssl-probe-0.2"],
         ),
@@ -25750,6 +26479,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25798,6 +26528,12 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":rustls-native-certs-0.8",
+                ":rustls-webpki-0.103",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":rustls-native-certs-0.8",
@@ -25876,6 +26612,7 @@ third_party.rust_library(
         "pki_types": ":rustls-pki-types-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25922,6 +26659,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :rustversion-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25956,6 +26694,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -25982,6 +26721,7 @@ third_party.buildscript_run(
         "RUSTC_OVERRIDE_VERSION_STRING": "1.999.0-nightly",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26028,6 +26768,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26070,6 +26811,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26115,6 +26857,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26157,6 +26900,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26250,6 +26994,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26298,6 +27043,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26346,6 +27092,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26398,6 +27145,7 @@ third_party.rust_library(
         "zeroize",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26554,6 +27302,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26596,6 +27345,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26627,6 +27377,7 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26651,6 +27402,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26698,6 +27450,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26744,6 +27497,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26770,6 +27524,7 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26793,6 +27548,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26835,6 +27591,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26882,6 +27639,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26928,6 +27686,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -26980,6 +27739,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27036,6 +27796,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27082,6 +27843,7 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27114,6 +27876,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27161,6 +27924,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27215,6 +27979,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27260,6 +28025,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27308,6 +28074,7 @@ third_party.rust_library(
     },
     features = ["serde"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27355,6 +28122,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27403,6 +28171,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27458,6 +28227,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27500,6 +28270,7 @@ third_party.rust_binary(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27527,6 +28298,7 @@ third_party.buildscript_run(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27572,6 +28344,9 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":cpufeatures-0.2"],
         ),
@@ -27628,6 +28403,9 @@ third_party.rust_library(
         "oid",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":cpufeatures-0.3"],
+        ),
         "linux-x86_64": dict(
             deps = [":cpufeatures-0.3"],
         ),
@@ -27690,6 +28468,9 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":cpufeatures-0.2"],
         ),
@@ -27741,6 +28522,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27793,6 +28575,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27845,6 +28628,7 @@ third_party.rust_library(
         "iterator",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27897,6 +28681,7 @@ third_party.rust_library(
         "mio_1_0": ":mio-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
     },
@@ -27940,6 +28725,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -27997,6 +28783,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28047,6 +28834,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28092,6 +28880,7 @@ third_party.rust_library(
         "public_imp",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "windows-msvc": dict(),
@@ -28137,6 +28926,7 @@ third_party.rust_library(
         "text",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28178,6 +28968,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28229,6 +29020,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28271,6 +29063,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28326,6 +29119,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28377,6 +29171,9 @@ third_party.rust_library(
         "const_new",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = ["union"],
+        ),
         "linux-x86_64": dict(
             features = ["union"],
         ),
@@ -28424,6 +29221,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28472,6 +29270,9 @@ third_party.rust_library(
     },
     features = ["all"],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -28520,6 +29321,7 @@ third_party.rust_library(
     },
     features = ["once"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(
             features = [
                 "barrier",
@@ -28589,6 +29391,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "windows-msvc": dict(),
     },
@@ -28640,6 +29443,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28686,6 +29490,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28727,6 +29532,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28768,6 +29574,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28809,6 +29616,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28862,6 +29670,7 @@ third_party.rust_library(
         "strum_macros",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28904,6 +29713,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -28963,6 +29773,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29023,6 +29834,7 @@ third_party.rust_library(
         "visit-mut",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29088,6 +29900,7 @@ third_party.rust_library(
         "visit-mut",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29144,6 +29957,7 @@ third_party.rust_library(
         "futures-core",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29190,6 +30004,7 @@ third_party.rust_library(
         "proc-macro",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29240,6 +30055,7 @@ third_party.rust_library(
         "proc-macro",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29301,6 +30117,9 @@ third_party.rust_library(
         "user",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -29503,6 +30322,9 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -29550,6 +30372,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :target-tuple-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29583,6 +30406,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29608,6 +30432,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29659,6 +30484,12 @@ third_party.rust_library(
         "getrandom",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":getrandom-0.4",
+                ":rustix-1",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":getrandom-0.4",
@@ -29719,6 +30550,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29776,6 +30608,7 @@ third_party.rust_library(
         "unicode-width",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29809,6 +30642,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :thiserror-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29829,6 +30663,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PATCH": "69",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29845,6 +30680,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PATCH": "69",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29883,6 +30719,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29907,6 +30744,7 @@ third_party.rust_binary(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29927,6 +30765,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -29968,6 +30807,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30015,6 +30855,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30062,6 +30903,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30121,6 +30963,12 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":num_threads-0.1",
+            ],
+        ),
         "linux-x86_64": dict(
             deps = [
                 ":libc-0.2",
@@ -30180,6 +31028,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30226,6 +31075,7 @@ third_party.rust_library(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30276,6 +31126,7 @@ third_party.rust_library(
         "zerovec",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30325,6 +31176,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30384,6 +31236,29 @@ third_party.rust_library(
         "tracing",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "fs",
+                "full",
+                "io-std",
+                "libc",
+                "mio",
+                "net",
+                "parking_lot",
+                "process",
+                "rt-multi-thread",
+                "signal",
+                "signal-hook-registry",
+                "socket2",
+            ],
+            deps = [
+                ":libc-0.2",
+                ":mio-1",
+                ":parking_lot-0.12",
+                ":signal-hook-registry-1",
+                ":socket2-0.6",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "fs",
@@ -30496,6 +31371,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30554,6 +31430,7 @@ third_party.rust_library(
         "tls12",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30599,6 +31476,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30663,6 +31541,7 @@ third_party.rust_library(
         "webpki-roots",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30721,6 +31600,7 @@ third_party.rust_library(
     },
     features = ["handshake"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30785,6 +31665,9 @@ third_party.rust_library(
         "rt",
     ],
     platform = {
+        "linux-arm64": dict(
+            deps = [":libc-0.2"],
+        ),
         "linux-x86_64": dict(
             deps = [":libc-0.2"],
         ),
@@ -30845,6 +31728,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -30901,6 +31785,7 @@ third_party.rust_library(
         "parse",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -30961,6 +31846,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31011,6 +31897,7 @@ third_party.rust_library(
     },
     features = ["serde"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31059,6 +31946,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31113,6 +32001,7 @@ third_party.rust_library(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31163,6 +32052,7 @@ third_party.rust_library(
     },
     features = ["parse"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31215,6 +32105,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31262,6 +32153,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31307,6 +32199,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31363,6 +32256,7 @@ third_party.rust_library(
         "tls-ring",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31434,6 +32328,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31509,6 +32404,7 @@ third_party.rust_library(
         "util",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31577,6 +32473,7 @@ third_party.rust_library(
         "tracing",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31642,6 +32539,7 @@ third_party.rust_library(
         "sensitive-headers",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31692,6 +32590,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31733,6 +32632,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31787,6 +32687,7 @@ third_party.rust_library(
         "tracing-attributes",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31834,6 +32735,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31891,6 +32793,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31936,6 +32839,7 @@ third_party.rust_library(
         "traced-error",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -31985,6 +32889,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32037,6 +32942,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -32089,6 +32995,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32161,6 +33068,7 @@ third_party.rust_library(
         "tracing-serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32217,6 +33125,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32264,6 +33173,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32324,6 +33234,7 @@ third_party.rust_library(
         "wasm-bindgen",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32375,6 +33286,7 @@ third_party.rust_library(
         "wasm-bindgen",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32434,6 +33346,7 @@ third_party.rust_library(
         "ratatui-crossterm",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32490,6 +33403,7 @@ third_party.rust_library(
         "sha1",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32550,6 +33464,7 @@ third_party.rust_library(
         "sha1",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32602,6 +33517,7 @@ third_party.rust_library(
     },
     features = ["xxhash64"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32647,6 +33563,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32695,6 +33612,7 @@ third_party.rust_library(
     },
     features = ["const-generics"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32779,6 +33697,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32821,6 +33740,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :unicode-general-category-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32854,6 +33774,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32879,6 +33800,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32920,6 +33842,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -32967,6 +33890,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33009,6 +33933,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33059,6 +33984,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33110,6 +34036,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33151,6 +34078,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33192,6 +34120,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33243,6 +34172,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33295,6 +34225,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33336,6 +34267,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33379,6 +34311,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33420,6 +34353,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33471,6 +34405,7 @@ third_party.rust_library(
         "macros",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33524,6 +34459,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33572,6 +34508,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33630,6 +34567,13 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
+            deps = [":getrandom-0.4"],
+        ),
         "linux-x86_64": dict(
             features = [
                 "rng",
@@ -33695,6 +34639,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33740,6 +34685,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33787,6 +34733,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33839,6 +34786,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33880,6 +34828,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -33922,6 +34871,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -33966,6 +34916,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34019,6 +34970,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34064,6 +35016,7 @@ third_party.rust_binary(
         "rustversion_compat": ":rustversion-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34093,6 +35046,7 @@ third_party.buildscript_run(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34141,6 +35095,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -34188,6 +35143,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34234,6 +35190,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34283,6 +35240,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :wasm-bindgen-shared-0.2-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34317,6 +35275,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34343,6 +35302,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34394,6 +35354,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34449,6 +35410,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34496,6 +35458,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34710,6 +35673,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -34830,6 +35794,7 @@ third_party.rust_library(
         "pki_types": ":rustls-pki-types-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34874,6 +35839,7 @@ third_party.rust_library(
         "parent": ":webpki-roots-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34924,6 +35890,7 @@ third_party.rust_library(
         "pki_types": ":rustls-pki-types-1",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -34980,6 +35947,7 @@ third_party.rust_library(
         "wgsl",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -35041,6 +36009,7 @@ third_party.rust_binary(
         "wgsl",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -35077,6 +36046,7 @@ third_party.buildscript_run(
         "wgsl",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(
@@ -35130,6 +36100,14 @@ third_party.rust_library(
         "wgsl",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-linux-android-bsd",
+            ],
+            deps = [":wgpu-core-deps-linux-android-bsd-31"],
+        ),
         "linux-x86_64": dict(
             features = [
                 "portable-atomic",
@@ -35217,6 +36195,13 @@ third_party.rust_binary(
         "wgsl",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-linux-android-bsd",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "portable-atomic",
@@ -35270,6 +36255,13 @@ third_party.buildscript_run(
         "wgsl",
     ],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-linux-android-bsd",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "portable-atomic",
@@ -35373,6 +36365,7 @@ third_party.rust_library(
         "vulkan",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -35458,6 +36451,25 @@ third_party.rust_library(
     },
     features = ["portable-atomic"],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "renderdoc",
+                "vulkan",
+            ],
+            deps = [
+                ":arrayvec-0.7",
+                ":ash-0.38",
+                ":bytemuck-1",
+                ":gpu-allocator-0.28",
+                ":libc-0.2",
+                ":libloading-0.8",
+                ":ordered-float-4",
+                ":profiling-1",
+                ":renderdoc-sys-1",
+                ":scopeguard-1",
+                ":smallvec-1",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "renderdoc",
@@ -35563,6 +36575,12 @@ third_party.rust_binary(
     },
     features = ["portable-atomic"],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "renderdoc",
+                "vulkan",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "renderdoc",
@@ -35603,6 +36621,12 @@ third_party.buildscript_run(
     },
     features = ["portable-atomic"],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "renderdoc",
+                "vulkan",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "renderdoc",
@@ -35657,6 +36681,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -35706,6 +36731,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -35754,6 +36780,7 @@ third_party.rust_library(
     },
     features = ["std"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -35808,6 +36835,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -36917,6 +37945,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -36972,6 +38001,7 @@ third_party.rust_library(
         "std",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37089,6 +38119,7 @@ third_party.rust_library(
     },
     features = ["queue"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37145,6 +38176,7 @@ third_party.rust_library(
         "queue",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37193,6 +38225,7 @@ third_party.rust_library(
     },
     features = ["alloc"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37239,6 +38272,7 @@ third_party.rust_library(
         "verify",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37297,6 +38331,7 @@ third_party.rust_library(
         "time",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37341,6 +38376,7 @@ third_party.rust_library(
     },
     features = ["dlopen"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     rustc_flags = ["@$(location :yeslogic-fontconfig-sys-6-build-script-run[rustc_flags])"],
@@ -37376,6 +38412,7 @@ third_party.rust_binary(
     },
     features = ["dlopen"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -37401,6 +38438,7 @@ third_party.buildscript_run(
     },
     features = ["dlopen"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     version = "6.0.2",
@@ -37444,6 +38482,7 @@ third_party.rust_library(
         "zerofrom",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37490,6 +38529,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37545,6 +38585,28 @@ third_party.rust_library(
     },
     features = ["tokio"],
     platform = {
+        "linux-arm64": dict(
+            features = [
+                "async-executor",
+                "async-fs",
+                "async-io",
+                "async-lock",
+                "async-process",
+                "async-task",
+                "blocking",
+            ],
+            deps = [
+                ":async-executor-1",
+                ":async-io-2",
+                ":async-lock-3",
+                ":async-process-2",
+                ":async-recursion-1",
+                ":async-task-4",
+                ":blocking-1",
+                ":libc-0.2",
+                ":rustix-1",
+            ],
+        ),
         "linux-x86_64": dict(
             features = [
                 "async-executor",
@@ -37650,6 +38712,7 @@ third_party.rust_library(
         "tokio",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -37708,6 +38771,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -37750,6 +38814,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     proc_macro = True,
@@ -37798,6 +38863,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37853,6 +38919,7 @@ third_party.rust_library(
         "proxy",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     proc_macro = True,
@@ -37898,6 +38965,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -37948,6 +39016,7 @@ third_party.rust_library(
         "default",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -37993,6 +39062,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -38041,6 +39111,7 @@ third_party.rust_library(
         "serde",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38094,6 +39165,7 @@ third_party.rust_library(
         "zerocopy-derive",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38136,6 +39208,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38187,6 +39260,7 @@ third_party.rust_library(
         "derive",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38229,6 +39303,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38289,6 +39364,7 @@ third_party.rust_library(
         "zeroize_derive",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38331,6 +39407,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38383,6 +39460,7 @@ third_party.rust_library(
         "zerofrom",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38434,6 +39512,7 @@ third_party.rust_library(
         "yoke",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38480,6 +39559,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38528,6 +39608,7 @@ third_party.rust_library(
         "OUT_DIR": "$(location :zmij-1-build-script-run[out_dir])",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38561,6 +39642,7 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38586,6 +39668,7 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PRE": "",
     },
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38633,6 +39716,7 @@ third_party.rust_library(
         "unblock",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
     },
     visibility = [],
@@ -38679,6 +39763,7 @@ third_party.rust_library(
         "enumflags2",
     ],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38730,6 +39815,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
@@ -38780,6 +39866,7 @@ third_party.rust_library(
     },
     features = ["default"],
     platform = {
+        "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),

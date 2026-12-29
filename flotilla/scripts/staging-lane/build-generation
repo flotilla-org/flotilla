@@ -4,7 +4,7 @@
 #
 # The candidate is built as the fleet-candidates workflow's Linux job builds one, in the same
 # container: the Debian 12 image the lab runner's `debian-12` label pins (--image), with the
-# packages that commit's workflow installs, its setup-linux-toolchain.sh (pinned Rust, Zig and
+# packages that commit's workflow installs, its setup-linux-toolchain.sh (pinned Rust and
 # node, cached in the work directory) and its ci/fleet-candidates/build-candidate.sh. So a
 # generation links against the glibc its platform names (gnu2.36), and the same commit built here
 # and in the lab gives the same binaries (staging lane S4). `stage-generation` then writes its
@@ -16,12 +16,12 @@
 #     [--mattpocock-skills SHA] [--rjw-skills SHA]
 #
 # --work holds a bare clone (repo.git), the orchestration tree (orch/), the build (cand/, with its
-# toolchains in cand/.fleet-cache), a Cargo target directory kept between builds (target/), Buck's
+# toolchains in cand/.fleet-cache), Buck's
 # action cache kept between builds (buck2-cache/) and the staged packages (packages/<generation>/).
 # --event-logs is where the build's Buck event logs are copied, beside the driver's build log.
 # --run is the generation's run number (default: minutes since the epoch, so later builds sort
 # later). The skill pins default to the fleet's current
-# ones. Zig packages come from upstream (FLEET_ZIG_PACKAGE_MIRROR=), so no mirror token is needed.
+# ones.
 # FLEET_TOOLS_IMAGE names the drydock tools image to use for a commit that is not on main
 # (ci/fleet-candidates/README.md, "The agent and the tools image").
 # Needs Docker. Prints the staged generation's name on its last line.
@@ -84,7 +84,7 @@ if ! docker image inspect "$tag" >/dev/null 2>&1; then
     "$image" "$packages" | docker build -q -t "$tag" - >/dev/null
 fi
 
-mkdir -p "$work/cand" "$work/target" "$work/home" "$work/buck2-cache"
+mkdir -p "$work/cand" "$work/home" "$work/buck2-cache"
 # A build that ended without stopping its cache leaves the config naming it; no other commit reads it.
 rm -f "$work/home/.buckconfig.d/flotilla-action-cache"
 mounts=(-v "$work:$work")
@@ -93,9 +93,9 @@ if [[ -n $event_logs ]]; then
   mounts+=(-v "$event_logs:$event_logs")
 fi
 # The workflow's steps, in its order: fetch the commit, set up its toolchains, build the candidate;
-# then the lane's catalog, with the candidate's toolchain, target directory and flags.
+# then the lane's catalog, with the candidate's toolchain and settings.
 #
-# A commit with buck2/cache.sh builds its Buck targets against an action cache kept in
+# The build runs against an action cache kept in
 # $work/buck2-cache (#5028): the container, and the Buck daemon in it, end with each build, so
 # without one every build is cold. The cache's server runs inside the container and ends with it.
 # Each Buck build's event log is kept in --event-logs, and afterwards buck2/timing.py prints
@@ -107,36 +107,34 @@ source "$scripts/build-candidate.sh"
 fetch_exact https://github.com/flotilla-org/flotilla.git "$FLEET_FLOTILLA_SHA" "$PWD/sources/tree"
 source "$scripts/setup-linux-toolchain.sh"
 since=$(date +%s)
-if [[ -x "$ORCH/buck2/cache.sh" ]]; then
-  BUCK2_CACHE_TOOLS="$BUCK2_CACHE/tools" "$ORCH/buck2/cache.sh" start --dir "$BUCK2_CACHE" --max-size 40 \
-    --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml" --salt "$PWD/sources/tree"
-fi
+BUCK2_CACHE_TOOLS="$BUCK2_CACHE/tools" "$ORCH/buck2/cache.sh" start --dir "$BUCK2_CACHE" --max-size 40 \
+  --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml" --salt "$PWD/sources/tree"
 # Buck keeps only its last dozen event logs, fewer than the candidate's Buck commands, so
 # build-candidate.sh writes each command's log here as well (FLEET_BUCK2_EVENT_LOGS).
 export FLEET_BUCK2_EVENT_LOGS="${EVENT_LOGS:-$PWD/buck2-event-logs}"
 mkdir -p "$FLEET_BUCK2_EVENT_LOGS"
 buck_timing() {
-  if [[ -f "$ORCH/buck2/timing.py" && -d "$PWD/sources/tree/buck-out" ]]; then
+  if [[ -d "$PWD/sources/tree/buck-out" ]]; then
     (cd "$PWD/sources/tree" && python3 "$ORCH/buck2/timing.py" --since "$since" --log-dir "$FLEET_BUCK2_EVENT_LOGS") || true
   fi
-  if [[ -x "$ORCH/buck2/cache.sh" ]]; then "$ORCH/buck2/cache.sh" stop --dir "$BUCK2_CACHE" || true; fi
+  "$ORCH/buck2/cache.sh" stop --dir "$BUCK2_CACHE" || true
 }
 trap buck_timing EXIT
 "$scripts/build-candidate.sh"
-source "$scripts/reproducible-paths.sh"
-RUSTFLAGS="$(fleet_remap_rustflags "$PWD/sources" "$CARGO_TARGET_DIR")"
-export RUSTFLAGS
-(cd sources/tree/flotilla && cargo build -q --release --locked -p flotilla-dummy-fleet --bin dummy-fleet-catalog)
+cd sources/tree
+.tools/bin/buck2 build -c flotilla.release=true -c "flotilla.tree_commit=$FLEET_FLOTILLA_SHA" -c flotilla.tree_dirty=false \
+  -c flotilla.incremental=false //flotilla:flotilla-dummy-fleet-bin-dummy-fleet-catalog --out "$CATALOG"
+.tools/bin/buck2 kill
 SH
 )
 docker run --rm --user "$(id -u):$(id -g)" "${mounts[@]}" -w "$work/cand" -e HOME="$work/home" \
   -e BUCK2_CACHE="$work/buck2-cache" -e BUILDER_IMAGE="$tag" -e EVENT_LOGS="$event_logs" -e ORCH="$work/orch" -e FLEET_FLOTILLA_SHA="$commit" -e FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock" \
-  -e FLEET_RJW_SKILLS_SHA="$rjw" -e FLEET_ZIG_PACKAGE_MIRROR= -e FORGEJO_RUN_ID="$run" -e CARGO_TARGET_DIR="$work/target" \
-  -e CARGO_INCREMENTAL=0 -e FLEET_TOOLS_IMAGE="${FLEET_TOOLS_IMAGE:-}" "$tag" bash -c "$build"
+  -e FLEET_RJW_SKILLS_SHA="$rjw" -e FORGEJO_RUN_ID="$run" -e CATALOG="$work/dummy-fleet-catalog" \
+  -e FLEET_TOOLS_IMAGE="${FLEET_TOOLS_IMAGE:-}" "$tag" bash -c "$build"
 built=$(date +%s)
 
 generation=$(python3 "$work/orch/flotilla/scripts/staging-lane/stage-generation" \
   --dist "$work/cand/dist" --run "$run" --packages "$work/packages" \
-  --extra "$work/target/release/dummy-fleet-catalog")
+  --extra "$work/dummy-fleet-catalog")
 echo "build-generation: candidate $((built - started))s, total $(($(date +%s) - started))s"
 echo "$generation"

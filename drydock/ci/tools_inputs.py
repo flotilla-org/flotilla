@@ -18,6 +18,20 @@ from tools_image import DEFAULT_REGISTRY, git_layout, image_name
 ROOT = Path(__file__).resolve().parents[1]
 # The crates the image carries a build of.
 BUILT = ["drydock-agent", "drydock-init"]
+# What the tree's Buck2 build adds to a crate's sources and dependencies.
+BUILD_INPUTS = [
+    ".buckconfig",
+    "buck2/defs.bzl",
+    "buck2/in_crate.py",
+    "buck2/platforms/",
+    "buck2/third_party.bzl",
+    "drydock/targets.bzl",
+    "reindeer.toml",
+    "third-party/",
+    "toolchains/BUCK",
+    "toolchains/musl/",
+    "toolchains/rust_triple.bzl",
+]
 # Drydock's own inputs, relative to the drydock directory.
 OWN_INPUTS = [
     "ci/tools-image/",
@@ -48,14 +62,14 @@ def agent_inputs(metadata, top, prefix=""):
         return Path(path).resolve().relative_to(Path(top).resolve()).as_posix()
 
     crates = sorted(rel(d) + "/" for d in seen)
+    # Each project's generated targets hold its crates' flags and dependencies.
+    crates += sorted({crate.split("/")[0] + "/BUCK" for crate in crates})
     # The workspace manifest carries shared dependency versions and profiles.
-    # The image's context is the workspace root, trimmed by the Dockerfile's
-    # own Dockerfile.dockerignore under ci/tools-image/.
     shared = [rel(workspace / f) for f in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"]]
     shared.append(rel(workspace / ".cargo") + "/")
     # The workflow keeps its name standalone and gains the project prefix in the tree.
     workflow = ".github/workflows/" + (prefix.rstrip("/") + "-" if prefix else "") + "tools-image.yml"
-    return crates + shared + [prefix + i for i in OWN_INPUTS] + [workflow]
+    return crates + shared + BUILD_INPUTS + [prefix + i for i in OWN_INPUTS] + [workflow]
 
 
 def inputs_key(listing):

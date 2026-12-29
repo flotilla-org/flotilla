@@ -15,7 +15,6 @@ use std::{
     sync::Arc,
 };
 
-use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts,
@@ -180,7 +179,7 @@ async fn connect(
     handle: &EnvironmentHandle,
 ) -> Result<(), String> {
     if provider.receives_host_tools() {
-        deliver_vessel_layer(state, id, spec, handle).await?;
+        deliver_vessel_layer(state, id, handle).await?;
     }
     // A vessel without it keeps its crew socket.
     if spec.cloud_sandbox.is_some() && state.environment_sockets.is_some() {
@@ -255,12 +254,7 @@ async fn environment_convoy(state: &ControllerRuntimeState, environment: &str) -
 /// here, and the environment naming both, added to what the provider
 /// configured. Each step is idempotent, so adoption repeats it over what the
 /// vessel has, and only the tools that differ are sent; a step that fails on a retained backing leaves the earlier ones for the retry.
-async fn deliver_vessel_layer(
-    state: &ControllerRuntimeState,
-    id: &EnvironmentId,
-    spec: &EnvironmentSpec,
-    handle: &EnvironmentHandle,
-) -> Result<(), String> {
+async fn deliver_vessel_layer(state: &ControllerRuntimeState, id: &EnvironmentId, handle: &EnvironmentHandle) -> Result<(), String> {
     let sockets = state.environment_sockets.as_ref().ok_or("EnvironmentSocketUnavailable: a vessel layer requires a crew socket server")?;
     let controller = sockets.prepare_forwarded(id.clone()).await?;
     let agent = handle.agent();
@@ -271,7 +265,6 @@ async fn deliver_vessel_layer(
     let sockets_root = base.join("crew-sockets");
     agent.create_dir(&sockets_root, 0o700).await?;
     let guest = sockets_root.join(&digest[..16]).join(CREW_SOCKET);
-    let cpus = spec.cloud_sandbox.as_ref().map(|cloud| cloud.size.cpus as usize);
     let mut environment = BTreeMap::new();
     let host_filesystem = handle.provider_descriptor().is_some_and(|descriptor| descriptor.capabilities.host_filesystem);
     // The vessel's own writable prefix, made through its agent and so owned by the user its
@@ -302,7 +295,7 @@ async fn deliver_vessel_layer(
         }
         state.environment_tools.prepare(SHARED_TOOL_LAYOUT, id.as_str(), &SharedFilesystem { prefix: prefix.clone() }).await?
     } else {
-        state.environment_tools.prepare(CONTAINED_TOOL_LAYOUT, id.as_str(), &DeclaredSize { state, cpus }).await?
+        state.environment_tools.prepare(CONTAINED_TOOL_LAYOUT, id.as_str(), &super::docker::DockerToolContext).await?
     };
     for tool in &mut tools {
         // The crew socket is the layer's own forward, not a pushed file.
@@ -372,29 +365,9 @@ struct SharedFilesystem {
     prefix: PathBuf,
 }
 
-#[async_trait]
 impl EnvironmentToolContext for SharedFilesystem {
-    async fn rust_build_jobs(&self) -> Result<usize, String> {
-        Err("a vessel on the host's own filesystem carries no build limits".into())
-    }
     fn tools_prefix(&self) -> Option<&Path> {
         Some(&self.prefix)
-    }
-}
-
-/// Build limits from the backing's declared size, or this host's where it declares none.
-struct DeclaredSize<'a> {
-    state: &'a ControllerRuntimeState,
-    cpus: Option<usize>,
-}
-
-#[async_trait]
-impl EnvironmentToolContext for DeclaredSize<'_> {
-    async fn rust_build_jobs(&self) -> Result<usize, String> {
-        match self.cpus {
-            Some(cpus) => Ok(cpus),
-            None => self.state.rust_build_jobs(&self.state.local_host_ref).await,
-        }
     }
 }
 

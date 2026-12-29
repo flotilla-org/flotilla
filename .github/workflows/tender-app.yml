@@ -1,7 +1,7 @@
 name: 'Tender.app'
 # Tender.app (rigging/apps/macos/Tender, #4989): its Swift tests, then an
 # ad-hoc build with a check of the bundle's layout. Swift and SMAppService
-# exist only on macOS, so neither Buck2 nor the Linux gates cover it.
+# exist only on macOS, so the Linux gates don't cover it. Buck2 builds the daemon.
 
 on:
   pull_request:

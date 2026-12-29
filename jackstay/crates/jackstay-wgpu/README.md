@@ -77,7 +77,7 @@ and recovery outside this adapter.
 ## Tests
 
 ```bash
-cargo test --locked -p jackstay-wgpu
+buck2 test //jackstay:jackstay-wgpu-unittest //jackstay:jackstay-wgpu-test-linked //jackstay:jackstay-wgpu-test-publication
 ```
 
 These need macOS with Metal, and use no capture, display or audio.
@@ -96,6 +96,6 @@ CPU without wgpu. They inject cancellation and a failed write, reject stale
 and out-of-order tickets, and exercise the last representable cursor.
 
 ```bash
-cargo test --locked -p jackstay --lib fake::publication
-cargo test --locked -p jackstay --lib prepared_successor_cannot_wrap
+buck2 run //jackstay:jackstay-unittest -- fake::publication
+buck2 run //jackstay:jackstay-unittest -- prepared_successor_cannot_wrap
 ```

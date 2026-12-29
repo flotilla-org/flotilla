@@ -77,7 +77,6 @@ handover harness. Wheelhouse links no new library.
 
 ```sh
 unset CLEAT_SESSION CLEAT_DAEMON CLEAT_OUTPUT_DAEMON CLEAT_RUNTIME_DIR
-export WHEELHOUSE_CLEAT_FEATURES=none CARGO_TARGET_DIR="$PWD/target"
 mkdir -p target
 bash wheelhouse/native/build.sh release wheelhouse
 codesign --verify wheelhouse/build/wheelhouse

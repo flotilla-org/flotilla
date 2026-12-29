@@ -2,60 +2,42 @@
 
 `.forgejo/workflows/fleet-candidates.yml` is the first durable-credential-free
 half of the coordinated fleet release path. A human starts one workflow with
-exact 40-character Flotilla, Cleat, mattpocock-skills, and rjw-skills commits.
+exact 40-character Flotilla, mattpocock-skills, and rjw-skills commits.
 The workflow fetches the public program sources from GitHub and records the
 canonical four-source skill set in a provisioning manifest, with Cleat and
-Flotilla reusing their existing binary pins. It builds on the real lab
+Flotilla at the commit their programs are built from. It builds on the real lab
 Linux and Darwin runners, verifies the resulting payload, and retains unsigned
 run-scoped bundles for seven days. It does not fetch the private skill fork:
 Forgejo run tokens are repository-scoped, while each contained crew receives a
 scoped GitHub credential during provisioning.
 
-### Source layouts
+### What is built
 
-flotilla-org/flotilla is becoming one monorepo tree (#4791): flotilla's code
-under `flotilla/` beside `cleat/`, `drydock/`, `rigging/` and the other
-projects, in one Cargo workspace with `Cargo.toml`, `Cargo.lock` and
-`rust-toolchain.toml` at the root. The candidate scripts work from, and build,
-either layout. `source_layout.py` holds the one rule: a checkout is a tree when
-its root has a `Cargo.toml`, `flotilla/Cargo.toml` and a `cleat/` directory,
-and flotilla's directory has no `.git` of its own.
+The Flotilla commit is one of flotilla-org/flotilla's tree (#4791), fetched into
+`sources/tree`. Every program is built from it with Buck2 (#5004): Flotilla and its
+siblings, `drydock-host`, `drydock-agent`, `tender`, `fearnought`, `cleat` and Ghostty's
+terminfo, as `buck2 build -c flotilla.release=true -c flotilla.tree_commit=<sha>
+-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true` on
+Linux, each output copied under its program's name into `buck-release/release/`. The
+TypeScript host comes from `drydock/`. On Linux Cleat links Ghostty's shared
+`libghostty-vt.so.0`, shipped in `lib/` as the guest layers declare; on Darwin it is linked
+statically. Buck fetches Zig and its packages by digest. Before packaging,
+`generation_validation.py guest-members` checks the Linux bundle holds every member
+`stdlib/guest-layers` declares.
 
-- The orchestration checkout's layout picks where the selected commit is
-  fetched (`sources/flotilla`, or `sources/tree` from a tree checkout, as each
-  layout's workflow fetches it for the dependency cache) and the compiler pin
-  `setup-linux-toolchain.sh` installs (the repository root's, or the tree
-  root's).
-- The fetched commit's layout picks how it is built. From flotilla's own
-  repository, as above: Cleat is paired by `cleat_pairing.py` and fetched from
-  flotilla-org/cleat, drydock-host, tender and fearnought are `cargo install`ed from the
-  revisions `Cargo.lock` holds, and the TypeScript host comes from a drydock
-  fetch. From a tree commit, every program is built from that one commit:
-  Flotilla and its siblings, `drydock-host`, `drydock-agent`, `tender`, `fearnought`,
-  `cleat` and Ghostty's terminfo, and the TypeScript host from
-  `<tree>/drydock`. A tree commit whose `.buckconfig` sets
-  `ghostty_zig_target` builds them with Buck2 (#5004):
-  `buck2 build -c flotilla.release=true -c flotilla.tree_commit=<sha>
-  -c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true`
-  on Linux, each output copied under its Cargo name into `buck-release/release/`.
-  On Linux Cleat links Ghostty's shared `libghostty-vt.so.0`, shipped in `lib/`
-  as the guest layers declare; on Darwin it is linked statically. Buck fetches
-  Zig's packages by digest instead of from the lab mirror. Before packaging,
-  `generation_validation.py guest-members` checks the Linux bundle holds every
-  member `stdlib/guest-layers` declares. An older tree commit builds with
-  `cargo build --locked --release -p …` in the tree's one workspace (binaries
-  in its target directory, `CARGO_TARGET_DIR` when set), so a rollback to it
-  still builds. The manifests keep their
-  `cleat` source, holding the tree commit, so a generation id's `c` part equals
-  its `f` part; the skill manifest takes Cleat's and Flotilla's skills from
-  flotilla-org/flotilla at the tree commit, under `cleat/skills` and
-  `flotilla/skills`. A tree build refuses a `FLEET_CLEAT_SHA` other than the
-  tree commit, and `lab-fleet-promote` records the tree commit as the Cleat
-  source of a run whose `cleat_sha` input is empty or absent.
+The manifests keep their `cleat` source, holding the tree commit, so a generation id's `c`
+part equals its `f` part; the skill manifest takes Cleat's and Flotilla's skills from
+flotilla-org/flotilla at that commit, under `cleat/skills` and `flotilla/skills`.
+
+**Rolling back to a commit older than Buck's release settings.** The builder refuses a commit
+whose `.buckconfig` lacks `ghostty_zig_target`. An installed generation is unaffected:
+`fleet-install --rollback` needs no build. To build an old commit again, dispatch the workflow
+from a branch at the last `main` commit before the Buck2-only builder (#5004's cut-over
+pull request), since the workflow runs the scripts of the branch it is dispatched from.
 
 Linux bootstrap reads the orchestration checkout's `rust-toolchain.toml`.
 After fetching the selected Flotilla revision, both Linux and Darwin install
-that revision's stable pin, select it for both program builds, and assert the
+that revision's stable pin, select it for the build, and assert the
 running compiler matches. A compiler update requires a branch candidate build
 on a fleet build host before merge; a local release binary build does not
 exercise the full candidate packaging and runtime proofs.
@@ -689,101 +671,15 @@ for the runner's configuration, Docker requirements and retained failure logs.
 The canary replaces the operator's manual fresh-crew post-roll launch check;
 real-host acceptance is performed after merge.
 
-### Linux dependency cache
+### Linux build cache
 
-For flotilla's own repository the `fleet-linux-v3-` key hashes both selected source trees' `Cargo.lock` and
-`rust-toolchain.toml` files plus Cleat's `tools/ghostty-toolchain.toml` (Zig and
-Ghostty pins). Cleat's Rust pin is a conservative extra input: the coordinated
-build and cache pruning both override it with the selected Flotilla Rust pin.
-This avoids downloading Cleat's potentially different compiler just to prune.
-Sources are fetched before restore; source commit IDs and skill
-revisions do not enter the key. Missing inputs refuse the build rather than
-silently producing a partial key. The v3 restore prefix (then v2) can seed a changed
-lockfile or pin from the last dependency cache, but only an exact hit skips save.
+The Linux job keeps the tree's tools (`.tools`), its `buck-out` and `.fleet-cache` under a
+`fleet-linux-v5-` key: a digest of the tree's `Cargo.lock` and `rust-toolchain.toml`. A run with
+a new key starts from the newest `v5` cache, builds, has Buck2 remove the outputs it did not use
+(`buck2 clean --stale=1d`), and saves once. Only a successful run saves. Darwin has no cache.
 
-The cache also holds Zig's global package cache (`ZIG_GLOBAL_CACHE_DIR`,
-set to `.fleet-cache/zig` by `setup-linux-toolchain.sh`), so Ghostty's package
-archives are fetched once per Ghostty pin rather than on every run. v3 added
-this path; the prefix bump makes the first v3 run save it.
-
-For a tree, `dependency_cache.py key` takes the fetched tree itself and the
-`fleet-linux-v4-` key hashes its root `Cargo.lock` and `rust-toolchain.toml`
-plus `cleat/tools/ghostty-toolchain.toml`; `prune` cleans the tree's one
-workspace. The tree's cache holds its one target directory
-(`sources/tree/target`), so it has its own prefix and does not restore the
-per-repository v3 and v2 caches.
-
-After a successful candidate build, validation and upload, a cache miss cleans
-all workspace packages in both Cargo profiles and removes incremental output
-before saving. Candidate commands use only the native debug and release profiles;
-adding custom profiles or explicit cross targets requires extending pruning and
-its tests. Cargo metadata supplies workspace membership and Cargo owns the
-artifact names; registry/git dependencies and toolchains remain cached. Failed
-or cancelled runs never save a partial cache. Darwin currently has no cache;
-both jobs read Zig packages from the [Zig package mirror](#zig-package-mirror).
-
-Host-side evidence: `python3 -m unittest discover -s ci/fleet-candidates -p
-test_dependency_cache.py` varies each lock/pin independently, preserves the key
-across a source-only edit, refuses missing inputs, and builds a small offline
-workspace to verify pruning retains compiled external dependencies. The existing
-`test-workflow.sh` runs these tests too.
-
-On the next two lab candidate runs, use different source commits with unchanged
-lockfiles and pins. Observe the same computed key, successful candidate validation
-and upload on both, and an exact restore hit with pruning/save skipped on the
-second. If v2 is cold, the first run should miss, prune workspace artifacts and
-incremental output, and save once; if warm, both should skip save. Inspect the
-first saved archive for retained dependency artifacts/toolchains and absent
-workspace artifacts/incrementals. Then change one lockfile: expect a new key,
-optional prefix restore, pruning and one save; repeat those dependency inputs to
-confirm the new exact hit skips save. Compare save duration and archive size to
-the old source-keyed cache. These action-service observations require lab runs;
-the host tests do not claim to verify remote cache-hit reporting.
-
-### Zig package mirror
-
-Ghostty's Zig packages come from several third-party hosts (GitHub archives,
-codeberg.org, deps.files.ghostty.org). The Darwin job has no cache and fetched
-all of them on every run, so one slow host failed a release. Both jobs now read
-them from the lab mirror, the Forgejo generic package `lab/zig-packages`: one
-version per package hash declared in a `build.zig.zon`, holding the archive
-under its upstream file name. `build-candidate.sh` points Cleat's
-`tools/prepare-ghostty-vt.sh` at it through `ZIG_PACKAGE_MIRROR`, with the
-run's own Forgejo token (`FLEET_ZIG_PACKAGE_MIRROR_TOKEN: ${{ forgejo.token }}`)
-in a header file that exists only while Cleat fetches.
-
-Cleat tries the mirror first for each package it is missing. A package the
-mirror lacks (HTTP 404) is fetched upstream with a `warning: the Zig package
-mirror has no ...` line; any other mirror failure (unreachable, 401/403, 5xx)
-stops the build. Whatever the source, `zig fetch` re-hashes each archive and
-it must equal the declared hash. A Cleat that predates the mirror is refused.
-`FLEET_ZIG_PACKAGE_MIRROR=` (set and empty) builds from upstream only.
-
-Populate the mirror once for each new Cleat or Ghostty pin, on a lab machine
-with network to the upstream hosts:
-
-```sh
-ci/fleet-candidates/mirror-zig-packages.sh <cleat-sha> ~/.config/lab-forgejo-robert-package-token
-```
-
-Run from a tree checkout, the script takes a tree commit that has the pin and
-fetches only its `cleat/`:
-
-```sh
-flotilla/ci/fleet-candidates/mirror-zig-packages.sh <tree-sha> ~/.config/lab-forgejo-robert-package-token
-```
-
-The token needs `write:package` on `lab`. The script runs Cleat's prepare
-script with an empty Zig cache and `--fetch-only`, so every package for the
-pin is fetched and verified, then uploads those the mirror does not hold yet.
-Rerunning it is harmless.
-
-If an upstream host is down while populating, a Zig 0.16 package cache that
-already holds the package keeps it as `p/<hash>.tar.gz`. Uploading that file
-is sound only after `zig fetch <file>` (run in a directory with a
-`build.zig`) prints the declared hash: upload it as
-`lab/zig-packages/<hash>/<upstream archive name>`. Cleat dbdee9d's
-translate-c archive (codeberg) was mirrored that way on 2026-11-20.
+Buck2 fetches Zig and Ghostty's packages itself, from their pinned addresses and digests
+(`cleat/ghostty/BUCK`).
 
 ### Guest platform catalog
 
@@ -879,7 +775,7 @@ Operator sequence after merge:
 
 ## drydock-host
 
-Every generation, on every platform, ships `bin/drydockd` and `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `//drydock:drydock-bin-drydockd` and `//drydock:drydock-host-bin-drydock-host`, or `cargo build -p drydock --bin drydockd` and `cargo build -p drydock-host` before Buck, at that commit). drydockd runs as its own service (`docs/fleet-install.md`, drydock daemon) and runs provider modules (such as Daytona) through drydock-host, so `build-candidate.sh` fails when it cannot build and install either. Each is its own component (`drydockd`, `drydock-host`), so an activation restarts drydockd only when one of them changed. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move both from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
+Every generation, on every platform, ships `bin/drydockd` and `bin/drydock-host` beside `bin/flotillad`, built from the drydock commit in `Cargo.lock` (from a tree commit: `//drydock:drydock-bin-drydockd` and `//drydock:drydock-host-bin-drydock-host`, or `buck2 build //drydock:drydock-bin-drydockd` and `buck2 build //drydock:drydock-host-bin-drydock-host` before Buck, at that commit). drydockd runs as its own service (`docs/fleet-install.md`, drydock daemon) and runs provider modules (such as Daytona) through drydock-host, so `build-candidate.sh` fails when it cannot build and install either. Each is its own component (`drydockd`, `drydock-host`), so an activation restarts drydockd only when one of them changed. Validation only tolerates a missing binary so a failed health check can roll back to an older generation that predates it; once no such generation remains, move both from `PRODUCED_PAYLOAD` to `REQUIRED_PAYLOAD`.
 
 ## drydock-host-typescript
 

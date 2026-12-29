@@ -1,0 +1,36 @@
+# Static Linux programs, for images whose C library we do not know: rustc's
+# <cpu>-unknown-linux-musl, which links its own musl. A target built for it goes
+# through configured_alias (drydock/targets.bzl's static programs), for the
+# host's CPU: nothing here cross-compiles C.
+#
+# Reindeer resolves the third-party crates for the GNU triple, and that graph
+# serves here too: no crate in it has dependencies or features only musl's cfg selects.
+RUST_VERSION = "1.99.0"
+
+# The standard library, for the toolchain rust-toolchain.toml pins. Fetched here,
+# not listed there, as toolchains/ios does.
+[
+    [
+        platform(
+            name = cpu,
+            constraint_values = [
+                "prelude//os/constraints:os[linux]",
+                "prelude//cpu/constraints:cpu[{}]".format(cpu),
+                "prelude//abi/constraints:musl",
+            ],
+            visibility = ["PUBLIC"],
+        ),
+        http_archive(
+            name = "rust-std-" + cpu,
+            urls = ["https://static.rust-lang.org/dist/rust-std-{}-{}.tar.xz".format(RUST_VERSION, triple)],
+            sha256 = sha256,
+            strip_prefix = "rust-std-{}-{}/rust-std-{}/lib/rustlib/{}/lib".format(RUST_VERSION, triple, triple, triple),
+            type = "tar.xz",
+            visibility = ["PUBLIC"],
+        ),
+    ]
+    for cpu, triple, sha256 in [
+        ("x86_64", "x86_64-unknown-linux-musl", "b106b0aa4565cc3525fd3161c69203a9e39044e6e6b4d618f261c3eeda14ad50"),
+        ("arm64", "aarch64-unknown-linux-musl", "ea8fd309578a09c9e12401621a470e6d6b1047f25933207fb8a39d66647d4561"),
+    ]
+]

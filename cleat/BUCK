@@ -142,7 +142,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     visibility = ["PUBLIC"],
 )
 
@@ -208,7 +209,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -288,7 +290,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -364,7 +367,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -442,7 +446,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -520,7 +525,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -598,7 +604,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -676,7 +683,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -754,7 +762,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -832,7 +841,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -910,7 +920,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -988,7 +999,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1066,7 +1078,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1144,7 +1157,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1222,7 +1236,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1300,7 +1315,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1378,7 +1394,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1456,7 +1473,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1534,7 +1552,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1612,7 +1631,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1690,7 +1710,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1768,7 +1789,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1846,7 +1868,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -1924,7 +1947,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2002,7 +2026,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2080,7 +2105,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2158,7 +2184,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2236,7 +2263,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2314,7 +2342,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2392,7 +2421,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2470,7 +2500,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2548,7 +2579,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2626,7 +2658,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2704,7 +2737,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2782,7 +2816,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2860,7 +2895,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -2938,7 +2974,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3016,7 +3053,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3094,7 +3132,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3172,7 +3211,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3250,7 +3290,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3328,7 +3369,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3406,7 +3448,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -3483,7 +3526,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3552,7 +3596,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3621,7 +3666,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -3686,7 +3732,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client"),
+    use_content_based_paths = not incremental("cleat-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -3734,7 +3781,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client"),
+    use_content_based_paths = not incremental("cleat-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3794,7 +3842,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client-web"),
+    use_content_based_paths = not incremental("cleat-client-web"),
     visibility = ["PUBLIC"],
 )
 
@@ -3831,7 +3880,8 @@ rust_test(
         "//third-party:wasm-bindgen",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client-web"),
+    use_content_based_paths = not incremental("cleat-client-web"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat-client-web",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3896,7 +3946,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-protocol"),
+    use_content_based_paths = not incremental("cleat-protocol"),
     visibility = ["PUBLIC"],
 )
 
@@ -3938,7 +3989,8 @@ rust_test(
         "//third-party:uuid",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-protocol"),
+    use_content_based_paths = not incremental("cleat-protocol"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat-protocol",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -3996,7 +4048,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("terminal-screen"),
+    use_content_based_paths = not incremental("terminal-screen"),
     visibility = ["PUBLIC"],
 )
 
@@ -4031,7 +4084,8 @@ rust_test(
         "//third-party:regex",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("terminal-screen"),
+    use_content_based_paths = not incremental("terminal-screen"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4075,7 +4129,8 @@ rust_test(
         ":terminal-screen",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("terminal-screen"),
+    use_content_based_paths = not incremental("terminal-screen"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4119,7 +4174,8 @@ rust_test(
         ":terminal-screen",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("terminal-screen"),
+    use_content_based_paths = not incremental("terminal-screen"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4163,7 +4219,8 @@ rust_test(
         ":terminal-screen",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("terminal-screen"),
+    use_content_based_paths = not incremental("terminal-screen"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/terminal-screen",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -4309,7 +4366,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     visibility = ["PUBLIC"],
 )
 
@@ -4371,7 +4429,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4446,7 +4505,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -4518,7 +4578,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4591,7 +4652,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4664,7 +4726,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4737,7 +4800,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4810,7 +4874,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4883,7 +4948,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -4956,7 +5022,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5029,7 +5096,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5102,7 +5170,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5175,7 +5244,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5248,7 +5318,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5321,7 +5392,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5394,7 +5466,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5467,7 +5540,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5540,7 +5614,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5613,7 +5688,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5686,7 +5762,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5759,7 +5836,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5832,7 +5910,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5905,7 +5984,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -5978,7 +6058,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6051,7 +6132,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6124,7 +6206,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6197,7 +6280,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6270,7 +6354,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6343,7 +6428,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6416,7 +6502,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6489,7 +6576,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6562,7 +6650,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6635,7 +6724,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6708,7 +6798,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6781,7 +6872,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6854,7 +6946,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -6927,7 +7020,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7000,7 +7094,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7073,7 +7168,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7146,7 +7242,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7219,7 +7316,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7292,7 +7390,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7365,7 +7464,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     run_env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat",
@@ -7437,7 +7537,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -7502,7 +7603,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -7567,7 +7669,8 @@ rust_binary(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat"),
+    use_content_based_paths = not incremental("cleat"),
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
 )
@@ -7613,7 +7716,8 @@ rust_library(
     }),
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client"),
+    use_content_based_paths = not incremental("cleat-client"),
     visibility = ["PUBLIC"],
 )
 
@@ -7657,7 +7761,8 @@ rust_test(
         "DEFAULT": [],
     }),
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client"),
+    use_content_based_paths = not incremental("cleat-client"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat-client",
         "INSTA_WORKSPACE_ROOT": ".",
@@ -7702,7 +7807,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-client-web"),
+    use_content_based_paths = not incremental("cleat-client-web"),
     visibility = ["PUBLIC"],
 )
 
@@ -7741,7 +7847,8 @@ rust_library(
     ],
     named_deps = {},
     doctests = False,
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-protocol"),
+    use_content_based_paths = not incremental("cleat-protocol"),
     visibility = ["PUBLIC"],
 )
 
@@ -7779,7 +7886,8 @@ rust_test(
         "//third-party:serde_json",
     ],
     named_deps = {},
-    incremental_enabled = incremental(),
+    incremental_enabled = incremental("cleat-protocol"),
+    use_content_based_paths = not incremental("cleat-protocol"),
     run_env = {
         "CARGO_MANIFEST_DIR": "cleat/crates/cleat-protocol",
         "INSTA_WORKSPACE_ROOT": ".",

@@ -87,7 +87,7 @@ drops are a separate content interaction.
 
 ## Headless verification
 
-Run `python tools/test-docking.py`. The native harness uses the real config
+Run `buck2 test //wheelhouse:docking-validity`. The native harness uses the real config
 parser and production drag-target query. It enumerates every registered View
 and host, checks binding identities and named structural rules, and loads a
 hand-edited invalid layout to verify fallback, settings retention, duplicate
@@ -95,23 +95,17 @@ repair, split-leaf placement and idempotence. It covers missing subjects,
 minimum-width boundaries, unknown Views, invalid hosts and empty layouts. No
 display or runtime provider is required.
 
-Existing CI native builds run the suite with their configured compiler. Normal
-developer builds opt in with `WHEELHOUSE_DOCKING_TESTS=1`; the standalone
-runner also honors `CC`. The existing Panel diagnostics exercise actual
+The existing Panel diagnostics exercise actual
 command dispatch (including refused operations and error messages),
 non-mutating mount reads, and repair-generation stability on Linux and macOS.
 
-On Linux, `python tools/test-docking-integration.py <andamento-lib-dir>
-<cleat-lib-dir>` exercises the real panel drag UI and move/split command routes
+On Linux, `buck2 test //wheelhouse:docking-integration` exercises the real panel drag UI and move/split command routes
 with a controllable OS size boundary. It covers 127/128/129px body widths, root
 bisection, both parent axes, sibling insertion in all directions, and resizing
 between feedback and commit. Last-View moves combine removal and insertion,
 including same-axis sibling insertion, and compare feedback and command
-acceptance with the final rendered body. CI native builds also run it through `native/build.sh`.
+acceptance with the final rendered body.
 
-The runner accepts `--core-include <directory>` and `--cleat-include
-<directory>` for non-sibling checkouts. The core default is this repo's
-`crates/wheelhouse-ffi/include`; the Cleat default honors `WHEELHOUSE_CLEAT_DIR`; `native/build.sh` passes the configured include directories.
 Rendering and measurement share window-edge and panel-inset helpers. A drag
 builds one geometry context from its existing mount; command measurement frees
 its temporary panel tree before returning.

@@ -1071,9 +1071,9 @@ async fn readoption_sends_tools_only_to_a_container_that_does_not_mount_them() {
     )
     .await;
     let published = temp.path().join("environment-tools/fleet");
-    let directories = ["tools", "rust-build-limits", "bin", "lib", "share/terminfo"];
+    let directories = ["tools", "bin", "lib", "share/terminfo"];
     let guest = |directory: &str| Path::new("/opt/flotilla").join(directory);
-    let vessels = [("mounts-all", 5), ("mounts-fewer", 3), ("made-before", 0)].map(|(name, mounts)| {
+    let vessels = [("mounts-all", 4), ("mounts-fewer", 3), ("made-before", 0)].map(|(name, mounts)| {
         let mount = |directory: &&str| {
             ProvisionedMount::new(published.join(directory), guest(directory), flotilla_environment::environment::ProvisionedMountMode::Ro)
         };
