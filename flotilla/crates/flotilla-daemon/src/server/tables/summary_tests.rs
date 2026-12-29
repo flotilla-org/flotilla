@@ -303,24 +303,19 @@ mod sources {
 
         /// Opens a watch and applies its first answer.
         async fn open(source: &TableSource, params: &[(String, String)]) -> Self {
-            let stream = testing::messages(source, params).await;
-            let mut watching = Self { stream, mirror: Mirror::default(), seen: 0 };
-            loop {
-                let message = watching.stream.next().await.expect("the first answer");
-                let synced = matches!(message, Message::Synced { .. });
-                watching.apply(message);
-                if synced {
-                    return watching;
-                }
-            }
+            let mut stream = testing::messages(source, params).await;
+            let (answer, seen) = testing::synced(&mut stream).await;
+            let mut watching = Self { stream, mirror: Mirror::default(), seen };
+            answer.into_iter().for_each(|message| watching.apply(message));
+            watching
         }
 
         /// Applies what the watch sends until it is at `sequence`; a write that changed nothing
         /// moves no position.
         async fn settle(&mut self, sequence: u64) {
             while self.seen < sequence {
-                let next = tokio::time::timeout(std::time::Duration::from_secs(10), self.stream.next()).await;
-                self.apply(next.expect("a written change").expect("the watch continues"));
+                let next = testing::next_past(&mut self.stream, self.seen).await;
+                self.apply(next);
             }
             while let Some(Some(message)) = self.stream.next().now_or_never() {
                 self.apply(message);

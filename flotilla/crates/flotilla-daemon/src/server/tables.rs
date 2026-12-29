@@ -1254,6 +1254,30 @@ mod testing {
         decoded(source.clone().messages(description, query, None, carrier()).await.unwrap_or_else(|failure| panic!("{failure}")))
     }
 
+    /// The next message past `seen`. The store wakes a watch from a thread of its own, which virtual
+    /// time does not wait for: a watch may first say, once or more, that it is still where it was.
+    pub(super) async fn next_past(messages: &mut BoxStream<'static, Message>, seen: u64) -> Message {
+        for _ in 0..10_000 {
+            match messages.next().await.expect("the watch continues") {
+                Message::Progress { sequence } if sequence <= seen => std::thread::sleep(Duration::from_millis(1)),
+                message => return message,
+            }
+        }
+        panic!("nothing past {seen}");
+    }
+
+    /// The first answer's messages, through `synced`, and its position.
+    pub(super) async fn synced(messages: &mut BoxStream<'static, Message>) -> (Vec<Message>, u64) {
+        let mut answer = Vec::new();
+        loop {
+            let message = messages.next().await.expect("the first answer");
+            answer.push(message.clone());
+            if let Message::Synced { sequence } = message {
+                return (answer, sequence);
+            }
+        }
+    }
+
     pub(super) fn named<'a>(query: &'a Query, row: &'a Row) -> Named<'a> {
         Named { row, shape: &query.shape }
     }
@@ -1560,13 +1584,14 @@ mod source_contract_tests {
         let source = TableSource::Decided { service: service.clone(), name: "projected_sample".into(), subject: None };
         let params = [("watch".to_owned(), "true".to_owned()), ("columns".to_owned(), "served".to_owned())];
         let mut messages = testing::messages(&source, &params).await;
-        while !matches!(messages.next().await, Some(Message::Synced { .. })) {}
+        let (_, read) = testing::synced(&mut messages).await;
         write(ProjectedSample { served: 1, other: 2 });
-        assert!(matches!(messages.next().await, Some(Message::Progress { sequence: 2 })));
+        let told = testing::next_past(&mut messages, read).await;
+        let Message::Progress { sequence: moved } = told else { panic!("not progress: {told:?}") };
         write(ProjectedSample { served: 2, other: 2 });
-        let told = messages.next().await;
+        let told = testing::next_past(&mut messages, moved).await;
         assert!(
-            matches!(&told, Some(Message::Upsert { sequence: 3, row, .. }) if row["served"] == 2 && !row.contains_key("other")),
+            matches!(&told, Message::Upsert { sequence, row, .. } if *sequence > moved && row["served"] == 2 && !row.contains_key("other")),
             "{told:?}"
         );
     }
