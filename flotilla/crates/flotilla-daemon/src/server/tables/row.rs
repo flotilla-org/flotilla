@@ -1,9 +1,9 @@
 //! One table row, read in place: each column's value borrowed from what holds it, and what a read
 //! does with a row before anything is written — filter it, count it, order it.
-use rigging_alloc::held::HeapBytes;
 use super::{compare_numbers, filter, Weigh};
 use flotilla_protocol::table::Row;
 use flotilla_schema::{ColumnType, Filterable, Table, Timestamp};
+use rigging_alloc::held::HeapBytes;
 use rigging_condition::{Checked, Condition, Lookup, Path, Timestamp as Instant, Type, Value as Operand};
 use serde_json::{Number, Value};
 use std::{

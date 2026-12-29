@@ -1107,12 +1107,16 @@ fn said_to_be_held() {
     let recording = report.parts.iter().find(|part| part.part == rigging_alloc::sampling::PART).map_or(0, |part| part.bytes);
     let (held, unclaimed) = (report.total.expect("counted") - recording, report.unclaimed.expect("counted"));
     println!("without the recording: {held} bytes, {unclaimed} unclaimed, {:.1}%", 100.0 * unclaimed as f64 / held as f64);
-    println!("one reading: {took:?}, {} allocations, {} bytes", made.allocations / u64::from(READINGS), made.allocated_bytes / u64::from(READINGS));
+    println!(
+        "one reading: {took:?}, {} allocations, {} bytes",
+        made.allocations / u64::from(READINGS),
+        made.allocated_bytes / u64::from(READINGS)
+    );
 }
 
 /// What a daemon holds once it has started over a filled store and settled: what its parts say
-/// (`flotilla memory`), and each stack whose blocks are still held, with its bytes and blocks. Fill `FLOTILLA_LOAD_DIR` with `load_baseline`
-/// first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
+/// (`flotilla memory`), and each stack whose blocks are still held, with its bytes and blocks. Fill
+/// `FLOTILLA_LOAD_DIR` with `load_baseline` first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
 /// `FLOTILLA_LOAD_WATCH` a table a client watches meanwhile.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]

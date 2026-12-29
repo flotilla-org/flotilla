@@ -274,4 +274,25 @@ mod tests {
         let stored = PollCache::from(directory).open("first", |_| ()).await.expect("stored");
         assert_eq!(stored.pulls.revision("1"), Some("2026-12-20T00:00:00Z"));
     }
+
+    // Behaviour: what a poll's state says it holds is what letting it go frees, as it was left by
+    // its last poll.
+    #[tokio::test]
+    async fn a_state_claims_what_dropping_it_frees() {
+        let live = || rigging_alloc::thread().expect("counters").sum().live_bytes();
+        let cache = PollCache::default();
+        for round in 0..3 {
+            let mut open = cache.open("polled", |_| ()).await.expect("open");
+            for n in 0..200 {
+                let detail = serde_json::json!({"title": format!("Change {n} of round {round}"), "labels": ["bug", "daemon"], "body": "said ".repeat(80)});
+                open.pulls.record(&n.to_string(), format!("revision-{round}-{n:032x}"), detail);
+            }
+        }
+        let slot = cache.held.lock().expect("held").remove("polled").expect("the slot");
+        let claimed = slot.state.lock().await.as_ref().expect("loaded").claim.bytes();
+        let before = live();
+        drop(slot);
+        let freed = before - live();
+        assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
+    }
 }

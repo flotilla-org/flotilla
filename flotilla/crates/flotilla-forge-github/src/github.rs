@@ -459,7 +459,13 @@ impl GhApiClient {
     }
 
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
-        Self { cache: Mutex::default(), cache_held: Figure::new("GitHub REST replies"), runner, persistence: None, identity: HOST_IDENTITY.into() }
+        Self {
+            cache: Mutex::default(),
+            cache_held: Figure::new("GitHub REST replies"),
+            runner,
+            persistence: None,
+            identity: HOST_IDENTITY.into(),
+        }
     }
 }
 

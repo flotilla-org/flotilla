@@ -3,7 +3,7 @@ use std::{
     any::{Any, TypeId},
     collections::{btree_map::Entry, BTreeMap},
     future::Future,
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
 use async_trait::async_trait;
@@ -22,7 +22,7 @@ use flotilla_resources::{
     Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
-use rigging_alloc::held::{Claim, Figure, HeapBytes};
+use rigging_alloc::held::{nodes, Claim, Figure, HeapBytes};
 use tokio::sync::Mutex;
 
 pub const OWNER_LOCAL_INCREMENTAL_READ_ERROR: &str = "incremental forge reads are owner-local";
@@ -323,11 +323,18 @@ pub struct ForgeReads {
     /// answers, refusals and limits are never another's.
     pub credential: Option<String>,
     reads: Arc<Mutex<BTreeMap<ReadKey, ReadSlot>>>,
+    /// What the answers hold, and the map of them.
+    held: [Arc<Figure>; 2],
     clock: Arc<dyn Clock>,
 }
 impl ForgeReads {
     pub fn new(ownership: SourceOwnership, namespace: String) -> Self {
-        Self { ownership, namespace, credential: None, reads: Default::default(), clock: Arc::new(SystemClock) }
+        let held = [Figure::new("forge answers"), Figure::new("forge answers")];
+        Self { ownership, namespace, credential: None, reads: Default::default(), held, clock: Arc::new(SystemClock) }
+    }
+    /// The bytes it says it holds.
+    pub fn held_bytes(&self) -> i64 {
+        self.held.iter().map(|figure| figure.bytes()).sum()
     }
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
@@ -378,8 +385,7 @@ impl ForgeReads {
             Err(error) => error.retry_at(),
         };
         *held = usable_until.map(|usable_until| {
-            static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("forge answers"));
-            let _held = FIGURE.claim(key_bytes + answer_bytes(&result), 1);
+            let _held = self.held[0].claim(key_bytes + answer_bytes(&result), 1);
             HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>), _held }
         });
         result
@@ -390,7 +396,11 @@ impl ForgeReads {
         let now = self.clock.now();
         // A slot is shared only under this lock, so one held here alone has no read in flight.
         reads.retain(|_, slot| Arc::get_mut(slot).is_none_or(|slot| slot.get_mut().as_ref().is_some_and(|read| read.usable_until > now)));
-        reads.entry(key).or_default().clone()
+        let slot = reads.entry(key).or_default().clone();
+        // The two counts of references, and the slot.
+        let slots = reads.len() * size_of::<(usize, usize, Mutex<Option<HeldRead>>)>();
+        self.held[1].set(nodes::<ReadKey, ReadSlot>(reads.len()) + slots, 0);
+        slot
     }
 }
 

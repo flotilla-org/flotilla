@@ -3762,6 +3762,7 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-protocol",
+ "rigging-alloc",
  "tokio",
  "uuid",
 ]

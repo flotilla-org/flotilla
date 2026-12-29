@@ -1,7 +1,6 @@
 //! A read's first answer, sent a message at a time: one pass over the rows counts them and finds the
 //! page, and each message then reads the rows it carries. What a page in the table's own order keeps
 //! is where it starts; one in another order keeps the sort values and places of about two pages.
-use rigging_alloc::held::HeapBytes;
 use super::{
     decided::{From, Logged, State, Unread},
     encode::{Batch, Carrier, Sent},
@@ -12,6 +11,7 @@ use flotilla_protocol::table::{Message, Row};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_schema::Value as Stored;
 use flotilla_verbs::SubjectTable;
+use rigging_alloc::held::HeapBytes;
 use serde_json::Value;
 use std::{cmp::Ordering, collections::VecDeque, sync::Arc};
 

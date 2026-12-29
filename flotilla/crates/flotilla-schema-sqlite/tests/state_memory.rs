@@ -100,7 +100,9 @@ fn seed(store: &mut Store, every: usize) {
     each(SESSIONS, &|write, n| {
         write.insert(&format!("session-{n:032x}"), &agent_session::sample(), &from_convoy(n % (CONVOYS / every))).expect("session")
     });
-    each(MESSAGES, &|write, n| write.insert(&format!("message-{n:064x}"), &a_message(n), &from_convoy(n % (CONVOYS / every))).expect("message"));
+    each(MESSAGES, &|write, n| {
+        write.insert(&format!("message-{n:064x}"), &a_message(n), &from_convoy(n % (CONVOYS / every))).expect("message")
+    });
 }
 
 /// The mean allocations of `count` writes, each committed alone.
@@ -176,7 +178,6 @@ fn a_store_claims_what_dropping_it_frees() {
         let parts = held::report().parts;
         drop(store);
         let freed = before.live_bytes() - counts().live_bytes();
-        eprintln!("{what}: claimed {claimed}, freed {freed}");
         assert!((claimed - freed).abs() * 10 <= freed, "{what}: claimed {claimed}, freed {freed}, of {parts:#?}");
         assert_eq!(held::report().claimed(), elsewhere, "{what}: nothing is claimed of a store dropped");
     };
@@ -196,7 +197,10 @@ fn a_store_claims_what_dropping_it_frees() {
                 _ => drop(write.delete::<Resource<Message>>(stamp, &from_convoy(n)).expect("delete")),
             }
         }
-        convoys.into_iter().enumerate().for_each(|(n, stamp)| drop(write.touch::<Resource<Convoy>>(stamp, &from_convoy(n)).expect("touch")));
+        convoys
+            .into_iter()
+            .enumerate()
+            .for_each(|(n, stamp)| drop(write.touch::<Resource<Convoy>>(stamp, &from_convoy(n)).expect("touch")));
         write.commit().expect("commit");
         store
     };

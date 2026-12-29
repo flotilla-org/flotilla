@@ -10,8 +10,8 @@
 //! ([`ConvoyMemory`]) and traced on each change; it is lost on restart, and each judgement then
 //! starts again from observation. Readers at other homes see none of it.
 
-use rigging_alloc::held::{Figure, HeapBytes, Tree, TreeSet};
 use crate::lifecycle_reads::RecordChange;
+use rigging_alloc::held::{Figure, HeapBytes, Tree, TreeSet};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -804,6 +804,7 @@ pub trait ConvoyRecords: Send + Sync {
 pub struct ConvoyMemory {
     notes: Mutex<Tree<String, ConvoyNotes>>,
     changes: tokio::sync::broadcast::Sender<String>,
+    _changes_held: rigging_alloc::held::Claim,
     /// Which launches' notes changed, and how many times, since this home started: told and
     /// counted together.
     changed: Mutex<crate::engine_records::UnloggedJournal>,
@@ -818,9 +819,12 @@ pub struct ConvoyMemory {
 
 impl Default for ConvoyMemory {
     fn default() -> Self {
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("convoy note changes being told", || tokio::sync::broadcast::channel(256).0);
         Self {
             notes: Mutex::default(),
-            changes: tokio::sync::broadcast::channel(256).0,
+            changes,
+            _changes_held,
             changed: Mutex::default(),
             unreadable: AtomicU64::new(0),
             evidence: Mutex::default(),

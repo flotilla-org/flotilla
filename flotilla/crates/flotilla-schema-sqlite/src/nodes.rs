@@ -1,11 +1,7 @@
 //! Persistent maps and sets whose nodes are counted as they are allocated and freed, whichever
 //! clone holds them.
 
-use std::{
-    fmt,
-    marker::PhantomData,
-    sync::Arc,
-};
+use std::{fmt, marker::PhantomData, sync::Arc};
 
 use imbl::{
     shared_ptr::{ArcK, SharedPointerKind},

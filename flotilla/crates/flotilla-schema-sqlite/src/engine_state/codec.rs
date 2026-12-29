@@ -56,9 +56,10 @@ impl RecordExtras {
             let held = rows.iter().map(|(key, values)| key.heap_bytes() + values.heap_bytes()).sum::<usize>();
             names.heap_bytes() + nodes::<Vec<Value>, Vec<Value>>(rows.len()) + held
         });
-        let tables = self.tables.iter().map(|(table, rows)| {
-            table.path.heap_bytes() + table.key.heap_bytes() + table.columns.heap_bytes() + rows.heap_bytes()
-        });
+        let tables = self
+            .tables
+            .iter()
+            .map(|(table, rows)| table.path.heap_bytes() + table.key.heap_bytes() + table.columns.heap_bytes() + rows.heap_bytes());
         let blocks = size_of::<Self>()
             + nodes::<usize, TableExtras>(self.columns.len())
             + self.tables.capacity() * size_of::<(SnapshotTable, Vec<Vec<Value>>)>();

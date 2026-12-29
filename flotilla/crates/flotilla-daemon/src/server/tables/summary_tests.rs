@@ -3,10 +3,10 @@
 //! returns, `total` the rows a read of the `scope` alone returns, and a field's values those of a
 //! read with the `scope` and the `where` clauses that do not mention only that field. Generated
 //! clauses know which fields they mention, apart from the server's walk of the parsed condition.
-use rigging_alloc::held::Figure;
 use super::{compare, Message, Row, DISTINCT};
 use flotilla_protocol::table::ValueCount;
 use hegel::generators as gs;
+use rigging_alloc::held::Figure;
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future};
 

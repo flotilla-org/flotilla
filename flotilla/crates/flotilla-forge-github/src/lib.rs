@@ -1,3 +1,8 @@
+/// The tests' allocator counts, as flotillad's does.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 pub mod cache_directory;
 pub mod credential_runner;
 pub mod discovery;

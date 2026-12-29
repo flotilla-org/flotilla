@@ -24,7 +24,12 @@ pub(super) struct HeldLaunches {
 impl Default for HeldLaunches {
     fn default() -> Self {
         let figure = Figure::new("aggregator checkout launches");
-        Self { launches: Tree::default(), by_holder: Table::default(), figure, unread: Some("the engine's checkouts are not read yet".into()) }
+        Self {
+            launches: Tree::default(),
+            by_holder: Table::default(),
+            figure,
+            unread: Some("the engine's checkouts are not read yet".into()),
+        }
     }
 }
 
@@ -120,5 +125,44 @@ impl HeldLaunches {
             }
         }
         Some(launch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flotilla_protocol::{LifecycleReading, RepositoryKey};
+    use flotilla_resources::{CheckoutSpec, ObservedCheckoutSpec};
+
+    use super::*;
+
+    // Behaviour: what the launches say they hold is what dropping them frees, after some went.
+    #[test]
+    fn the_launches_claim_what_dropping_them_frees() {
+        let live = || rigging_alloc::thread().expect("counters").sum().live_bytes();
+        let mut held = HeldLaunches::default();
+        let launch = |n: usize| CheckoutLaunch {
+            name: format!("checkout-{n:032x}#1"),
+            home: format!("home-{}", n % 2),
+            spec: CheckoutSpec::Observed(ObservedCheckoutSpec {
+                r#ref: format!("a-branch-of-convoy-{n}"),
+                path: format!("/home/crew/checkouts/convoy-{n:032x}/flotilla"),
+                repo_ref: RepositoryKey(format!("repository-{:016x}", n % 7)),
+                host_ref: "a-host".into(),
+                is_main: false,
+            }),
+            holder: Some(CheckoutHolder::Convoy(format!("convoy-{:032x}", n / 3))),
+            requested_at: chrono::DateTime::from_timestamp(1_780_000_000, 0).expect("timestamp"),
+            reading: LifecycleReading::Ready { identity: format!("/home/crew/checkouts/convoy-{n:032x}") },
+            degraded: None,
+            waiting: None,
+            integration: (),
+        };
+        (0..900).for_each(|n| held.insert(launch(n * 577 % 900)));
+        (0..900).step_by(5).for_each(|n| drop(held.remove(&(format!("home-{}", n % 2), launch(n).name))));
+        held.reckon();
+        let (claimed, before) = (held.figure.bytes(), live());
+        drop(held);
+        let freed = before - live();
+        assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
     }
 }

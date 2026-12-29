@@ -1,5 +1,5 @@
-use rigging_alloc::held::HeapBytes;
 use crate::convoy_reads::ConvoyRead;
+use rigging_alloc::held::HeapBytes;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};

@@ -11,7 +11,6 @@
 //!
 //! A table whose changes name no record is computed again at each change by its owner, and its watch
 //! holds each row's key and digest to say what differs ([`Held::Digests`]).
-use rigging_alloc::held::{Claim, Figure, HeapBytes, Tree};
 use super::{
     decided::{off_runtime, Changed, From, Since, State},
     encode::{Carrier, Sent, BATCH},
@@ -22,6 +21,7 @@ use super::{
 use flotilla_protocol::table::Message;
 use flotilla_resources::engine_records::{LogPosition, Since as Logged};
 use futures::{stream::BoxStream, StreamExt};
+use rigging_alloc::held::{Claim, Figure, HeapBytes, Tree};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{

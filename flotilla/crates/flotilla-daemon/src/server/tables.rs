@@ -13,7 +13,6 @@ mod row;
 pub(crate) mod summary_tests;
 #[cfg(test)]
 mod watch_tests;
-use rigging_alloc::held::{Claim, HeapBytes};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 pub(crate) use encode::{Carrier, Sent};
 use flotilla_address::Address;
@@ -28,6 +27,7 @@ use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
 pub(crate) use query::QueryFeed;
 use read::{whole, Document, Reading, Rows};
+use rigging_alloc::held::{Claim, HeapBytes};
 pub(crate) use row::Shape;
 use row::{Cells, SortValue};
 use serde::{Deserialize, Serialize};

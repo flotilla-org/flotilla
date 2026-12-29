@@ -1,7 +1,6 @@
 //! Reads of a [`KeyedTable`]: a read's conditions become the index keys that hold its rows, and a
 //! watch follows the table's changes a row at a time. Neither passes over the table, and a read
 //! that would have to is refused.
-use rigging_alloc::held::{Claim, HeapBytes};
 use super::{
     bad,
     encode::{Carrier, Sent},
@@ -15,6 +14,7 @@ use flotilla_protocol::table::Message;
 use flotilla_schema::Filterable;
 use flotilla_store::keyed_table::{KeyedChange, KeyedRead, KeyedShape, KeyedTable, Selection};
 use futures::{stream::BoxStream, StreamExt};
+use rigging_alloc::held::{Claim, HeapBytes};
 use rigging_condition::{Checked, Condition, Field, Literal, Operand, Relop};
 use serde_json::Value;
 use std::{
@@ -249,7 +249,16 @@ pub(super) async fn messages(
     };
     let answer = read(table.as_ref(), &query, after).await?;
     let fresh = Query { cursor: None, offset: 0, ..query.clone() };
-    let live = Live { table, query: fresh, carrier, incarnation, tally: answer.tally, sequence: answer.sequence, pending: VecDeque::new(), claim: open_table() };
+    let live = Live {
+        table,
+        query: fresh,
+        carrier,
+        incarnation,
+        tally: answer.tally,
+        sequence: answer.sequence,
+        pending: VecDeque::new(),
+        claim: open_table(),
+    };
     let opening = match resume {
         Some(resume) if resume.incarnation == live.incarnation && resume.sequence == live.sequence => {
             Opening::resumed(query, live.carrier.clone(), live.sequence, live.summary().as_ref())?

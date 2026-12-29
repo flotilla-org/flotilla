@@ -48,11 +48,11 @@ use flotilla_resources::{ReadResourceList, ResourceList, WatchEvent, WatchStart,
 use flotilla_store::LocalViewSource as AggregatorWatchSource;
 use flotilla_store::{recover_view, ViewSource as AggregatorReplicaWatchSource};
 use futures::{stream::BoxStream, StreamExt};
+use rigging_alloc::held::{Figure, HeapBytes, Table};
 use tokio::{
     sync::broadcast,
     time::{Duration, Instant},
 };
-use rigging_alloc::held::{Figure, HeapBytes, Table};
 use tracing::debug;
 
 use crate::issue_materializer::{IssueMaterializationResolver, IssueMaterializer, IssuePollingHealth};
@@ -1156,8 +1156,7 @@ impl Aggregator {
             AgentSessionUpdate::Home { home, sessions } => {
                 let held: HashMap<_, _> =
                     sessions.into_iter().map(|(name, reading)| (AgentSessionKey { home: home.clone(), name }, reading)).collect();
-                let gone: Vec<_> =
-                    self.agent_sessions.keys().filter(|key| key.home == home && !held.contains_key(key)).cloned().collect();
+                let gone: Vec<_> = self.agent_sessions.keys().filter(|key| key.home == home && !held.contains_key(key)).cloned().collect();
                 let mut changed = !gone.is_empty();
                 gone.iter().for_each(|key| drop(self.agent_sessions.remove(key)));
                 for (key, reading) in held {

@@ -1,6 +1,6 @@
-use rigging_alloc::held::HeapBytes;
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentInfo, ToolInventory};
+use rigging_alloc::held::HeapBytes;
 #[async_trait]
 pub trait EnvironmentSummaries: Send + Sync {
     fn local_inventory(&self) -> ToolInventory;
