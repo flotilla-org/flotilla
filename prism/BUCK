@@ -883,6 +883,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:serde",
         "//third-party:serde_json",
     ],
@@ -926,6 +927,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:serde",
         "//third-party:serde_json",
         ":prism-panels",
@@ -1023,6 +1025,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1073,6 +1076,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1124,6 +1128,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1174,6 +1179,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1218,6 +1224,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1262,6 +1269,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1383,6 +1391,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1447,6 +1456,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1506,6 +1516,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1565,6 +1576,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1624,6 +1636,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1683,6 +1696,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1742,6 +1756,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1801,6 +1816,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1908,6 +1924,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -1968,6 +1985,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2028,6 +2046,7 @@ rust_test(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2087,6 +2106,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2140,6 +2160,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2193,6 +2214,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2246,6 +2268,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2299,6 +2322,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2352,6 +2376,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",
@@ -2405,6 +2430,7 @@ rust_binary(
     ],
     deps = [
         "//prism:prism-core",
+        "//rigging:rigging-alloc",
         "//third-party:bytemuck",
         "//third-party:glam",
         "//third-party:log",

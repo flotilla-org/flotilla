@@ -18,6 +18,7 @@ tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
 
 [dev-dependencies]
+rigging-alloc = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 flotilla-quint-testkit = {workspace = true}
 flotilla-schema-sqlite-testkit = {workspace = true}
