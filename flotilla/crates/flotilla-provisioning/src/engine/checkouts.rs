@@ -33,7 +33,7 @@ use flotilla_schema::{read::EngineRead, ChangeItem, Identity, Kind, NewChange, R
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyLabel, ConvoySpec},
-        lifecycle::LifecycleState,
+        lifecycle::{LifecycleLabel, LifecycleState},
     },
     Resource,
 };
@@ -216,6 +216,19 @@ fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
     }
 }
 
+/// The launches of `repository`'s checkouts that have not ended, across homes: only they are read
+/// whole.
+fn live_of(read: &Reading, repository: &RepositoryKey) -> Result<Vec<View<CheckoutKind>>, ReadError> {
+    let mut live = Vec::new();
+    for launch in read.in_place().walk(CheckoutRequest::by_repository(repository.to_string().as_str()))? {
+        let launch = launch?;
+        if !matches!(launch.get(CheckoutKind::STATE)?, LifecycleLabel::Gone | LifecycleLabel::GaveUp) {
+            live.extend(keyed(read, launch.name(), launch.home())?);
+        }
+    }
+    Ok(live)
+}
+
 /// The [`CheckoutRecords`] port over one decided store: this home's checkouts through its
 /// Checkout home, and every home's through keyed and indexed reads.
 pub struct EngineCheckouts {
@@ -344,6 +357,7 @@ impl EngineCheckouts {
             Launches::Named { name, home } => (format!("engine Checkout/{name}"), vec![home.unwrap_or(self.home()).to_owned()]),
             Launches::Held(holder) => (format!("engine checkouts held for {}", holder_of(holder).0), Vec::new()),
             Launches::Live => (format!("engine live checkouts at {}", self.home()), Vec::new()),
+            Launches::LiveOf(repository) => (format!("engine live checkouts of repository {repository}"), Vec::new()),
             Launches::Every => ("engine checkouts at every home".to_owned(), (self.homes)()),
         };
         self.reads
@@ -367,6 +381,7 @@ impl EngineCheckouts {
                         }
                         return Ok(records);
                     }
+                    Launches::LiveOf(repository) => live_of(read, repository)?,
                     Launches::Every => return self.scanned(read, &homes, each),
                 };
                 views.into_iter().map(|view| each(self, read, view)).collect()

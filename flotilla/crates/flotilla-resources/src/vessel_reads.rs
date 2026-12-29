@@ -105,7 +105,7 @@ fn requirement_of<'a>(convoy: &'a ConvoyRecord, work: &str) -> Option<&'a Vessel
 
 /// Launch `name` at this home, else at whichever home holds it, ended or not.
 pub fn get(reads: &dyn LifecycleReads, name: &str) -> Result<Option<VesselRead>, String> {
-    Ok(of_launches(reads, reads.vessels()?.find(name)?.into_iter().collect())?.pop())
+    Ok(of_launches(reads, reads.vessels()?.find(name)?.into_iter().collect(), [])?.pop())
 }
 
 /// What vessel launch `vessel`'s work asks for in its convoy's admitted workflow: what its crews run
@@ -170,8 +170,12 @@ pub fn of_convoy<'r>(
 }
 
 /// `launches`, each read as it is, whichever launch of its work it is.
-pub fn of_launches(reads: &dyn LifecycleReads, launches: Vec<VesselRecord>) -> Result<Vec<VesselRead>, String> {
-    let mut convoys = Convoys::new(reads);
+pub fn of_launches<'r>(
+    reads: &'r dyn LifecycleReads,
+    launches: Vec<VesselRecord>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    let mut convoys = Convoys::given(reads, read);
     launches.into_iter().map(|launch| convoys.join(launch)).collect()
 }
 

@@ -92,20 +92,31 @@ pub(crate) async fn record_uploaded(
     digest: Option<&BlobDigest>,
 ) -> Result<(), String> {
     let listed = artifacts.local(namespace).await.map_err(|error| error.to_string())?;
-    for artifact in listed.into_iter().filter(|artifact| artifact.spec.uploaded.is_none()) {
-        let named = BlobDigest::parse(&artifact.spec.digest)?;
-        if digest.is_some_and(|digest| *digest != named) || !blobs.uploaded(&named).await {
-            continue;
-        }
-        let spec = ArtifactSpec { uploaded: Some(flotilla_resources::clock::now()), ..artifact.spec.clone() };
-        let meta = InputMeta::builder().name(artifact.metadata.name.clone()).build();
-        match artifacts.update(namespace, &meta, &artifact.metadata.resource_version, spec).await {
-            // Rewritten meanwhile: its writer saw the body uploaded, or a newer body is pending.
-            Ok(_) | Err(ResourceError::Conflict { .. }) => {}
-            Err(error) => return Err(format!("record artifact {} uploaded: {error}", artifact.metadata.name)),
+    for artifact in listed {
+        if digest.is_none_or(|digest| digest.as_str() == artifact.spec.digest) {
+            record_upload_of(artifacts, namespace, blobs, &artifact).await?;
         }
     }
     Ok(())
+}
+
+/// Records on `artifact` that its body is uploaded, once it is.
+async fn record_upload_of(
+    artifacts: &dyn KindListed<Artifact>,
+    namespace: &str,
+    blobs: &TieredBlobStore,
+    artifact: &ResourceObject<Artifact>,
+) -> Result<(), String> {
+    if artifact.spec.uploaded.is_some() || !blobs.uploaded(&BlobDigest::parse(&artifact.spec.digest)?).await {
+        return Ok(());
+    }
+    let spec = ArtifactSpec { uploaded: Some(flotilla_resources::clock::now()), ..artifact.spec.clone() };
+    let meta = InputMeta::builder().name(artifact.metadata.name.clone()).build();
+    match artifacts.update(namespace, &meta, &artifact.metadata.resource_version, spec).await {
+        // Rewritten meanwhile: its writer saw the body uploaded, or a newer body is pending.
+        Ok(_) | Err(ResourceError::Conflict { .. }) => Ok(()),
+        Err(error) => Err(format!("record artifact {} uploaded: {error}", artifact.metadata.name)),
+    }
 }
 
 /// Records each upload the fleet sync lands on the artifacts that name its body, until the blob
@@ -179,12 +190,15 @@ impl BriefArtifactWriter for SystemBriefArtifactWriter {
             Some(prior) => self.artifacts.update(namespace, &meta, &prior.metadata.resource_version, spec).await,
             None => self.artifacts.create(namespace, &meta, spec).await,
         };
-        if let Err(error) = written {
-            self.blobs.unwritten(&digest);
-            return Err(error.to_string());
-        }
+        let written = match written {
+            Ok(written) => written,
+            Err(error) => {
+                self.blobs.unwritten(&digest);
+                return Err(error.to_string());
+            }
+        };
         // An upload that landed before the artifact was written told no one.
-        if let Err(error) = record_uploaded(&*self.artifacts, namespace, &self.blobs, Some(&digest)).await {
+        if let Err(error) = record_upload_of(&*self.artifacts, namespace, &self.blobs, &written).await {
             tracing::warn!(%error, "a brief's upload could not be recorded");
         }
         Ok(digest.as_str().to_string())

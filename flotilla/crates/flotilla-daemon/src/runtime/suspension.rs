@@ -26,6 +26,10 @@ impl VesselSuspension for RuntimeVesselSuspension {
         if record.home != state.daemon.lifecycle_reads().home()? {
             return Ok(None);
         }
+        // Most environments' providers cannot suspend one: no convoy is read for those.
+        if cached(&state, &environment).await.is_some_and(|handle| handle.power().is_none()) {
+            return Ok(None);
+        }
         let records = card_records(&state.daemon.resource_reads());
         let Ok(convoy) = convoy_reads::held(state.daemon.lifecycle_reads().as_ref(), &vessel.launch.convoy) else { return Ok(None) };
         let kind = vessel_fulfilment_kind(&convoy, vessel.work());
@@ -43,13 +47,16 @@ impl VesselSuspension for RuntimeVesselSuspension {
 
 /// This home's handle of environment `name`: the provisioned one, else its provider's inventory's.
 pub(super) async fn handle(state: &Arc<ControllerRuntimeState>, name: &str) -> Result<Option<Arc<dyn ProvisionedEnvironment>>, String> {
-    let id = EnvironmentId::new(name);
-    let cached =
-        state.provisioned_environments.lock().await.values().find(|active| active.handle.id() == &id).map(|active| active.handle.clone());
-    match cached {
+    match cached(state, name).await {
         Some(handle) => Ok(Some(handle)),
-        None => state.provider_for_environment(name).await?.inspect(&id).await,
+        None => state.provider_for_environment(name).await?.inspect(&EnvironmentId::new(name)).await,
     }
+}
+
+/// The handle of environment `name` this home provisioned, while it holds it.
+async fn cached(state: &ControllerRuntimeState, name: &str) -> Option<Arc<dyn ProvisionedEnvironment>> {
+    let id = EnvironmentId::new(name);
+    state.provisioned_environments.lock().await.values().find(|active| active.handle.id() == &id).map(|active| active.handle.clone())
 }
 
 /// Whether `handle`'s vessel, observed as `observed`, stopped because its home suspended it with its

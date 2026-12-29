@@ -261,6 +261,8 @@ pub enum Launches<'a> {
     Held(&'a CheckoutHolder),
     /// Every launch at this home that has not ended and can be read, by the kind's `live` index.
     Live,
+    /// Every launch of a checkout of a repository that has not ended, across homes.
+    LiveOf(&'a RepositoryKey),
     /// Every launch at every home this one follows.
     Every,
 }
