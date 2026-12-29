@@ -92,6 +92,8 @@ impl Model<'_> {
 }
 #[cfg(feature = "coupe")]
 pub(crate) mod coupe;
+#[cfg(any(feature = "coupe", feature = "boats"))]
+mod driver;
 mod surface;
 #[cfg(feature = "racing")]
 mod trackside;
@@ -223,6 +225,41 @@ pub(crate) fn course(mesh: &mut Mesh, g: &Ground, time: f32) {
         for i in 0..3 {
             let z = trackside::station(5. + 17. * i as f32, travel);
             let foot = v(5.45 * s, g.height(5.45 * s, z) - 0.18, z);
+            // Keep the lower truss bolted to a pier even when the
+            // uphill bank falls away underneath the road-facing chord.
+            m.origin = foot;
+            let bed = Shading::Plain.finish(v(0.15, 0.164, 0.19), 0.8, 0.);
+            let depth = (foot.y + 0.24).max(0.1);
+            m.block(v(0., -0.5 * depth, 0.), v(0.81, depth, 0.87), bed);
+            // The third gantry shares its station with a beacon, so a
+            // pair of outriggers flank it. Others land between markers.
+            let arms: &[f32] = if i == 2 { &[-0.81, 0.81] } else { &[0.] };
+            for &dz in arms {
+                if dz != 0. {
+                    m.block(v(0., -depth * 0.5, dz * 0.72), v(0.7, depth, 0.65), bed);
+                }
+                let profile = |z| {
+                    let mut points = [
+                        v(-s, -depth, z),
+                        v(0., -depth, z),
+                        v(0., 0., z),
+                        v(-s, -depth * 0.42, z),
+                    ];
+                    if s < 0. {
+                        points.reverse();
+                    }
+                    points
+                };
+                let a = profile(dz - 0.096);
+                let b = profile(dz + 0.096);
+                let mut finish = [bed; 4];
+                finish[if s < 0. { 0 } else { 2 }] = METAL;
+                m.loft(a, b, finish);
+                m.face([a[3], a[2], a[1], a[0]], bed);
+                m.face(b, bed);
+            }
+            m.block(v(0., 0.048, 0.), v(0.90, 0.096, 0.94), METAL);
+            m.block(v(0., 0.121, 0.), v(0.78, 0.05, 0.74), CARBON);
             gantry(&mut m, foot, s, light, false);
             let slot = i * 2 + usize::from(s > 0.);
             let (center, across) = g.course.station(z);

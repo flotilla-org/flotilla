@@ -40,6 +40,16 @@ fn drive(state: [f32; 8]) -> RaceDrive {
 }
 
 #[cfg(feature = "racing")]
+pub(super) fn inertial_race(input: &Input, out: &mut Output) {
+    let command = drive(input.state);
+    let pose = out
+        .memory
+        .edit::<super::lead::Lead>()
+        .sample(command.seconds, command.lead);
+    command.place(&input.ground, out, pose.into());
+}
+
+#[cfg(feature = "racing")]
 pub(super) fn race(input: &Input, out: &mut Output) {
     drive(input.state).advance(&input.ground, out)
 }

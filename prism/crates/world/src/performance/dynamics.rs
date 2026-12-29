@@ -11,11 +11,16 @@ pub struct RaceFrame {
 }
 
 #[derive(Clone)]
-struct Cars([Car; 2]);
+struct Cars([Car; 2], [u8; 2]);
 #[derive(Clone, Copy)]
 pub(super) struct Tyres(pub usize);
 
 impl crate::Publications {
+    /// Wet wheel count per car, before transforming the road onto its route.
+    pub fn submerged_wheels(&self) -> Option<[u8; 2]> {
+        self.get::<Cars>().map(|cars| cars.1)
+    }
+
     pub fn cars(&self) -> [Option<crate::VehiclePose>; 2] {
         self.get::<Cars>().map_or([None; 2], |cars| {
             cars.0.each_ref().map(|car| {
@@ -222,14 +227,21 @@ impl RaceDrive {
     pub fn advance(self, ground: &Ground, out: &mut Output) {
         let tick = (self.seconds * 60.).round() as u64;
         let motion = out.memory.edit::<Leads>().sample(tick, self.lead);
+        self.place(ground, out, motion);
+    }
+
+    pub(super) fn place(self, ground: &Ground, out: &mut Output, motion: Vec3) {
         let faders = ground.twin.and_then(|t| t.faders);
         out.annotations.publish(Tyres(out.contacts.len()));
         out.published.publish(crate::RaceFrame {
             faders,
             gap: 4. * motion.x,
         });
-        let cars = [-1., 1.].map(|side| {
+        let mut wet = [0; 2];
+        let cars = [0, 1].map(|lane| {
+            let side = [-1., 1.][lane];
             let mut car = drive(ground, self.seconds, side, motion);
+            wet[lane] = car.tyres.iter().filter(|p| p.sole.y < 0.).count() as u8;
             out.contacts.extend(car.tyres);
             if let Some(route) = ground.course.route {
                 for wheel in &mut car.tyres {
@@ -238,7 +250,7 @@ impl RaceDrive {
             }
             car
         });
-        out.published.publish(Cars(cars));
+        out.published.publish(Cars(cars, wet));
     }
 }
 
@@ -433,6 +445,13 @@ mod tests {
                     fingers: [None; 2],
                 },
             );
+            let wet = world.output.published.submerged_wheels().unwrap();
+            for (n, probes) in wet
+                .into_iter()
+                .zip(world.output.contacts.as_chunks::<4>().0)
+            {
+                assert_eq!(n as usize, probes.iter().filter(|p| p.sole.y < 0.).count());
+            }
             let tyre = world.output.contacts[4];
             if let Some(z) = previous {
                 assert!(f32::abs(tyre.sole.z - z) < 0.30);

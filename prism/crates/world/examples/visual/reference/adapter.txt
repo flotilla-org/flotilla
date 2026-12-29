@@ -1,1 +1,1 @@
-llvmpipe (LLVM 20.1.2, 256 bits) (Cpu, Vulkan, driver "llvmpipe" "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)")
+Apple M4 (IntegratedGpu, Metal, driver "" "") for stock except waterline and tyres, launch helm and pane, spray except tyre 60/150/245, trackside rails and portals, wing and shore. Other views by llvmpipe (LLVM 20.1.2, 256 bits) (Cpu, Vulkan, driver "llvmpipe" "Mesa 25.2.8-0ubuntu0.24.04.5 (LLVM 20.1.2)")

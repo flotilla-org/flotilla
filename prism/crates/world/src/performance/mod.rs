@@ -45,6 +45,7 @@ pub struct Fluid {
     pub strikes: Vec<[f32; 4]>,
     pub foam: Vec<[f32; 4]>,     // x,z,radius,coverage from archived contacts
     pub landings: Vec<[f32; 4]>, // x,z,seconds since re-entry, normal momentum
+    film: Vec<[f32; 4]>,         // x,z,radius,coverage on exposed road
     spray: Vec<Spray>,
     pub drops: Vec<[f32; 4]>, // xyz,radius
     pub impulses: Vec<Impulse>,
@@ -55,6 +56,8 @@ mod bells;
 
 #[cfg(feature = "racing")]
 pub(crate) mod dynamics;
+#[cfg(feature = "racing")]
+mod lead;
 #[cfg(feature = "racing")]
 pub use geometry::causeway;
 #[cfg(feature = "boats")]
@@ -148,6 +151,14 @@ pub static COUPES: Module = Module {
     geometry: Some(dynamics::draw),
     effect: Some(sheets::build),
     ..Module::new("racing.coupes")
+};
+#[cfg(feature = "racing")]
+/// Same coupe bodies, contacts, spray and observer protocol. The driver
+/// spends time accelerating and braking even for instantaneous mix cuts.
+pub static INERTIAL_COUPES: Module = Module {
+    id: "racing.inertial-coupes",
+    produce: Some(direction::inertial_race),
+    ..COUPES
 };
 #[cfg(feature = "racing")]
 pub static TRACKSIDE: Module = Module {

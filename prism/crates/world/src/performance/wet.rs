@@ -661,9 +661,71 @@ fn pulse(
     }
 }
 
+// Use the descending branch between the apex and the mean waterline.
+// The archived origin already includes course travel. A common bracket for
+// all ages keeps the landing tied to the road as the camera passes it.
+fn asphalt_hit(ground: &Ground, origin: Vec3, launch: Vec3, flight: f32) -> Option<(Vec3, f32)> {
+    let at = |t: f32| origin + launch * t - Vec3::Y * (4.905 * t * t);
+    let mut upper = flight;
+    let mut lower = flight * 0.5;
+    let end = at(upper);
+    if end.x.abs() >= 4.5 || ground.height(end.x, end.z) <= 0. {
+        return None;
+    }
+    // A low sheet already below the raised road at its apex has no
+    // descending intersection bracket. Do not paint a fictitious hit.
+    let apex = at(lower);
+    if apex.y <= ground.height(apex.x, apex.z) {
+        return None;
+    }
+    for _ in 0..6 {
+        let t = 0.5 * (lower + upper);
+        let p = at(t);
+        if p.y > ground.height(p.x, p.z) {
+            lower = t;
+        } else {
+            upper = t;
+        }
+    }
+    Some((at(upper), upper))
+}
+
 impl Fluid {
+    // Only shade local vertices. Roughness stores the accumulated coverage,
+    // so repeated overlapping deposits saturate without another grid.
+    fn wet_asphalt(&self, bed: &mut [crate::Vertex], width: usize, dx: f32) {
+        let rows = bed.len() / width;
+        for &[x, z, radius, alpha] in &self.film {
+            let column = |u: f32| ((u / dx + (width / 2) as f32) as usize).min(width - 1);
+            let row = |v: f32| (((v + 12.) * 5.) as usize).min(rows - 1);
+            let first = column(x - radius);
+            let end = column(x + radius) + 1;
+            for j in row(z - radius)..=row(z + radius) {
+                for v in &mut bed[j * width + first..j * width + end] {
+                    let [vx, y, vz, _] = v.position;
+                    if y <= 0. || vx.abs() >= 4.5 || v.color[3] != 0. {
+                        continue;
+                    }
+                    let distance2 = (vx - x).powi(2) + (vz - z).powi(2);
+                    if distance2 >= radius * radius {
+                        continue;
+                    }
+                    let coverage = alpha * (1. - distance2 / (radius * radius)).powi(2);
+                    let before = v.normal[3];
+                    let after = before - (before - 0.22) * coverage;
+                    // From .72 dry to .22 wet, diffuse reflectance halves.
+                    for channel in &mut v.color[..3] {
+                        *channel *= (after + 0.28) / (before + 0.28);
+                    }
+                    v.normal[3] = after;
+                }
+            }
+        }
+    }
+
     pub fn solve(&mut self, ground: &Ground, probes: &[Probe], tick: u64) {
         self.foam.clear();
+        self.film.clear();
         self.drops.clear();
         self.spray.clear();
         self.landings.clear();
@@ -742,7 +804,14 @@ impl Fluid {
             let across = Vec3::Y.cross(velocity).try_normalize();
             if road {
                 if let Some(axis) = across {
-                    self.spindrift(ground, (sole, step, axis), age, power, birth);
+                    Self::spindrift(
+                        &mut self.spray,
+                        ground,
+                        (sole.with_y(0.), step, axis),
+                        age,
+                        power,
+                        birth,
+                    );
                     // Entrained air in the tread and two lateral sheets. Contacts
                     // are already advected by the course. The width spans the
                     // distance between successive samples at 60 Hz.
@@ -778,6 +847,22 @@ impl Fluid {
                 // Solve the descending crossing of the mean surface. The
                 // emitter already includes the moving world's displacement.
                 let flight = launch.y / 4.905;
+                if road && !vertical && age >= flight * 0.5 {
+                    if let Some((hit, time)) = asphalt_hit(ground, sole.with_y(0.), launch, flight)
+                    {
+                        let elapsed = age - time;
+                        if elapsed >= 0. {
+                            // Fan out on impact and fade before the source leaves
+                            // history. A deposited parcel cannot also excite the pool.
+                            let fade = ((lifetime - age) / 0.12).min(1.);
+                            let spread = (elapsed / 0.12).min(1.);
+                            let area = radius * (4. + 2. * spread);
+                            let coverage = (power * radius * 17.).min(1.) * fade;
+                            self.film.push([hit.x, hit.z, area, coverage]);
+                            continue;
+                        }
+                    }
+                }
                 let elapsed = age - flight;
                 let surface = if ground.sea {
                     ground.swell(sole.x, sole.z)
@@ -840,8 +925,8 @@ impl Fluid {
 
     // The thin edge of each sheet breaks into small drops. Air drag
     // limits their range. Only the heavier primary drops excite the pool.
-    fn spindrift(
-        &mut self,
+    pub(super) fn spindrift(
+        spray: &mut Vec<crate::Spray>,
         ground: &Ground,
         (sole, step, axis): (Vec3, Vec3, Vec3),
         age: f32,
@@ -862,7 +947,7 @@ impl Fluid {
             let sign = if j % 2 == 0 { -1. } else { 1. };
             let fraction = (j as f32 + 0.5) / 32.;
             let time = age + fraction / 60.;
-            let start = sole.with_y(0.) - step * fraction + axis * sign * 0.115;
+            let start = sole - step * fraction + axis * sign * 0.115;
             let cloud = j % 8 < 2;
             let drag = if cloud { 7.5 } else { 4.8 };
             let launch =
@@ -882,7 +967,7 @@ impl Fluid {
                 (0.007 + 0.003 * a, 2.1)
             };
             let velocity = (launch - terminal) * decay + terminal;
-            self.spray.push(crate::Spray {
+            spray.push(crate::Spray {
                 center_radius: p.extend(radius).to_array(),
                 velocity_density: velocity.extend(density * power * fade).to_array(),
             });
@@ -949,6 +1034,7 @@ impl Fluid {
                     vertex.position[3] = -5.;
                 }
             }
+            self.wet_asphalt(&mut mesh.vertices[start..], width, dx);
         }
 
         let mut pool = self.pool(ground);
@@ -1271,6 +1357,85 @@ mod tests {
                 / 3.;
             assert!((center.y - actual.height(center.x, center.z)).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn wet_tyre_fan_stains_exposed_road_without_moving_it() {
+        let dry = Ground::road(&[1.; 256]);
+        let mut fluid = Fluid::default();
+        let mut reference = Mesh::default();
+        fluid.surfaces(&dry, &mut reference);
+        let mut sample = |tick: u64, depth: f32| {
+            let age = tick as f32 / 60.;
+            // A wet contact on an earlier road profile, now behind the axle.
+            let contact = Probe {
+                sole: Vec3::new(-1.5, -depth, -12. * age),
+                velocity: Vec3::Z * 12.,
+                age,
+            };
+            fluid.solve(&dry, &[contact], tick);
+            let mut mesh = Mesh::default();
+            let after = fluid.surfaces(&dry, &mut mesh);
+            // A historical impact still sends waves through the pool.
+            // Rendering its film must leave that same impact field untouched.
+            let deposits = std::mem::take(&mut fluid.film);
+            let uncoated = fluid.surfaces(&dry, &mut Mesh::default());
+            assert!(uncoated.levels == after.levels);
+            let mut marks = vec![];
+            for (a, b) in reference.vertices.iter().zip(&mesh.vertices) {
+                if a.position[3] != -5. {
+                    continue;
+                }
+                assert_eq!(a.position, b.position);
+                assert_eq!(a.normal[..3], b.normal[..3]);
+                if a.normal[3] != b.normal[3] {
+                    assert!(b.normal[3] < a.normal[3] && b.color[0] < a.color[0]);
+                    assert!(deposits
+                        .iter()
+                        .any(|&[x, z, r, _]| { (b.position[0] - x).hypot(b.position[2] - z) < r }));
+                    marks.push((b.position[0], b.position[2], b.normal[3]));
+                }
+            }
+            marks
+        };
+        assert!(sample(5, 0.09).is_empty());
+        let first = sample(32, 0.09);
+        assert!(!first.is_empty());
+        assert_eq!(first, sample(32, 0.09));
+        let moved = sample(33, 0.09);
+        let mean_z =
+            |marks: &[(f32, f32, f32)]| marks.iter().map(|m| m.1).sum::<f32>() / marks.len() as f32;
+        assert!((mean_z(&first) - mean_z(&moved) - 0.2).abs() < 0.01);
+        assert!(sample(36, 0.09).is_empty());
+        assert!(sample(32, -0.04).is_empty());
+        assert_eq!(first, sample(32, 0.09));
+    }
+
+    #[test]
+    fn film_leaves_twin_lights_and_submerged_lane_intact() {
+        let low = (&[0.; 256], &[[0.; 3]; 256]);
+        let high = (&[1.; 256], &[[0.6; 3]; 256]);
+        let twin = crate::TwinRoad::new([low, high]);
+        let ground = Ground::road(low.0).with_twin(Some(&twin));
+        let mut fluid = Fluid::default();
+        let mut before = Mesh::default();
+        fluid.surfaces(&ground, &mut before);
+        fluid.film.extend([[-2., 0., 1.2, 1.], [2., 0., 1.2, 1.]]);
+        let mut after = Mesh::default();
+        fluid.surfaces(&ground, &mut after);
+        let mut changed = false;
+        for (a, b) in before.vertices.iter().zip(&after.vertices) {
+            if a.position[3] != -4. {
+                continue;
+            }
+            if a.position[1] <= 0. || a.color[3] != 0. {
+                assert_eq!(a.color, b.color);
+                assert_eq!(a.normal, b.normal);
+            } else {
+                changed |= a.color != b.color;
+            }
+        }
+        assert!(changed);
     }
 
     #[test]

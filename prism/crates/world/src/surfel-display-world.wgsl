@@ -1389,7 +1389,7 @@ fn shadeMaterial_0( s_3 : Surface_0,  eye_1 : vec3<f32>,  bounce_0 : vec4<f32>, 
     }
     if(((abs(_S266 + 4.0f)) < 0.5f))
     {
-        _S269 = ((abs(s_3.station_0.x)) > 5.625f);
+        _S269 = ((abs(s_3.station_0.x)) > 4.5f);
     }
     else
     {
@@ -1409,7 +1409,7 @@ fn shadeMaterial_0( s_3 : Surface_0,  eye_1 : vec3<f32>,  bounce_0 : vec4<f32>, 
         var seam_1 : f32 = pow(saturate(0.5f + 0.5f * shelf_0), 6.0f);
         var chip_0 : f32 = grain_0(uv_4 * vec2<f32>(21.0f)) * detail_1;
         var vein_0 : f32 = sin(phase_1 * 3.7000000476837158f + sin(5.0f * z_2)) * detail_1;
-        var exposed_0 : f32 = smoothstep(5.625f, 6.375f, across_1) * (1.0f - saturate(s_3.paint_1.w * 2.0f));
+        var exposed_0 : f32 = smoothstep(4.5f, 6.1875f, across_1) * (1.0f - saturate(s_3.paint_1.w * 2.0f));
         var _S279 : f32 = smoothstep(5.8125f, 6.1875f, across_1);
         var _S280 : f32 = _S279 * _S267;
         var _S281 : f32 = 1.0f - 0.88999998569488525f * _S280;
