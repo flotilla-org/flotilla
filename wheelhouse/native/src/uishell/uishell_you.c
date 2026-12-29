@@ -91,10 +91,14 @@ uishell_you_save(void)
   UIShell_Dashboard *d = &uishell_dashboard;
   if(!d->you_is_open || d->you_path.size == 0 || !wheelhouse_you_unsaved(rd_state->settings)) { return; }
   Temp scratch = scratch_begin(0, 0);
-  B32 exists = properties_from_file_path(d->you_path).created != 0;
+  FileProperties props = properties_from_file_path(d->you_path);
+  B32 exists = props.created != 0;
   WheelhouseText now = rd_setting_text(data_from_file_path(scratch.arena, d->you_path));
   WheelhouseBytes out = {0};
-  if(wheelhouse_you_save(rd_state->settings, exists ? &now : 0, &out))
+  // One that can't be read now isn't empty: it is left, and tried again when
+  // something else is saved.
+  B32 unreadable = (now.len == 0 && props.size != 0);
+  if(!unreadable && wheelhouse_you_save(rd_state->settings, exists ? &now : 0, &out))
   {
     String8 data = str8(out.data, out.len);
     if(uishell_dashboard_make_directories(str8_chop_last_slash(d->you_path)) && uishell_replace_file(scratch.arena, d->you_path, data))
