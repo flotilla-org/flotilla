@@ -26,8 +26,6 @@ binnacle-core = {workspace = true}
 binnacle-described = {workspace = true}
 binnacle-format = {workspace = true}
 tender-types = {workspace = true}
-# Told when a Binding's socket is bound again, as flotillad restarts.
-notify = {workspace = true, features = ["macos_kqueue"]}
 # HTTP/1.1 over a local endpoint or an ssh bridge, with no timeout or retry of its own.
 bytes = {workspace = true}
 http-body-util = {workspace = true}

@@ -12,9 +12,7 @@ use std::{
 use clap::Parser;
 use flotilla_cli::{
     cli::args::Cli,
-    frontend::attach::{
-        reach, select_once, view, Attach, Cleat, Ended, Facet, Note, Reach, Refusal, Seat, TerminalClient, RECONNECT_STATUS,
-    },
+    frontend::attach::{reach, select_once, view, Attach, Cleat, Ended, Note, Reach, Refusal},
 };
 use flotilla_daemon_testkit::daemon::{MainSocket, TestDaemon};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND, FLEET_PROJECT};
@@ -97,19 +95,9 @@ fn recorded_argv(dir: &Path) -> Option<Vec<String>> {
 
 /// A Cleat daemon's socket under `root`, where the dummy fleet names its daemon, so Tender has an
 /// endpoint to publish.
-fn stand_in_daemon(root: &Path) -> tokio::task::JoinHandle<()> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+fn stand_in_daemon(root: &Path) -> tokio::net::UnixListener {
     std::fs::create_dir_all(root.join("default")).expect("daemon directory");
-    let listener = tokio::net::UnixListener::bind(root.join("default/socket")).expect("daemon socket");
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                while stream.read(&mut [0; 1024]).await.is_ok_and(|read| read > 0) {
-                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
-                }
-            });
-        }
-    })
+    tokio::net::UnixListener::bind(root.join("default/socket")).expect("daemon socket")
 }
 
 async fn host_direct_kind(daemon: &TestDaemon) -> String {
@@ -555,105 +543,6 @@ async fn the_viewer_reaches_its_tender_and_daemon_again() {
 
     let Ok(Ended::Facet(why)) = ended else { panic!("the facet's end stops the viewer: {ended:?}") };
     assert!(why.contains("/role:coder/session:") && why.contains("ended"), "{why}");
-}
-
-/// A terminal client that asks at the socket it is given and reads the answer. It exits as cleat's
-/// does: [`RECONNECT_STATUS`] once its connection breaks, and 1 where nothing answers, as an older
-/// one does.
-#[derive(Default)]
-struct Typist {
-    /// How many connections were answered.
-    opened: std::cell::Cell<u32>,
-}
-
-/// A typist's connection; none where nothing answered.
-struct Typing(Option<tokio::net::UnixStream>);
-
-#[async_trait::async_trait(?Send)]
-impl TerminalClient for Typist {
-    fn recipe(&self) -> &str {
-        "cleat-session"
-    }
-
-    async fn open(&self, socket: &Path, _: &Facet, _: AttachMode) -> Result<Box<dyn Seat>, String> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let Ok(mut stream) = tokio::net::UnixStream::connect(socket).await else { return Ok(Box::new(Typing(None))) };
-        stream.write_all(b"GET / HTTP/1.1\r\n\r\n").await.map_err(|error| error.to_string())?;
-        stream.read_exact(&mut [0; 38]).await.map_err(|error| error.to_string())?;
-        self.opened.set(self.opened.get() + 1);
-        Ok(Box::new(Typing(Some(stream))))
-    }
-}
-
-#[async_trait::async_trait(?Send)]
-impl Seat for Typing {
-    async fn ended(&mut self) -> Result<Option<i32>, String> {
-        let Some(stream) = &mut self.0 else { return Ok(Some(1)) };
-        let _ = tokio::io::AsyncReadExt::read(stream, &mut [0]).await;
-        Ok(Some(RECONNECT_STATUS))
-    }
-
-    async fn stop(&mut self) {
-        self.0 = None;
-    }
-}
-
-// flotillad forwards a contained crew's terminal to this host, so its restart breaks what is
-// attached and leaves a Binding that Tender, which stays up, still calls available, where nothing
-// answers. The viewer waits, saying for what, opens the terminal again once the new
-// flotillad forwards it, and still ends, saying why, once the terminal has ended.
-#[tokio::test(start_paused = true)]
-async fn a_contained_crews_terminal_comes_back_across_a_flotillad_restart() {
-    let cleat = socket_dir();
-    let daemon = TestDaemon::builder()
-        .tender(true)
-        .agent("turn_delay_ms = 86400000")
-        .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
-        .start()
-        .await;
-    let _daemon = stand_in_daemon(cleat.path());
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    running_sessions(&daemon, 1).await;
-    let sockets = socket_dir();
-    let (main, served_at) = (sockets.path().join("d.sock"), sockets.path().join("p.sock"));
-    let (Reach { tender, .. }, socket) = reached(&daemon, sockets.path(), true);
-    let process = Process::serve(&served_at, &main);
-    let cli = Cli::try_parse_from(["flotilla", "--socket", &served_at.display().to_string()]).expect("the CLI's arguments");
-    let reach = Reach { daemon: reach(&cli, &Host(None)).expect("the CLI reaches it").daemon, tender };
-
-    let client = Typist::default();
-    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Watch, follow: false, wait: false };
-    let clients: [&dyn TerminalClient; 1] = [&client];
-    let waits = std::cell::RefCell::new(Vec::new());
-    let mut note = |note: Note<'_>| {
-        if let Note::Unbound(_, why) = note {
-            waits.borrow_mut().push(why.to_owned());
-        }
-    };
-    let viewing = view(&attach, &reach, &clients, &mut note);
-    let restarting = async {
-        until(|| client.opened.get() == 1).await;
-        waits.borrow_mut().clear();
-        drop((process, socket));
-        let stopped = daemon.stop().await;
-        until(|| !waits.borrow().is_empty()).await;
-        let daemon = stopped.start().await;
-        let socket = daemon.serve_socket(&main);
-        let _process = Process::serve(&served_at, &main);
-        until(|| client.opened.get() == 2).await;
-        assert!(daemon.lose_crew(&convoy, "coder"), "the crew runs on");
-        let _held = (daemon, socket);
-        std::future::pending::<()>().await
-    };
-    let ended = tokio::select! {
-        ended = viewing => ended,
-        () = restarting => unreachable!(),
-    };
-
-    let Ok(Ended::Facet(why)) = ended else { panic!("the viewer outlives the restart, and the facet's end stops it: {ended:?}") };
-    assert!(why.contains("/role:coder/session:") && why.contains("ended"), "{why}");
-    let waits = waits.into_inner();
-    assert!(matches!(&waits[..], [why] if why.contains("nothing answers")), "said once, for what: {waits:?}");
 }
 
 // Following a convoy whose work fails stops once it has failed, naming it, rather than waiting

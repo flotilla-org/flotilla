@@ -3188,7 +3188,6 @@ dependencies = [
  "hyper-util",
  "insta",
  "libc",
- "notify",
  "object 0.40.0",
  "reqwest 0.13.5",
  "rigging-http-client",

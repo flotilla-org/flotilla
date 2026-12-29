@@ -4,7 +4,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat_client::handshake::HandshakeError;
 use cleat_protocol::{
     protocol::{AttachmentIdentity, SessionInfo, SessionStatus},
     vt::VtEngineKind,
@@ -1073,8 +1072,7 @@ impl SessionService {
                 views: false,
             },
             &output_context,
-        )
-        .map_err(HandshakeError::into_reason)?;
+        )?;
         let mut client = cleat_protocol::packet::PacketClient::new(stream);
         let activity = if screen_activity_stable_ms.is_some() {
             let frame = client.read_frame().map_err(|err| format!("read packet activity snapshot: {err}"))?;

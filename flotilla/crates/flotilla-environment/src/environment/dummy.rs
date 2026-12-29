@@ -44,8 +44,6 @@ use std::{
 
 #[cfg(unix)]
 mod fearnought;
-#[cfg(unix)]
-mod forwards;
 
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
@@ -445,10 +443,7 @@ impl DummyEnvironmentProvider {
         handle.agent.link.send_replace(Link::Gone);
         self.vanished.fetch_add(1, Ordering::Relaxed);
         #[cfg(unix)]
-        {
-            handle.runner.fearnought.stop_all();
-            handle.agent.forwards.clear();
-        }
+        handle.runner.fearnought.stop_all();
         self.handles().retain(|_, current| !Arc::ptr_eq(current, &handle));
         self.record(DummyVendorChange::Vanished { id: handle.id.to_string() });
         if let Some(cleanup) = &self.cleanup {
@@ -503,13 +498,6 @@ impl DummyEnvironmentProvider {
         let Some(handle) = self.backing(environment) else { return false };
         handle.agent.silent.send_replace(silent);
         true
-    }
-
-    /// The daemon's process ends, and with it the sockets it forwarded from every backing's
-    /// daemons; the next one forwards them again as it takes each backing back.
-    #[cfg(unix)]
-    pub fn end_forwards(&self) {
-        self.handles().values().for_each(|handle| handle.agent.forwards.end());
     }
 
     /// While `dropped`, the daemon's link to `environment`'s backing is down, as while the drydockd
@@ -875,9 +863,6 @@ impl CommandRewrite for DaemonCommands {
 struct DummyAgentState {
     /// The controller socket the vessel's daemon forward carries connections to.
     controller_forward: Mutex<Option<PathBuf>>,
-    /// Where the daemon reaches the sockets of the vessel's own daemons.
-    #[cfg(unix)]
-    forwards: forwards::Forwards,
     /// What [`VesselAgent::extend_environment`] added for the vessel's commands.
     environment: Mutex<BTreeMap<String, String>>,
     /// Whether it leaves the daemon's hellos unanswered.
@@ -923,11 +908,6 @@ impl super::VesselAgent for DummyVesselAgent {
     }
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
         self.state.reach()?;
-        // A test's stand-in for the vessel's daemon listens at the guest's path on this host.
-        #[cfg(unix)]
-        if guest.exists() {
-            return self.state.forwards.reach(guest);
-        }
         Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
     }
     #[cfg(unix)]
@@ -1227,10 +1207,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
     }
     async fn destroy(&self) -> Result<(), String> {
         #[cfg(unix)]
-        {
-            self.runner.fearnought.stop_all();
-            self.agent.forwards.clear();
-        }
+        self.runner.fearnought.stop_all();
         if !self.destroyed.swap(true, Ordering::AcqRel) && self.vendor.load(Ordering::Acquire) != VANISHED {
             self.destroyed_count.fetch_add(1, Ordering::Relaxed);
             if let Some(journal) = &self.journal {

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use cleat_client::{
     blocking::connect,
-    handshake::{Connected, HandshakeError, REMOTE_OUTPUT_CONTEXT},
+    handshake::{Connected, REMOTE_OUTPUT_CONTEXT},
     transport::{ByteStream, Open},
 };
 use cleat_protocol::packet::{DirectorySnapshot, PacketSubscribeRequest};
@@ -14,7 +14,7 @@ use crate::{
     output_admission,
     platform::ipc::{try_connect_session_stream, SessionStream},
     runtime::RuntimeLayout,
-    session::{connect_daemon, AttachError},
+    session::connect_daemon,
 };
 
 /// Opens the socket of a runtime layout's daemon.
@@ -53,17 +53,13 @@ fn print_warning(warning: &str) {
 pub(crate) fn connect_packet_stream(layout: &RuntimeLayout, selectors: &[String]) -> Result<(SessionStream, DirectorySnapshot), String> {
     let daemon = RuntimeDaemon(layout.clone());
     let subscribe = PacketSubscribeRequest { selectors: selectors.to_vec(), ..Default::default() };
-    connect_command_line(|| daemon.connect(), &subscribe, &output_admission::client_header()?).map_err(HandshakeError::into_reason)
+    connect_command_line(|| daemon.connect(), &subscribe, &output_admission::client_header()?)
 }
 
-/// Connect without runtime discovery, session metadata, startup, or recovery. What carries the
-/// socket to its daemon may be restarting, so one that does not answer may be connected later.
-pub(crate) fn connect_packet_endpoint(socket_path: &Path) -> Result<(SessionStream, DirectorySnapshot), AttachError> {
+/// Connect without runtime discovery, session metadata, startup, or recovery.
+pub(crate) fn connect_packet_endpoint(socket_path: &Path) -> Result<(SessionStream, DirectorySnapshot), String> {
     let open = || try_connect_session_stream(socket_path).map_err(|err| format!("connect {}: {err}", socket_path.display()));
-    connect_command_line(open, &PacketSubscribeRequest::default(), REMOTE_OUTPUT_CONTEXT).map_err(|err| match err {
-        HandshakeError::Failed(reason) => AttachError::Other(reason),
-        err @ (HandshakeError::Unreached(_) | HandshakeError::Superseded) => AttachError::Reconnect(err.into_reason()),
-    })
+    connect_command_line(open, &PacketSubscribeRequest::default(), REMOTE_OUTPUT_CONTEXT)
 }
 
 /// For a command-line client: the admission warning goes to stderr.
@@ -71,7 +67,7 @@ pub(crate) fn connect_command_line(
     open: impl FnMut() -> Result<SessionStream, String>,
     subscribe: &PacketSubscribeRequest,
     output_context: &str,
-) -> Result<(SessionStream, DirectorySnapshot), HandshakeError> {
+) -> Result<(SessionStream, DirectorySnapshot), String> {
     let (stream, Connected { directory, warning, .. }) = connect(open, subscribe, output_context)?;
     if let Some(warning) = &warning {
         print_warning(warning);

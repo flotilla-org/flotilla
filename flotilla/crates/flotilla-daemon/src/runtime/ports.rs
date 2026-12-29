@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeSet, HashMap},
     path::Path,
-    sync::{Arc, Mutex as StdMutex, Weak},
+    sync::{Arc, Mutex as StdMutex},
 };
 
 use async_trait::async_trait;
@@ -35,8 +35,7 @@ use super::state::ControllerRuntimeState;
 use crate::resource_manifest::ResourceManifestReconciler;
 
 pub(super) struct RuntimeOperatorReconciler {
-    /// Weak: the daemon holds its reconciler, and the runtime's state holds the daemon.
-    pub(super) state: Weak<ControllerRuntimeState>,
+    pub(super) state: Arc<ControllerRuntimeState>,
     pub(super) manifests: Option<flotilla_config::ResourceManifestsConfig>,
     pub(super) local_root: String,
     /// This host's fleet, which the charter must name (#4980).
@@ -46,14 +45,13 @@ pub(super) struct RuntimeOperatorReconciler {
 #[async_trait]
 impl OperatorReconciler for RuntimeOperatorReconciler {
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
-        let state = self.state.upgrade().ok_or("the daemon's runtime has stopped")?;
         let normalized = kind.to_ascii_lowercase().replace(['_', '-'], "");
         match normalized.as_str() {
             "convoyensure" | "convoyensures" => {
-                state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*state.daemon, namespace, name, &*state).await
+                self.state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*self.state.daemon, namespace, name, &*self.state).await
             }
             "manifestroot" | "manifestroots" => {
-                let roots = state.daemon.manifest_roots();
+                let roots = self.state.daemon.manifest_roots();
                 let root = roots.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} not found"))?;
                 if root.spec.host != self.local_root {
                     return Err(format!("manifest root `{name}` is owned by another host; run `flotilla reconcile` there"));
@@ -63,12 +61,12 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                     return Err(format!("manifest root `{name}` does not match the declared source"));
                 }
                 let mut reconciler =
-                    ResourceManifestReconciler::new(state.daemon.resource_reads(), roots, state.daemon.charter_authoring(), namespace, manifests.dir.clone())
+                    ResourceManifestReconciler::new(self.state.daemon.resource_reads(), roots, self.state.daemon.charter_authoring(), namespace, manifests.dir.clone())
                         .with_declared_source(manifests.source.clone(), manifests.reconciler_root.clone())
                         .with_binding(manifests.binding.clone())
-                        .with_vcs(if manifests.binding.is_some() { state.daemon.local_charter_vcs()? }
-                            else { state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
-                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(state.config.state_dir().as_path()))
+                        .with_vcs(if manifests.binding.is_some() { self.state.daemon.local_charter_vcs()? }
+                            else { self.state.daemon.local_vcs_for_checkout(&manifests.dir).await? })
+                        .with_follow_cache(crate::resource_manifest::manifest_follow_cache(self.state.config.state_dir().as_path()))
                         .with_fleet(self.fleet.clone());
                 let report = reconciler.reconcile_once().await?;
                 Ok(format!(
@@ -80,13 +78,13 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                 ))
             }
             "repository" | "repositories" | "repo" => {
-                state.daemon.refresh_strict(&RepoSelector::Query(name.to_string())).await?;
+                self.state.daemon.refresh_strict(&RepoSelector::Query(name.to_string())).await?;
                 Ok(format!("Repository/{name} refreshed"))
             }
             "clone" | "clones" => {
                 // An ended clone starts its next launch; a live one is tried again when what it
                 // waits on changes, so there is nothing to wake.
-                let reads = state.daemon.lifecycle_reads();
+                let reads = self.state.daemon.lifecycle_reads();
                 let clone = flotilla_resources::clone_records::launched(name).to_owned();
                 let renewal = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.clones()?.renew(&clone)))
                     .await
@@ -102,7 +100,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                 })
             }
             "credentialdelivery" | "workcredential" | "workcredentials" => {
-                Ok(match state.credential_events.deliver(name).await? {
+                Ok(match self.state.credential_events.deliver(name).await? {
                     Delivery::Made => format!("CredentialDelivery/{name} reconciled"),
                     Delivery::Owed(why) => format!("CredentialDelivery/{name} is not delivered yet, and is tried again on its own: {why}"),
                 })

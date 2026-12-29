@@ -16,14 +16,14 @@ pub fn connect<S: Read + Write>(
     mut open: impl FnMut() -> Result<S, String>,
     subscribe: &PacketSubscribeRequest,
     output_context: &str,
-) -> Result<(S, Connected), HandshakeError> {
+) -> Result<(S, Connected), String> {
     let mut attempt = 0;
     loop {
-        let mut stream = open().map_err(HandshakeError::Unreached)?;
+        let mut stream = open()?;
         match shake_hands(&mut stream, subscribe, output_context) {
             Ok(connected) => return Ok((stream, connected)),
             Err(HandshakeError::Superseded) if attempt < SUPERSEDED_RETRIES => attempt += 1,
-            Err(err) => return Err(err),
+            Err(err) => return Err(err.into_reason()),
         }
     }
 }
@@ -34,7 +34,7 @@ fn shake_hands(
     output_context: &str,
 ) -> Result<Connected, HandshakeError> {
     let request = handshake::request(subscribe, output_context);
-    stream.write_all(&request).map_err(|err| HandshakeError::Unreached(format!("write packet upgrade request: {err}")))?;
+    stream.write_all(&request).map_err(|err| HandshakeError::Failed(format!("write packet upgrade request: {err}")))?;
     let mut handshake = Handshake::new(subscribe);
     let mut buffer = [0; 4096];
     loop {
