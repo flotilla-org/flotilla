@@ -1758,7 +1758,8 @@ mod held_tests {
         let mut streams = Tree::default();
         streams.insert(key(), listed(Ok(progress)));
         let held = streams.heap_bytes();
-        told.send_modify(|progress| progress.error = Some("the store refused the chunk".repeat(20)));
+        let said = "the store refused the chunk".repeat(20);
+        told.send_modify(|progress| progress.failure = Some(Failure { at: FailedAt::Store, said }));
         let (_told_again, reopened) = watch::channel(Progress::default());
         streams.insert(key(), listed(Ok(reopened)));
         assert_eq!(streams.heap_bytes(), held);
