@@ -584,10 +584,7 @@ fn exchange(socket: &Path, method: Method, path: &str, body: &[u8]) -> Result<ht
     exchange_with(socket, |stream| http_uds::write_request(stream, method, path, body))
 }
 
-fn exchange_with(
-    socket: &Path,
-    write: impl FnOnce(&mut SessionStream) -> std::io::Result<()>,
-) -> Result<http_uds::HttpResponse, String> {
+fn exchange_with(socket: &Path, write: impl FnOnce(&mut SessionStream) -> std::io::Result<()>) -> Result<http_uds::HttpResponse, String> {
     let failed = |err: std::io::Error| format!("ask the older process: {err}");
     let mut stream = try_connect_session_stream(socket).map_err(failed)?;
     write(&mut stream).map_err(failed)?;
