@@ -145,11 +145,17 @@ fn whole<K: Kind + Send + Sync + 'static>(read: &ViewRead, named: impl IntoItera
     named.into_iter().filter_map(|named| read.found(&named.name, &named.home).transpose()).collect()
 }
 
-/// The bindings at `home` of `convoy`, and those whose requester does not read, in name order.
+/// The bindings at `home` of `convoy`, in name order, and those whose requester names it and does not
+/// read. Only an address with the convoy's segment in its text is parsed.
 pub(super) fn bindings_of(read: &impl EngineRead, convoy: &str, home: &str) -> Result<Vec<Identity>, Unread> {
     let mut bindings = Vec::new();
+    // A name no address can hold is no requester's.
+    let Ok(segment) = Address::convoy(convoy) else { return Ok(bindings) };
     for binding in read.every_at::<BindingSpec>(home)? {
         let binding = binding?;
+        if !binding.get(BindingSpec::REQUESTER)?.as_str().contains(segment.as_str()) {
+            continue;
+        }
         let theirs = |requester: Address| requester_parts(&requester).is_some_and(|(of, _)| of == convoy);
         if requester_of(&binding)?.is_none_or(theirs) {
             bindings.push(binding.identity());
@@ -602,7 +608,11 @@ impl AccountRecords for EngineAccounts {
         let mut bound = BTreeSet::new();
         for binding in read.in_place().every_at::<BindingSpec>(&self.home).map_err(in_place_error)? {
             let binding = binding.map_err(in_place_error)?;
-            let Some(convoy) = bound_convoy(&read, binding.name(), &self.home) else { continue };
+            if read.unreadable(BINDING, binding.name(), &self.home).is_some() {
+                continue;
+            }
+            let requester = requester_of(&binding).map_err(in_place_error)?;
+            let Some((convoy, _)) = requester.as_ref().and_then(requester_parts) else { continue };
             let held = binding.get(BindingSpec::CREDENTIAL).map_err(in_place_error)?;
             if credentials.iter().any(|credential| credential == held.as_str()) {
                 using.insert(convoy.clone());
