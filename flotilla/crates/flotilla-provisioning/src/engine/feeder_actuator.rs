@@ -29,7 +29,7 @@ use flotilla_schema::{
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionLabel, AgentSessionSpec},
-        lifecycle::{Lifecycle, LifecycleState},
+        lifecycle::{Lifecycle, LifecycleLabel},
         vessel::VesselKind,
     },
     Cause, CauseCategory, Resource,
@@ -40,9 +40,9 @@ use tracing::{debug, warn};
 
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
-    environment_actuator::{has_ended, state_of},
+    environment_actuator::has_ended,
     launch_log::StagedFacts,
-    reads::{ReadError, Reading, StoreReads},
+    reads::{label_of, ReadError, Reading, StoreReads},
     terminal_actuator::{environment_teardown, tried_again, AfterFailure, LaunchFailure},
     terminals::{holder_vessel, stored_agent},
 };
@@ -188,7 +188,7 @@ where
         }
         if let Some(session) = &request.agent_session {
             let state = |session: Record<AgentSessionSpec, _>| session.get(AgentSessionSpec::STATE);
-            let state = read.views().in_place().get(&session.name, &session.home)?.map(state).transpose()?;
+            let state = read.in_place().get(&session.name, &session.home)?.map(state).transpose()?;
             if state.is_some_and(|state| state != AgentSessionLabel::Live) {
                 return Ok(Holding::followed(true, session.identity()));
             }
@@ -200,13 +200,13 @@ where
 
     fn told_about(&self, read: &Reading, _: &str, request: &ProcessRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = holder_vessel(&request.holder) else { return Ok(None) };
-        Ok(super::vessel::reclaiming(read, vessel, &self.home))
+        Ok(super::vessel::reclaiming(&read.in_place(), vessel, &self.home))
     }
 
     fn usability(&self, read: &Reading, request: &ProcessRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
         Ok(vec![Usability { fact: environment.identity(), usable: realised }])
     }
 }
