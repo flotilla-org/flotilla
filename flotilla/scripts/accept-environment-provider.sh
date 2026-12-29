@@ -8,5 +8,5 @@ if [[ $# -ne 3 || "$3" != *@sha256:* ]]; then
 fi
 tree="$(cd "$(dirname "$0")/../.." && pwd)"
 "$tree/buck2/fetch-tools.sh"
-binary="$(cd "$tree" && .tools/bin/buck2 build --show-full-simple-output //flotilla:flotilla-core-example-environment_checkout)"
+binary="$(cd "$tree" && .tools/bin/buck2 build --materializations all --show-full-simple-output //flotilla:flotilla-core-example-environment_checkout)"
 "$binary" "$1" "$2" "$3"

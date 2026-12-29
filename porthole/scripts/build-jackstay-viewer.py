@@ -18,7 +18,7 @@ def main():
     tree = Path(__file__).resolve().parents[2]
     viewer = tree / 'porthole/target/capture-viewer-sdl' / 'capture-viewer-sdl'
     viewer.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['buck2', 'build', '//jackstay:capture-viewer-sdl', '--out', str(viewer)], cwd=tree, check=True)
+    subprocess.run(['buck2', 'build', '--materializations', 'all', '//jackstay:capture-viewer-sdl', '--out', str(viewer)], cwd=tree, check=True)
     print(viewer)
 
 

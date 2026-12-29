@@ -24,8 +24,8 @@ subscriptions.txt.
 `buck2 test //wheelhouse:state-behaviour` builds the harness and runs this. To rewrite the
 goldens after an intended change, build the harness and run it here:
 
-    buck2 build //wheelhouse:state-behaviour-harness --out /tmp/harness
-    buck2 build //binnacle:binnacle-testkit-bin-fake-tables --out /tmp/fake-tables
+    buck2 build --materializations all //wheelhouse:state-behaviour-harness --out /tmp/harness
+    buck2 build --materializations all //binnacle:binnacle-testkit-bin-fake-tables --out /tmp/fake-tables
     tools/test-state-behaviour.py --binary /tmp/harness --fake-tables /tmp/fake-tables --update-goldens
 """
 import argparse

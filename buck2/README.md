@@ -509,8 +509,8 @@ the cache takes and stored none ends with a warning (`buck2/timing.py --cache`).
 
 There is no upload limit, and builds do not fetch what nothing here reads
 (`materializations = deferred_skip_final_artifacts`): a test's binary is fetched when the test
-runs. A step that reads a build's output itself passes `--materializations all`, as
-`buck2/lint.py` does.
+runs. A step that reads a build's output itself, or copies it with `--out`, passes
+`--materializations all`, as `buck2/lint.py` does.
 
 A genrule's output is uploaded only with a label that prefers local execution
 (`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` and the Quint graphs and

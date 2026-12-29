@@ -3,5 +3,5 @@
 set -euo pipefail
 tree="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 "$tree/buck2/fetch-tools.sh"
-binary="$(cd "$tree" && .tools/bin/buck2 build --show-full-simple-output //cleat:cleat-bin-cleat)"
+binary="$(cd "$tree" && .tools/bin/buck2 build --materializations all --show-full-simple-output //cleat:cleat-bin-cleat)"
 exec "$binary" "$@"

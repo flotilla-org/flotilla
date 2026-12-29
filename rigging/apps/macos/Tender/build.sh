@@ -38,7 +38,7 @@ if [ -z "$daemon" ]; then
   "$tree/buck2/fetch-tools.sh"
   daemon="$here/.build/tender"
   mkdir -p "$here/.build"
-  (cd "$tree" && .tools/bin/buck2 build -c flotilla.release=true //rigging:tender-bin-tender --out "$daemon")
+  (cd "$tree" && .tools/bin/buck2 build --materializations all -c flotilla.release=true //rigging:tender-bin-tender --out "$daemon")
 fi
 swift build -c release --package-path "$here"
 launcher="$(swift build -c release --package-path "$here" --show-bin-path)/tenderctl"

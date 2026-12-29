@@ -8,7 +8,7 @@ BIN_DIR="$INSTALL_DIR/bin"
 # Ghostty is built with it and linked statically.
 mkdir -p "$BIN_DIR"
 (cd "$REPO_ROOT/.." && buck2/fetch-tools.sh && \
-  .tools/bin/buck2 build -c flotilla.release=true -c "flotilla.tree_commit=$(git rev-parse HEAD)" \
+  .tools/bin/buck2 build --materializations all -c flotilla.release=true -c "flotilla.tree_commit=$(git rev-parse HEAD)" \
     //cleat:cleat-bin-cleat --out "$BIN_DIR/cleat")
 echo "Installed cleat to $BIN_DIR/cleat"
 

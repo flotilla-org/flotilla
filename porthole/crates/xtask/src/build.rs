@@ -12,9 +12,9 @@ pub const BINARIES: [(&str, &str); 4] = [
     ("jackstay-bridge", "//porthole:jackstay-bridge-bin-jackstay-bridge"),
 ];
 
-/// `buck2 build` of one target, copied to `out`.
+/// `buck2 build` of one target, copied to `out`: fetched for that where a shared cache keeps outputs.
 pub fn buck_args(release: bool, target: &str, out: &Path) -> Vec<String> {
-    let mut args = vec!["build".to_owned()];
+    let mut args = ["build", "--materializations", "all"].map(str::to_owned).to_vec();
     if release {
         args.extend(["-c".to_owned(), "flotilla.release=true".to_owned()]);
     }

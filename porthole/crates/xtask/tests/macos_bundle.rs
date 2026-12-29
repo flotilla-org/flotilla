@@ -73,12 +73,21 @@ fn each_binary_is_built_by_buck_to_its_place() {
     let place = out.to_string_lossy();
     assert_eq!(
         buck_args(false, "//porthole:porthole-bin-porthole", &out),
-        ["build", "//porthole:porthole-bin-porthole", "--out", &place]
+        [
+            "build",
+            "--materializations",
+            "all",
+            "//porthole:porthole-bin-porthole",
+            "--out",
+            &place
+        ]
     );
     assert_eq!(
         buck_args(true, "//porthole:porthole-bin-porthole", &out),
         [
             "build",
+            "--materializations",
+            "all",
             "-c",
             "flotilla.release=true",
             "//porthole:porthole-bin-porthole",

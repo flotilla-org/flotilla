@@ -29,15 +29,15 @@ set "PATH=%root%\.tools\bin;%PATH%"
 set "out=%root%\wheelhouse\build"
 if not exist "%out%" mkdir "%out%"
 if defined meta (
-  buck2 build !config! //wheelhouse:generated --out "%root%\wheelhouse\native\src" || exit /b 1
+  buck2 build --materializations all !config! //wheelhouse:generated --out "%root%\wheelhouse\native\src" || exit /b 1
 )
 if defined watcher (
-  buck2 build !config! //wheelhouse:wheelhouse-git-watcher-bin-wheelhouse-git-watcher --out "%out%\wheelhouse-git-watcher.exe" || exit /b 1
+  buck2 build --materializations all !config! //wheelhouse:wheelhouse-git-watcher-bin-wheelhouse-git-watcher --out "%out%\wheelhouse-git-watcher.exe" || exit /b 1
 )
 if defined wheelhouse (
-  buck2 build !config! //wheelhouse:wheelhouse-windows%suffix% || exit /b 1
+  buck2 build --materializations all !config! //wheelhouse:wheelhouse-windows%suffix% || exit /b 1
   set "app="
-  for /f "delims=" %%i in ('buck2 build !config! //wheelhouse:wheelhouse-windows%suffix% --show-full-simple-output 2^>nul') do set "app=%%i"
+  for /f "delims=" %%i in ('buck2 build --materializations all !config! //wheelhouse:wheelhouse-windows%suffix% --show-full-simple-output 2^>nul') do set "app=%%i"
   if not defined app exit /b 1
   rem Copy only what changed: a running wheelhouse.exe holds its DLLs open.
   for %%f in ("!app!\*") do fc /b "%%f" "%out%\%%~nxf" >nul 2>&1 || copy /y "%%f" "%out%" >nul || exit /b 1

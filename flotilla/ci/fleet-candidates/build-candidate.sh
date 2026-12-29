@@ -308,7 +308,7 @@ done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" sibli
   # FLEET_BUCK2_EVENT_LOGS (the staging lane's) keeps each build's Buck event log there, for
   # buck2/timing.py (#5028): Buck keeps only its last dozen, fewer than this loop runs.
   for output in "${outputs[@]}"; do
-    .tools/bin/buck2 build "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}" \
+    .tools/bin/buck2 build --materializations all "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}" \
       ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/${output%%=*}.pb.zst"}
   done
   .tools/bin/buck2 kill

@@ -1,0 +1,29 @@
+[package]
+name = "muster"
+version = "0.1.0"
+publish = false
+description = "Muster: one shared record of people, their devices, and the agents and services in a fleet"
+
+# No I/O, no clock and no project dependencies (ADR 0068 §3): the program using it brings
+# storage, time and randomness. Devices take it too, so it builds for wasm32-unknown-unknown.
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+[dependencies]
+bip39 = {workspace = true}
+ed25519-dalek = {workspace = true}
+flotilla-cbor = {workspace = true}
+hkdf = {workspace = true}
+rigging-address = {workspace = true}
+serde.workspace = true
+serde.features = ["derive"]
+sha2 = {workspace = true}
+thiserror = {workspace = true}
+zeroize = {workspace = true}
+
+[dev-dependencies]
+hegeltest.workspace = true
+serde_json = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"
