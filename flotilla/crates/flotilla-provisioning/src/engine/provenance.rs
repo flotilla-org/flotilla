@@ -20,20 +20,20 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_engine_store::{unreadable::Selected, views::ViewRead};
+use flotilla_engine_store::views::ViewRead;
 
 use flotilla_protocol::RepositoryKey;
 use flotilla_resources::{
     definitions::{CharterOrigin, DefinitionOrigin},
     DocumentKey, RepositorySpec,
 };
-use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewChange, Timestamp};
+use flotilla_schema::{read::EngineRead, ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewChange, ReadError, Timestamp};
 use flotilla_state_machines::Resource;
 
 use super::manifest_root::{base, generation_name};
 use super::reads::StoreReads;
 use crate::stored::{
-    manifest_root::{ManifestRoot, RootState},
+    manifest_root::{ManifestRoot, RootLabel, RootSpec},
     project::ProjectDefinition,
     repository::RepositoryRecord,
 };
@@ -189,18 +189,21 @@ pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: Defin
     if !held.is_empty() {
         return Err(declared_elsewhere(root, &held.iter().map(|held| &*held.home).collect::<Vec<_>>()));
     }
-    let here: Vec<DeclaringRoot> = read
-        .every::<Resource<ManifestRoot>>(home)
-        .and_then(Selected::whole)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .filter(|held| matches!(held.value.state(), RootState::Bound { .. }))
-        .map(|held| {
-            let spec = held.value.spec();
-            DeclaringRoot { name: base(&held.name).to_owned(), host: spec.host.to_string(), source: spec.source.to_string() }
-        })
-        .collect();
+    let here = declaring_roots(&read.in_place(), home).map_err(|error| error.to_string())?;
     legacy_root(origin, &here)
+}
+
+/// The bound roots at `home`.
+fn declaring_roots(read: &impl EngineRead, home: &str) -> Result<Vec<DeclaringRoot>, ReadError> {
+    let mut roots = Vec::new();
+    for root in read.every::<RootSpec>(home)? {
+        let root = root?;
+        if root.get(RootSpec::STATE)? == RootLabel::Bound {
+            let (host, source) = (root.get(RootSpec::HOST)?.to_owned(), root.get(RootSpec::SOURCE)?.to_owned());
+            roots.push(DeclaringRoot { name: base(root.name()).to_owned(), host, source });
+        }
+    }
+    Ok(roots)
 }
 
 /// The project a workflow template written with `origin` is materialised for: its `project` column.
@@ -310,15 +313,21 @@ fn load_root(read: &ViewRead, root: &Identity) -> Option<Root> {
 /// The generation of `root` that reads for it at its home: a change names a root by the name it
 /// was declared under, and a root declared again after it retired is that name's next generation.
 /// The newest bound generation, else the newest. Generations are numbered from the declared name
-/// up and none is deleted, so each is a keyed read. None while one of them is unreadable: which
-/// generation reads for the root is not known.
+/// up and none is deleted, so each is a keyed read of its state, and only the one chosen is read
+/// whole. None while the state of one of them does not read: which generation reads for the root is
+/// not known.
 fn live_generation(read: &ViewRead, root: &Identity) -> Option<Arc<Resource<ManifestRoot>>> {
-    let mut generations = Vec::new();
-    while let Some(held) = read.get::<Resource<ManifestRoot>>(&generation_name(&root.name, generations.len() as u64), &root.home).ok()? {
-        generations.push(held);
+    let state = read.in_place();
+    let (mut newest, mut bound) = (None, None);
+    for generation in 0.. {
+        let name = generation_name(&root.name, generation);
+        let Some(held) = state.get::<RootSpec>(&name, &root.home).ok()? else { break };
+        if held.get(RootSpec::STATE).ok()? == RootLabel::Bound {
+            bound = Some(name.clone());
+        }
+        newest = Some(name);
     }
-    let newest = generations.last().cloned();
-    generations.into_iter().rev().find(|held| matches!(held.state(), RootState::Bound { .. })).or(newest)
+    read.get(&bound.or(newest)?, &root.home).ok()?
 }
 
 #[cfg(test)]

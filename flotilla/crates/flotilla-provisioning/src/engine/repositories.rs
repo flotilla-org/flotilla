@@ -25,7 +25,7 @@ use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
 
-use super::reads::{by_name, resolvable, resolved, StoreReads};
+use super::reads::{by_name, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::repository::{RepositoryRecord, VerificationProvenance};
 use chrono::{DateTime, Utc};
@@ -233,7 +233,7 @@ impl KindRecords<Repository> for EngineRepositories {
 
     async fn list(&self) -> Result<Vec<Record<Repository>>, String> {
         let held = resolvable::<RepositoryRecord>(&self.reads.viewed()?, &self.home).map_err(|error| error.to_string())?;
-        Ok(resolved(&held, &self.home).into_iter().filter_map(|(_, _, held)| encoded(found(held))).collect())
+        Ok(held.iter().filter_map(|held| encoded(found(held))).collect())
     }
 
     async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
