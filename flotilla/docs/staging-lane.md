@@ -89,7 +89,8 @@ the two things in it that grow (#5745):
 
 - **`cand/sources/tree/buck-out`**, before a build, when the disk has less free space than
   `--min-free` (40 GiB). The action cache stays, with its own limit of 40 GB, so the build that
-  follows takes from it what it holds. MEASURED
+  follows takes from it what it holds. Measured on 8 CPUs, with one commit: 51 minutes and 19 GB
+  of `buck-out` from nothing; 2 minutes and 3 GB after a clean-up.
 - **`packages/<generation>`**, after a build, except the newest `--keep-packages` (5) and those
   named in `packages/published`. `publish` writes that file: the generation the channel names, and
   while a move of the channel is not known to be done, the ones it may still name. Until the first
