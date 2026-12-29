@@ -12,7 +12,7 @@ thiserror = {workspace = true}
 
 # The local file's driver.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = {workspace = true, features = ["backup", "bundled"]}
+rusqlite = {workspace = true, features = ["backup", "bundled", "hooks"]}
 tracing = {workspace = true, default-features = true}
 
 [target.'cfg(windows)'.dependencies]
