@@ -115,8 +115,7 @@ async fn said(watch: &mut flotilla_read_surface::FedStream<Repository>) -> Vec<(
         match fed.expect("watch open").expect("event") {
             Fed::Event(ReadWatchEvent::Added(kind)) => said.push(("added", kind.object.metadata.name)),
             Fed::Event(ReadWatchEvent::Modified(kind)) => said.push(("modified", kind.object.metadata.name)),
-            Fed::Event(ReadWatchEvent::Deleted(kind)) => said.push(("deleted", kind.object.metadata.name)),
-            Fed::Event(ReadWatchEvent::DeletedByName { tombstone, .. }) => said.push(("deleted", tombstone.name)),
+            Fed::Event(ReadWatchEvent::Deleted { tombstone, .. }) => said.push(("deleted", tombstone.name)),
             Fed::Bookmark(_) => {}
         }
     }

@@ -25,7 +25,7 @@ pub use value::{
 pub use watch::{Fed, FedStream};
 
 use flotilla_resources::{
-    engine_records::{KindPort, KindRecords},
+    engine_records::{Change, KindPort, KindRecords},
     unreadable::UnreadableRecord,
     ReadResourceObject, Resource, ResourceError, ResourceObject, WatchStart,
 };
@@ -260,6 +260,16 @@ impl ResourceReads {
         self.serving.dynamic(kind)?.watch(namespace, request).await
     }
 
+    /// What happened to each record of `kind`, from now, without reading any
+    /// ([`flotilla_store::kind_ports::KindListed::record_changes`]).
+    pub async fn record_changes(
+        &self,
+        namespace: &str,
+        kind: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
+        self.serving.dynamic(kind)?.record_changes(namespace).await
+    }
+
     /// Writes `document` through its kind's write path.
     pub async fn apply(&self, default_namespace: &str, document: Value) -> Result<DynamicResourceObject, ResourceError> {
         #[derive(serde::Deserialize)]
@@ -416,11 +426,11 @@ impl<R: Resource> KindQueried<R> for Late<R> {
         self.kind()?.watch_caught(namespace).await
     }
 
-    async fn changed_names(
+    async fn record_changes(
         &self,
         namespace: &str,
-    ) -> Result<futures::stream::BoxStream<'static, Result<String, ResourceError>>, ResourceError> {
-        self.kind()?.changed_names(namespace).await
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
+        self.kind()?.record_changes(namespace).await
     }
 
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
@@ -474,6 +484,10 @@ trait DynamicKind: Send + Sync {
     async fn get_all(&self, namespace: &str, name: &str) -> Result<DynamicResourceList, ResourceError>;
     async fn query(&self, namespace: &str, query: &StoreQuery) -> Result<Value, ResourceError>;
     async fn watch(&self, namespace: &str, request: DynamicWatchRequest) -> Result<DynamicResourceWatch, ResourceError>;
+    async fn record_changes(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError>;
     async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: Value) -> Result<DynamicResourceObject, ResourceError>;
     async fn patch_status(&self, namespace: &str, name: &str, status: Value) -> Result<DynamicResourceObject, ResourceError>;
     async fn delete(&self, namespace: &str, name: &str) -> Result<DynamicResourceDelete, ResourceError>;
@@ -566,6 +580,13 @@ impl<R: Resource> DynamicKind for KindReads<R> {
             }
         };
         Ok(value::watch::<R>(namespace, position, initial, value::fed_values(stream, bookmarks, event_value)))
+    }
+
+    async fn record_changes(
+        &self,
+        namespace: &str,
+    ) -> Result<futures::stream::BoxStream<'static, Result<Change, ResourceError>>, ResourceError> {
+        KindReads::record_changes(self, namespace).await
     }
 
     async fn apply(&self, namespace: &str, meta: ApplyMeta, spec: Value) -> Result<DynamicResourceObject, ResourceError> {

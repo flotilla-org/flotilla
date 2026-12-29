@@ -13,7 +13,7 @@
 //! opened, and a record declared again for a new reason, unchanged, is written again under it.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::Arc,
 };
 
@@ -36,7 +36,7 @@ use futures::stream::BoxStream;
 use chrono::{DateTime, Utc};
 
 use super::provenance;
-use super::reads::{by_name, names_at, resolvable, resolved, written_since, StoreReads};
+use super::reads::{by_name, joined, names_at, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::definition::{
     ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition,
@@ -376,20 +376,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
 
     /// A root's change names every record of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let read = self.reads.viewed()?;
-        let (changed, through) = match written_since(&read, &[R::Stored::CODE, ROOT], position) {
-            Ok(written) => written,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        let mut names = BTreeSet::new();
-        for identity in changed {
-            if identity.kind == ROOT {
-                names.extend(names_at::<R::Stored>(&read, &identity.home));
-            } else {
-                names.insert(identity.name);
-            }
-        }
-        Ok(Since::Changed { names, through: LogPosition::logged(through) })
+        self.reads.joined_since(&[R::Stored::CODE, ROOT], position, |read, home, _| joined(home, names_at::<R::Stored>(read, home)))
     }
 
     /// Every home's record `name`.

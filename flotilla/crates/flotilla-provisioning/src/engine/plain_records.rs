@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeMap, marker::PhantomData, sync::Arc};
 
-use super::reads::{by_name, logged_since, resolvable, resolved, StoreReads};
+use super::reads::{by_name, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::stream::Service;
@@ -179,7 +179,7 @@ impl<K: PlainKind> KindRecords<K::Resource> for PlainRecords<K> {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(logged_since(&self.reads.viewed()?, &[K::CODE], position))
+        self.reads.logged_since(K::CODE, position)
     }
 
     /// Every home's record `name`.

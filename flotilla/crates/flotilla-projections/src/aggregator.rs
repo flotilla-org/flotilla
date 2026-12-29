@@ -582,21 +582,17 @@ impl Aggregator {
                 }
                 event = durable_fleet_stream.next() => match event {
                     Some(Ok(event)) => {
-                        if matches!(event, ReadWatchEvent::DeletedByName { .. }) {
-                            if let Some(source) = durable_fleet_designation {
-                                durable_fleet_stream = self.recover_fleet_designation_watch(source).await?;
+                        match event {
+                            ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => {
+                                self.fleet_projects.insert(read.object.metadata.namespace, read.object.spec.project);
                             }
-                            continue;
-                        }
-                        let (deleted, read) = match event {
-                            ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => (false, read),
-                            ReadWatchEvent::Deleted(read) => (true, read),
-                            ReadWatchEvent::DeletedByName { .. } => unreachable!("handled above"),
-                        };
-                        if deleted {
-                            self.fleet_projects.remove(&read.object.metadata.namespace);
-                        } else {
-                            self.fleet_projects.insert(read.object.metadata.namespace, read.object.spec.project);
+                            // Another home may still hold a designation of the namespace.
+                            ReadWatchEvent::Deleted { .. } => {
+                                if let Some(source) = durable_fleet_designation {
+                                    durable_fleet_stream = self.recover_fleet_designation_watch(source).await?;
+                                }
+                                continue;
+                            }
                         }
                         self.rebuild_store_catalog().await;
                     }
@@ -930,10 +926,10 @@ impl Aggregator {
     /// A fulfilment kind's change projects again only the convoys whose vessels are placed by it.
     async fn fulfilment_kind_changed(&mut self, event: ReadWatchEvent<FulfilmentKind>) {
         let (namespace, name) = match &event {
-            ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source) | ReadWatchEvent::Deleted(source) => {
+            ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source) => {
                 (source.object.metadata.namespace.clone(), source.object.metadata.name.clone())
             }
-            ReadWatchEvent::DeletedByName { tombstone, .. } => (tombstone.namespace.clone(), tombstone.name.clone()),
+            ReadWatchEvent::Deleted { tombstone, .. } => (tombstone.namespace.clone(), tombstone.name.clone()),
         };
         apply_readiness_event(&mut self.fulfilment_kinds, event);
         if namespace != self.engine_namespace {
@@ -1184,11 +1180,7 @@ impl Aggregator {
                 let project = project.object;
                 self.projects.insert((project.metadata.namespace.clone(), project.metadata.name.clone()), project);
             }
-            ReadWatchEvent::Deleted(project) => {
-                let project = project.object;
-                self.projects.remove(&(project.metadata.namespace, project.metadata.name));
-            }
-            ReadWatchEvent::DeletedByName { tombstone, .. } => {
+            ReadWatchEvent::Deleted { tombstone, .. } => {
                 self.projects.remove(&(tombstone.namespace, tombstone.name));
             }
         }
@@ -1202,12 +1194,7 @@ impl Aggregator {
                 self.convoy_ensures.insert(key.clone(), ensure.object);
                 key
             }
-            ReadWatchEvent::Deleted(ensure) => {
-                let key = repository_source_key(&ensure.object.metadata.namespace, &ensure.object.metadata.name, &ensure.provenance);
-                self.convoy_ensures.remove(&key);
-                key
-            }
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => {
+            ReadWatchEvent::Deleted { tombstone, provenance } => {
                 let key = tombstone_key(&tombstone, &provenance);
                 self.convoy_ensures.remove(&key);
                 key
@@ -1271,14 +1258,7 @@ impl Aggregator {
                 let key = repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance);
                 self.repository_sources.insert(key, source);
             }
-            ReadWatchEvent::Deleted(source) => {
-                self.repository_sources.remove(&repository_source_key(
-                    &source.object.metadata.namespace,
-                    &source.object.metadata.name,
-                    &source.provenance,
-                ));
-            }
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => {
+            ReadWatchEvent::Deleted { tombstone, provenance } => {
                 self.repository_sources.remove(&repository_source_key(&tombstone.namespace, &tombstone.name, &provenance));
             }
         }
@@ -1757,8 +1737,7 @@ impl Aggregator {
                 self.hosts.insert(read.object.metadata.name.clone(), read.object);
                 changed
             }
-            ReadWatchEvent::Deleted(read) => self.hosts.remove(&read.object.metadata.name).is_some(),
-            ReadWatchEvent::DeletedByName { tombstone, .. } => self.hosts.remove(&tombstone.name).is_some(),
+            ReadWatchEvent::Deleted { tombstone, .. } => self.hosts.remove(&tombstone.name).is_some(),
         }
     }
 
@@ -2188,8 +2167,8 @@ fn local_read_event<T: Resource>(event: WatchEvent<T>) -> ReadWatchEvent<T> {
     match event {
         WatchEvent::Added(object) => ReadWatchEvent::Added(local(object)),
         WatchEvent::Modified(object) => ReadWatchEvent::Modified(local(object)),
-        WatchEvent::Deleted(object) => ReadWatchEvent::Deleted(local(object)),
-        WatchEvent::DeletedByName(tombstone) => ReadWatchEvent::DeletedByName { tombstone, provenance: ResourceProvenance::Local },
+        WatchEvent::Deleted(object) => ReadWatchEvent::deleted(local(object)),
+        WatchEvent::DeletedByName(tombstone) => ReadWatchEvent::Deleted { tombstone, provenance: ResourceProvenance::Local },
     }
 }
 
@@ -3384,7 +3363,7 @@ mod tests {
                 resource_version: "2".to_string(),
                 annotations: BTreeMap::new(),
             };
-            aggregator.apply_convoy_ensure_event(ReadWatchEvent::DeletedByName { tombstone, provenance }).await;
+            aggregator.apply_convoy_ensure_event(ReadWatchEvent::Deleted { tombstone, provenance }).await;
         }
         let set = state.result_set_for(&query).await.expect("standing roles result set");
         assert!(set.rows.is_empty(), "a removed declaration retracts its role");
@@ -3898,14 +3877,14 @@ mod tests {
         assert!(aggregator.repository_labels().contains_key(&key), "replica-only repositories appear in the catalogue");
 
         aggregator.apply_repository_read_event(ReadWatchEvent::Added(local.clone())).await;
-        aggregator.apply_repository_read_event(ReadWatchEvent::Deleted(replica.clone())).await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::deleted(replica.clone())).await;
         assert!(aggregator.repository_labels().contains_key(&key), "removing a replica retains the local observation");
 
         aggregator.apply_repository_read_event(ReadWatchEvent::Added(replica.clone())).await;
-        aggregator.apply_repository_read_event(ReadWatchEvent::Deleted(local)).await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::deleted(local)).await;
         assert!(aggregator.repository_labels().contains_key(&key), "removing the local observation retains the replica");
 
-        aggregator.apply_repository_read_event(ReadWatchEvent::Deleted(replica)).await;
+        aggregator.apply_repository_read_event(ReadWatchEvent::deleted(replica)).await;
         assert!(!aggregator.repository_labels().contains_key(&key));
     }
 
@@ -4388,7 +4367,7 @@ mod tests {
                 let record = ReadResourceObject { object: kind.clone(), provenance };
                 apply_readiness_event(&mut aggregator.fulfilment_kinds, ReadWatchEvent::Added(record.clone()));
                 assert_eq!(shown(&aggregator), Some(expected), "{context}");
-                apply_readiness_event(&mut aggregator.fulfilment_kinds, ReadWatchEvent::Deleted(record));
+                apply_readiness_event(&mut aggregator.fulfilment_kinds, ReadWatchEvent::deleted(record));
                 assert_eq!(shown(&aggregator), None, "{context}");
                 for origin in ["other-a", "other-b"] {
                     let record = ReadResourceObject { object: kind.clone(), provenance: replica(origin) };
@@ -5369,7 +5348,7 @@ mod tests {
         assert!(aggregator.apply_host_event(ReadWatchEvent::Modified(read(host.clone()))), "new owning daemon");
         assert_eq!(aggregator.acting_daemon("host-b1"), Some(HostName::new("host-feta")));
 
-        assert!(aggregator.apply_host_event(ReadWatchEvent::Deleted(read(host))));
+        assert!(aggregator.apply_host_event(ReadWatchEvent::deleted(read(host))));
         assert_eq!(aggregator.acting_daemon("host-b1"), None);
     }
 

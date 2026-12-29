@@ -6,7 +6,7 @@ use std::{
 };
 
 use flotilla_resources::{
-    engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
+    engine_records::{Change, Happened, KindRecords, LogPosition, Record, Since, WriteError},
     unreadable::UnreadableRecord,
     Resource,
 };
@@ -29,7 +29,9 @@ struct State<R: Resource> {
     /// The version of each record this build cannot read, by name and home: none is in `records`.
     unread: BTreeMap<(String, String), u64>,
     /// Each home's changes, in order: the name each touched.
-    log: BTreeMap<String, Vec<String>>,
+    log: BTreeMap<String, Vec<(String, Happened)>>,
+    /// How many of each home's entries are gone from the front of its log.
+    compacted: BTreeMap<String, u64>,
     subscribers: Vec<futures::channel::mpsc::UnboundedSender<()>>,
 }
 
@@ -49,7 +51,7 @@ impl<R: Resource> MemoryRecords<R> {
         Self {
             home: home.to_owned(),
             profile,
-            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeMap::new(), log: BTreeMap::new(), subscribers: Vec::new() }),
+            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeMap::new(), log: BTreeMap::new(), compacted: BTreeMap::new(), subscribers: Vec::new() }),
         }
     }
 
@@ -62,7 +64,9 @@ impl<R: Resource> MemoryRecords<R> {
     pub fn hold(&self, home: &str, name: &str, spec: R::Spec, status: Option<R::Status>) -> Record<R> {
         let mut state = self.state();
         let key = (name.to_owned(), home.to_owned());
-        let unread = state.unread.remove(&key).unwrap_or_default();
+        let unread = state.unread.remove(&key);
+        let what = if unread.is_some() || state.records.contains_key(&key) { Happened::Changed } else { Happened::Created };
+        let unread = unread.unwrap_or_default();
         let record = match state.records.get(&key) {
             Some(held) => Record { version: held.version + 1, spec, status, ..held.clone() },
             None => Record {
@@ -77,7 +81,7 @@ impl<R: Resource> MemoryRecords<R> {
             },
         };
         state.records.insert(key, record.clone());
-        Self::logged(&mut state, home, name);
+        Self::logged(&mut state, home, name, what);
         record
     }
 
@@ -86,12 +90,9 @@ impl<R: Resource> MemoryRecords<R> {
     pub fn hold_unreadable(&self, home: &str, name: &str) {
         let mut state = self.state();
         let key = (name.to_owned(), home.to_owned());
-        let version = match state.records.remove(&key) {
-            Some(held) => held.version,
-            None => state.unread.get(&key).copied().unwrap_or_default(),
-        };
-        state.unread.insert(key, version + 1);
-        Self::logged(&mut state, home, name);
+        let held = state.records.remove(&key).map(|held| held.version).or_else(|| state.unread.get(&key).copied());
+        state.unread.insert(key, held.unwrap_or_default() + 1);
+        Self::logged(&mut state, home, name, if held.is_some() { Happened::Changed } else { Happened::Created });
     }
 
     /// `home` no longer holds `name`; the change reaches this home's readers.
@@ -100,11 +101,17 @@ impl<R: Resource> MemoryRecords<R> {
         let key = (name.to_owned(), home.to_owned());
         state.records.remove(&key);
         state.unread.remove(&key);
-        Self::logged(&mut state, home, name);
+        Self::logged(&mut state, home, name, Happened::Deleted);
     }
 
-    fn logged(state: &mut State<R>, home: &str, name: &str) {
-        state.log.entry(home.to_owned()).or_default().push(name.to_owned());
+    /// Every entry in the log so far is gone: a position before now no longer resumes.
+    pub fn compact(&self) {
+        let mut state = self.state();
+        state.compacted = state.log.iter().map(|(home, log)| (home.clone(), log.len() as u64)).collect();
+    }
+
+    fn logged(state: &mut State<R>, home: &str, name: &str, what: Happened) {
+        state.log.entry(home.to_owned()).or_default().push((name.to_owned(), what));
         state.subscribers.retain(|subscriber| subscriber.unbounded_send(()).is_ok());
     }
 
@@ -180,15 +187,19 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
         let state = self.state();
-        let mut names = BTreeSet::new();
+        let mut changes = Vec::new();
         for (home, log) in &state.log {
             let read = position.homes.get(home).copied().unwrap_or_default();
             if read > log.len() as u64 {
                 return Ok(Since::Expired(format!("{home}'s log is behind the position")));
             }
-            names.extend(log.iter().skip(read as usize).cloned());
+            if state.compacted.get(home).is_some_and(|floor| read < *floor) {
+                return Ok(Since::Expired(format!("{home}'s log no longer reaches back to the position")));
+            }
+            let since = log.iter().skip(read as usize).cloned();
+            changes.extend(since.map(|(name, what)| Change { name, home: home.clone(), what }));
         }
-        Ok(Since::Changed { names, through: Self::position(&state) })
+        Ok(Since::Changed { changes, through: Self::position(&state) })
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String> {
@@ -234,8 +245,8 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
                 status: None,
             },
         };
-        state.records.insert(key, record.clone());
-        Self::logged(&mut state, &self.home, name);
+        let created = state.records.insert(key, record.clone()).is_none();
+        Self::logged(&mut state, &self.home, name, if created { Happened::Created } else { Happened::Changed });
         Ok(record)
     }
 
@@ -252,7 +263,7 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
         record.status = Some(status.clone());
         record.version += u64::from(self.profile.status_moves_version);
         let record = record.clone();
-        Self::logged(&mut state, &self.home, name);
+        Self::logged(&mut state, &self.home, name, Happened::Changed);
         Ok(record)
     }
 
@@ -262,7 +273,7 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
         }
         let mut state = self.state();
         if state.records.remove(&(name.to_owned(), self.home.clone())).is_some() {
-            Self::logged(&mut state, &self.home, name);
+            Self::logged(&mut state, &self.home, name, Happened::Deleted);
         }
         Ok(())
     }

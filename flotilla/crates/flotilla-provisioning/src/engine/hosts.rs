@@ -43,7 +43,7 @@ use futures::stream::BoxStream;
 use serde_json::{json, Value};
 
 use super::host_observation;
-use super::reads::{names_at, resolve, written_since, StoreReads};
+use super::reads::{joined, names_at, resolve, StoreReads};
 use super::watch::{EngineWatch, SharedChanges};
 use crate::stored::host::{Class, Condition, HostObservation, HostRecord, Readiness};
 
@@ -555,11 +555,10 @@ impl KindRecords<Host> for EngineHosts {
         if let Err(reason) = self.unlogged.since(position.unlogged.as_ref()) {
             return Ok(Since::Expired(reason));
         }
-        Ok(match written_since(&self.reads.viewed()?, &[HOST, OBSERVATION], position) {
-            Ok((changed, through)) => {
-                Since::Changed { names: changed.into_iter().map(|identity| identity.name).collect(), through: self.positioned_at(through) }
-            }
-            Err(reason) => Since::Expired(reason),
+        let since = self.reads.joined_since(&[HOST, OBSERVATION], position, |_, home, entry| joined(home, [entry.name.clone()]))?;
+        Ok(match since {
+            Since::Changed { changes, through } => Since::Changed { changes, through: self.positioned_at(through.homes) },
+            expired => expired,
         })
     }
 

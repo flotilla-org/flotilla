@@ -13,7 +13,7 @@ use flotilla_engine_store::{
     watch::EngineWatch,
 };
 use flotilla_resources::{
-    engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
+    engine_records::{Change, KindRecords, LogPosition, Record, Since, WriteError},
     ownership::{OwnerRule, Ownership},
     unreadable::UnreadableRecord,
     Message as OldMessage, MessageSpec, MessageStatus, ReadResourceObject, ResourceProvenance,
@@ -45,10 +45,13 @@ impl MessageRecords {
         Self { primitives, namespace }
     }
 
+    fn views(&self) -> Result<Views, String> {
+        Views::of(&self.primitives.service().store()).map_err(|error| error.to_string())
+    }
+
     /// The store's views as of now, this home's writes in them.
     fn viewed(&self) -> Result<ViewRead, String> {
-        let views = Views::of(&self.primitives.service().store()).map_err(|error| error.to_string())?;
-        views.read().map_err(|error| error.to_string())
+        self.views()?.read().map_err(|error| error.to_string())
     }
 
     fn namespace(&self) -> String {
@@ -150,11 +153,14 @@ impl KindRecords<OldMessage> for MessageRecords {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        Ok(match self.viewed()?.changed_since(&[Resource::<Message>::CODE], &position.homes) {
-            Ok(since) => Since::Changed {
-                names: since.changed.iter().filter_map(|identity| record_name(&identity.name)).collect(),
-                through: LogPosition::logged(since.through),
-            },
+        let views = self.views()?;
+        let read = views.read().map_err(|error| error.to_string())?;
+        let mut changes = Vec::new();
+        let reached = views.written_since(&read, &[Resource::<Message>::CODE], &position.homes, |home, entry| {
+            changes.extend(record_name(&entry.name).map(|name| Change { name, home: home.to_owned(), what: entry.what.into() }));
+        });
+        Ok(match reached.map_err(|error| error.to_string())? {
+            Ok(()) => Since::Changed { changes, through: LogPosition::logged(read.watermarks()) },
             Err(reason) => Since::Expired(reason),
         })
     }

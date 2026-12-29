@@ -16,10 +16,10 @@ use flotilla_engine_store::{
     views::{Found, ResourceLog, ViewRead, Views},
 };
 use flotilla_resources::{
-    engine_records::{LogPosition, Since},
+    engine_records::{Change, Happened, LogPosition, Since},
     unreadable::UnreadableRecord,
 };
-use flotilla_schema::{Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
+use flotilla_schema::{engine, Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleState, VanishCause},
@@ -573,25 +573,60 @@ pub(crate) fn resolved<'a, V>(held: &'a BTreeMap<(String, String), V>, home: &st
     names.into_iter().filter_map(|name| resolve(held, home, name).map(|(owner, held)| (name.as_str(), owner, held))).collect()
 }
 
-/// The resources of `kinds` the views changed since `position`, and each home's watermark they
-/// are read through; `Err` holds why they cannot be named.
-pub(crate) fn written_since(
-    read: &ViewRead,
-    kinds: &[KindCode],
-    position: &LogPosition,
-) -> Result<(Vec<Identity>, BTreeMap<String, u64>), String> {
-    read.changed_since(kinds, &position.homes).map(|since| (since.changed, since.through))
+/// What each home wrote about its resources since a position, and what the port read them with.
+pub(crate) struct Written {
+    /// The views the entries are read through.
+    pub(crate) read: ViewRead,
+    /// Each entry with its home, one home's in the order it wrote them.
+    pub(crate) entries: Vec<(String, engine::Written)>,
+    /// Each home's position the entries are read through.
+    pub(crate) through: BTreeMap<String, u64>,
 }
 
-/// What changed since `position` for a port whose records are its kinds' resources, each named
-/// as its resource.
-pub(crate) fn logged_since(read: &ViewRead, kinds: &[KindCode], position: &LogPosition) -> Since {
-    match written_since(read, kinds, position) {
-        Ok((changed, through)) => {
-            Since::Changed { names: changed.into_iter().map(|identity| identity.name).collect(), through: LogPosition::logged(through) }
-        }
-        Err(reason) => Since::Expired(reason),
+impl StoreReads {
+    /// What each home's log says of the resources of `kinds` since `position`; the inner `Err` holds
+    /// why it no longer says.
+    pub(crate) fn written_since(&self, kinds: &[KindCode], position: &LogPosition) -> Result<Result<Written, String>, String> {
+        let views = self.views().map_err(|error| error.to_string())?;
+        let read = views.read().map_err(|error| error.to_string())?;
+        let mut entries = Vec::new();
+        let reached = views.written_since(&read, kinds, &position.homes, |home, entry| entries.push((home.to_owned(), entry)));
+        Ok(reached.map_err(|error| error.to_string())?.map(|()| Written { entries, through: read.watermarks(), read }))
     }
+
+    /// What changed since `position` for a port whose records are its kind's resources, each named
+    /// as its resource.
+    pub(crate) fn logged_since(&self, kind: KindCode, position: &LogPosition) -> Result<Since, String> {
+        self.joined_since(&[kind], position, |_, _, _| Vec::new())
+    }
+
+    /// What changed since `position` for a port whose records are `kinds`' first's resources, each
+    /// named as its resource, read with the others': `joins` names the records a home's entry about
+    /// one of those others is read into.
+    pub(crate) fn joined_since(
+        &self,
+        kinds: &[KindCode],
+        position: &LogPosition,
+        joins: impl Fn(&ViewRead, &str, &engine::Written) -> Vec<Change>,
+    ) -> Result<Since, String> {
+        let Written { read, entries, through } = match self.written_since(kinds, position)? {
+            Ok(written) => written,
+            Err(reason) => return Ok(Since::Expired(reason)),
+        };
+        let mut changes = Vec::with_capacity(entries.len());
+        for (home, entry) in entries {
+            match Some(&entry.kind) == kinds.first() {
+                true => changes.push(Change { name: entry.name, home, what: entry.what.into() }),
+                false => changes.extend(joins(&read, &home, &entry)),
+            }
+        }
+        Ok(Since::Changed { changes, through: LogPosition::logged(through) })
+    }
+}
+
+/// `home`'s records named `names`, each read with a record that changed.
+pub(crate) fn joined(home: &str, names: impl IntoIterator<Item = String>) -> Vec<Change> {
+    names.into_iter().map(|name| Change { name, home: home.to_owned(), what: Happened::Joined }).collect()
 }
 
 pub(crate) fn view<K>(read: &Reading, found: Found<Resource<Lifecycle<K>>>) -> Result<View<K>, ReadError>

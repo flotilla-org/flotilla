@@ -24,17 +24,17 @@ use flotilla_engine_store::{
     StoreLog,
 };
 use flotilla_resources::{
-    engine_records::{LogPosition, Since, UnloggedJournal},
+    engine_records::{Change, Happened, LogPosition, Since, UnloggedJournal},
     manifest_roots::{refusal_evidence, refusals, removals, root_stall, ManifestRoots, PassReport, RootDeclaration, RootView},
     unreadable::UnreadableRecord,
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
-use flotilla_schema::{Kind, KindCode, Text, Timestamp};
+use flotilla_schema::{engine::What, Kind, KindCode, Text, Timestamp};
 use flotilla_state_machines::{Home, Resource, WriteError};
 
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 
-use super::reads::{written_since, StoreReads};
+use super::reads::{joined, StoreReads, Written};
 use crate::stored::manifest_root::{
     Act, Applied, DocumentName, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootEdge, RootRefusal, RootRequest,
     RootState, SourceFailed, Suspend, Unsuspend,
@@ -611,18 +611,31 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
         Ok(LogPosition { homes, unlogged: Some(locked(&self.unlogged).read()) })
     }
 
+    /// A root's record is its live generation. One opens once the one before it has ended, so an
+    /// opening creates the record; a generation's end takes the record away and is an edge of it, and
+    /// what happens to it after its end is not the record's.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let (changed, homes) = match written_since(&self.reads.viewed()?, &[ROOT], position) {
+        let Written { read, entries, through } = match self.reads.written_since(&[ROOT], position)? {
             Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
-        let unlogged = locked(&self.unlogged);
-        let mut names = match unlogged.since(position.unlogged.as_ref()) {
-            Ok(names) => names,
-            Err(reason) => return Ok(Since::Expired(reason)),
+        let mut changes: Vec<Change> = entries
+            .into_iter()
+            .filter(|(_, entry)| !matches!(entry.what, What::Delete | What::Expunge))
+            .map(|(home, entry)| Change { name: base(&entry.name).to_owned(), home, what: entry.what.into() })
+            .collect();
+        let changed: BTreeSet<(String, String)> = changes.iter().map(|change| (change.name.clone(), change.home.clone())).collect();
+        // One with an unreadable generation may still be live.
+        let ended = |(name, home): &(String, String)| {
+            live_roots(&read, Some(name)).is_ok_and(|live| live.iter().all(|root| *root.home != **home))
         };
-        names.extend(changed.iter().map(|identity| base(&identity.name).to_owned()));
-        Ok(Since::Changed { names, through: LogPosition { homes, unlogged: Some(unlogged.read()) } })
+        changes.extend(changed.into_iter().filter(ended).map(|(name, home)| Change { name, home, what: Happened::Deleted }));
+        let unlogged = locked(&self.unlogged);
+        match unlogged.since(position.unlogged.as_ref()) {
+            Ok(names) => changes.extend(joined(&self.home, names)),
+            Err(reason) => return Ok(Since::Expired(reason)),
+        }
+        Ok(Since::Changed { changes, through: LogPosition { homes: through, unlogged: Some(unlogged.read()) } })
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<RootRecord>, String> {

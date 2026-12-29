@@ -17,7 +17,7 @@ use flotilla_schema::{
     engine::DocumentSource,
     engine::{
         snapshot::{SnapshotDeleted, SnapshotDocument, SnapshotRecord, SnapshotTable},
-        Batch, Entry, EntryLog, FullCopy, History, LogError, LogStep, LogWrite, Logged, PageLimit, Saved, SnapshotPart, Started, What, Why,
+        Batch, Entry, EntryLog, FullCopy, History, LogError, LogStep, LogWrite, Logged, PageLimit, Saved, SnapshotPart, Started, What, Why, Written,
     },
     reads::{self, ReadShape},
     whole_log_topic, Cause, Cell, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash,
@@ -840,6 +840,27 @@ impl Read<'_> {
     /// snapshot.
     pub fn resume_floor(&mut self, home: &str) -> Result<u64, StoreError> {
         self.view().resume_floor(home)
+    }
+
+    /// What `home` wrote about its records of `kinds` after `after`, through `through`, in its
+    /// order. An expunge is left out where the record's delete is no longer after the cursor to be
+    /// read: the reader passed it, and the expunge changes nothing it can see.
+    pub fn written(&self, home: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, StoreError> {
+        let mut written = self.core.log.written(home, kinds, after, through)?;
+        let mut seen = BTreeSet::new();
+        // An expunge whose record has no earlier entry here: its delete is at or before the cursor,
+        // or was removed with the record's other entries, which raised the floor past the cursor.
+        let mut alone = BTreeSet::new();
+        for entry in &written {
+            if seen.insert((entry.kind, entry.name.as_str())) && entry.what == What::Expunge {
+                alone.insert(entry.position);
+            }
+        }
+        // The floor is read after the entries: entries removed between the two reads raised it.
+        if !alone.is_empty() && after >= self.view().resume_floor(home)? {
+            written.retain(|entry| !alone.contains(&entry.position));
+        }
+        Ok(written)
     }
 
     /// `home`'s entries after `after`, in its order, without their documents; at most `limit`.
