@@ -4017,6 +4017,7 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -5136,6 +5137,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde",
+ "tempfile",
 ]
 
 [[package]]
