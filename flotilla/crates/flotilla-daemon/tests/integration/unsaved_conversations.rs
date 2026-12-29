@@ -221,6 +221,49 @@ async fn a_vessel_lost_mid_conversation_is_told_as_that_crews_lost_end() {
     assert!(lost.sender.ends_with("/role:vessels"), "{lost:?}");
 }
 
+// Behaviour: the lost end of a conversation an earlier daemon had been shipping says that its start is
+// saved, though this daemon shipped none of it.
+#[tokio::test(start_paused = true)]
+async fn a_lost_end_says_that_what_an_earlier_daemon_shipped_is_saved() {
+    let agent = "turn_delay_ms = 3_600_000\n";
+    let daemon = TestDaemon::builder().agent(agent).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let environment = environment_of(&daemon, &convoy).await;
+    let daemon = daemon.restart().await;
+    // The restarted daemon follows the log again.
+    let follows = |row: &Row| row.get("bytes").and_then(serde_json::Value::as_u64).is_some_and(|bytes| bytes > 0);
+    daemon.wait_row("the log followed again", "session_logs", "", follows).await;
+
+    assert!(daemon.vendor().vanish(&environment));
+    let seen = told_during(&daemon, 10 * MINUTE).await;
+    let [lost] = seen.as_slice() else { panic!("told once: {seen:?}") };
+    assert!(lost.body.contains("is saved") && !lost.body.contains("None of it"), "{}", lost.body);
+}
+
+// Behaviour: a person told of a store that refuses a crew's log is told no more and no less while the
+// link to that crew's vessel drops and returns: the store refuses it all along.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_drops_leaves_what_is_told_of_a_store_as_it_is() {
+    let store = Arc::new(Store { held: InMemory::new(), refusing: AtomicBool::new(false) });
+    let logs = Arc::clone(&store) as Arc<dyn ObjectStore>;
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_logs_in(logs).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    store.refusing.store(true, Ordering::SeqCst);
+    send(&daemon, &convoy, "refused").await;
+    let once = told_once(&daemon, "the store refuses the log", |told| !told.is_empty()).await;
+
+    let environment = environment_of(&daemon, &convoy).await;
+    assert!(daemon.vendor().drop_link(&environment, true));
+    assert_eq!(told_during(&daemon, MINUTE).await, once, "while the link is down");
+    assert!(daemon.vendor().drop_link(&environment, false));
+    assert_eq!(told_during(&daemon, 5 * MINUTE).await, once, "once it is back");
+    assert_eq!(told(&daemon).await, once, "it is still told");
+}
+
 // Behaviour (#5668): a vessel lost while its crew rests, its conversation saved to the end, lost
 // nothing of it: no one is told anything of conversations.
 #[tokio::test(start_paused = true)]

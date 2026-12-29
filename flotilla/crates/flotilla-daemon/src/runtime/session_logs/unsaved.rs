@@ -160,12 +160,23 @@ pub(super) struct Hit {
     detail: Option<String>,
 }
 
-/// What a person reads once a crew's vessel was lost with the end of its conversation: what was
-/// saved of it, up to `saved`.
-pub(super) fn end_lost(saved: Option<chrono::DateTime<chrono::Utc>>, gone: &str) -> String {
+/// What the stores hold of a conversation cut short.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Saved {
+    Nothing,
+    /// Its start, last shipped at the time given where this daemon shipped it.
+    Start(Option<chrono::DateTime<chrono::Utc>>),
+}
+
+/// What a person reads once a crew's vessel was lost with the end of its conversation, of which
+/// `saved` is held.
+pub(super) fn end_lost(saved: Saved, gone: &str) -> String {
     let kept = match saved {
-        Some(at) => format!("What it said and did up to {} is saved; what came after is lost.", at.format("%Y-%m-%d %H:%M:%S UTC")),
-        None => "None of it was saved.".to_owned(),
+        Saved::Start(Some(at)) => {
+            format!("What it said and did up to {} is saved; what came after is lost.", at.format("%Y-%m-%d %H:%M:%S UTC"))
+        }
+        Saved::Start(None) => "What it said and did before that is saved.".to_owned(),
+        Saved::Nothing => "None of it was saved.".to_owned(),
     };
     format!("The end of this crew's conversation was lost with its vessel: {gone}.\n{kept}")
 }
