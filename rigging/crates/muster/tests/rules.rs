@@ -1122,6 +1122,59 @@ mod flows {
         assert_eq!(keeper.unsettled(&lab).count(), 0);
     }
 
+    /// The tablet's settlement can't cover what only james's named, of the side that lost.
+    #[test]
+    fn a_device_the_winning_side_approved_again_speaks_once_shown() {
+        for by in ["phone", "tablet"] {
+            let Lab { mut keeper, robert, james, lab, .. } = lab();
+            let sam = person(&mut keeper, "sam");
+            add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+            add_device(&mut keeper, &robert, "kiwi", "phone");
+            let rename = |called| RosterAction::RenamePerson { person: james.clone(), name: name(called) };
+            let signed = roster_change(&keeper, &lab, &robert, "phone", rename("jim")).expect("a draft");
+            keep(&mut keeper, signed);
+            let laptops = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+            let tablets = recover(&keeper, &robert, "kiwi code", "third", &["tablet"]).expect("a draft");
+            let laptops = keep(&mut keeper, laptops);
+            let tablets = keep(&mut keeper, tablets);
+            settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&laptops));
+            settle(&mut keeper, &lab, (&sam, "sam"), &robert, Some(&tablets));
+            add_device(&mut keeper, &robert, "tablet", "phone");
+            settle(&mut keeper, &lab, (&robert, by), &robert, None);
+            let signed = roster_change(&keeper, &lab, &robert, "phone", rename("jimmy")).expect("a draft");
+            let signed = keep(&mut keeper, signed);
+            assert_eq!(standing(&keeper, &lab, &signed), Standing::Counts);
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+        }
+    }
+
+    /// This keeper only had the laptop's side first. Nobody had chosen it, or kept what the thief did.
+    #[test]
+    fn choosing_the_side_a_keeper_had_first_ends_what_the_other_did() {
+        let Lab { mut keeper, robert: anna, james, lab, .. } = lab();
+        let (robert, sam) = (person(&mut keeper, "laptop0"), person(&mut keeper, "sam"));
+        add_person(&mut keeper, &lab, (&anna, "kiwi"), (&robert, "laptop0"), "rob");
+        let sam_in = add_person(&mut keeper, &lab, (&anna, "kiwi"), (&sam, "sam"), "sam");
+        let real = recover(&keeper, &robert, "laptop0 code", "second", &["laptop"]).expect("a draft");
+        let stolen = recover(&keeper, &robert, "laptop0 code", "stolen", &["thief"]).expect("a draft");
+        let real = keep(&mut keeper, real);
+        let stolen = keep(&mut keeper, stolen);
+        settle(&mut keeper, &lab, (&sam, "sam"), &robert, Some(&stolen));
+        let mallory = person(&mut keeper, "mallory");
+        add_person(&mut keeper, &lab, (&robert, "thief"), (&mallory, "mallory"), "mal");
+        keep(&mut keeper, raw_roster(&lab, &[&sam_in], &anna, "kiwi", RosterAction::RemovePerson { person: sam.clone() }));
+        assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+        assert!(keeper.unsettled(&lab).next().is_some());
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&real));
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+        for keeper in [&keeper, &late] {
+            assert_eq!(fleet_labels(keeper, &lab, &robert), ["laptop"]);
+            assert_eq!(keeper.member(&lab, &mallory), None);
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+        }
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {

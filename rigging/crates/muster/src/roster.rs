@@ -918,13 +918,18 @@ impl<'a> Rules<'a> {
         self.doubted.as_ref().is_some_and(came_by)
     }
 
-    /// Those of `about` that leave the word out, and that none of the later ones overrides. A
-    /// settlement overrides those it follows by keeping the word. One that leaves it out as well
-    /// only says so again: whether it counts must make no difference.
-    fn against(&self, place: usize, word: &Word, about: &Places, counts: &Places, might: &Places) -> impl Iterator<Item = &Settlement<'a>> {
+    /// Those of `about` that might count and leave the word out, and that none of `overriding`
+    /// follows. A settlement overrides those it follows, and then its own word goes.
+    fn against(
+        &self,
+        place: usize,
+        word: &Word,
+        about: &Places,
+        overriding: Places,
+        might: &Places,
+    ) -> impl Iterator<Item = &Settlement<'a>> {
         let mut against = about.and(might).without(&word.keeping);
         against.remove(place);
-        let overriding = about.and(counts).and(&word.keeping);
         let settlements = self.settlements.iter().filter(move |settlement| against.contains(settlement.place));
         settlements.filter(move |settlement| !settlement.followed_by.meets(&overriding))
     }
@@ -934,9 +939,12 @@ impl<'a> Rules<'a> {
             Part::Author => &self.roster.seen_listed,
             Part::Agreed => &self.roster.seen_agreed,
         };
+        // One that leaves the word out as well only says so again, and whether it counts must make no
+        // difference.
+        let keeping = word.about.and(counts).and(&word.keeping);
         (self.by_arrival && seen.contains(place) || word.about.and(&word.keeping).meets(counts))
             && !self.is_doubted(&word.who)
-            && self.against(place, word, &word.about, counts, might).next().is_none()
+            && self.against(place, word, &word.about, keeping, might).next().is_none()
     }
 
     /// Whether the device is on the list, and if it was gone for a time, whether it has been shown
@@ -958,7 +966,8 @@ impl<'a> Rules<'a> {
                 .get(&who.device)
                 .is_none_or(|approvals| self.settlements.iter().filter(shown).any(|settlement| settlement.as_of.upto.meets(approvals)))
         };
-        self.listed_on(who, counts, might).any(back) && self.against(place, word, &word.about_gone, counts, might).all(shown_after)
+        self.listed_on(who, counts, might).any(back)
+            && self.against(place, word, &word.about_gone, word.about_gone.and(counts), might).all(shown_after)
     }
 
     /// What each settlement of the person's list says of the change at `place`, signed by `who`.

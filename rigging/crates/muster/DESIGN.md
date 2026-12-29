@@ -373,8 +373,8 @@ differ.) Four things follow:
   People have to agree which it is, or start a new roster.
 - Nobody can settle a dispute if that would show they had been removed themselves, such as by someone
   whom the disputed person vouched for. Nor does a `Settle` bring round a keeper that goes by the
-  other side and had already heard that side remove its author. Another member has to settle, and if
-  there is none, the fleet starts a new roster.
+  other side and heard that side remove its author no later than the `Settle` itself. Another member
+  has to settle, and if there is none, the fleet starts a new roster.
 - Everyone's place goes back to the first person's. If they are removed and one of their devices is
   gone, a newcomer can't tell whether they or that device added the others. It believes the first
   person over those others, and once they settle, it reports nothing. Keepers that were there stay

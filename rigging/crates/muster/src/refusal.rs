@@ -92,7 +92,8 @@ pub enum Refusal {
     WouldNotCount,
     /// `left_out` is what it would keep after all, and `kept` what it was to keep that can't stand
     /// without that: because it follows some of it, or because an earlier settlement that does was
-    /// made without it. Either can be chosen; `kept` is empty if only `left_out` can.
+    /// made without it. Either can be tried, though something else may
+    /// still be in the way; `kept` is empty if only `left_out` can.
     #[error("what it keeps can't stand without changes it was to leave out: keep those too, or end what needs them")]
     KeepsAlso { left_out: Vec<ChangeId>, kept: Vec<ChangeId> },
     #[error("it would not leave the changes it is about as asked")]
