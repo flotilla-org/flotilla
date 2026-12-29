@@ -3,8 +3,13 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsStr,
+    fmt,
+    io::{self, ErrorKind},
+    os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use flotilla_core::in_process::{
@@ -25,73 +30,171 @@ use flotilla_test_support::TestDir;
 /// database and its write-ahead log are copied at one moment of the store: each commit is in the
 /// copy whole or not at all, and one whose caller has been told it is done is in it, since the
 /// caller is told after the commit. A write queued and not yet committed is lost, as a death loses it.
+///
+/// Nothing holds off the rest of what writes there: a command the daemon runs, such as the `git
+/// init` of its charter cache, or a blocking thread. So a copy is kept only if every file stood
+/// still while it was made, and is made again from the start otherwise (#5790).
 pub(crate) struct Disk(TestDir);
 
 /// The dummy fleet's own file, which no daemon writes: the fleet runs on when a daemon dies.
-fn is_the_fleets(name: &std::ffi::OsStr) -> bool {
+fn is_the_fleets(name: &OsStr) -> bool {
     name == STATE_FILE
 }
 
 /// SQLite's shared-memory index, which a process's end leaves meaningless: the next to open the
 /// store builds it from the write-ahead log.
-fn is_shared_memory(name: &std::ffi::OsStr) -> bool {
+fn is_shared_memory(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| name.strip_prefix(ENGINE_STORE) == Some("-shm"))
 }
 
+/// How long, in real time, the files may go on changing before a copy of them is given up.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Why the files could not be copied, and at which.
+#[derive(Debug)]
+struct Failure {
+    path: PathBuf,
+    why: Why,
+}
+
+#[derive(Debug)]
+enum Why {
+    /// It came, went or changed meanwhile.
+    Moved,
+    Io(io::Error),
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.why {
+            Why::Moved => write!(f, "{} changed meanwhile", self.path.display()),
+            Why::Io(error) => write!(f, "{}: {error}", self.path.display()),
+        }
+    }
+}
+
+/// Names the file an operation failed on.
+trait At<T> {
+    fn at(self, path: &Path) -> Result<T, Failure>;
+}
+
+impl<T> At<T> for io::Result<T> {
+    fn at(self, path: &Path) -> Result<T, Failure> {
+        self.map_err(|error| Failure { path: path.to_owned(), why: Why::Io(error) })
+    }
+}
+
 /// Copies `from`'s files into `to`, directories and links too; sockets end with their process.
-fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&std::ffi::OsStr) -> bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let (name, kind) = (entry.file_name(), entry.file_type()?);
+fn copy_tree(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> Result<(), Failure> {
+    std::fs::create_dir_all(to).at(to)?;
+    for entry in std::fs::read_dir(from).at(from)? {
+        let entry = entry.at(from)?;
+        let (name, source) = (entry.file_name(), entry.path());
         if leaving(&name) {
             continue;
         }
-        let (source, target) = (entry.path(), to.join(&name));
+        let (kind, target) = (entry.file_type().at(&source)?, to.join(&name));
         if kind.is_dir() {
             copy_tree(&source, &target, leaving)?;
         } else if kind.is_symlink() {
-            std::os::unix::fs::symlink(std::fs::read_link(&source)?, &target)?;
+            let link = std::fs::read_link(&source).at(&source)?;
+            std::os::unix::fs::symlink(link, &target).at(&target)?;
         } else if kind.is_file() {
             // Keeps the file's mode, as a private key file's reader checks it.
-            std::fs::copy(&source, &target)?;
+            std::fs::copy(&source, &target).at(&source)?;
         }
     }
-    let mode = std::fs::metadata(from)?.permissions();
-    std::fs::set_permissions(to, mode)
+    let mode = std::fs::metadata(from).at(from)?.permissions();
+    std::fs::set_permissions(to, mode).at(to)
+}
+
+/// What changes about a file when it is written or replaced: its inode, length, and times of
+/// modification and change.
+type Stamp = (u64, u64, (i64, i64), (i64, i64));
+
+/// Adds the stamp of `path`, and of every file below it, to `stamps`.
+fn stamp_tree(path: &Path, leaving: &dyn Fn(&OsStr) -> bool, stamps: &mut BTreeMap<PathBuf, Stamp>) -> Result<(), Failure> {
+    let of = std::fs::symlink_metadata(path).at(path)?;
+    stamps.insert(path.to_owned(), (of.ino(), of.len(), (of.mtime(), of.mtime_nsec()), (of.ctime(), of.ctime_nsec())));
+    if of.is_dir() {
+        for entry in std::fs::read_dir(path).at(path)? {
+            let entry = entry.at(path)?;
+            if !leaving(&entry.file_name()) {
+                stamp_tree(&entry.path(), leaving, stamps)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Copies `from`'s files into `to` as they were at one moment, or says which moved meanwhile.
+fn copy_moment(from: &Path, to: &Path, leaving: &dyn Fn(&OsStr) -> bool) -> Result<(), Failure> {
+    let stamps = || {
+        let mut stamps = BTreeMap::new();
+        stamp_tree(from, leaving, &mut stamps).map(|()| stamps)
+    };
+    let copy = || {
+        let before = stamps()?;
+        copy_tree(from, to, leaving)?;
+        let after = stamps()?;
+        let moved = before.keys().chain(after.keys()).find(|path| before.get(*path) != after.get(*path));
+        moved.map_or(Ok(()), |path| Err(Failure { path: path.clone(), why: Why::Moved }))
+    };
+    copy().map_err(|failure| match failure.why {
+        // Listed, and gone when it was reached.
+        Why::Io(error) if error.kind() == ErrorKind::NotFound && failure.path.starts_with(from) => {
+            Failure { path: failure.path, why: Why::Moved }
+        }
+        why => Failure { path: failure.path, why },
+    })
+}
+
+/// Makes `copy` until nothing moved meanwhile, for as long as `patience`; another failure is final.
+fn until_still<T>(patience: Duration, mut copy: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
+    // Real time: what moves the files is outside the test's virtual time.
+    let started = Instant::now();
+    loop {
+        match copy() {
+            Err(Failure { why: Why::Moved, .. }) if started.elapsed() < patience => std::thread::sleep(Duration::from_millis(1)),
+            done => return done,
+        }
+    }
 }
 
 impl Disk {
     /// The files under `config` now, `service`'s store among them. Called on the runtime's
     /// thread, it is one moment for the daemon's async work too, none of which runs meanwhile.
     pub(crate) fn copy(service: &Service, config: &Path) -> Self {
-        let copy = TestDir::new().expect("a directory for the copy");
-        let leaving = |name: &std::ffi::OsStr| is_the_fleets(name) || is_shared_memory(name);
-        service
-            .with_reader(|store| Ok(store.between_commits(|| copy_tree(config, copy.path(), &leaving))))
-            .expect("the store")
-            .unwrap_or_else(|error| panic!("copy {}: {error}", config.display()));
-        Self(copy)
+        let leaving = |name: &OsStr| is_the_fleets(name) || is_shared_memory(name);
+        until_still(PATIENCE, || {
+            let copy = TestDir::new().expect("a directory for the copy");
+            service
+                .with_reader(|store| Ok(store.between_commits(|| copy_moment(config, copy.path(), &leaving))))
+                .expect("the store")
+                .map(|()| Self(copy))
+        })
+        .unwrap_or_else(|failure| panic!("copy {}: {failure}", config.display()))
     }
 
     /// Makes `config` hold this copy and nothing written there since, but the fleet's own file.
     /// Whatever wrote there must have ended.
     pub(crate) fn put_back(self, config: &Path) {
-        let replace = || -> std::io::Result<()> {
-            for entry in std::fs::read_dir(config)? {
-                let entry = entry?;
+        let replace = || -> Result<(), Failure> {
+            for entry in std::fs::read_dir(config).at(config)? {
+                let entry = entry.at(config)?;
+                let path = entry.path();
                 if is_the_fleets(&entry.file_name()) {
                     continue;
                 }
-                if entry.file_type()?.is_dir() {
-                    std::fs::remove_dir_all(entry.path())?;
+                if entry.file_type().at(&path)?.is_dir() {
+                    std::fs::remove_dir_all(&path).at(&path)?;
                 } else {
-                    std::fs::remove_file(entry.path())?;
+                    std::fs::remove_file(&path).at(&path)?;
                 }
             }
             copy_tree(self.0.path(), config, &|_| false)
         };
-        replace().unwrap_or_else(|error| panic!("put back {}: {error}", config.display()));
+        replace().unwrap_or_else(|failure| panic!("put back {}: {failure}", config.display()));
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -251,5 +354,85 @@ impl Drop for Ending {
         if let Some(daemon) = self.daemon.take().filter(|_| !std::thread::panicking()) {
             self.check(&daemon);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// A copy of `from`, with `meanwhile` run each time a listing meets `name`, given how many
+    /// times it has been met: a copy lists the files, copies them and lists them again.
+    fn copy_while(from: &TestDir, name: &str, patience: Duration, meanwhile: impl Fn(u32)) -> Result<TestDir, Failure> {
+        let met = Cell::new(0);
+        let leaving = |listed: &OsStr| {
+            if listed == name {
+                met.set(met.get() + 1);
+                meanwhile(met.get());
+            }
+            false
+        };
+        until_still(patience, || {
+            let copy = TestDir::new().expect("a directory for the copy");
+            copy_moment(from.path(), copy.path(), &leaving).map(|()| copy)
+        })
+    }
+
+    fn write(dir: &TestDir, name: &str, contents: &str) {
+        std::fs::write(dir.path().join(name), contents).expect("write");
+    }
+
+    fn read(dir: &TestDir, name: &str) -> Option<String> {
+        std::fs::read_to_string(dir.path().join(name)).ok()
+    }
+
+    // Behaviour (#5790): a lock file `git init` renames into place between its listing and its
+    // copy leaves a copy of the files as they are after that, not a failure.
+    #[test]
+    fn a_file_renamed_once_listed_is_copied_under_its_new_name() {
+        let from = TestDir::new().expect("tempdir");
+        write(&from, "config", "old");
+        write(&from, "config.lock", "new");
+        let copy = copy_while(&from, "config.lock", PATIENCE, |met| {
+            if met == 2 {
+                std::fs::rename(from.path().join("config.lock"), from.path().join("config")).expect("rename");
+            }
+        })
+        .expect("a copy");
+        assert_eq!((read(&copy, "config").as_deref(), read(&copy, "config.lock")), (Some("new"), None));
+    }
+
+    // Behaviour (#5790): files written during a copy are all copied as they were at one moment.
+    #[test]
+    fn files_written_during_a_copy_are_copied_together() {
+        let from = TestDir::new().expect("tempdir");
+        for name in ["one", "two"] {
+            write(&from, name, "before");
+        }
+        // Between the copies of the two, whichever is listed first.
+        for name in ["one", "two"] {
+            let copy = copy_while(&from, name, PATIENCE, |met| {
+                if met == 2 {
+                    write(&from, "one", &format!("after {name}"));
+                    write(&from, "two", &format!("after {name}"));
+                }
+            })
+            .expect("a copy");
+            let after = format!("after {name}");
+            assert_eq!((read(&copy, "one"), read(&copy, "two")), (Some(after.clone()), Some(after)));
+        }
+    }
+
+    // Behaviour (#5790): files that never stand still end the copy, naming one that moved.
+    #[test]
+    fn a_file_that_never_stands_still_is_named() {
+        let from = TestDir::new().expect("tempdir");
+        write(&from, "busy", "");
+        let failure = copy_while(&from, "busy", Duration::from_millis(20), |met| write(&from, "busy", &"x".repeat(met as usize)))
+            .err()
+            .expect("no copy");
+        assert_eq!(failure.to_string(), format!("{} changed meanwhile", from.path().join("busy").display()));
     }
 }
