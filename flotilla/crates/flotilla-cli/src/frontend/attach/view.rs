@@ -1,7 +1,8 @@
 //! The terminal viewer: the client its facet's recipe names, opened on this host's Tender
 //! Binding of the publication the facet's endpoint names. Drops reconnect to the same facet after
-//! a backoff, the one clock here, or as soon as a Binding where nothing answered is served again, and a daemon or Tender that cannot be reached is reached again
-//! after it; the facet ending, seen through the tables' watches, stops it.
+//! a backoff, the one clock here, and a daemon or Tender that cannot be reached is reached again
+//! after it; a Binding where nothing answers is looked at again after it too, or as soon as its
+//! socket is bound afresh. The facet ending, seen through the tables' watches, stops it.
 
 use std::{
     cell::RefCell,
@@ -156,11 +157,12 @@ pub async fn view(
                 return Ok(Ended::Exited(status));
             }
             notes.say(Note::Reconnecting(&facet));
-            if let Some(why) = reopening(&mut tables, &mut facet, &notes, retry.after(opened)).await? {
-                match follows(attach, why, &notes) {
+            tokio::select! {
+                () = tokio::time::sleep(retry.after(opened)) => {}
+                why = facet_end(&mut tables, &mut facet, &notes) => match follows(attach, why?, &notes) {
                     Some(ended) => return Ok(ended),
                     None => continue 'select,
-                }
+                },
             }
         }
     }
@@ -261,28 +263,6 @@ async fn unopened_end(tables: &mut Tables, facet: &mut Facet, notes: &Notes<'_, 
     }
 }
 
-/// Waits to open `facet` again after its connection dropped: for `wait`, and for its environment to
-/// be taken back while the tables say that it is not, saying so. Says why if the facet ends first.
-async fn reopening(tables: &mut Tables, facet: &mut Facet, notes: &Notes<'_, '_>, wait: Duration) -> Result<Option<String>, String> {
-    let mut waited = std::pin::pin!(tokio::time::sleep(wait));
-    let mut said = None;
-    loop {
-        if let Some(why) = ended(tables, facet) {
-            return Ok(Some(why));
-        }
-        let why = unadopted(tables, facet);
-        if let Some(why) = why.as_ref().filter(|_| why != said) {
-            notes.say(Note::Unadopted(why));
-        }
-        let adopted = why.is_none();
-        said = why;
-        tokio::select! {
-            () = &mut waited, if adopted => return Ok(None),
-            changed = changed(tables, notes) => changed?,
-        }
-    }
-}
-
 /// This host's Tender, through its control API.
 struct Tender {
     runtime: PathBuf,
@@ -318,57 +298,89 @@ impl Tender {
             let event = line.map(read).transpose().map_err(|error| Failure::Refused(format!("Tender's change feed: {error}")))?;
             Ok(event.map(|event| (event, lines)))
         });
-        binding_of(facet, events, notes).await
+        binding_of(facet, events, answers, notes).await
+    }
+}
+
+/// Whether what serves the terminal answers at `endpoint`, with anything: every publication a facet
+/// names speaks HTTP. A connection alone does not tell, as what forwards a vessel's sockets takes
+/// connections, and drops them, before it reaches the vessel.
+async fn answers(endpoint: PathBuf) -> Result<(), String> {
+    match get(connect(&endpoint).await?, "terminal", "/", "*/*").await {
+        Ok(_) | Err(Failure::Refused(_)) => Ok(()),
+        Err(Failure::Unreachable(why)) => Err(why),
     }
 }
 
 /// The local endpoint of the Binding `facet`'s endpoint names, once Tender's `events` tell it is
-/// available and something answers there: it may lead straight to a socket flotillad forwards from
-/// a vessel, which goes with flotillad unknown to Tender (#5575). That is looked at again once the
-/// socket is bound, at each event, and after the backoff. Once the reason for none has been the same
-/// for [`UNBOUND_GRACE`], it is said.
-async fn binding_of(facet: &Facet, events: impl Stream<Item = Result<Event, Failure>>, notes: &Notes<'_, '_>) -> Result<PathBuf, Failure> {
+/// available and it `answers`: it may lead straight to a socket flotillad forwards from a vessel,
+/// which goes with flotillad unknown to Tender. Once the reason for none has been the same for
+/// [`UNBOUND_GRACE`], it is said.
+async fn binding_of(
+    facet: &Facet,
+    events: impl Stream<Item = Result<Event, Failure>>,
+    answers: impl AsyncFn(PathBuf) -> Result<(), String>,
+    notes: &Notes<'_, '_>,
+) -> Result<PathBuf, Failure> {
     let name = facet.field("name").ok_or_else(|| Failure::Refused(format!("{} names no publication", facet.address)))?;
     let mut awaited = Awaited::new(name, facet.field("scope"), facet.field("host"));
     let mut events = std::pin::pin!(events);
     let (mut unbound, mut since, mut said) = (None, tokio::time::Instant::now(), false);
-    let (mut socket, mut looks) = (SocketWatch::new(), 0);
+    // Why the last look at the endpoint found nothing.
+    let silence = RefCell::new(None);
     loop {
         let endpoint = awaited.endpoint();
-        let now = match &endpoint {
-            Some(endpoint) => {
-                socket.arm(endpoint);
-                if connect(endpoint).await.is_ok() {
-                    return Ok(endpoint.clone());
+        let mut answered = std::pin::pin!(answered(endpoint.as_ref(), &answers, &silence));
+        // The look goes on through whatever leaves the endpoint as it is.
+        while awaited.endpoint() == endpoint {
+            let now = awaited.unbound();
+            if now != unbound {
+                (unbound, since, said) = (now, tokio::time::Instant::now(), false);
+            }
+            let event = tokio::select! {
+                biased;
+                endpoint = &mut answered => return Ok(endpoint),
+                () = tokio::time::sleep_until(since + UNBOUND_GRACE), if unbound.is_some() && !said => {
+                    let mut why = unbound.clone().unwrap_or_default();
+                    if let Some(silence) = silence.borrow().as_ref().filter(|_| endpoint.is_some()) {
+                        why = format!("{why} ({silence})");
+                    }
+                    notes.say(Note::Unbound(facet, &why));
+                    said = true;
+                    continue;
                 }
-                Some(awaited.unanswered())
-            }
-            None => {
-                looks = 0;
-                awaited.unbound()
-            }
-        };
-        if now != unbound {
-            (unbound, since, said) = (now, tokio::time::Instant::now(), false);
+                event = events.next() => event,
+            };
+            let Some(event) = event.transpose()? else {
+                return Err(Failure::Unreachable(format!("Tender stopped before {name} of {} was available", facet.address)));
+            };
+            awaited.receive(event);
         }
-        let event = tokio::select! {
-            biased;
-            () = tokio::time::sleep_until(since + UNBOUND_GRACE), if unbound.is_some() && !said => {
-                notes.say(Note::Unbound(facet, unbound.as_deref().unwrap_or_default()));
-                said = true;
-                continue;
-            }
-            event = events.next() => event,
-            () = socket.bound(), if endpoint.is_some() => continue,
-            () = tokio::time::sleep(backoff(looks + 1)), if endpoint.is_some() => {
-                looks += 1;
-                continue;
-            }
+    }
+}
+
+/// `endpoint` once it `answers`, looked at again once its socket is bound and after the backoff;
+/// never without one. `silence` keeps why the last look found nothing.
+async fn answered(
+    endpoint: Option<&PathBuf>,
+    answers: &impl AsyncFn(PathBuf) -> Result<(), String>,
+    silence: &RefCell<Option<String>>,
+) -> PathBuf {
+    let Some(endpoint) = endpoint else { return std::future::pending().await };
+    silence.take();
+    let mut socket = SocketWatch::new();
+    let mut looks = 0;
+    loop {
+        socket.arm(endpoint);
+        match answers(endpoint.clone()).await {
+            Ok(()) => return endpoint.clone(),
+            Err(why) => silence.replace(Some(why)),
         };
-        let Some(event) = event.transpose()? else {
-            return Err(Failure::Unreachable(format!("Tender stopped before {name} of {} was available", facet.address)));
-        };
-        awaited.receive(event);
+        looks += 1;
+        tokio::select! {
+            () = socket.bound() => {}
+            () = tokio::time::sleep(backoff(looks)) => {}
+        }
     }
 }
 
@@ -446,17 +458,8 @@ impl<'a> Awaited<'a> {
         matches!(binding.state, BindingState::Available { .. }).then(|| binding.local_endpoint.clone())
     }
 
-    /// Why an available Binding opens nothing while its endpoint refuses connections.
-    fn unanswered(&self) -> String {
-        format!(
-            "nothing answers at this host's Binding of `{}` of `{}`, as while the flotillad that serves it restarts; \
-             `flotilla host list` shows whether the terminal's host reports why",
-            self.name,
-            self.scope().unwrap_or_default()
-        )
-    }
-
-    /// Why there is no endpoint, as far as this host's Tender tells; none until it has told all.
+    /// Why the terminal cannot be opened yet, as far as this host's Tender tells; none until it has
+    /// told all. At an available Binding, that nothing has answered there.
     fn unbound(&self) -> Option<String> {
         if !self.current {
             return None;
@@ -479,7 +482,7 @@ impl<'a> Awaited<'a> {
             });
         };
         let state = match &binding.state {
-            BindingState::Available { .. } => return None,
+            BindingState::Available { .. } => "is available, but nothing answers there, as while the flotillad that serves it restarts",
             BindingState::Revoked => "is revoked: it no longer admits this machine",
             BindingState::Unavailable { reason: UnavailableReason::PublisherUnavailable, .. } => "is unavailable: its publisher went away",
             BindingState::Unavailable { reason: UnavailableReason::Withdrawn, .. } => "is unavailable: its publisher withdrew it",
@@ -651,16 +654,11 @@ mod tests {
     }
 
     /// Waits for the Binding of `cleat/default` of `vessel/v` while Tender tells `events`, each
-    /// after so many seconds, and something answers there: what was said, and at which second.
-    async fn said_while(events: Vec<(u64, Event)>) -> Vec<(u64, String)> {
+    /// after so many seconds, and something answers there from second `answers_at`: what was said, and
+    /// at which second.
+    async fn said_while(events: Vec<(u64, Event)>, answers_at: u64) -> Vec<(u64, String)> {
         let mut facet = Selection::new("coder").expect("a reference").select(&tables()).expect("one facet");
         facet.endpoint = [("name", "cleat/default"), ("scope", "vessel/v")].map(|(field, value)| (field.to_owned(), json!(value))).into();
-        let dir = tempfile::tempdir().expect("a directory");
-        #[cfg(unix)]
-        let endpoint = dir.path().join("here");
-        #[cfg(windows)]
-        let endpoint = PathBuf::from(format!(r"\\.\pipe\{}", dir.path().file_name().expect("a name").to_string_lossy()));
-        let _listener = rigging_stream::local::LocalListener::bind(&endpoint).expect("what the Binding leads to");
         let started = tokio::time::Instant::now();
         let mut said = Vec::new();
         let mut note = |note: Note<'_>| {
@@ -668,17 +666,15 @@ mod tests {
                 said.push((started.elapsed().as_secs(), why.to_owned()));
             }
         };
-        let events = futures::stream::iter(events).then(|(after, mut event)| {
-            if let Event::Binding { binding } = &mut event {
-                binding.local_endpoint.clone_from(&endpoint);
-            }
-            async move {
-                tokio::time::sleep(Duration::from_secs(after)).await;
-                Ok(event)
-            }
+        let events = futures::stream::iter(events).then(|(after, event)| async move {
+            tokio::time::sleep(Duration::from_secs(after)).await;
+            Ok(event)
         });
-        let bound = binding_of(&facet, events, &Notes(RefCell::new(&mut note))).await;
-        assert_eq!(bound, Ok(endpoint));
+        // Tender's feed stays open.
+        let events = events.chain(futures::stream::pending());
+        let answers = async |_| if started.elapsed().as_secs() < answers_at { Err("refused".to_owned()) } else { Ok(()) };
+        let bound = binding_of(&facet, events, answers, &Notes(RefCell::new(&mut note))).await;
+        assert_eq!(bound, Ok("/here".into()));
         said
     }
 
@@ -692,7 +688,7 @@ mod tests {
             (4, unavailable(UnavailableReason::RouteUnavailable)),
             (4, available()),
         ];
-        assert_eq!(said_while(steps).await, []);
+        assert_eq!(said_while(steps, 0).await, []);
     }
 
     // A longer wait says why once it has lasted, as this host's Tender tells it, and again only when
@@ -706,11 +702,41 @@ mod tests {
             (60, binding(BindingState::Revoked)),
             (60, available()),
         ];
-        let said = said_while(steps).await;
+        let said = said_while(steps, 0).await;
         let expected = [(5, "has no Binding"), (65, "no route reaches"), (185, "is revoked")];
         assert_eq!(said.len(), expected.len(), "{said:?}");
         for ((at, why), (second, telling)) in said.iter().zip(expected) {
             assert!(*at == second && why.contains(telling) && why.contains("`flotilla host list`"), "{at}: {why}");
         }
+    }
+
+    // An available Binding where nothing answers is waited for too: why is said once, whatever else
+    // Tender tells meanwhile, and it opens once something answers.
+    #[tokio::test(start_paused = true)]
+    async fn a_binding_where_nothing_answers_is_waited_for_and_said_once() {
+        let said = said_while(vec![(0, available()), (0, Event::Current), (8, available())], 60).await;
+        let [(5, why)] = &said[..] else { panic!("{said:?}") };
+        assert!(why.contains("nothing answers") && why.contains("(refused)"), "{why}");
+    }
+
+    // What takes a connection and drops it, as a forward does before it reaches its vessel, does not
+    // answer; what refuses the request does.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_connection_dropped_unanswered_is_no_answer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = tempfile::tempdir_in("/tmp").expect("a directory");
+        let endpoint = dir.path().join("s");
+        let listener = tokio::net::UnixListener::bind(&endpoint).expect("the forward");
+        let serving = async {
+            drop(listener.accept().await.expect("the first look"));
+            let (mut stream, _) = listener.accept().await.expect("the second look");
+            let _ = stream.read(&mut [0; 1024]).await.expect("its request");
+            stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await.expect("a refusal");
+            stream
+        };
+        let looking = async { (answers(endpoint.clone()).await, answers(endpoint.clone()).await) };
+        let ((first, second), _stream) = tokio::join!(looking, serving);
+        assert!(first.is_err() && second.is_ok(), "{first:?} {second:?}");
     }
 }

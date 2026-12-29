@@ -1,9 +1,8 @@
 //! When a Binding's socket may answer again: whatever serves it binds it afresh as it starts.
 
 use std::{
-    ffi::OsString,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::Arc,
 };
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
@@ -13,43 +12,37 @@ use tokio::sync::Notify;
 /// be watched, such as a Windows pipe, is never told of: the caller's clock covers it.
 pub(super) struct SocketWatch {
     woken: Arc<Notify>,
-    /// The name of the socket in the directory watched.
-    name: Arc<Mutex<Option<OsString>>>,
     watcher: Option<RecommendedWatcher>,
     watching: Option<PathBuf>,
 }
 
 impl SocketWatch {
     pub(super) fn new() -> Self {
-        let (woken, name) = (Arc::new(Notify::new()), Arc::new(Mutex::new(None::<OsString>)));
-        let (wake, named) = (Arc::clone(&woken), Arc::clone(&name));
+        let woken = Arc::new(Notify::new());
+        let wake = Arc::clone(&woken);
+        // Any change there wakes a look, whatever it names: kqueue may name another entry than the
+        // one that changed, and an error may hide a change.
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let named = named.lock().unwrap_or_else(PoisonError::into_inner);
-            let bound = |event: notify::Event| {
-                !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|path| path.file_name() == named.as_deref())
-            };
-            // An error may hide a change, so it wakes a look too.
-            if event.map_or(true, bound) {
+            if !event.is_ok_and(|event| matches!(event.kind, EventKind::Access(_))) {
                 wake.notify_one();
             }
         });
-        Self { woken, name, watcher: watcher.ok(), watching: None }
+        Self { woken, watcher: watcher.ok(), watching: None }
     }
 
     /// Watches the socket `endpoint` leads to: called before each look at it, so that none bound
     /// after the look is missed. A Binding of this host's own publication is a link to its socket.
     pub(super) fn arm(&mut self, endpoint: &Path) {
         let socket = std::fs::read_link(endpoint).unwrap_or_else(|_| endpoint.to_owned());
-        if self.watching.as_ref() == Some(&socket) {
+        let (Some(watcher), Some(directory)) = (self.watcher.as_mut(), socket.parent()) else { return };
+        if self.watching.as_deref() == Some(directory) {
             return;
         }
-        let (Some(watcher), Some(directory)) = (self.watcher.as_mut(), socket.parent()) else { return };
-        if let Some(earlier) = self.watching.take().as_deref().and_then(Path::parent) {
-            let _ = watcher.unwatch(earlier);
+        if let Some(earlier) = self.watching.take() {
+            let _ = watcher.unwatch(&earlier);
         }
-        *self.name.lock().unwrap_or_else(PoisonError::into_inner) = socket.file_name().map(ToOwned::to_owned);
         if watcher.watch(directory, RecursiveMode::NonRecursive).is_ok() {
-            self.watching = Some(socket);
+            self.watching = Some(directory.to_owned());
         }
     }
 

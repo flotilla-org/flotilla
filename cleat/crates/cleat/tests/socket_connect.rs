@@ -34,7 +34,7 @@ fn no_local_state(directory: &Path) {
 // Each command must fail at the socket boundary without consulting invalid
 // ambient coordinates or spawning a replacement daemon. What forwards the
 // socket may be restarting, so an attachment is told that a fresh connect could
-// reach the session (flotilla-org/flotilla#5575).
+// reach the session.
 #[test]
 fn unavailable_socket_never_spawns_or_creates_runtime() {
     for verb in ["attach", "watch", "packets"] {
