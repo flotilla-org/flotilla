@@ -11,7 +11,7 @@
 //! - each resource's next try on the injected clock: one deadline for the kind, never an
 //!   interval;
 //! - the resources waiting on a home they could not reach, touched when that home's front door
-//!   changes, as this host's Tender tells it ([`DoorChanges`]);
+//!   changes or its daemon starts again behind it ([`DoorChanges`]);
 //! - the resources waiting on a record, such as a request to another role, touched at its next
 //!   commit (#4800);
 //! - the wakes its policy is given from outside the log, such as a provider's pushed facts.
@@ -126,8 +126,10 @@ pub struct Runner<D, N = String> {
 /// Called with a home whose front door changed; listeners must not block.
 pub type DoorListener = dyn Fn(&str) + Send + Sync;
 
-/// The homes whose front door changed, as this host's Tender tells them: a Binding of the door
-/// appearing, changing state or going. A try that never reached a home waits for this, not for time.
+/// The homes whose front door changed: as this host's Tender tells them, a Binding of the door
+/// appearing, changing state or going, and as this host's follower of the home's log tells them,
+/// another run of the home's daemon answering at a door whose Binding never changed. A try that
+/// never reached a home waits for this, not for time.
 #[derive(Clone, Default)]
 pub struct DoorChanges(Arc<std::sync::Mutex<Vec<std::sync::Weak<DoorListener>>>>);
 
