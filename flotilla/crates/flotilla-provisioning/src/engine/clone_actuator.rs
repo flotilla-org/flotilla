@@ -21,16 +21,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_resources::{remote_condition_type, remote_host};
 use flotilla_schema::{read::EngineRead, Address, Identity, Kind, KindCode, Text};
-use flotilla_state_machines::{
-    machines::lifecycle::{Lifecycle, LifecycleLabel},
-    Cause, CauseCategory, Resource,
-};
+use flotilla_state_machines::{machines::lifecycle::Lifecycle, Cause, CauseCategory, Resource};
 
 use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::host_provider,
+    environment_actuator::{environment_realised, host_provider},
     launch_log::StagedFacts,
-    reads::{backing_of, label_of, ReadError, Reading, StoreReads},
+    reads::{backing_of, ReadError, Reading, StoreReads},
 };
 use crate::{
     reconcilers::CloneRuntime,
@@ -212,8 +209,7 @@ where
 
     fn usability(&self, read: &Reading, request: &CloneRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
+        let realised = environment_realised(read, environment)?;
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,

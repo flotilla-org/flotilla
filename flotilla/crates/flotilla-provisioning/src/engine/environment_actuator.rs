@@ -88,15 +88,15 @@ pub struct EnvironmentActuator<R> {
     launch: Arc<dyn LaunchEnvironment>,
 }
 
-/// The lifecycle label of the newest launch of `name` at `home`.
-pub(crate) fn latest_label_of<K>(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<LifecycleLabel>, Unread>
+/// The newest launch of `name` at `home`, and its lifecycle label.
+pub(crate) fn latest_label_of<K>(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<(Identity, LifecycleLabel)>, Unread>
 where
     K: crate::stored::Launches + LiveKind,
 {
     for launch in read.walk_down(K::by_launch(name))? {
         let launch = launch?;
         if launch.home() == home {
-            return Ok(Some(launch.get(K::STATE)?));
+            return Ok(Some((launch.identity(), launch.get(K::STATE)?)));
         }
     }
     Ok(None)
@@ -111,10 +111,18 @@ where
     K: LiveKind,
     Resource<Lifecycle<K>>: Kind,
 {
+    let record = Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() };
+    read.readable(&record)?;
     match label_of::<K>(&read.in_place(), name, home)? {
         Some(label) => Ok(!label.live()),
-        None => read.archived(&Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() }),
+        None => read.archived(&record),
     }
+}
+
+/// Whether `environment` is realised, so that what is made in it can be.
+pub(crate) fn environment_realised(read: &Reading, environment: &Ref<Resource<Lifecycle<EnvironmentKind>>>) -> Result<bool, ReadError> {
+    read.readable(&environment.identity())?;
+    Ok(label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised))
 }
 
 impl<R> EnvironmentActuator<R> {
@@ -353,8 +361,9 @@ where
         if let Some(build) = &request.image_build {
             // A build still being made holds the launch; a finished one, built or not, lets it run.
             // The build's newest launch is read: an operator's retry launches it again.
-            let building = latest_label_of::<ImageBuildKind>(&read.in_place(), &build.name, &build.home)?
-                .is_none_or(|label| label == LifecycleLabel::Requested);
+            let newest = latest_label_of::<ImageBuildKind>(&read.in_place(), &build.name, &build.home)?;
+            newest.as_ref().map_or(Ok(()), |(launch, _)| read.readable(launch))?;
+            let building = newest.is_none_or(|(_, label)| label == LifecycleLabel::Requested);
             facts.push(Usability {
                 fact: Identity { kind: IMAGE_BUILD, name: build.name.to_string(), home: build.home.to_string() },
                 usable: !building,
