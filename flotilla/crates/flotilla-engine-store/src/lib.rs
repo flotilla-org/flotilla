@@ -611,7 +611,21 @@ impl StoreLog {
 pub struct MessageLog {
     inner: StoreLog,
     subject: std::sync::Mutex<Subject>,
+    /// The convoy launch at this home the next create is refused for once it has ended.
+    while_open: std::sync::Mutex<Option<String>>,
 }
+
+/// A create refused because the convoy it tells of had ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConvoyEnded;
+
+impl std::fmt::Display for ConvoyEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the convoy it tells of has ended")
+    }
+}
+
+impl std::error::Error for ConvoyEnded {}
 
 #[derive(Clone, Default)]
 struct Subject {
@@ -623,7 +637,11 @@ struct Subject {
 
 impl Clone for MessageLog {
     fn clone(&self) -> Self {
-        Self { inner: self.inner.clone(), subject: std::sync::Mutex::new(self.subject().clone()) }
+        Self {
+            inner: self.inner.clone(),
+            subject: std::sync::Mutex::new(self.subject().clone()),
+            while_open: std::sync::Mutex::new(self.while_open().clone()),
+        }
     }
 }
 
@@ -663,7 +681,17 @@ impl std::ops::Deref for MessageLog {
 
 impl MessageLog {
     pub fn new(store: Arc<StoreHandle>) -> Self {
-        Self { inner: StoreLog::new(store), subject: std::sync::Mutex::default() }
+        Self { inner: StoreLog::new(store), subject: std::sync::Mutex::default(), while_open: std::sync::Mutex::default() }
+    }
+
+    fn while_open(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.while_open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Makes the next create be refused ([`ConvoyEnded`]) when convoy launch `launch` of this home
+    /// has ended, read in the create's own transaction: no end can come between. None disarms it.
+    pub fn only_while_open(&self, launch: Option<String>) {
+        *self.while_open() = launch;
     }
 
     fn subject(&self) -> std::sync::MutexGuard<'_, Subject> {
@@ -719,6 +747,11 @@ impl Log<Message> for MessageLog {
         let mut store = lock_store(&self.inner.store);
         let mut write = store.write().map_err(refused)?;
         self.inner.validate(&mut write, Message::NAME, CREATE, reads)?;
+        if let Some(launch) = self.while_open().take() {
+            if has_ended(&mut write, &launch, &self.inner.home)? {
+                return Err(LogError::new(ConvoyEnded));
+            }
+        }
         let mut spec = resource.spec().clone();
         let mut subject = self.subject();
         if let Some(rule) = subject.by_subject.take().filter(|_| spec.supersedes.is_none()) {
@@ -745,6 +778,15 @@ impl Log<Message> for MessageLog {
     ) -> Result<Version, LogError> {
         <StoreLog as Log<Message>>::edge(&self.inner, writer, previous, next, event)
     }
+}
+
+/// Whether convoy launch `launch` at `home` ended: one that cannot be read is not known to have.
+fn has_ended(write: &mut Write<'_>, launch: &str, home: &str) -> Result<bool, LogError> {
+    let Some(id) = write.resolve(Resource::<convoy::Convoy>::CODE, launch, home).map_err(refused)? else { return Ok(false) };
+    Ok(match kept::<Resource<convoy::Convoy>>(write, id).map_err(refused)? {
+        Some(Kept::Read(convoy)) => !matches!(convoy.value.state(), convoy::ConvoyState::Open { .. }),
+        Some(Kept::Unreadable(_)) | None => false,
+    })
 }
 
 /// Message `id`, as a check of what `spec`'s inbox holds about its subject from its sender reads it.

@@ -83,6 +83,8 @@ struct RecordingTurnDelivery {
     holds: AtomicUsize,
     // Boundary fake: turn delivery may fail while the agent session reconnects.
     unavailable: AtomicBool,
+    // Another writer's act: a launch that ends once a delivery about it is on its way.
+    ends: std::sync::Mutex<Option<(Arc<EngineHome>, String)>>,
 }
 
 #[async_trait]
@@ -90,6 +92,11 @@ impl TurnDeliveryActuator for RecordingTurnDelivery {
     async fn deliver(&self, request: &CrewTurnIntent) -> Result<CrewTurnAdmission, String> {
         if self.unavailable.load(Ordering::SeqCst) {
             return Err("supervisor reconnecting".into());
+        }
+        let ends = self.ends.lock().expect("the launch that ends").take();
+        if let Some((home, launch)) = ends {
+            home.end(&launch, ConvoyPhase::Abandoned).await;
+            return Err(format!("convoy `{launch}` is terminal"));
         }
         let mut requests = self.requests.lock().expect("record turn-delivery request");
         let rung = if requests.is_empty() { TurnDeliveryRung::WarmSession } else { TurnDeliveryRung::FreshAgent };

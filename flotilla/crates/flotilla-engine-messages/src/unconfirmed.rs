@@ -163,7 +163,7 @@ impl MessagePrimitives {
             .collect::<Result<_, String>>()?;
         let reason = notice(&session.address, crew, &person, &told);
         let spec = Attention { cause: Cause::Unconfirmed { session: session.clone(), messages }, reason }.spec(roles, person)?;
-        self.send_replacing(spec, &open).await
+        self.send_replacing(spec, &open, None).await
     }
 }
 
