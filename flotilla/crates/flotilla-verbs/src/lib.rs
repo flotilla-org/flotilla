@@ -30,4 +30,4 @@ pub use flotilla_schema_derive::Verb;
 pub use native::{Call, Failure, Handler, NativeVerb, Params, Subject};
 pub use registry::{Duplicate, Registered, VerbRegistry, Verbs};
 pub use rigging_address::Kind;
-pub use subject::SubjectTable;
+pub use subject::{Fields, SubjectTable};

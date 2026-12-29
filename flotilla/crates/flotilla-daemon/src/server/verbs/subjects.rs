@@ -2,7 +2,7 @@
 //! kind's owning crate registered, and a subject is held where the record its address names is
 //! homed: here, with that table's row of it, or at another home. The record is read in the
 //! engine's store or, for a kind not yet moved, the resource store.
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_address::Address;
@@ -10,12 +10,12 @@ use flotilla_schema::Table;
 use flotilla_verbs::Kind;
 
 use super::catalog::Subjects;
-use crate::server::tables::{Catalog, Held, TableSource};
+use crate::server::tables::{Catalog, Held, Shape, TableSource};
 
 /// Subject rows read from the stores behind `catalog`.
 pub(crate) struct StoredSubjects {
     catalog: Catalog,
-    tables: BTreeMap<Kind<'static>, Table>,
+    tables: BTreeMap<Kind<'static>, Arc<Shape>>,
 }
 
 impl StoredSubjects {
@@ -39,7 +39,7 @@ impl StoredSubjects {
 #[async_trait]
 impl Subjects for StoredSubjects {
     fn table(&self, kind: Kind<'static>) -> Option<Table> {
-        self.tables.get(&kind).cloned()
+        self.tables.get(&kind).map(|shape| shape.table.clone())
     }
 
     async fn held(&self, namespace: &str, address: &Address) -> Result<Held, String> {

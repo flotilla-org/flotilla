@@ -1,30 +1,38 @@
 //! Carrier-neutral table reads. Sources lower conditions; paging and live reconciliation
 //! have one implementation shared by every carrier and both storage adapters.
 mod decided;
+mod encode;
 pub(crate) mod filter;
 mod keyed;
+mod live;
 mod position;
 mod query;
+mod read;
+mod row;
 #[cfg(test)]
 pub(crate) mod summary_tests;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+pub(crate) use encode::{Carrier, Sent};
 use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::{Message, Row, ValueCount};
-use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
-use flotilla_resources::WatchStart;
-use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
+use flotilla_read_surface::ResourceReads;
+use flotilla_resources::engine_records::{LogPosition, Since};
+use flotilla_schema::{ColumnType, Described, Layout, Table, TableSet};
 use flotilla_store::{keyed_table::KeyedTable, replica::ORIGIN_ROOT_ANNOTATION, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
 pub(crate) use query::QueryFeed;
+use read::{whole, Document, Reading, Rows};
+pub(crate) use row::Shape;
+use row::{Cells, SortValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
 };
@@ -64,20 +72,6 @@ impl SubjectTables {
     }
 }
 
-/// `row` with its subject's address in the derived field, and its parent's in the subject's
-/// parent column, from what the row is read from.
-fn addressed(mut row: Row, subject: Option<&SubjectTable>, source: &Value) -> Row {
-    if let Some(subject) = subject {
-        let address = (subject.address)(source);
-        let text = |address: Option<Address>| address.map_or(Value::Null, |address| Value::String(address.as_str().to_owned()));
-        if let Some(parent) = subject.parent {
-            row.insert(parent.into(), text(address.as_ref().and_then(Address::parent)));
-        }
-        row.insert(ADDRESS.into(), text(address));
-    }
-    row
-}
-
 /// The address column `name`, titled `title`.
 fn address_column(name: &str, title: &str) -> flotilla_schema::ColumnDef {
     let mut column = flotilla_schema::ColumnDef::new(name, ColumnType::Text, false);
@@ -100,6 +94,7 @@ impl From<String> for Failure {
         Self::new("table_source", message)
     }
 }
+impl std::error::Error for Failure {}
 impl std::fmt::Display for Failure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.code, self.message)
@@ -108,24 +103,6 @@ impl std::fmt::Display for Failure {
 fn bad(code: &str, message: impl ToString) -> Failure {
     Failure::new(code, message)
 }
-/// Bound batches by approximate JSON size; a single large resource stays one message.
-pub(crate) fn batches(rows: Vec<Row>, sequence: u64, partial: bool, cursor: Option<String>) -> Result<Vec<Message>, String> {
-    let mut messages = vec![];
-    let mut batch = vec![];
-    let mut size = 0;
-    for row in rows {
-        let bytes = serde_json::to_vec(&row).map_err(|error| error.to_string())?.len();
-        if size + bytes > 512 * 1024 && !batch.is_empty() {
-            messages.push(Message::Rows { rows: std::mem::take(&mut batch), sequence, partial, cursor: None });
-            size = 0;
-        }
-        batch.push(row);
-        size += bytes;
-    }
-    messages.push(Message::Rows { rows: batch, sequence, partial, cursor });
-    Ok(messages)
-}
-
 /// A resource kind's table, with the derived address column when its rows are `subject`'s.
 pub(crate) fn descriptor(kind: &str, subject: Option<&SubjectTable>) -> Table {
     let condition_items = json!({
@@ -227,19 +204,19 @@ pub(crate) struct Query {
     clauses: Vec<filter::Clause>,
     /// Each `bind.<variable>`'s value, by variable.
     bindings: BTreeMap<String, String>,
+    /// The table it reads, whose columns it names by their places there.
+    pub(crate) shape: Arc<Shape>,
     /// The fields whose distinct values the read sends.
-    distinct: Vec<String>,
-    /// The fields the filter reads, for sources that evaluate it over their rows.
-    fields: Filterable,
-    pub(crate) sort: Vec<(String, bool)>,
-    pub(crate) columns: Vec<String>,
+    distinct: Vec<u16>,
+    /// Each column sorted by, and whether from its last value down.
+    sort: Vec<(u16, bool)>,
+    /// The columns served, in the order they are written.
+    columns: Vec<u16>,
     pub(crate) limit: usize,
     pub(crate) offset: usize,
     pub(crate) cursor: Option<String>,
     pub(crate) count: Option<String>,
     pub(crate) watch: bool,
-    pub(crate) keys: Vec<String>,
-    sort_types: Vec<(ColumnType, bool)>,
     /// Whether an engine table serves retired records' rows: only a read of a record by name does.
     pub(crate) retired: Retired,
 }
@@ -267,14 +244,16 @@ struct Cursor {
 }
 const CURSOR_VERSION: u8 = 2;
 impl Query {
-    pub(crate) fn parse(params: &[(String, String)], table: &Table) -> Result<Self, Failure> {
+    pub(crate) fn parse(params: &[(String, String)], shape: &Arc<Shape>) -> Result<Self, Failure> {
+        let table = &shape.table;
         let get = |name: &str| params.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str());
         let fields: BTreeSet<_> = table.key.iter().chain(&table.columns).map(|column| column.name.as_str()).collect();
-        let filterable = filter::fields(table);
-        let filter::Conditions { filter, scope, clauses, bindings } = filter::parse(params, table, &filterable)?;
+        let filterable = &shape.fields;
+        let filter::Conditions { filter, scope, clauses, bindings } = filter::parse(params, table, filterable)?;
+        let place = |name: &str| shape.place(name).expect("a column of the table") as u16;
         let mut distinct = Vec::new();
         for name in params.iter().filter(|(key, _)| key == "values").flat_map(|(_, value)| value.split(',')) {
-            let name = filter::distinct_field(name, table, &filterable)?;
+            let name = place(&filter::distinct_field(name, table, filterable)?);
             if !distinct.contains(&name) {
                 distinct.push(name);
             }
@@ -342,26 +321,17 @@ impl Query {
         if count.as_ref().is_some_and(|count| count != "exact" && count != "estimate") {
             return Err(bad("invalid_count", "expected exact or estimate"));
         }
-        let sort_types = sort
-            .iter()
-            .map(|(name, _)| {
-                let column = table.key.iter().chain(&table.columns).find(|column| &column.name == name).expect("validated sort field");
-                (column.ty.clone(), column.nullable)
-            })
-            .collect();
         Ok(Self {
-            sort_types,
             retired: Retired::Skip,
-            keys: table.key.iter().map(|column| column.name.clone()).collect(),
             namespace: get("namespace").map(Into::into),
             filter,
             scope,
             clauses,
             bindings,
             distinct,
-            fields: filterable,
-            sort,
-            columns,
+            sort: sort.iter().map(|(name, descending): &(String, bool)| (place(name), *descending)).collect(),
+            columns: columns.iter().map(|name| place(name)).collect(),
+            shape: Arc::clone(shape),
             limit,
             offset: number("offset", 0)?,
             cursor: get("cursor").map(str::to_owned),
@@ -372,34 +342,17 @@ impl Query {
     fn filter_text(&self) -> Option<String> {
         self.filter.as_ref().map(ToString::to_string)
     }
-    /// Whether the filter keeps `row`, for sources that evaluate it in memory.
-    fn keeps(&self, row: &Row) -> bool {
-        self.filter.as_ref().is_none_or(|filter| filter::keeps(filter, &self.fields, row))
-    }
-    /// Whether `row` is in the read's scope.
-    fn scopes(&self, row: &Row) -> bool {
-        self.scope.as_ref().is_none_or(|scope| filter::keeps(scope, &self.fields, row))
-    }
-    /// Which `where`s keep `row`.
-    fn kept(&self, row: &Row) -> Vec<bool> {
-        self.clauses.iter().map(|clause| filter::keeps(&clause.condition, &self.fields, row)).collect()
-    }
     /// Whether the read sends a summary of its scope: a count with its total, or distinct values.
     fn summarised(&self) -> bool {
         self.count.is_some() || !self.distinct.is_empty()
     }
-    /// This query reading the rows of its scope alone.
-    fn scoped(&self) -> Self {
-        Self { filter: self.scope.clone(), ..self.clone() }
+    /// The sort, by the columns' names.
+    fn sorted(&self) -> Vec<(&str, bool)> {
+        self.sort.iter().map(|(at, descending)| (self.shape.name(usize::from(*at)), *descending)).collect()
     }
-    /// `scoped`, the rows matching the scope, narrowed by every `where`, with the summary of the
-    /// scope: its total, and each requested field's distinct values over the rows matching every
-    /// `where` but those mentioning only that field.
-    fn summarise(&self, mut scoped: Snapshot) -> Snapshot {
-        let mut tally = Tally::new(self);
-        scoped.rows.retain(|row| tally.weigh(self, row, Weigh::In));
-        scoped.summary = Some(tally.summary());
-        scoped
+    /// Whether it sorts by the table's key alone, each column from its first value up.
+    fn in_key_order(&self) -> bool {
+        self.sort.iter().copied().eq(self.shape.keys().map(|at| (at as u16, false)))
     }
     /// The `count` and `values` messages of `summary`, in full.
     fn summary(&self, summary: Option<&Summary>, sequence: u64) -> Vec<Message> {
@@ -432,61 +385,46 @@ impl Query {
         }
         messages
     }
-    pub(crate) fn values(&self, row: &Row) -> Vec<Value> {
-        self.sort.iter().map(|(name, _)| row.get(name).cloned().unwrap_or(Value::Null)).collect()
-    }
-    pub(crate) fn compare(&self, a: &[Value], b: &[Value]) -> Ordering {
-        for (((a, b), (_, descending)), (ty, _)) in a.iter().zip(b).zip(&self.sort).zip(&self.sort_types) {
-            let order = if *ty == ColumnType::Timestamp {
-                match (
-                    a.as_str().and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok()),
-                    b.as_str().and_then(|v| chrono::DateTime::parse_from_rfc3339(v).ok()),
-                ) {
-                    (Some(a), Some(b)) => a.cmp(&b),
-                    _ => compare(a, b),
-                }
-            } else {
-                compare(a, b)
-            };
-            let order = if *descending { order.reverse() } else { order };
-            if order != Ordering::Equal {
-                return order;
-            }
-        }
-        Ordering::Equal
-    }
-    pub(crate) fn project(&self, row: &Row) -> Row {
-        self.columns.iter().map(|name| (name.clone(), row.get(name).cloned().unwrap_or(Value::Null))).collect()
-    }
-    pub(crate) fn cursor(&self, table: &str, row: &Row) -> Result<String, String> {
+    /// The cursor a read continues from after `row`.
+    fn cursor(&self, row: &dyn Cells) -> Result<String, String> {
         let cursor = Cursor {
             version: CURSOR_VERSION,
-            table: table.into(),
+            table: self.shape.table.name.clone(),
             namespace: self.namespace.clone(),
-            sort: self.sort.clone(),
+            sort: self.sorted().into_iter().map(|(name, descending)| (name.to_owned(), descending)).collect(),
             filter: self.filter_text(),
-            values: self.values(row),
+            values: self.sort.iter().map(|(at, _)| row.field(usize::from(*at))?.value()).collect::<Result<_, _>>()?,
             bindings: self.bindings.clone(),
         };
         flotilla_cbor::to_vec(&cursor, &Default::default()).map(|bytes| URL_SAFE_NO_PAD.encode(bytes)).map_err(|error| error.to_string())
     }
-    pub(crate) fn after(&self, table: &str) -> Result<Option<Vec<Value>>, String> {
+    /// The sort values its cursor continues after, as a sort compares them.
+    fn after(&self) -> Result<Option<Vec<SortValue>>, String> {
+        let sorted = |values: Vec<Value>| {
+            let columns = self.sort.iter().map(|(at, _)| self.shape.column(usize::from(*at)));
+            values.iter().zip(columns).map(|(value, column)| SortValue::of(value, &column.ty)).collect()
+        };
+        Ok(self.continued()?.map(sorted))
+    }
+    /// The sort values its cursor continues after.
+    fn continued(&self) -> Result<Option<Vec<Value>>, String> {
         let Some(cursor) = &self.cursor else { return Ok(None) };
         let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| "invalid cursor")?;
         let cursor: Cursor = flotilla_cbor::from_slice(&bytes, &Default::default()).map_err(|_| "invalid cursor")?;
         if cursor.version != CURSOR_VERSION
-            || cursor.table != table
+            || cursor.table != self.shape.table.name
             || cursor.namespace != self.namespace
-            || cursor.sort != self.sort
+            || !cursor.sort.iter().map(|(name, descending)| (name.as_str(), *descending)).eq(self.sorted())
             || cursor.filter != self.filter_text()
             || cursor.bindings != self.bindings
             || cursor.values.len() != self.sort.len()
         {
             return Err("cursor does not describe this query".into());
         }
-        for (value, (ty, nullable)) in cursor.values.iter().zip(&self.sort_types) {
-            let valid = match (value, ty) {
-                (Value::Null, _) => *nullable,
+        for (value, (at, _)) in cursor.values.iter().zip(&self.sort) {
+            let column = self.shape.column(usize::from(*at));
+            let valid = match (value, &column.ty) {
+                (Value::Null, _) => column.nullable,
                 (Value::String(value), ColumnType::Timestamp) => chrono::DateTime::parse_from_rfc3339(value).is_ok(),
                 (Value::String(value), ColumnType::Code(codes)) => codes.iter().any(|code| code.as_str() == value),
                 (Value::String(_), ColumnType::Text | ColumnType::Ref | ColumnType::Interned(_)) => true,
@@ -500,6 +438,16 @@ impl Query {
             }
         }
         Ok(Some(cursor.values))
+    }
+    /// `schema`, of the columns it serves alone.
+    fn narrowed(&self, mut schema: Value) -> Value {
+        let served =
+            |name: Option<&str>| name.is_some_and(|name| self.shape.place(name).is_some_and(|at| self.columns.contains(&(at as u16))));
+        schema["fields"].as_array_mut().expect("fields").retain(|field| served(field["name"].as_str()));
+        if let Some(keys) = schema.get_mut("foreignKeys").and_then(Value::as_array_mut) {
+            keys.retain(|key| key["fields"].as_array().is_some_and(|fields| fields.iter().all(|field| served(field.as_str()))));
+        }
+        schema
     }
 }
 fn rank(value: &Value) -> u8 {
@@ -542,66 +490,6 @@ fn compare(a: &Value, b: &Value) -> Ordering {
         _ => rank(a).cmp(&rank(b)).then_with(|| if rank(a) >= 4 { a.to_string().cmp(&b.to_string()) } else { Ordering::Equal }),
     }
 }
-fn row(value: &Value, table: &Table, subject: Option<&SubjectTable>) -> Row {
-    let row: Row = table
-        .key
-        .iter()
-        .chain(&table.columns)
-        .map(|column| {
-            let pointer = format!("/{}", column.name.replace('.', "/"));
-            (column.name.clone(), value.pointer(&pointer).cloned().unwrap_or(Value::Null))
-        })
-        .collect();
-    addressed(row, subject, value)
-}
-/// The rows of a table a read takes, gathered one at a time. A read that sends one page and nothing
-/// of the rest holds about two pages of rows, however many the table has; any other holds each row
-/// the query keeps.
-struct Gathered<'a> {
-    query: &'a Query,
-    rows: Vec<(Vec<Value>, Row)>,
-    /// The rows the page is made of, one past it among them to say there are more.
-    page: Option<usize>,
-    after: Option<Vec<Value>>,
-}
-impl<'a> Gathered<'a> {
-    /// The rows `query` reads of table `name`.
-    fn new(name: &str, query: &'a Query) -> Self {
-        let page = (!query.watch && !query.summarised()).then(|| query.offset + query.limit + 1);
-        // A cursor of another query starts again, as the page made of these rows does.
-        let after = page.and_then(|_| query.after(name).ok().flatten());
-        Self { query, rows: Vec::new(), page, after }
-    }
-    fn push(&mut self, row: Row) {
-        if !self.query.keeps(&row) {
-            return;
-        }
-        let Some(page) = self.page else { return self.rows.push((Vec::new(), row)) };
-        let values = self.query.values(&row);
-        if self.after.as_ref().is_some_and(|after| self.query.compare(&values, after) != Ordering::Greater) {
-            return;
-        }
-        self.rows.push((values, row));
-        if self.rows.len() >= page * 2 {
-            self.rows.sort_by(|(a, _), (b, _)| self.query.compare(a, b));
-            self.rows.truncate(page);
-        }
-    }
-    fn rows(self) -> Vec<Row> {
-        self.rows.into_iter().map(|(_, row)| row).collect()
-    }
-}
-/// A source snapshot: every row the query keeps, or, for a read of one page, at least that page's.
-/// The carrier never sees backend ids or watch tokens.
-#[derive(Clone)]
-pub(crate) struct Snapshot {
-    pub rows: Vec<Row>,
-    pub sequence: u64,
-    pub incarnation: String,
-    /// The scope's total and distinct values, when the query asks for them.
-    summary: Option<Summary>,
-}
-
 /// What a read sends about its scope beside its rows.
 #[derive(Clone, Debug, PartialEq)]
 struct Summary {
@@ -629,68 +517,52 @@ impl Weigh {
     }
 }
 
-/// A field's distinct values by their text, each with how many rows hold it.
-type Weighed = BTreeMap<String, (Value, u64)>;
-
 /// A [`Summary`] as its rows are counted, one at a time.
 #[derive(Clone)]
 struct Tally {
     count: u64,
     total: u64,
-    /// Every distinct value of each requested field, by its text.
-    values: Vec<(String, Weighed)>,
+    /// Every distinct value of each requested field, as its JSON text, and how many rows hold it.
+    values: Vec<(String, BTreeMap<Box<str>, u64>)>,
 }
 
 impl Tally {
     fn new(query: &Query) -> Self {
-        Self { count: 0, total: 0, values: query.distinct.iter().map(|field| (field.clone(), BTreeMap::new())).collect() }
-    }
-
-    /// Counts `row`, which matches the scope, in or out. Whether it matches every `where`.
-    fn weigh(&mut self, query: &Query, row: &Row, way: Weigh) -> bool {
-        let kept = query.kept(row);
-        let all = kept.iter().all(|kept| *kept);
-        way.step(&mut self.total);
-        if all {
-            way.step(&mut self.count);
-        }
-        for field in 0..self.values.len() {
-            self.weigh_value_kept(query, field, row, &kept, way);
-        }
-        all
-    }
-
-    /// Counts the value of requested field `field` alone, as [`Self::weigh`] does.
-    fn weigh_value(&mut self, query: &Query, field: usize, row: &Row, way: Weigh) {
-        let kept = query.kept(row);
-        self.weigh_value_kept(query, field, row, &kept, way);
-    }
-
-    fn weigh_value_kept(&mut self, query: &Query, field: usize, row: &Row, kept: &[bool], way: Weigh) {
-        let (field, counts) = &mut self.values[field];
-        if !query.clauses.iter().zip(kept).all(|(clause, kept)| *kept || clause.only.as_ref() == Some(field)) {
-            return;
-        }
-        let value = row.get(field).cloned().unwrap_or(Value::Null);
-        let text = value.to_string();
-        let held = counts.entry(text.clone()).or_insert((value, 0));
-        way.step(&mut held.1);
-        if held.1 == 0 {
-            counts.remove(&text);
-        }
+        let values = query.distinct.iter().map(|at| (query.shape.name(usize::from(*at)).to_owned(), BTreeMap::new())).collect();
+        Self { count: 0, total: 0, values }
     }
 
     fn summary(&self) -> Summary {
-        let ranked = |counts: &BTreeMap<String, (Value, u64)>| {
-            let mut ranked: Vec<(Value, u64)> = counts.values().cloned().collect();
-            ranked.sort_by(|(a, a_count), (b, b_count)| b_count.cmp(a_count).then_with(|| compare(a, b)));
-            let more = ranked.len() > DISTINCT;
+        let ranked = |counts: &BTreeMap<Box<str>, u64>| {
+            // Only what is listed is kept while the rest pass, however many values there are.
+            let mut ranked: Vec<(&str, u64)> = Vec::with_capacity(2 * DISTINCT);
+            let order = |(a, a_count): &(&str, u64), (b, b_count): &(&str, u64)| b_count.cmp(a_count).then_with(|| compare_texts(a, b));
+            for (text, count) in counts {
+                ranked.push((text, *count));
+                if ranked.len() == 2 * DISTINCT {
+                    ranked.sort_by(order);
+                    ranked.truncate(DISTINCT);
+                }
+            }
+            ranked.sort_by(order);
             ranked.truncate(DISTINCT);
-            Distinct { ranked, more }
+            let ranked = ranked.into_iter().map(|(text, count)| (serde_json::from_str(text).unwrap_or(Value::Null), count)).collect();
+            Distinct { ranked, more: counts.len() > DISTINCT }
         };
         let values = self.values.iter().map(|(field, counts)| (field.clone(), ranked(counts))).collect();
         Summary { count: self.count, total: self.total, values }
     }
+}
+
+/// The order of two values by their JSON texts, as [`compare`] orders the values.
+fn compare_texts(a: &str, b: &str) -> Ordering {
+    let plain = |text: &str| text.len() > 1 && text.starts_with('"') && !text.contains('\\');
+    if plain(a) && plain(b) {
+        // Between its quotes, a string without an escape is its own text.
+        return a[1..a.len() - 1].cmp(&b[1..b.len() - 1]);
+    }
+    let value = |text: &str| serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+    compare(&value(a), &value(b))
 }
 
 /// A field's most frequent values, most frequent first, ties in value order.
@@ -781,7 +653,7 @@ impl Catalog {
     /// kind's record is found by its record name (`flotilla_address::record_name`) among every
     /// home's, and is the subject's only when the address it carries is `address`; a resource kind's
     /// is read by that name in `namespace`, its replicas carrying their home.
-    pub(crate) async fn subject_held(&self, table: &Table, namespace: &str, address: &Address) -> Result<Held, String> {
+    pub(crate) async fn subject_held(&self, shape: &Arc<Shape>, namespace: &str, address: &Address) -> Result<Held, String> {
         let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind().token()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
@@ -800,26 +672,33 @@ impl Catalog {
                 if let Some(home) = origin.and_then(Value::as_str) {
                     return Ok(Held::At(home.to_owned()));
                 }
-                let row = resource_rows(&json!({ "items": [copy] }), table, subject.as_ref())?.into_iter().next();
-                Ok(row.map_or(Held::Nowhere, Held::Here))
+                Ok(Held::Here(whole(shape, &Document { document: &copy, subject: subject.as_ref(), shape })?))
             }
-            TableSource::Decided { service, name, subject } => {
+            TableSource::Decided { service, .. } => {
                 let Some(record) = flotilla_address::record_name(address) else { return Ok(Held::Nowhere) };
-                let here = service.home().to_owned();
-                let source = TableSource::Decided { service, name, subject };
-                let params = [("where".into(), format!("resource.name == {}", json!(record)))];
-                let mut query = Query::parse(&params, table).map_err(|failure| failure.to_string())?;
-                query.retired = Retired::Read;
-                let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
-                let mut homes = Vec::new();
-                for row in rows.into_iter().filter(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())) {
-                    match row.get("resource.home").and_then(Value::as_str) {
-                        Some(home) if home == here => return Ok(Held::Here(row)),
-                        Some(home) => homes.push(home.to_owned()),
-                        None => {}
+                let (shape, address) = (Arc::clone(shape), address.clone());
+                decided::off_runtime(move || {
+                    let state = decided::State::now(&service)?;
+                    let at = shape.place(ADDRESS).ok_or("a subject's table without its address")?;
+                    for (nth, home) in state.homes().into_iter().enumerate() {
+                        let mut found = None;
+                        // A read by name still finds a retired record.
+                        state.record(&shape, Retired::Read, (home, &record), None, &mut |row| {
+                            if row.field(at)?.text().is_some_and(|text| text == address.as_str()) {
+                                found = Some(match nth {
+                                    0 => Held::Here(whole(&shape, row)?),
+                                    _ => Held::At(home.to_owned()),
+                                });
+                            }
+                            Ok(())
+                        })?;
+                        if let Some(found) = found {
+                            return Ok(found);
+                        }
                     }
-                }
-                Ok(homes.into_iter().next().map_or(Held::Nowhere, Held::At))
+                    Ok(Held::Nowhere)
+                })
+                .await?
             }
             TableSource::Memory { table, .. } => {
                 let address = address.clone();
@@ -843,11 +722,6 @@ pub(crate) enum Held {
     /// The home, by its node id, whose record the subject is.
     At(String),
     Nowhere,
-}
-
-/// A watch of every home's copies from now, with no members listed first.
-fn now_including_replicas() -> DynamicWatchRequest {
-    DynamicWatchRequest { start: Some(WatchStart::Now), include_replicas: true, bookmarks: false }
 }
 
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
@@ -895,9 +769,17 @@ pub(crate) enum TableSource {
     Query(query::Source),
 }
 pub(crate) struct Description {
-    pub table: Table,
+    pub shape: Arc<Shape>,
     pub schema: Value,
     pub markdown: String,
+}
+
+impl Description {
+    /// `table` of `set`, whose rows are given with their columns.
+    fn of(set: &TableSet, mut table: Table) -> Self {
+        mark_scalar_columns(&mut table);
+        Self { schema: set.frictionless(&table), markdown: flotilla_schema::render_view([set]), shape: Shape::of(table, None) }
+    }
 }
 /// The registered kinds read as resource tables: those a subject registration reads its rows
 /// from. Every other kind is read as its engine table alone. A kind's table is served only where
@@ -1037,17 +919,13 @@ impl TableSource {
                 tokio::task::spawn_blocking(move || source.describe_stored()).await.map_err(|error| Failure::from(error.to_string()))?
             }
             Self::Derived { derived, name, .. } => {
-                let mut table = derived.set.tables[derived.table(name).expect("opened table")].clone();
-                mark_scalar_columns(&mut table);
-                Ok(Description { schema: derived.set.frictionless(&table), markdown: flotilla_schema::render_view([&derived.set]), table })
+                Ok(Description::of(&derived.set, derived.set.tables[derived.table(name).expect("opened table")].clone()))
             }
             Self::Memory { table, .. } => Ok(one_table(table.description())),
             Self::Keyed { table, .. } => Ok(one_table(table.description())),
             Self::Query(source) => {
                 let set = source.set();
-                let mut table = set.tables.iter().find(|table| table.name == source.name()).expect("opened table").clone();
-                mark_scalar_columns(&mut table);
-                Ok(Description { schema: set.frictionless(&table), markdown: flotilla_schema::render_view([set]), table })
+                Ok(Description::of(set, set.tables.iter().find(|table| table.name == source.name()).expect("opened table").clone()))
             }
         }
     }
@@ -1057,7 +935,11 @@ impl TableSource {
         match self {
             Self::Resource { name, subject, .. } => {
                 let table = descriptor(name, subject.as_ref());
-                Ok(Description { schema: table.frictionless(), markdown: flotilla_schema::render_table_view(&table), table })
+                Ok(Description {
+                    schema: table.frictionless(),
+                    markdown: flotilla_schema::render_table_view(&table),
+                    shape: Shape::of(table, None),
+                })
             }
             Self::Decided { service, name, subject } => {
                 let mut set = decided::kind_of(service, name)?.ok_or_else(|| bad("not_found", "unknown table"))?;
@@ -1084,7 +966,8 @@ impl TableSource {
                     table.subject = Some(flotilla_schema::Subject { kind: Some(subject.kind), field: ADDRESS.into() });
                 }
                 mark_scalar_columns(&mut table);
-                Ok(Description { schema: set.frictionless(&table), table, markdown })
+                let plan = decided::plan(service, &table, *subject)?;
+                Ok(Description { schema: set.frictionless(&table), shape: Shape::of(table, plan), markdown })
             }
             Self::Derived { .. } | Self::Memory { .. } | Self::Keyed { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
         }
@@ -1093,17 +976,17 @@ impl TableSource {
     /// kind, whether or not its engine port is installed yet (the runtime installs the lifecycle
     /// kinds' ports after the router is built), or an engine kind's from
     /// the decided store's registry.
-    pub(crate) fn describe_subject(subject: &SubjectTable, catalog: &Catalog) -> Result<Table, Failure> {
+    pub(crate) fn describe_subject(subject: &SubjectTable, catalog: &Catalog) -> Result<Arc<Shape>, Failure> {
         if REGISTERED_RESOURCE_KINDS.iter().any(|kind| kind.plural == subject.table) {
-            return Ok(descriptor(subject.table, Some(subject)));
+            return Ok(Shape::of(descriptor(subject.table, Some(subject)), None));
         }
         let memory = catalog.memory.iter().map(|memory| memory.description()).find(|set| set.tables[0].name == subject.table);
         if let Some(set) = memory {
-            return Ok(one_table(set).table);
+            return Ok(one_table(set).shape);
         }
         let service = catalog.service.clone().ok_or_else(|| bad("not_found", "no decided store serves engine tables"))?;
         let source = Self::Decided { service, name: subject.table.to_owned(), subject: Some(*subject) };
-        source.describe_stored().map(|description| description.table)
+        source.describe_stored().map(|description| description.shape)
     }
     pub(crate) async fn diagram(&self, observed: bool, namespace: Option<String>, record: Option<String>) -> Result<String, Failure> {
         let Self::Decided { service, name, .. } = self else { return Err(bad("no_machine", "resource kind has no declared machine")) };
@@ -1130,15 +1013,6 @@ impl TableSource {
         }
         Ok(diagram)
     }
-    /// A snapshot whose incarnation also names the subscription's parameters, so a cursor
-    /// resumes only the subscription it came from.
-    async fn snapshot(&self, table: &Table, query: &Query) -> Result<Snapshot, Failure> {
-        // A summary reads the scope, and narrows it by each `where` here, once for every source.
-        let mut snapshot =
-            if query.summarised() { query.summarise(self.read(table, &query.scoped()).await?) } else { self.read(table, query).await? };
-        snapshot.incarnation = self.incarnation(&snapshot.incarnation, query)?;
-        Ok(snapshot)
-    }
     /// The incarnation of a subscription to a source whose own is `source`: `query`'s parameters
     /// named beside it.
     fn incarnation(&self, source: &str, query: &Query) -> Result<String, Failure> {
@@ -1146,7 +1020,9 @@ impl TableSource {
             Self::Query(source) => Some(source.query()?),
             _ => None,
         };
-        let parameters = (self.name(), named, &query.namespace, query.filter_text(), &query.sort, &query.columns);
+        let mut columns: Vec<&str> = query.columns.iter().map(|at| query.shape.name(usize::from(*at))).collect();
+        columns.sort_unstable();
+        let parameters = (self.name(), named, &query.namespace, query.filter_text(), query.sorted(), columns);
         // A read binding nothing names the parameters it named before bindings existed.
         let parameters =
             if query.bindings.is_empty() { serde_json::to_vec(&parameters) } else { serde_json::to_vec(&(parameters, &query.bindings)) }
@@ -1154,50 +1030,46 @@ impl TableSource {
         let digest = Sha256::digest(parameters);
         Ok(format!("{source}~{}", hex::encode(&digest[..8])))
     }
-    async fn read(&self, table: &Table, query: &Query) -> Result<Snapshot, Failure> {
-        match self {
-            Self::Resource { reads, kind, name, service, positions, run, subject } => {
-                let codes = reads.codes(kind).ok_or_else(|| bad("unavailable", format!("{kind} is not served here")))?;
+    /// The table's rows now, computed or to be read in place, before the query is asked of any.
+    async fn reading(&self, query: &Query) -> Result<Reading, Failure> {
+        Ok(match self {
+            Self::Resource { subject, .. } => {
                 // The position before the rows: each port's read applies the log at least up to it,
                 // and sees at least the changes it has counted outside the log.
-                let unlogged = reads.unlogged_changes(kind);
-                let position = positions.read(service, kind, codes).await?;
-                // A table with state in memory starts again with each daemon run; one read wholly
-                // from the log resumes across them.
-                let incarnation = match unlogged {
-                    Some(_) => format!("{run}~{}", position.resets),
-                    None => format!("durable~{}", position.resets),
-                };
-                let declared = flotilla_store::declared_resource_kinds().into_iter().find(|entry| entry.paths.plural == *name);
-                let queryable = declared.map_or(&[][..], |entry| entry.queryable_fields);
-                // Every home's records this daemon holds, as the kind's own readers read them.
-                let filter = filter::pushdown(query.filter.as_ref(), &query.fields, queryable).with_replicas();
-                let mut document =
-                    reads.query(&reads.in_namespace(query.namespace.as_deref()), name, &filter).await.map_err(source_failure)?;
-                one_per_name(&mut document);
-                Ok(Snapshot {
-                    rows: resource_rows(&document, table, subject.as_ref())?.into_iter().filter(|row| query.keeps(row)).collect(),
-                    sequence: position.sequence + unlogged.unwrap_or(0),
-                    incarnation,
-                    summary: None,
-                })
+                let (sequence, incarnation) = self.position().await?;
+                let documents = self.documents(query, None).await?;
+                Reading { rows: Rows::Documents(documents, *subject), sequence, incarnation }
             }
-            Self::Decided { service, name, subject } => {
-                let (sequence, rows) = decided::read(service, name, *subject, query).await?;
-                Ok(Snapshot { rows, sequence, incarnation: "durable".into(), summary: None })
+            Self::Decided { service, name, .. } => {
+                let (service, name) = (Arc::clone(service), name.clone());
+                let (stored, filter, limit) = (query.shape.plan.is_some(), query.filter.clone(), query.limit);
+                let read = decided::off_runtime(move || {
+                    if stored {
+                        let state = decided::State::now(&service)?;
+                        let sequence = state.positions().values().sum();
+                        return Ok((Rows::Held(state), sequence));
+                    }
+                    if name == decided::UNREADABLE {
+                        return decided::read_unreadable(&service).map(|(records, sequence)| (Rows::Unreadable(records), sequence));
+                    }
+                    // A kind's log, which only the store holds: it applies the filter and the limit.
+                    let read = service.with_reader(|store| store.log_read(&name, filter.as_ref(), limit + 1));
+                    read.map(|read| (Rows::Logged(read.rows), read.sequence)).map_err(|error| error.to_string())
+                });
+                let (rows, sequence) = read.await??;
+                Reading { rows, sequence, incarnation: "durable".into() }
             }
+            // Derived rows change only with the daemon, so one reading serves its life. A catalog
+            // that reloads (verbs from `verbs/*.yaml`, #4198) needs wakes here.
             Self::Derived { derived, name, incarnation } => {
-                let rows =
-                    derived.rows[derived.table(name).expect("opened table")].iter().filter(|row| query.keeps(row)).cloned().collect();
-                // Derived rows change only with the daemon, so one snapshot serves its life. A catalog
-                // that reloads (verbs from `verbs/*.yaml`, #4198) needs events here.
-                Ok(Snapshot { rows, sequence: 1, incarnation: incarnation.clone(), summary: None })
+                let rows = Rows::Derived(Arc::clone(derived), derived.table(name).expect("opened table"));
+                Reading { rows, sequence: 1, incarnation: incarnation.clone() }
             }
             Self::Memory { table, incarnation, .. } => {
                 let table = Arc::clone(table);
                 // A read of one subject no listing holds finds a retired one's row; a watch follows the listing.
                 let address = (query.filter.as_ref().filter(|_| !query.watch))
-                    .and_then(|filter| filter::equal_to(filter, &query.fields, ADDRESS)?.parse::<Address>().ok());
+                    .and_then(|filter| filter::equal_to(filter, &query.shape.fields, ADDRESS)?.parse::<Address>().ok());
                 let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
                     let (mut rows, sequence) = table.rows()?;
                     if let Some(address) = address {
@@ -1208,81 +1080,114 @@ impl TableSource {
                     Ok::<_, String>((rows, sequence))
                 }));
                 let (rows, sequence) = read.await.map_err(|error| Failure::from(error.to_string()))?.map_err(Failure::from)?;
-                Ok(Snapshot {
-                    rows: rows.into_iter().filter(|row| query.keeps(row)).collect(),
-                    sequence,
-                    incarnation: incarnation.clone(),
-                    summary: None,
-                })
+                Reading { rows: Rows::Computed(rows), sequence, incarnation: incarnation.clone() }
             }
             Self::Keyed { .. } => unreachable!("a keyed table is read by its indexes"),
             Self::Query(source) => {
                 let (rows, sequence, incarnation) = source.rows().await?;
-                Ok(Snapshot { rows: rows.into_iter().filter(|row| query.keeps(row)).collect(), sequence, incarnation, summary: None })
+                Reading { rows: Rows::Computed(rows), sequence, incarnation }
             }
-        }
+        })
     }
-    /// A snapshot and the events that follow it. A resource kind's events cannot resume from a
-    /// snapshot, so they are opened before it: a change committed during the read wakes a read.
-    async fn watched(&self, table: &Table, query: &Query) -> Result<(Snapshot, BoxStream<'static, Result<(), String>>), Failure> {
-        if let Self::Resource { reads, name, .. } = self {
-            let watch = reads
-                .watch(&reads.in_namespace(query.namespace.as_deref()), name, now_including_replicas())
-                .await
-                .map_err(source_failure)?;
-            let snapshot = self.snapshot(table, query).await?;
-            return Ok((snapshot, self.resource_events(query, watch.stream)));
-        }
-        let snapshot = self.snapshot(table, query).await?;
-        Ok((snapshot, self.events()))
+    /// A resource table's sequence and its source's incarnation.
+    async fn position(&self) -> Result<(u64, String), Failure> {
+        let Self::Resource { reads, kind, service, positions, run, .. } = self else { unreachable!("a resource table's position") };
+        let codes = reads.codes(kind).ok_or_else(|| bad("unavailable", format!("{kind} is not served here")))?;
+        let unlogged = reads.unlogged_changes(kind);
+        let position = positions.read(service, kind, codes).await?;
+        // A table with state in memory starts again with each daemon run; one read wholly
+        // from the log resumes across them.
+        let incarnation = match unlogged {
+            Some(_) => format!("{run}~{}", position.resets),
+            None => format!("durable~{}", position.resets),
+        };
+        Ok((position.sequence + unlogged.unwrap_or(0), incarnation))
     }
-    fn resource_events(
-        &self,
-        query: &Query,
-        opened: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
-    ) -> BoxStream<'static, Result<(), String>> {
-        let Self::Resource { reads, name, .. } = self else { unreachable!("a resource table's events") };
-        let (reads, name) = (reads.clone(), name.clone());
+    /// A resource table's documents, one per name: every home's records this daemon holds, as the
+    /// kind's own readers read them, of `names` alone where it is given them.
+    async fn documents(&self, query: &Query, names: Option<Vec<String>>) -> Result<Vec<Value>, Failure> {
+        let Self::Resource { reads, name, .. } = self else { unreachable!("a resource table's documents") };
+        let declared = flotilla_store::declared_resource_kinds().into_iter().find(|entry| entry.paths.plural == *name);
+        let queryable = declared.map_or(&[][..], |entry| entry.queryable_fields);
+        let selected = match names {
+            Some(names) => StoreQuery::names(names, true),
+            // A summary's total counts the rows of the scope, which the filter narrows.
+            None => {
+                let filter = if query.summarised() { query.scope.as_ref() } else { query.filter.as_ref() };
+                filter::pushdown(filter, &query.shape.fields, queryable).with_replicas()
+            }
+        };
         let namespace = reads.in_namespace(query.namespace.as_deref());
-        let opener: Opener = Box::new(move || {
-            let (reads, name, namespace) = (reads.clone(), name.clone(), namespace.clone());
-            Box::pin(async move { reads.watch(&namespace, &name, now_including_replicas()).await })
-        });
-        resource_events(opener, opened).boxed()
+        let mut document = reads.query(&namespace, name, &selected).await.map_err(source_failure)?;
+        one_per_name(&mut document);
+        Ok(resource_documents(document)?)
     }
-    /// The events of a source whose snapshot comes first; a resource table's open in `watched`.
-    fn events(&self) -> BoxStream<'static, Result<(), String>> {
+    /// Where a resource kind's changes are to be followed from; none for a table followed otherwise.
+    async fn log_position(&self) -> Result<Option<LogPosition>, Failure> {
+        let Self::Resource { reads, kind, .. } = self else { return Ok(None) };
+        reads.log_position(kind).await.map(Some).map_err(source_failure)
+    }
+    /// What happened to a resource kind's records since `position`.
+    async fn changed_since(&self, position: &LogPosition) -> Result<Since, Failure> {
+        let Self::Resource { reads, kind, .. } = self else { unreachable!("a resource table's changes") };
+        reads.changed_since(kind, position).await.map_err(source_failure)
+    }
+    /// The store its rows are read from in place.
+    fn service(&self) -> Option<Arc<flotilla_engine_store::stream::Service>> {
         match self {
-            Self::Resource { .. } => unreachable!("a resource table's events open before its snapshot"),
-            Self::Decided { service, name, .. } => decided::events(service, name),
+            Self::Decided { service, .. } => Some(Arc::clone(service)),
+            _ => None,
+        }
+    }
+    fn subject(&self) -> Option<SubjectTable> {
+        match self {
+            Self::Resource { subject, .. } | Self::Decided { subject, .. } => *subject,
+            _ => None,
+        }
+    }
+    /// Wakes a watch of `query` at each change from now that may concern its rows.
+    async fn wakes(&self, query: &Query) -> Result<BoxStream<'static, Result<(), String>>, Failure> {
+        Ok(match self {
+            Self::Resource { reads, kind, .. } => reads.ticks(kind).await.map_err(source_failure)?.map(Ok).boxed(),
+            Self::Decided { service, .. } => {
+                let (service, shape) = (Arc::clone(service), Arc::clone(&query.shape));
+                if let Some(plan) = &shape.plan {
+                    plan.followed().map_err(|error| bad("unsupported_watch", error))?;
+                }
+                let subscription = decided::off_runtime(move || decided::subscribe(&service, shape.plan.as_ref())).await??;
+                futures::stream::unfold(subscription, |mut subscription| async move {
+                    subscription.woken().await;
+                    subscription.take();
+                    Some((Ok(()), subscription))
+                })
+                .boxed()
+            }
             Self::Derived { .. } => futures::stream::pending().boxed(),
             Self::Memory { table, .. } => {
-                // The first read covers changes between the snapshot and this receiver.
                 let changes = futures::stream::unfold(table.changes(), |mut changes| async move {
                     changes.changed().await.ok().map(|()| (Ok(()), changes))
                 });
-                futures::stream::once(async { Ok(()) }).chain(changes).boxed()
+                changes.boxed()
             }
             Self::Keyed { .. } => unreachable!("a keyed table's changes are its own"),
             Self::Query(source) => source.events(),
-        }
+        })
     }
     /// The row messages of `query`. A `resume` naming the snapshot's incarnation and sequence
     /// continues from it with `synced` alone; any other gets `resync` and a fresh snapshot.
     pub(crate) async fn messages(
         self,
         description: Description,
-        query: Query,
+        mut query: Query,
         resume: Option<Resume>,
-    ) -> Result<BoxStream<'static, Message>, Failure> {
+        carrier: Carrier,
+    ) -> Result<BoxStream<'static, Result<Sent, Failure>>, Failure> {
+        carrier.arrange(&mut query);
         if self.name().ends_with(".log") {
             if query.watch {
                 return Err(bad("unsupported_watch", "log watches require an incremental log port"));
             }
-            if query.cursor.is_some()
-                || query.offset != 0
-                || query.summarised()
-                || query.sort != vec![("home".into(), false), ("sequence".into(), false)]
+            if query.cursor.is_some() || query.offset != 0 || query.summarised() || query.sorted() != [("home", false), ("sequence", false)]
             {
                 return Err(bad(
                     "unsupported_log_paging",
@@ -1292,43 +1197,17 @@ impl TableSource {
         }
         if let Self::Keyed { table, incarnation, .. } = &self {
             let incarnation = self.incarnation(incarnation, &query)?;
-            return keyed::messages(Arc::clone(table), description, query, incarnation, resume).await;
+            return keyed::messages(Arc::clone(table), description.schema, query, carrier, incarnation, resume).await;
         }
-        let (snapshot, events) = if query.watch {
-            let (snapshot, events) = self.watched(&description.table, &query).await?;
-            (snapshot, Some(events))
-        } else {
-            (self.snapshot(&description.table, &query).await?, None)
-        };
-        let resumed =
-            resume.as_ref().is_some_and(|resume| resume.incarnation == snapshot.incarnation && resume.sequence == snapshot.sequence);
-        let initial = match resume {
-            Some(_) if resumed => {
-                let mut messages = query.summary(snapshot.summary.as_ref(), snapshot.sequence);
-                messages.push(Message::Synced { sequence: snapshot.sequence });
-                messages
-            }
-            Some(_) => {
-                let mut messages = vec![Message::Resync { reason: "stale cursor".into() }];
-                messages.extend(page(self.name(), description.schema.clone(), &query, &snapshot)?);
-                messages
-            }
-            None => page(self.name(), description.schema.clone(), &query, &snapshot)?,
-        };
-        let Some(events) = events else {
-            return Ok(futures::stream::iter(initial).boxed());
-        };
-        let quiet = tokio::time::Instant::now() + PROGRESS;
-        let state = Live { source: self, description, query, snapshot, events, pending: initial.into(), failures: 0, done: false, quiet };
-        Ok(live(state))
+        let flow = live::start(self, description.schema, query, carrier, resume, Vec::new()).await?;
+        Ok(flow.messages())
     }
 }
 
 /// The description of a set of one table this host serves from its memory.
 fn one_table(set: TableSet) -> Description {
-    let mut table = set.tables[0].clone();
-    mark_scalar_columns(&mut table);
-    Description { schema: set.frictionless(&table), markdown: flotilla_schema::render_view([&set]), table }
+    let table = set.tables[0].clone();
+    Description::of(&set, table)
 }
 
 /// Marks a decided, derived or query table's scalar columns sortable, and describes each column's
@@ -1341,103 +1220,6 @@ fn mark_scalar_columns(table: &mut Table) {
     filter::describe_operators(table);
 }
 
-fn live(state: Live) -> BoxStream<'static, Message> {
-    futures::stream::unfold(state, |mut state| async move {
-        loop {
-            if let Some(message) = state.pending.pop_front() {
-                state.quiet = tokio::time::Instant::now() + PROGRESS;
-                return Some((message, state));
-            }
-            if state.done {
-                return None;
-            }
-            let event = tokio::select! {
-                event=state.events.next()=>event.unwrap_or_else(||Err("table change feed ended".into())),
-                _=tokio::time::sleep_until(state.quiet)=>{
-                    state.pending.push_back(Message::Progress{sequence:state.snapshot.sequence});
-                    continue;
-                }
-            };
-            let next = match event {
-                Ok(()) => state.source.snapshot(&state.description.table, &state.query).await,
-                Err(error) => Err(Failure::from(error)),
-            };
-            match next {
-                Ok(next) => {
-                    if next.sequence == state.snapshot.sequence && next.incarnation == state.snapshot.incarnation {
-                        continue;
-                    }
-                    if next.incarnation != state.snapshot.incarnation {
-                        state.pending.push_back(Message::Resync { reason: "source incarnation changed".into() });
-                        let mut fresh = state.query.clone();
-                        fresh.cursor = None;
-                        fresh.offset = 0;
-                        match page(state.source.name(), state.description.schema.clone(), &fresh, &next) {
-                            Ok(messages) => state.pending.extend(messages),
-                            Err(error) => {
-                                state.pending.push_back(Message::Resync { reason: error.to_string() });
-                                state.done = true;
-                            }
-                        }
-                    } else {
-                        match diff(&state.snapshot, &next, &state.query) {
-                            Ok(messages) => state.pending.extend(messages),
-                            Err(error) => {
-                                state.pending.push_back(Message::Resync { reason: error });
-                                state.done = true;
-                            }
-                        }
-                    }
-                    state.snapshot = next;
-                    state.failures = 0;
-                }
-                Err(error) => {
-                    state.pending.push_back(Message::Resync { reason: error.to_string() });
-                    state.failures += 1;
-                    if state.failures >= 3 {
-                        state.done = true;
-                        continue;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    let mut fresh = state.query.clone();
-                    fresh.cursor = None;
-                    fresh.offset = 0;
-                    match state.source.watched(&state.description.table, &fresh).await {
-                        Ok((snapshot, events)) => {
-                            match page(state.source.name(), state.description.schema.clone(), &fresh, &snapshot) {
-                                Ok(messages) => state.pending.extend(messages),
-                                Err(error) => {
-                                    state.pending.push_back(Message::Resync { reason: error.to_string() });
-                                    state.done = true;
-                                }
-                            }
-                            state.events = events;
-                            state.snapshot = snapshot;
-                        }
-                        Err(error) => {
-                            state.pending.push_back(Message::Resync { reason: error.to_string() });
-                            state.done = true;
-                        }
-                    }
-                }
-            }
-        }
-    })
-    .boxed()
-}
-
-struct Live {
-    source: TableSource,
-    description: Description,
-    query: Query,
-    snapshot: Snapshot,
-    events: BoxStream<'static, Result<(), String>>,
-    pending: VecDeque<Message>,
-    failures: u8,
-    done: bool,
-    /// When a silent subscription next sends `progress`.
-    quiet: tokio::time::Instant,
-}
 fn source_failure(error: flotilla_resources::ResourceError) -> Failure {
     use flotilla_resources::ResourceError;
     match error {
@@ -1445,126 +1227,6 @@ fn source_failure(error: flotilla_resources::ResourceError) -> Failure {
         ResourceError::Unauthorized { .. } => bad("unauthorized", error),
         _ => Failure::from(error.to_string()),
     }
-}
-fn page(name: &str, schema: Value, query: &Query, snapshot: &Snapshot) -> Result<Vec<Message>, Failure> {
-    let (mut messages, after) = resumed_after(name, query);
-    let mut rows: Vec<_> = snapshot.rows.iter().map(|row| (query.values(row), row)).collect();
-    if let Some(after) = after {
-        rows.retain(|(values, _)| query.compare(values, &after) == Ordering::Greater)
-    }
-    rows.sort_by(|(a, _), (b, _)| query.compare(a, b));
-    let rows = rows.into_iter().map(|(_, row)| row).collect();
-    let summary = query.summary(snapshot.summary.as_ref(), snapshot.sequence);
-    let opened = Opened { incarnation: &snapshot.incarnation, sequence: snapshot.sequence, summary };
-    messages.extend(opening(name, schema, query, opened, rows)?);
-    Ok(messages)
-}
-/// The sort values `query`'s cursor continues after; a cursor of another query starts again, saying why.
-fn resumed_after(name: &str, query: &Query) -> (Vec<Message>, Option<Vec<Value>>) {
-    match query.after(name) {
-        Ok(after) => (Vec::new(), after),
-        Err(reason) => (vec![Message::Resync { reason }], None),
-    }
-}
-/// What a read's first messages say beside its rows.
-struct Opened<'a> {
-    incarnation: &'a str,
-    sequence: u64,
-    summary: Vec<Message>,
-}
-/// The messages that open a read whose rows after its cursor, in order, are `rows`: those past its
-/// page only say that there are more.
-fn opening(name: &str, mut schema: Value, query: &Query, opened: Opened<'_>, rows: Vec<&Row>) -> Result<Vec<Message>, Failure> {
-    let Opened { incarnation, sequence, summary } = opened;
-    schema["fields"]
-        .as_array_mut()
-        .expect("fields")
-        .retain(|field| query.columns.iter().any(|name| Some(name.as_str()) == field["name"].as_str()));
-    if let Some(keys) = schema.get_mut("foreignKeys").and_then(Value::as_array_mut) {
-        keys.retain(|key| {
-            key["fields"].as_array().is_some_and(|fields| {
-                fields.iter().all(|field| field.as_str().is_some_and(|field| query.columns.iter().any(|name| name == field)))
-            })
-        });
-    }
-    let mut messages = vec![Message::Table { table: name.into(), schema, incarnation: incarnation.to_owned(), sequence }];
-    messages.extend(summary);
-    let mut rows: Vec<_> = rows.into_iter().skip(query.offset).collect();
-    let more = rows.len() > query.limit;
-    let partial = more || query.offset > 0 || query.cursor.is_some();
-    rows.truncate(query.limit);
-    let cursor = if more && !name.ends_with(".log") { rows.last().map(|row| query.cursor(name, row)).transpose()? } else { None };
-    messages.extend(batches(rows.into_iter().map(|row| query.project(row)).collect(), sequence, partial, cursor)?);
-    messages.push(Message::Synced { sequence });
-    Ok(messages)
-}
-type RowIndex = BTreeMap<Vec<u8>, (Vec<Value>, Row)>;
-fn indexed(rows: &[Row], keys: &[String]) -> Result<RowIndex, String> {
-    rows.iter()
-        .map(|row| {
-            let tuple: Vec<_> = keys.iter().map(|key| row.get(key).cloned().unwrap_or(Value::Null)).collect();
-            Ok((flotilla_cbor::to_vec(&tuple, &Default::default()).map_err(|e| e.to_string())?, (tuple, row.clone())))
-        })
-        .collect()
-}
-fn diff(previous: &Snapshot, next: &Snapshot, query: &Query) -> Result<Vec<Message>, String> {
-    let summaries = (&previous.summary, &next.summary);
-    let previous = indexed(&previous.rows, &query.keys)?;
-    let current = indexed(&next.rows, &query.keys)?;
-    let mut messages = vec![];
-    for (key, (tuple, row)) in &current {
-        if previous.get(key).map(|(_, row)| query.project(row)) != Some(query.project(row)) {
-            messages.push(Message::Upsert { key: tuple.clone(), row: query.project(row), sequence: next.sequence })
-        }
-    }
-    for (key, (tuple, _)) in &previous {
-        if !current.contains_key(key) {
-            messages.push(Message::Delete { key: tuple.clone(), sequence: next.sequence })
-        }
-    }
-    if let (Some(before), Some(after)) = summaries {
-        messages.extend(query.summary_changes(before, after, next.sequence));
-    }
-    if messages.is_empty() {
-        messages.push(Message::Progress { sequence: next.sequence })
-    }
-    Ok(messages)
-}
-type WatchReply = Result<flotilla_read_surface::DynamicResourceWatch, flotilla_resources::ResourceError>;
-type Opener = Box<dyn FnMut() -> futures::future::BoxFuture<'static, WatchReply> + Send>;
-/// A resource kind's change events, from the already `opened` watch. A failed watch reopens from
-/// now and wakes a read, which covers whatever the gap held.
-fn resource_events(
-    opener: Opener,
-    opened: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
-) -> impl futures::Stream<Item = Result<(), String>> + Send {
-    futures::stream::unfold((opener, Some(opened), 0u8, false), move |(mut opener, mut stream, mut failures, mut done)| async move {
-        if done {
-            return None;
-        }
-        loop {
-            if stream.is_none() {
-                match opener().await {
-                    Ok(watch) => stream = Some(watch.stream),
-                    Err(error) => return Some((Err(error.to_string()), (opener, stream, failures, true))),
-                }
-                return Some((Ok(()), (opener, stream, failures, false)));
-            }
-            match stream.as_mut().expect("opened").next().await {
-                Some(Ok(_)) => return Some((Ok(()), (opener, stream, 0, false))),
-                Some(Err(error)) => {
-                    failures += 1;
-                    if failures >= 3 {
-                        done = true;
-                        return Some((Err(error.to_string()), (opener, stream, failures, done)));
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    stream = None;
-                }
-                None => return Some((Err("table watch ended".into()), (opener, stream, failures, true))),
-            }
-        }
-    })
 }
 #[cfg(test)]
 pub(crate) fn test_ordering() {
@@ -1799,16 +1461,13 @@ fn one_per_name(document: &mut Value) {
     items.extend(chosen.into_values().chain(unnamed));
 }
 
-pub(crate) fn resource_rows(document: &Value, table: &Table, subject: Option<&SubjectTable>) -> Result<Vec<Row>, String> {
-    document["items"]
-        .as_array()
-        .ok_or("missing resource items")?
-        .iter()
-        .map(|value| {
-            value.pointer("/metadata/name").and_then(Value::as_str).ok_or("missing resource name")?;
-            Ok(row(value, table, subject))
-        })
-        .collect()
+/// The items of a list document, each named.
+fn resource_documents(mut document: Value) -> Result<Vec<Value>, String> {
+    let Some(Value::Array(items)) = document.get_mut("items").map(Value::take) else { return Err("missing resource items".into()) };
+    match items.iter().all(|item| item.pointer("/metadata/name").is_some_and(Value::is_string)) {
+        true => Ok(items),
+        false => Err("missing resource name".into()),
+    }
 }
 
 #[cfg(test)]

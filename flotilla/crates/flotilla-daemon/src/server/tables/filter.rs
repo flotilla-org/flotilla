@@ -1,12 +1,12 @@
 //! The rows route's `where` (#4108): conditions in the `rigging-condition` language, checked
 //! against the served description. The SQLite source translates a condition to SQL; resource and
 //! derived sources evaluate it over each row, after pushing what the store indexes down.
-use super::{bad, Failure, Row, KEY};
+use super::{bad, Failure, KEY};
 use flotilla_schema::{where_operators, ColumnType, Filterable, Table};
 use flotilla_store::StoreQuery;
-use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Lookup, Operand, Path, Relop, Type, Value as Cell, Variable};
+use rigging_condition::{CheckError, Checked, Condition, Field, Literal, Operand, Path, Relop, Type, Value as Cell, Variable};
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 /// The columns a table's conditions may read. A resource kind's `metadata.labels`, inline CBOR
 /// in rows, is the one map: `"k" in metadata.labels` and `metadata.labels["k"]`.
@@ -181,24 +181,8 @@ fn refusal(error: CheckError, table: &Table) -> Failure {
     }
 }
 
-/// One row of a resource or derived source, read through the table's field paths.
-struct Cells<'a> {
-    row: &'a Row,
-    fields: &'a Filterable,
-}
-
-impl rigging_condition::Row for Cells<'_> {
-    fn get(&self, path: &Path) -> Lookup<'_> {
-        let (Some(column), Some(field)) = (self.fields.column(path), self.fields.schema().field(path)) else { return Lookup::Absent };
-        match self.row.get(column).and_then(|value| cell(&field.ty, value)) {
-            Some(cell) => Lookup::Present(Cow::Owned(cell)),
-            None => Lookup::Absent,
-        }
-    }
-}
-
 /// A JSON cell as a value of `ty`; `None` for null, which is absent.
-fn cell(ty: &Type, value: &Value) -> Option<Cell> {
+pub(super) fn cell(ty: &Type, value: &Value) -> Option<Cell> {
     Some(match (ty, value) {
         (Type::Bool, Value::Bool(value)) => Cell::Bool(*value),
         (Type::Int, Value::Number(value)) => Cell::Int(value.as_i64()?),
@@ -229,14 +213,9 @@ pub(crate) fn equal_to<'a>(filter: &'a Checked<Condition>, fields: &Filterable, 
     })
 }
 
-/// Whether `filter` keeps `row`: only a true condition does (§4.5).
-pub(crate) fn keeps(filter: &Checked<Condition>, fields: &Filterable, row: &Row) -> bool {
-    filter.evaluate(&Cells { row, fields }).is_true()
-}
-
 /// The equalities among `filter`'s top-level conjuncts that the resource store indexes: a string
 /// on a queryable field, or a label value. The store reads a superset of the matching rows, and
-/// [`keeps`] decides each one.
+/// the condition decides each one.
 pub(crate) fn pushdown(filter: Option<&Checked<Condition>>, fields: &Filterable, queryable: &[&str]) -> StoreQuery {
     let mut query = StoreQuery::default();
     let conjuncts = match filter.map(|filter| &**filter) {

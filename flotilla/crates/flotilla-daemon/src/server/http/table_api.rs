@@ -2,7 +2,7 @@
 use super::{CallerAuth, RouterState};
 #[cfg(test)]
 use crate::server::tables;
-use crate::server::tables::{Failure, Query, TableSource};
+use crate::server::tables::{Carrier, Failure, Query, TableSource};
 use axum::{
     body::Body,
     extract::{Path, RawQuery, State},
@@ -144,7 +144,7 @@ async fn respond(
         }
         return encoding.render(StatusCode::OK, description.schema);
     }
-    let query = match Query::parse(&source.ordered(params), &description.table) {
+    let query = match Query::parse(&source.ordered(params), &description.shape) {
         Ok(query) => query,
         Err(error) => return failure(error, encoding),
     };
@@ -152,13 +152,13 @@ async fn respond(
         Ok(hold) => hold,
         Err(error) => return failure(error, encoding),
     };
-    let messages = match source.messages(description, query, None).await {
+    let messages = match source.messages(description, query, None, Carrier { encoding, id: None, lines: true }).await {
         Ok(messages) => messages,
         Err(error) => return failure(error, encoding),
     };
     let stream = messages.map(move |message| {
         let _held = &hold;
-        encoding.encode_item(&message).map_err(std::io::Error::other)
+        message.map(|sent| sent.bytes).map_err(std::io::Error::other)
     });
     wire::vary_accept(
         (
