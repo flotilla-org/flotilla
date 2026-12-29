@@ -898,8 +898,9 @@ impl Shippers {
             }
             Some(Failure { at: FailedAt::Transcript, .. }) => {
                 self.shipments.unsaved.saved(&name, &by);
+                let environment = launch.environment.clone();
                 self.unread.insert(stream, Unread { launch, crew });
-                self.look_again(None);
+                self.look_again(Some(&environment));
             }
             None => self.shipments.unsaved.saved(&name, &by),
         }
