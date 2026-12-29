@@ -135,6 +135,27 @@ async fn a_host_that_comes_back_finishes_its_convoys_and_every_host_agrees() {
     agree(&[&first, &second, &third]).await;
 }
 
+// The host that observes the repository's change requests leaves another host's lookup unanswered,
+// dies, and is back before its Tender finds its front door gone, so no Binding of the door changes.
+// The other host's convoy, which waits on that home, still finishes.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_left_unanswered_by_a_host_that_restarts_unseen_by_its_tender_finishes() {
+    let [observer, second, third] = three_hosts().await;
+    observer.stop_answering();
+    let name = dispatch(&third, "asks").await;
+    third.wait_row("its lookup unanswered", "checkout", "", |row| text(row, "last_failure_cause_detail").contains("is unreachable")).await;
+    // Tender marks a door gone once its connections to the socket fail for long enough. From before
+    // the daemon dies until it is back, this takes them, and leaves them unanswered as it did.
+    let socket = observer.main_socket();
+    std::fs::remove_file(&socket).expect("the daemon's socket");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("hold the socket");
+    let unseen = tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+    let observer = observer.crash().await.start().await;
+    unseen.abort();
+    worked_once(&third, &name).await;
+    agree(&[&observer, &second, &third]).await;
+}
+
 /// The part of launch `name` its records' names hold.
 fn convoy(name: &str) -> &str {
     name.split('#').next().expect("a launch's name")

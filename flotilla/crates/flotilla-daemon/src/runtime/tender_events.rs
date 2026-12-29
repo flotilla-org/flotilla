@@ -179,10 +179,10 @@ impl Doors {
         found
     }
 
-    /// Follows `home` through an available door of it, or stops following it when it has none.
-    async fn settle(&mut self, home: &str, replication: &Replication) {
+    /// Follows `home` through an available door of it, telling `doors` of its restarts, or stops following it when it has none.
+    async fn settle(&mut self, home: &str, replication: &Replication, doors: &DoorChanges) {
         match self.door(home) {
-            Some(door) => replication.follow(home, door).await,
+            Some(door) => replication.follow(home, door, doors).await,
             None => replication.unfollow(home).await,
         }
     }
@@ -212,14 +212,14 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
                 // Every Binding Tender holds has been told: a home followed with none has no door.
                 Event::Current => {
                     for home in replication.followed() {
-                        bound.settle(&home, replication).await;
+                        bound.settle(&home, replication, doors).await;
                     }
                     None
                 }
                 _ => None,
             };
             if let Some(home) = home {
-                bound.settle(&home, replication).await;
+                bound.settle(&home, replication, doors).await;
                 doors.changed(&home);
             }
         }
@@ -235,7 +235,7 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
                 }
                 let homes = bound.designated(designated_homes(members).await);
                 for home in homes.into_iter().chain(replication.followed()).collect::<BTreeSet<_>>() {
-                    bound.settle(&home, replication).await;
+                    bound.settle(&home, replication, doors).await;
                     doors.changed(&home);
                 }
             }

@@ -389,7 +389,7 @@ async fn daemon_forgejo_credential_mapping_waits_for_forge_replication() {
     let peer_id = NodeId::new("forge-authority");
     // Following the authority's log through a front door that has not answered yet.
     let replication = Replication::new(Arc::clone(&daemon), Default::default(), Arc::default());
-    replication.follow(peer_id.as_str(), temp.path().join("authority-door.sock")).await;
+    replication.follow(peer_id.as_str(), temp.path().join("authority-door.sock"), &Default::default()).await;
     assert!(resolve_daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.expect("pending Forge replication").is_none());
     // The authority's decided log arrives, holding no Forge: its absence is settled.
     let target = daemon.decided_store();

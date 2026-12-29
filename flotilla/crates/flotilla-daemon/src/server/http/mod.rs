@@ -537,7 +537,11 @@ async fn resource_api(
                 Some(Err(_)) => return auth::refusal(StatusCode::BAD_REQUEST, "after is a home sequence"),
             };
         return match daemon.open_change_stream(after) {
-            Ok(round) => streaming(super::change_stream::CONTENT_TYPE, Body::from_stream(super::change_stream::body(round))),
+            Ok(round) => {
+                let body = Body::from_stream(super::change_stream::body(round));
+                ([(super::change_stream::RUN_HEADER, state.incarnation.clone())], streaming(super::change_stream::CONTENT_TYPE, body))
+                    .into_response()
+            }
             Err(error) => {
                 let mut busy = auth::refusal(StatusCode::SERVICE_UNAVAILABLE, &error);
                 busy.headers_mut().insert(
