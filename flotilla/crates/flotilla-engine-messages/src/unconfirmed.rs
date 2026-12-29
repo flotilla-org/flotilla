@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::{Address, Kind};
+use flotilla_schema::{read::EngineRead, ReadError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::AgentSession,
+        agent_session::AgentSessionSpec,
         message::{DropReason, Message, MessageState},
     },
     Resource,
@@ -107,11 +108,9 @@ impl MessagePrimitives {
     ) -> Result<(Read, Address), String> {
         // A crew's session is recorded at the home of the host it ran on.
         let read = self.read().map_err(|error| error.to_string())?;
-        let recorded = read.named::<Resource<AgentSession>>(session).whole().map_err(|error| error.to_string())?;
-        let recorded = recorded.into_iter().next().map(|session| session.value);
-        if let Some((convoy, role)) = recorded.as_ref().and_then(|session| session.spec().convoy.as_ref().zip(session.spec().role.as_ref()))
-        {
-            if let Some((held, convoy)) = self.convoy_read(&convoy.name).await? {
+        let seat = seat_run(&read.in_place(), session).map_err(|error| error.to_string())?;
+        if let Some((convoy, role)) = &seat {
+            if let Some((held, convoy)) = self.convoy_read(convoy).await? {
                 let launch = &held.convoy.launch;
                 let principal = format!("principal:{}", launch.dispatching_principal(namespace).name);
                 let person = self.person_inbox(namespace, roles, &principal, Some(&launch.project)).await?;
@@ -206,4 +205,12 @@ fn party(role: &Address) -> String {
         Some(convoy) => format!("{} in convoy {}", role.name(), convoy.name()),
         None => role.name().to_owned(),
     }
+}
+
+/// The convoy and role session `session` acts for, at whichever home recorded it; none for one not
+/// recorded or of no crew.
+pub fn seat_run(read: &impl EngineRead, session: &str) -> Result<Option<(String, String)>, ReadError> {
+    let Some(session) = read.named::<AgentSessionSpec>(session)?.next().transpose()? else { return Ok(None) };
+    let (convoy, role) = (session.get(AgentSessionSpec::CONVOY)?, session.get(AgentSessionSpec::ROLE)?);
+    Ok(convoy.zip(role).map(|(convoy, role)| (convoy.name.to_owned(), role.to_owned())))
 }

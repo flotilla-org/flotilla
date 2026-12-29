@@ -135,6 +135,8 @@ pub trait RowCells<'a>: Copy {
 pub trait HeldRecord {
     fn name(&self) -> RecordName<'_>;
     fn created(&self) -> Result<Option<CreatedAt>, ReadError>;
+    /// The position of its last write in its home's log.
+    fn version(&self) -> Result<u64, ReadError>;
     /// The rows of the kind's table `table`, in key order.
     fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError>;
 }
@@ -151,12 +153,22 @@ pub trait EngineRead {
     /// The records called `name` of `kind`, at every home.
     fn copies<'s>(&'s self, kind: KindCode, name: &'s str) -> Result<impl Iterator<Item = Result<Self::Held<'s>, ReadError>>, ReadError>;
 
-    /// The records `kind`'s index `index` holds under `eq`, its leading columns, in its order.
+    /// The records of `kind` homed at `home` whose names begin with `prefix`, in name order.
+    fn prefixed_of<'s>(
+        &'s self,
+        kind: KindCode,
+        prefix: &'s str,
+        home: &'s str,
+    ) -> Result<impl Iterator<Item = Result<Self::Held<'s>, ReadError>>, ReadError>;
+
+    /// The records `kind`'s index `index` holds under `eq`, its leading columns, in its order, or
+    /// from its end when `down`.
     fn indexed<'s>(
         &'s self,
         kind: KindCode,
         index: &str,
         eq: EqCells<'s>,
+        down: bool,
     ) -> Result<impl Iterator<Item = Result<Self::Held<'s>, ReadError>>, ReadError>;
 
     /// The records of `kind` whose state is a code this build does not declare.
@@ -186,7 +198,33 @@ pub trait EngineRead {
         &'s self,
         query: IndexQuery<'s, K>,
     ) -> Result<impl Iterator<Item = Result<Record<K, Self::Held<'s>>, ReadError>>, ReadError> {
-        Ok(self.indexed(query.kind(), query.index(), query.eq_cells()?)?.map(|held| held.map(Record::new)))
+        Ok(self.indexed(query.kind(), query.index(), query.eq_cells()?, false)?.map(|held| held.map(Record::new)))
+    }
+
+    /// [`Self::walk`] from the index's end.
+    fn walk_down<'s, K: 's>(
+        &'s self,
+        query: IndexQuery<'s, K>,
+    ) -> Result<impl Iterator<Item = Result<Record<K, Self::Held<'s>>, ReadError>>, ReadError> {
+        Ok(self.indexed(query.kind(), query.index(), query.eq_cells()?, true)?.map(|held| held.map(Record::new)))
+    }
+
+    /// The records of kind `K` homed at `home` whose names begin with `prefix`, in name order.
+    fn prefixed<'s, K: Recorded + 's>(
+        &'s self,
+        prefix: &'s str,
+        home: &'s str,
+    ) -> Result<impl Iterator<Item = Result<Record<K, Self::Held<'s>>, ReadError>>, ReadError> {
+        Ok(self.prefixed_of(K::RECORDED, prefix, home)?.map(|held| held.map(Record::new)))
+    }
+
+    /// Every record of kind `K` homed at `home`, in name order: for a reader that asks something of
+    /// each, which no index answers.
+    fn every<'s, K: Recorded + 's>(
+        &'s self,
+        home: &'s str,
+    ) -> Result<impl Iterator<Item = Result<Record<K, Self::Held<'s>>, ReadError>>, ReadError> {
+        self.prefixed("", home)
     }
 
     /// The records of kind `K`, at every home, whose state is a code this build does not declare:
@@ -226,6 +264,11 @@ impl<K, H: HeldRecord> Record<K, H> {
 
     pub fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         self.held.created()
+    }
+
+    /// The position of its last write in its home's log.
+    pub fn version(&self) -> Result<u64, ReadError> {
+        self.held.version()
     }
 
     /// The field's value.
@@ -385,6 +428,11 @@ impl<E, F> DatumOf<E, F> {
     #[doc(hidden)]
     pub const fn new(name: &'static str, at: usize) -> DatumOf<E, F> {
         DatumOf { at, name, of: PhantomData }
+    }
+
+    /// The field `field` of this flattened datum.
+    pub fn then<G>(self, field: ColumnOf<F, G>) -> DatumOf<E, G> {
+        DatumOf { at: self.at + field.at(), name: field.name(), of: PhantomData }
     }
 }
 

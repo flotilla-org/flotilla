@@ -226,7 +226,7 @@ impl EngineTerminals {
 
     /// Every launch at `home`, joined with the facts of that home's launches read in one scan.
     fn scan(read: &Reading, home: &str, taking: Scan) -> Result<Vec<TerminalRecord>, ReadError> {
-        let mut facts = Joined::<TerminalLaunchFacts>::at(read, home);
+        let mut facts = Joined::<TerminalLaunchFacts>::at(read, home)?;
         scan::<TerminalSessionKind, _>(read, home, taking, |view| {
             let launched = facts.take(&view.name)?.map(|found| facts_view(&found.value));
             Ok(record_with(view, launched))

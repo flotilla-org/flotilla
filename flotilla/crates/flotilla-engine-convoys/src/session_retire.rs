@@ -24,22 +24,28 @@ use flotilla_engine_store::{
     views::{ViewRead, Views},
     watch::EngineWatch,
 };
-use flotilla_provisioning::stored::{process::Process, terminal_session::TerminalSession};
+use flotilla_provisioning::stored::{
+    process::{Process, ProcessRequest},
+    terminal_session::{TerminalSession, TerminalSessionRequest},
+};
 use flotilla_resources::{convoy::engine::convoy_records, Clock};
-use flotilla_schema::{reads, Identity, Kind, KindCode, Text, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, RefIn},
+    reads, Identity, Kind, KindCode, ReadError, Text, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
-        agent_session::AgentSession,
-        awaiting_reply::AwaitingReply,
+        agent_session::{AgentSession, StartedBy},
+        awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         consumer::ConsumerKind,
-        convoy::{Convoy, ConvoyId},
-        message::{Message, MessageRef},
+        convoy::{Convoy, ConvoyId, ConvoySpec},
+        message::{Message, MessageRef, MessageSpec},
     },
     Resource,
 };
 
-use super::reads::in_place;
-use super::session_holds::{holds, holds_disconnected, started_by};
+use super::reads::{address, in_place};
+use super::session_holds::{holds, holds_disconnected, received_by};
 
 /// The homes the fleet lists, as this host knows them: `None` while it does not know them all.
 pub type FleetHomes = tokio::sync::watch::Receiver<Option<BTreeSet<String>>>;
@@ -134,7 +140,7 @@ pub fn follow(
 /// did not start that are disconnected.
 fn to_try(sessions: &Sessions) -> Result<Vec<String>, String> {
     let (ended, disconnected) = (sessions.ended()?, sessions.disconnected()?);
-    Ok(ended.iter().chain(&disconnected).map(|session| session.name().to_owned()).collect())
+    Ok(ended.into_iter().chain(disconnected).collect())
 }
 
 /// The caller the follower's reads count for.
@@ -287,8 +293,12 @@ fn retire_each(
             }
         };
         let seat = Seat::of(&session, &home);
-        let outcome = Views::of(&service.store())
-            .and_then(|views| holds(&views.read()?, &session, &home, &sessions.received(service, &name)?, fleet))
+        let outcome = sessions
+            .received(service, &name)
+            .map_err(|error| error.to_string())
+            .and_then(|received| {
+                in_place(service, |read| holds(read, &session, &home, &received, fleet))?.map_err(|error| error.to_string())
+            })
             .map_err(|error| format!("session `{name}`'s holds: {error}"))
             .and_then(|read| read.map(|held| sessions.retire(&name, held, now)).transpose());
         tried.push(Tried { name, seat, outcome });
@@ -332,67 +342,69 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
 
 /// The held sessions dependent `identity` names; `None` when it is gone or cannot be read.
 fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<String, Option<Seat>>) -> Option<Vec<String>> {
-    let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
-    if kind == <Resource<Convoy> as Kind>::CODE {
-        // Who started one that does not read is not known: every held session is tried.
-        let written = match held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))) {
-            true => read.get::<Resource<Convoy>>(name, at).ok()?,
-            false => None,
-        };
-        let seated = |seat: &Seat| match seat {
-            Seat::Crew { convoy, .. } => convoy.name == identity.name && convoy.home == identity.home,
-            Seat::Outside(address) => written.as_ref().is_some_and(|convoy| started_by(convoy, address)),
-        };
-        return Some(held.iter().filter(|(_, seat)| seat.as_ref().is_some_and(seated)).map(|(name, _)| name.clone()).collect());
-    }
-    let by_seat = |addresses: Vec<&Address>| -> Vec<String> {
-        held.iter()
-            .filter(|(_, seat)| seat.as_ref().is_some_and(|seat| addresses.iter().any(|address| seat.named_by(address))))
-            .map(|(name, _)| name.clone())
-            .collect()
-    };
-    if kind == <Resource<Message> as Kind>::CODE {
-        read.get::<Resource<Message>>(name, at).ok().flatten().map(|message| {
-            let receiver = message.state().receiver();
-            let receiver = receiver
-                .filter(|receiver| {
-                    receiver.kind == ConsumerKind::AgentSession && receiver.host == home && held.contains_key(receiver.id.as_str())
-                })
-                .map(|receiver| receiver.id.to_string());
-            // A message to a session flotilla did not start holds it before anyone takes it.
-            let inbox = &message.spec().inbox;
-            let addressed = held.iter().filter(|(_, seat)| matches!(seat, Some(Seat::Outside(own)) if own == inbox));
-            receiver.into_iter().chain(addressed.map(|(name, _)| name.clone())).collect()
-        })
-    } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
-        read.get::<Resource<AwaitingReply>>(name, at).ok().flatten().map(|record| {
-            let spec = record.spec();
-            by_seat([Some(&spec.sender), spec.subject.as_ref()].into_iter().flatten().collect())
-        })
-    } else if kind == <Resource<TerminalSession> as Kind>::CODE {
-        read.get::<Resource<TerminalSession>>(name, at)
-            .ok()
-            .flatten()
-            .map(|terminal| launched_for(terminal.spec().agent_session.as_ref(), home, held))
-    } else if kind == <Resource<Process> as Kind>::CODE {
-        read.get::<Resource<Process>>(name, at)
-            .ok()
-            .flatten()
-            .map(|process| launched_for(process.spec().agent_session.as_ref(), home, held))
-    } else {
-        Some(Vec::new())
+    match names(&read.in_place(), identity, home, held) {
+        Ok(names) => names,
+        Err(error) => {
+            tracing::debug!(%error, "what holds a session was not read; trying every held one");
+            None
+        }
     }
 }
 
-/// The held session a launch was made for, when it is homed here.
-fn launched_for(
-    session: Option<&flotilla_schema::Ref<Resource<AgentSession>>>,
+/// [`named`], a dependent that does not read refused.
+fn names(
+    read: &impl EngineRead,
+    identity: &Identity,
     home: &str,
     held: &BTreeMap<String, Option<Seat>>,
-) -> Vec<String> {
-    session
-        .filter(|session| session.home == home && held.contains_key(session.name.as_str()))
-        .map(|session| session.name.to_string())
-        .into_iter()
-        .collect()
+) -> Result<Option<Vec<String>>, ReadError> {
+    let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
+    let where_seat = |named: &dyn Fn(&Seat) -> bool| -> Vec<String> {
+        held.iter().filter(|(_, seat)| seat.as_ref().is_some_and(named)).map(|(name, _)| name.clone()).collect()
+    };
+    let here = |session: &str, at: &str| at == home && held.contains_key(session);
+    if kind == <Resource<Convoy> as Kind>::CODE {
+        let convoy = read.get::<ConvoySpec>(name, at)?;
+        // Who started one that does not read is not known: every held session is tried.
+        let starter = match &convoy {
+            Some(convoy) if held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))) => {
+                convoy.get(ConvoySpec::STARTED_BY.then_some(StartedBy::SESSION))?
+            }
+            _ => None,
+        };
+        return Ok(Some(where_seat(&|seat| match seat {
+            Seat::Crew { convoy, .. } => convoy.name == identity.name && convoy.home == identity.home,
+            Seat::Outside(address) => starter.is_some_and(|starter| starter == *address),
+        })));
+    }
+    if kind == <Resource<Message> as Kind>::CODE {
+        let Some(message) = read.get::<MessageSpec>(name, at)? else { return Ok(None) };
+        let receiver = received_by(&message)?;
+        let receiver = receiver.filter(|(kind, id, host)| *kind == ConsumerKind::AgentSession && here(id, host));
+        // A message to a session flotilla did not start holds it before anyone takes it.
+        let inbox = message.get(MessageSpec::INBOX)?;
+        let mut names = where_seat(&|seat| matches!(seat, Seat::Outside(own) if inbox == *own));
+        names.extend(receiver.map(|(_, id, _)| id.to_owned()));
+        return Ok(Some(names));
+    }
+    if kind == <Resource<AwaitingReply> as Kind>::CODE {
+        let Some(record) = read.get::<AwaitingReplySpec>(name, at)? else { return Ok(None) };
+        let sender = address(record.get(AwaitingReplySpec::SENDER)?.as_str(), &record, "sender")?;
+        let subject = record.get(AwaitingReplySpec::SUBJECT)?;
+        let subject = subject.map(|subject| address(subject.as_str(), &record, "subject")).transpose()?;
+        return Ok(Some(where_seat(&|seat| seat.named_by(&sender) || subject.as_ref().is_some_and(|subject| seat.named_by(subject)))));
+    }
+    // The held session a launch was made for, when it is homed here.
+    let launched_for = |session: Option<RefIn<'_, Resource<AgentSession>>>| {
+        session.filter(|session| here(session.name, session.home)).map(|session| session.name.to_owned()).into_iter().collect()
+    };
+    if kind == <Resource<TerminalSession> as Kind>::CODE {
+        let Some(terminal) = read.get::<TerminalSessionRequest>(name, at)? else { return Ok(None) };
+        return Ok(Some(launched_for(terminal.get(TerminalSessionRequest::AGENT_SESSION)?)));
+    }
+    if kind == <Resource<Process> as Kind>::CODE {
+        let Some(process) = read.get::<ProcessRequest>(name, at)? else { return Ok(None) };
+        return Ok(Some(launched_for(process.get(ProcessRequest::AGENT_SESSION)?)));
+    }
+    Ok(Some(Vec::new()))
 }

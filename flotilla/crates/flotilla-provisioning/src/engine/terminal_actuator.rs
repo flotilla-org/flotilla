@@ -42,10 +42,14 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Ref, Text, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, Record},
+    reads::carry,
+    Identity, Kind, KindCode, Ref, Text, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy, ConvoyLabel},
+        convoy::{Convoy, ConvoyLabel, ConvoySpec},
         lifecycle::{Lifecycle, LifecycleState},
         vessel::VesselKind,
     },
@@ -414,7 +418,9 @@ where
         let record = Identity { kind: CONVOY, name: convoy.name.to_string(), home: convoy.home.to_string() };
         // A convoy this store does not hold yet has not ended: its entries wake the session once
         // they replicate.
-        let ended = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home)?.is_some_and(|found| found.value.label() != ConvoyLabel::Open);
+        let state = |convoy: Record<ConvoySpec, _>| convoy.get(ConvoySpec::STATE);
+        let state = read.views().in_place().get(&convoy.name, &convoy.home)?.map(state).transpose()?;
+        let ended = state.is_some_and(|state| state != ConvoyLabel::Open);
         Ok(Holding { ended, records: vec![lease, record] })
     }
 

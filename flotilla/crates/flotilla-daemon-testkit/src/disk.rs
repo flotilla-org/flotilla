@@ -119,7 +119,7 @@ impl Held {
             let mut records = BTreeMap::new();
             for set in views.kinds().iter() {
                 for (home, name, held) in read.every_held(set.code) {
-                    let rows = read.rows(set.code, held)?;
+                    let rows = read.rows(set.code, &held)?;
                     let record = format!("version {} created {:?}: {rows:?}", held.version, held.created_at);
                     records.insert((home.to_owned(), set.kind.clone(), name.to_owned()), record);
                 }

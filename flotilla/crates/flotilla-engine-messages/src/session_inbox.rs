@@ -25,14 +25,15 @@ use flotilla_schema::{
 };
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionSpec, StartedBy},
+        agent_session::{AgentSessionLabel, AgentSessionSpec, StartedBy},
+        consumer::Receiver,
         convoy::{ConvoyLabel, ConvoySpec},
         message::{Expectation, Message, MessageLabel, MessageSpec, MessageState},
     },
     Resource,
 };
 
-use super::{awaiting::QUESTION, crews::Waiting, roles::STARTED_CONVOYS, MessagePrimitives};
+use super::{attentions::replied_to, awaiting::QUESTION, crews::Waiting, roles::STARTED_CONVOYS, MessagePrimitives};
 
 impl MessagePrimitives {
     /// The messages waiting for the session at `address`, connected here, in the order they were
@@ -73,8 +74,9 @@ impl MessagePrimitives {
             return Ok(true);
         }
         let read = self.read().map_err(|error| error.to_string())?;
-        let held = read.get::<Resource<Message>>(message.as_str(), &self.home).map_err(|error| error.to_string())?;
-        Ok(held.is_some_and(|message| message.state().receiver().is_some()))
+        let state = read.in_place();
+        let held = state.get::<MessageSpec>(message.as_str(), &self.home).map_err(|error| error.to_string())?;
+        held.map_or(Ok(false), |message| taken(&message)).map_err(|error| error.to_string())
     }
 
     /// Whether the session `message` is to was listening: a wait of its own was handed the message,
@@ -98,11 +100,7 @@ impl MessagePrimitives {
     pub fn outside_session(&self, address: &Address) -> Result<Option<OutsideSession>, String> {
         let Some((home, name)) = outside_session(address) else { return Ok(None) };
         let read = self.read().map_err(|error| error.to_string())?;
-        let held = read.get::<Resource<AgentSession>>(name, home).map_err(|error| error.to_string())?;
-        Ok(held.map(|session| OutsideSession {
-            on_behalf_of: session.spec().on_behalf_of.clone(),
-            ended: session.state().end_reason().is_some(),
-        }))
+        outside_at(&read.in_place(), name, home).map_err(|error| error.to_string())
     }
 
     /// How question `message`, sent to a session, stands in this replica.
@@ -110,17 +108,7 @@ impl MessagePrimitives {
         let (Some(inbox), record) = (message.parent(), message.name()) else { return Ok(AskedSession::Gone) };
         let Some((id, home)) = self.locate_in(&inbox, record)? else { return Ok(AskedSession::Unheld) };
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(held) = read.get::<Resource<Message>>(&id, &home).map_err(|error| error.to_string())? else {
-            return Ok(AskedSession::Unheld);
-        };
-        if self.answered(&id, home)? {
-            return Ok(AskedSession::Answered);
-        }
-        Ok(match held.state() {
-            MessageState::Dropped { .. } => AskedSession::Gone,
-            state if state.receiver().is_some() => AskedSession::Taken,
-            _ => AskedSession::Waits,
-        })
+        asked(&read.in_place(), &id, &home).map_err(|error| error.to_string())
     }
 
     /// The questions homed here that sessions are asked and have not answered: each AwaitingReply
@@ -180,6 +168,34 @@ impl MessagePrimitives {
         }
         Ok(None)
     }
+}
+
+/// Whether a session has taken `message`.
+fn taken(message: &Record<MessageSpec, impl HeldRecord>) -> Result<bool, ReadError> {
+    Ok(message.datum(MessageSpec::STATE, MessageState::RECEIVER.then(Receiver::ID))?.is_some())
+}
+
+/// The session `name` at `home`, one flotilla did not start.
+pub fn outside_at(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<OutsideSession>, ReadError> {
+    let Some(session) = read.get::<AgentSessionSpec>(name, home)? else { return Ok(None) };
+    let claimed = session.get(AgentSessionSpec::ON_BEHALF_OF)?;
+    let on_behalf_of = claimed.map(|claimed| claimed.as_str().parse::<Address>()).transpose();
+    Ok(Some(OutsideSession {
+        on_behalf_of: on_behalf_of.map_err(|_| ReadError::Unreadable { record: session.identity(), field: "on_behalf_of" })?,
+        ended: session.get(AgentSessionSpec::STATE)? != AgentSessionLabel::Live,
+    }))
+}
+
+/// How the question `id` homed at `home`, sent to a session, stands.
+pub fn asked(read: &impl EngineRead, id: &str, home: &str) -> Result<AskedSession, ReadError> {
+    let Some(message) = read.get::<MessageSpec>(id, home)? else { return Ok(AskedSession::Unheld) };
+    if replied_to(read, id, home)? {
+        return Ok(AskedSession::Answered);
+    }
+    if message.get(MessageSpec::STATE)? == MessageLabel::Dropped {
+        return Ok(AskedSession::Gone);
+    }
+    Ok(if taken(&message)? { AskedSession::Taken } else { AskedSession::Waits })
 }
 
 /// Whether `convoy`, once ended, still owes the session that started it the news of its end: a

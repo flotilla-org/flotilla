@@ -29,6 +29,7 @@ strum = {workspace = true, features = ["derive", "std"]}
 uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
+rigging-alloc = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-kind-records-testkit = {workspace = true}
 flotilla-quint-testkit = {workspace = true}

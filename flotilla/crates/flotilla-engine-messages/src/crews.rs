@@ -13,19 +13,19 @@ use flotilla_engine_store::{
     store::{Snapshot, StoreError},
     stream::Service,
 };
-use flotilla_engine_store::{
-    unreadable::Selected,
-    views::{Found, ViewRead},
-    StoreLog,
-};
+use flotilla_engine_store::{views::ViewRead, StoreLog};
 use flotilla_inbox::{InboxBackend, Observations, Rules};
 use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_name};
-use flotilla_schema::{reads::carry, CreatedAt, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, HeldRecord, Record, RefIn},
+    reads::carry,
+    CreatedAt, ReadError, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionSpec},
+        agent_session::{AgentSessionLabel, AgentSessionSpec, AgentSessionState},
         consumer::Receiver,
-        convoy::{Convoy, ConvoyId, ConvoySpec},
+        convoy::{Convoy, ConvoySpec},
         message::{Deliver, Message, MessageLabel, MessageRef, MessageRefusal, MessageSpec, MessageState, Receipts},
     },
     Ref, Resource, Source, Transport, WriteError,
@@ -61,109 +61,132 @@ pub struct Due {
     pub held: Vec<MessageRef>,
 }
 
-/// The sessions of `role`'s crew in `convoy`, at every home, oldest first; refused while one that may
-/// be of it cannot be read, as whether that ended is not known.
-fn sessions_of(read: &ViewRead, convoy: &ConvoyId, role: &str) -> Result<Vec<CrewSession>, String> {
-    let sessions = read
-        .select::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(convoy))
-        .and_then(|sessions| sessions.unless(|held| held.text::<Resource<AgentSession>>("role").is_none_or(|of| of == role)))
-        .map_err(|error| format!("AgentSessions of convoy {}: {error}", convoy.name))?;
-    let mut sessions: Vec<_> = sessions
-        .into_iter()
-        .filter(|session| session.value.spec().role.as_deref() == Some(role))
-        .map(|session| CrewSession {
-            home: session.home.to_string(),
-            created_at: session.created_at,
-            ended: session.value.state().end_reason().map(|_| session.value.since()),
-            name: session.name,
-        })
-        .collect();
-    sessions.sort_by_key(|session| session.created_at);
-    Ok(sessions)
-}
-
-/// The sessions, at every home, of the crews that hold `inbox`: a convoy's seat, or a project's
-/// standing role. None for any other inbox.
-fn sessions_holding(read: &ViewRead, inbox: &Address) -> Result<Vec<CrewSession>, String> {
-    let Some(project) = inbox.get(AddressKind::Project).filter(|_| inbox.kind() == AddressKind::Role) else { return Ok(Vec::new()) };
-    let role = inbox.name();
-    let convoys = if inbox.get(AddressKind::Convoy).is_some() {
-        let launches: Selected<_> = convoy_records(inbox).iter().map(|name| read.named::<Resource<Convoy>>(name)).collect();
-        launches.whole().map_err(|error| error.to_string())?
-    } else {
-        let address = Address::project(project).map_err(|error| error.to_string())?;
-        let mut open: Vec<Found<Resource<Convoy>>> =
-            read.query(&ConvoySpec::open_by_role(&address, role)).map_err(|error| error.to_string())?;
-        open.retain(|convoy| stands_for(convoy.value.spec(), role));
-        open
-    };
+/// The sessions of `role`'s crew in the convoy `convoy` at `home`, at every home, oldest first;
+/// refused while one that may be of it cannot be read, as whether that ended is not known.
+pub fn sessions_of(read: &impl EngineRead, convoy: RefIn<'_, Resource<Convoy>>, role: &str) -> Result<Vec<CrewSession>, ReadError> {
     let mut sessions = Vec::new();
-    for convoy in convoys {
-        sessions.extend(sessions_of(read, &ConvoyId::new(convoy.name.as_str(), &*convoy.home), role)?);
+    for session in read.walk(AgentSessionSpec::by_convoy(convoy))? {
+        let session = session?;
+        if session.get(AgentSessionSpec::ROLE)? != Some(role) {
+            continue;
+        }
+        let ended = session.get(AgentSessionSpec::STATE)? != AgentSessionLabel::Live;
+        sessions.push(CrewSession {
+            name: session.name().to_owned(),
+            home: session.home().to_owned(),
+            created_at: session.created()?.unwrap_or(CreatedAt(0)),
+            ended: ended.then(|| session.since(AgentSessionSpec::STATE)).transpose()?,
+        });
     }
     sessions.sort_by_key(|session| session.created_at);
     Ok(sessions)
 }
 
-/// Whether `convoy` is a generation of its project's standing role `role`.
-fn stands_for(convoy: &ConvoySpec, role: &str) -> bool {
-    standing_name(convoy.project.name(), role).is_ok_and(|name| name == *convoy.launch_of)
+/// The sessions of the crew that `session` is of, itself among them, oldest first; none for one of no
+/// crew.
+fn crew_of(read: &impl EngineRead, session: &Record<AgentSessionSpec, impl HeldRecord>) -> Result<Vec<CrewSession>, ReadError> {
+    match (session.get(AgentSessionSpec::CONVOY)?, session.get(AgentSessionSpec::ROLE)?) {
+        (Some(convoy), Some(role)) => sessions_of(read, convoy, role),
+        _ => Ok(Vec::new()),
+    }
+}
+
+/// The sessions, at every home, of the crews that hold `inbox`: a convoy's seat, or a project's
+/// standing role. None for any other inbox.
+pub fn sessions_holding(read: &impl EngineRead, inbox: &Address) -> Result<Vec<CrewSession>, String> {
+    let Some(project) = inbox.get(AddressKind::Project).filter(|_| inbox.kind() == AddressKind::Role) else { return Ok(Vec::new()) };
+    let role = inbox.name();
+    let project = Address::project(project).map_err(|error| error.to_string())?;
+    let holding = || {
+        let mut sessions = Vec::new();
+        if inbox.get(AddressKind::Convoy).is_some() {
+            for name in convoy_records(inbox) {
+                for convoy in read.named::<ConvoySpec>(&name)? {
+                    let convoy = convoy?;
+                    sessions.extend(sessions_of(read, RefIn::new(convoy.name(), convoy.home()), role)?);
+                }
+            }
+            return Ok(sessions);
+        }
+        for convoy in read.walk(ConvoySpec::open_by_role(&project, role))? {
+            let convoy = convoy?;
+            if stands_for(&project, convoy.get(ConvoySpec::LAUNCH_OF)?, role) {
+                sessions.extend(sessions_of(read, RefIn::new(convoy.name(), convoy.home()), role)?);
+            }
+        }
+        Ok(sessions)
+    };
+    let mut sessions = holding().map_err(|error: ReadError| format!("the crews holding {inbox}: {error}"))?;
+    sessions.sort_by_key(|session| session.created_at);
+    Ok(sessions)
+}
+
+/// Whether a convoy that is a launch of `launch_of` is a generation of `project`'s standing role `role`.
+fn stands_for(project: &Address, launch_of: &str, role: &str) -> bool {
+    standing_name(project.name(), role).is_ok_and(|name| name == launch_of)
 }
 
 /// The inboxes the crew of `session` holds, or held while it ran.
-pub(crate) fn inboxes_of(read: &ViewRead, session: &Resource<AgentSession>) -> Result<BTreeSet<Address>, String> {
-    let spec = session.spec();
-    let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return Ok(BTreeSet::new()) };
-    let Some(held) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home).map_err(|error| error.to_string())? else {
-        return Ok(BTreeSet::new());
-    };
-    let project = &held.spec().project;
-    let mut inboxes = BTreeSet::from([seat_address(project, &convoy.name, role)?]);
-    if stands_for(held.spec(), role) {
+pub(crate) fn inboxes_of(read: &impl EngineRead, session: &Record<AgentSessionSpec, impl HeldRecord>) -> Result<BTreeSet<Address>, String> {
+    let unread = |error: ReadError| error.to_string();
+    let of = (session.get(AgentSessionSpec::CONVOY).map_err(unread)?, session.get(AgentSessionSpec::ROLE).map_err(unread)?);
+    let (Some(convoy), Some(role)) = of else { return Ok(BTreeSet::new()) };
+    let Some(held) = read.get::<ConvoySpec>(convoy.name, convoy.home).map_err(unread)? else { return Ok(BTreeSet::new()) };
+    let project = held.get(ConvoySpec::PROJECT).map_err(unread)?.as_str();
+    let project: Address = project.parse().map_err(|error| format!("convoy {}'s project: {error}", convoy.name))?;
+    let mut inboxes = BTreeSet::from([seat_address(&project, convoy.name, role)?]);
+    if stands_for(&project, held.get(ConvoySpec::LAUNCH_OF).map_err(unread)?, role) {
         inboxes.insert(project.child(AddressKind::Role, role).map_err(|error| error.to_string())?);
     }
     Ok(inboxes)
 }
 
-/// A message as a view holds it, with when it was sent.
-type Dated = (CreatedAt, Found<Resource<Message>>);
+/// A message waiting, with when it was sent.
+type Dated = (CreatedAt, MessageRef);
 
-/// The messages pending at every home in `inboxes` for `crew`, which `home` reads, but those `held`,
-/// which are not read: each with when it was sent, in that order, a home's own in the order it
-/// admitted them.
-fn pending_for(
-    read: &ViewRead,
+/// The messages pending at every home in `inboxes` for `crew`, which `home` reads, but those `held`:
+/// each with when it was sent, in that order, a home's own in the order it admitted them.
+pub fn pending_for(
+    read: &impl EngineRead,
     own: &str,
     inboxes: &BTreeSet<Address>,
     crew: &[CrewSession],
     held: &BTreeSet<String>,
-) -> Result<Vec<Dated>, String> {
+) -> Result<Vec<Dated>, ReadError> {
     let first = crew.first().map(|session| session.created_at);
     let mut pending = Vec::new();
-    for home in read.homes() {
-        for inbox in inboxes {
-            // Another crew may have held a project's role before this one, where this one never ran.
-            let seat = inbox.get(AddressKind::Convoy).is_some();
-            let ran_there = home == own || crew.iter().any(|session| session.home == home);
-            let names = read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
-            let names = names.into_iter().filter(|name| !held.contains(*name));
+    for inbox in inboxes {
+        // Another crew may have held a project's role before this one, where this one never ran.
+        let seat = inbox.get(AddressKind::Convoy).is_some();
+        for message in read.walk(MessageSpec::by_inbox(inbox, &MessageLabel::Pending))? {
+            let message = message?;
+            let home = message.home();
+            if held.contains(message.name()) {
+                continue;
+            }
             // One that cannot be read waits for a build that can; those after it are given.
-            let readable = names.filter_map(|name| read.found::<Resource<Message>>(name, home).ok().flatten());
-            pending.extend(readable.filter(|message| {
-                home == own || (!crew.is_empty() && (seat || ran_there || first.is_some_and(|first| message.created_at >= first)))
-            }));
+            let read = (|| Ok((message.get(MessageSpec::ADMITTED_SEQ)?, message.created()?.unwrap_or(CreatedAt(0)))))();
+            let (admitted, created) = match read {
+                Ok(read) => read,
+                Err(ReadError::Unreadable { .. }) => continue,
+                Err(error) => return Err(error),
+            };
+            let ran_there = || crew.iter().any(|session| session.home == home);
+            if home == own || (!crew.is_empty() && (seat || ran_there() || first.is_some_and(|first| created >= first))) {
+                pending.push((admitted, created, MessageRef::new(message.name(), home)));
+            }
         }
     }
-    pending.sort_by(|one, other| (&one.home, one.value.spec().admitted_seq).cmp(&(&other.home, other.value.spec().admitted_seq)));
+    pending.sort_by(|(one, _, a), (other, _, b)| (&a.home, one).cmp(&(&b.home, other)));
     // A clock set back does not put a home's later message before its earlier one.
     let (mut home, mut latest) = (None, CreatedAt(i64::MIN));
     let mut dated: Vec<_> = pending
         .into_iter()
-        .map(|message| {
+        .map(|(_, created, message)| {
             if home.as_ref() != Some(&message.home) {
                 (home, latest) = (Some(message.home.clone()), CreatedAt(i64::MIN));
             }
-            latest = latest.max(message.created_at);
+            latest = latest.max(created);
             (latest, message)
         })
         .collect();
@@ -171,13 +194,18 @@ fn pending_for(
     Ok(dated)
 }
 
-/// Those of `pending` that no session has received.
-fn unreceived(service: &Service, receipts: &StoreLog, pending: Vec<Dated>) -> Result<Vec<(CreatedAt, Waiting)>, String> {
+/// Those of `pending` that no session has received, each read whole; one that cannot be waits for a
+/// build that can.
+fn unreceived(read: &ViewRead, service: &Service, receipts: &StoreLog, pending: Vec<Dated>) -> Result<Vec<(CreatedAt, Waiting)>, String> {
     let mut waiting = Vec::new();
-    for (at, found) in pending {
-        let message = MessageRef::new(found.name.as_str(), &*found.home);
-        if receivers(service, receipts, &message)?.is_empty() {
-            waiting.push((at, Waiting { message, resource: Resource::clone(&found.value) }));
+    for (at, message) in pending {
+        if !receivers(service, receipts, &message)?.is_empty() {
+            continue;
+        }
+        match read.get::<Resource<Message>>(&message.name, &message.home) {
+            Ok(Some(held)) => waiting.push((at, Waiting { message, resource: Arc::unwrap_or_clone(held) })),
+            Ok(None) | Err(StoreError::Unreadable { .. }) => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
     Ok(waiting)
@@ -208,18 +236,14 @@ impl MessagePrimitives {
     /// oldest first.
     pub fn crew_sessions(&self, name: &str) -> Result<Vec<CrewSession>, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(session) = read.get::<Resource<AgentSession>>(name, &self.home).map_err(|error| error.to_string())? else {
-            return Ok(Vec::new());
-        };
-        match (&session.spec().convoy, &session.spec().role) {
-            (Some(convoy), Some(role)) => sessions_of(&read, convoy, role),
-            _ => Ok(Vec::new()),
-        }
+        let state = read.in_place();
+        let session = state.get::<AgentSessionSpec>(name, &self.home).map_err(|error| error.to_string())?;
+        session.map_or(Ok(Vec::new()), |session| crew_of(&state, &session)).map_err(|error| error.to_string())
     }
 
     /// The sessions, at every home, of the crews that hold `inbox`, oldest first.
     pub fn sessions_holding(&self, inbox: &Address) -> Result<Vec<CrewSession>, String> {
-        sessions_holding(&self.read().map_err(|error| error.to_string())?, inbox)
+        sessions_holding(&self.read().map_err(|error| error.to_string())?.in_place(), inbox)
     }
 
     /// The messages waiting in `inboxes` that crew session `consumer` here may be given now,
@@ -239,34 +263,37 @@ impl MessagePrimitives {
         unsettled: impl Fn(&str) -> bool,
     ) -> Result<Due, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(own) = read.found::<Resource<AgentSession>>(&consumer.id, &self.home).map_err(|error| error.to_string())? else {
-            return Ok(Due::default());
-        };
-        let crew = match (&own.value.spec().convoy, &own.value.spec().role) {
-            (Some(convoy), Some(role)) => sessions_of(&read, convoy, role)?,
-            _ => Vec::new(),
+        let unread = |error: ReadError| error.to_string();
+        let (began, crew) = {
+            let state = read.in_place();
+            let Some(own) = state.get::<AgentSessionSpec>(&consumer.id, &self.home).map_err(unread)? else { return Ok(Due::default()) };
+            (own.created().map_err(unread)?.unwrap_or(CreatedAt(0)), crew_of(&state, &own).map_err(unread)?)
         };
         let mut due = Due::default();
         let running = crew.iter().filter(|session| session.ended.is_none());
         let others: Vec<_> = running.filter(|session| session.home != self.home || unsettled(&session.name)).collect();
-        if others.iter().any(|session| session.created_at > own.created_at) {
+        if others.iter().any(|session| session.created_at > began) {
             return Ok(due);
         }
-        let pending = pending_for(&read, &self.home, inboxes, &crew, held)?;
-        let (service, receipts) = (Arc::clone(&self.service), self.receipts.clone());
+        let pending = pending_for(&read.in_place(), &self.home, inboxes, &crew, held).map_err(unread)?;
+        let (service, receipts, views) = (Arc::clone(&self.service), self.receipts.clone(), read.clone());
         // SQLite reads: off the async workers.
-        let mut waiting = tokio::task::spawn_blocking(carry(move || unreceived(&service, &receipts, pending)))
+        let mut waiting = tokio::task::spawn_blocking(carry(move || unreceived(&views, &service, &receipts, pending)))
             .await
             .map_err(|error| error.to_string())??;
-        for home in read.homes().filter(|_| !held.is_empty()) {
+        if !held.is_empty() {
+            let state = read.in_place();
             for inbox in inboxes {
-                let pending =
-                    read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
-                due.held.extend(pending.into_iter().filter(|name| held.contains(*name)).map(|name| MessageRef::new(name, home)));
+                for message in state.walk(MessageSpec::by_inbox(inbox, &MessageLabel::Pending)).map_err(unread)? {
+                    let message = message.map_err(unread)?;
+                    if held.contains(message.name()) {
+                        due.held.push(MessageRef::new(message.name(), message.home()));
+                    }
+                }
             }
         }
         if !others.is_empty() {
-            let ready = |at: CreatedAt, home: &str| home == self.home && at > own.created_at;
+            let ready = |at: CreatedAt, home: &str| home == self.home && at > began;
             if self.settling(others.iter().copied()) {
                 let first_held = waiting.iter().position(|(at, waiting)| !ready(*at, &waiting.message.home));
                 waiting.truncate(first_held.unwrap_or(waiting.len()));
@@ -304,20 +331,19 @@ impl MessagePrimitives {
     /// The messages waiting in the inboxes of the crew that session `name` here is of.
     pub fn waiting_as_it_ends(&self, name: &str) -> Result<Vec<Waiting>, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(own) = read.get::<Resource<AgentSession>>(name, &self.home).map_err(|error| error.to_string())? else {
+        let state = read.in_place();
+        let Some(own) = state.get::<AgentSessionSpec>(name, &self.home).map_err(|error| error.to_string())? else {
             return Ok(Vec::new());
         };
-        let inboxes = inboxes_of(&read, &own)?;
-        let crew = match (&own.spec().convoy, &own.spec().role) {
-            (Some(convoy), Some(role)) => sessions_of(&read, convoy, role)?,
-            _ => Vec::new(),
-        };
+        let inboxes = inboxes_of(&state, &own)?;
+        let crew = crew_of(&state, &own).map_err(|error| error.to_string())?;
         Ok(self.waiting_at(&read, &inboxes, &crew)?.into_iter().map(|(_, waiting)| waiting).collect())
     }
 
     /// The messages waiting at every home in `inboxes` for `crew`, in the order they were sent.
     fn waiting_at(&self, read: &ViewRead, inboxes: &BTreeSet<Address>, crew: &[CrewSession]) -> Result<Vec<(CreatedAt, Waiting)>, String> {
-        unreceived(&self.service, &self.receipts, pending_for(read, &self.home, inboxes, crew, &BTreeSet::new())?)
+        let pending = pending_for(&read.in_place(), &self.home, inboxes, crew, &BTreeSet::new()).map_err(|error| error.to_string())?;
+        unreceived(read, &self.service, &self.receipts, pending)
     }
 
     /// Who has a receipt for `message`, at any home, and by which transport.
@@ -339,17 +365,22 @@ impl MessagePrimitives {
         let refused = |refusal| Err(flotilla_inbox::Error::Message(WriteError::Refused(refusal)));
         let failed = flotilla_inbox::Error::Storage;
         let read = self.read().map_err(|error| failed(error.to_string()))?;
-        let Some(held) = read.get::<Resource<Message>>(&message.name, &message.home).map_err(|error| failed(error.to_string()))? else {
+        let held = {
+            let state = read.in_place();
+            let held = state.get::<MessageSpec>(&message.name, &message.home).map_err(|error| failed(error.to_string()))?;
+            held.map(|held| held.get(MessageSpec::STATE)).transpose().map_err(|error| failed(error.to_string()))?
+        };
+        let Some(held) = held else {
             return Err(flotilla_inbox::Error::Message(WriteError::Unknown(message.name.to_string())));
         };
         let received = self.receivers(message).map_err(failed)?;
         if received.iter().any(|(receiver, _)| receiver == consumer) {
             return Ok(());
         }
-        match held.state() {
-            MessageState::Pending => {}
-            MessageState::Awaiting { .. } => return refused(MessageRefusal::WrongState),
-            MessageState::Settled { .. } | MessageState::Dropped { .. } => return refused(MessageRefusal::Ended),
+        match held {
+            MessageLabel::Pending => {}
+            MessageLabel::Awaiting => return refused(MessageRefusal::WrongState),
+            MessageLabel::Settled | MessageLabel::Dropped => return refused(MessageRefusal::Ended),
         }
         let (sessions, name, message, now) = (Arc::clone(&self.sessions), consumer.id.to_string(), message.clone(), self.world.now());
         // A SQLite write: off the async workers.
@@ -385,7 +416,7 @@ impl MessagePrimitives {
         if *resource.state() != MessageState::Pending {
             return Ok(None);
         }
-        let sessions = sessions_holding(read, &resource.spec().inbox)?;
+        let sessions = sessions_holding(&read.in_place(), &resource.spec().inbox)?;
         let mut running = sessions.iter().rev().filter(|session| session.ended.is_none());
         let Some(newest) = running.next() else { return Ok(None) };
         let earlier: Vec<_> = running.filter(|session| session.home != newest.home).collect();
@@ -412,4 +443,69 @@ impl MessagePrimitives {
         }
         Ok((home != newest.home).then(|| format!("waiting for its crew, which runs on host {} now", self.host_named(&newest.home))))
     }
+}
+
+/// The names of the sessions homed at `home` in one of `states`, in order. No index names a session
+/// by its state. One whose state does not read is not named.
+pub fn sessions_in(read: &impl EngineRead, home: &str, states: &[AgentSessionLabel]) -> Result<Vec<String>, ReadError> {
+    let mut names = Vec::new();
+    for session in read.every::<AgentSessionSpec>(home)? {
+        let session = session?;
+        match session.get(AgentSessionSpec::STATE) {
+            Ok(state) if states.contains(&state) => names.push(session.name().to_owned()),
+            Ok(_) | Err(ReadError::Unreadable { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(names)
+}
+
+/// The launches `<of>#<n>` of session `of` at `home`, those numbered before `before`, identified with
+/// a thread of `harness`: each one's number, name and thread. Refused at one that does not read.
+pub fn threads_of_launches(
+    read: &impl EngineRead,
+    home: &str,
+    of: &str,
+    before: Option<u64>,
+    harness: &str,
+) -> Result<Vec<(u64, String, String)>, ReadError> {
+    let prefix = format!("{of}#");
+    let mut threads = Vec::new();
+    for session in read.prefixed::<AgentSessionSpec>(&prefix, home)? {
+        let session = session?;
+        let number = session.name()[prefix.len()..].parse::<u64>().ok();
+        let Some(number) = number.filter(|number| before.is_none_or(|before| *number < before)) else { continue };
+        if session.datum(AgentSessionSpec::STATE, AgentSessionState::HARNESS)? == Some(harness) {
+            let thread = session.datum(AgentSessionSpec::STATE, AgentSessionState::THREAD_ID)?;
+            threads.extend(thread.map(|thread| (number, session.name().to_owned(), thread.to_owned())));
+        }
+    }
+    Ok(threads)
+}
+
+/// The live sessions at `home` of seat `parent` in `convoy`, by name; none once the seat `role` has
+/// had a session there. Refused at one of the convoy's that does not read: it may be either's.
+pub fn live_parents(
+    read: &impl EngineRead,
+    home: &str,
+    convoy: &flotilla_state_machines::machines::convoy::ConvoyId,
+    role: &str,
+    parent: &str,
+) -> Result<Vec<String>, ReadError> {
+    let mut parents = Vec::new();
+    for session in read.walk(AgentSessionSpec::by_convoy(convoy))? {
+        let session = session?;
+        if session.home() != home {
+            continue;
+        }
+        let of = session.get(AgentSessionSpec::ROLE)?;
+        if of == Some(role) {
+            return Ok(Vec::new());
+        }
+        if of == Some(parent) && session.get(AgentSessionSpec::STATE)? == AgentSessionLabel::Live {
+            parents.push(session.name().to_owned());
+        }
+    }
+    parents.sort_unstable();
+    Ok(parents)
 }

@@ -1,6 +1,6 @@
 use flotilla_schema::{
     engine::{DurableError, LogError, StateError},
-    Code, DecodeError, EncodeError, EventError, Hash, Identity, KindCode, RegistryError, Value,
+    Code, DecodeError, EncodeError, EventError, Hash, Identity, KindCode, ReadError, RegistryError, Value,
 };
 
 use crate::record::ResourceId;
@@ -44,6 +44,8 @@ pub enum StoreError {
     Registry(#[from] RegistryError),
     #[error(transparent)]
     Encode(#[from] EncodeError),
+    #[error(transparent)]
+    Read(#[from] ReadError),
     #[error(transparent)]
     Decode(#[from] DecodeError),
     #[error("kind code {code} is not registered with this store")]

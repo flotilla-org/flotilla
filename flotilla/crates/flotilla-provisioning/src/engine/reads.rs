@@ -136,6 +136,17 @@ impl From<StoreError> for ReadError {
     }
 }
 
+impl From<flotilla_schema::ReadError> for ReadError {
+    fn from(error: flotilla_schema::ReadError) -> Self {
+        let reason = error.to_string();
+        let unreadable = match error {
+            flotilla_schema::ReadError::Unreadable { record, .. } => Some(record),
+            _ => None,
+        };
+        ReadError { reason, unreadable }
+    }
+}
+
 /// The provisioning read port. Each method is one keyed or indexed read of the decided store.
 pub trait ProvisioningReads: Send + Sync {
     fn environment(&self, name: &str, home: &str) -> Result<Option<View<EnvironmentKind>>, ReadError>;
@@ -182,8 +193,8 @@ impl Reading {
     }
 
     /// Every resource of kind `K` homed at `home`.
-    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Selected<Found<K>> {
-        self.read.every(home)
+    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Result<Selected<Found<K>>, ReadError> {
+        Ok(self.read.every(home)?)
     }
 
     /// The resources of kind `K` `query` selects, at every home, in its index's order. Refused
@@ -493,7 +504,7 @@ where
     K: LifecycleKind,
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    let held = read.every::<Resource<Lifecycle<K>>>(home);
+    let held = read.every::<Resource<Lifecycle<K>>>(home)?;
     let mut held = match scan {
         Scan::Whole => held.whole()?,
         Scan::Listing => held.found,
@@ -516,10 +527,10 @@ where
 pub(crate) struct Joined<K>(HashMap<String, Result<Found<K>, ReadError>>);
 
 impl<K: Kind + Send + Sync + 'static> Joined<K> {
-    pub(crate) fn at(read: &Reading, home: &str) -> Self {
-        let every = read.every::<K>(home);
+    pub(crate) fn at(read: &Reading, home: &str) -> Result<Self, ReadError> {
+        let every = read.every::<K>(home)?;
         let unreadable = every.unreadable.iter().map(|held| (held.identity.name.clone(), Err(held.error().into())));
-        Self(every.found.into_iter().map(|found| (found.name.clone(), Ok(found))).chain(unreadable).collect())
+        Ok(Self(every.found.into_iter().map(|found| (found.name.clone(), Ok(found))).chain(unreadable).collect()))
     }
 
     /// Record `name`; refused where it is unreadable.
@@ -530,30 +541,34 @@ impl<K: Kind + Send + Sync + 'static> Joined<K> {
 
 /// Every home's readable resources of kind `K`, by name, then home: a listing, which decides
 /// nothing about a name it does not hold.
-pub(crate) fn by_name<K: Kind + Send + Sync + 'static>(read: &ViewRead) -> BTreeMap<(String, String), Found<K>> {
-    let every = read.homes().flat_map(|home| read.every::<K>(home).found);
-    every.map(|found| ((found.name.clone(), found.home.to_string()), found)).collect()
+pub(crate) fn by_name<K: Kind + Send + Sync + 'static>(read: &ViewRead) -> Result<BTreeMap<(String, String), Found<K>>, StoreError> {
+    let mut held = BTreeMap::new();
+    for home in read.homes() {
+        held.extend(read.every::<K>(home)?.found.into_iter().map(|found| ((found.name.clone(), home.to_owned()), found)));
+    }
+    Ok(held)
 }
 
 /// [`by_name`], for a listing of each name's one record as several homes' resolve at `home`: a name
 /// whose record may be one held unreadable ([`Selected::resolving`]) is left out, never taken from
 /// another home.
-pub(crate) fn resolvable<K: Kind + Send + Sync + 'static>(read: &ViewRead, home: &str) -> BTreeMap<(String, String), Found<K>> {
-    let mut held = by_name::<K>(read);
+pub(crate) fn resolvable<K: Kind + Send + Sync + 'static>(
+    read: &ViewRead,
+    home: &str,
+) -> Result<BTreeMap<(String, String), Found<K>>, StoreError> {
+    let mut held = by_name::<K>(read)?;
     let unreadable: BTreeSet<&str> = read.every_unreadable(K::CODE).map(|held| held.identity.name.as_str()).collect();
     for name in unreadable {
         if !held.contains_key(&(name.to_owned(), home.to_owned())) {
             held.retain(|(held, _), _| held != name);
         }
     }
-    held
+    Ok(held)
 }
 
 /// The names of `home`'s records of kind `K`, readable or not.
 pub(crate) fn names_at<K: Kind + Send + Sync + 'static>(read: &ViewRead, home: &str) -> Vec<String> {
-    let every = read.every::<K>(home);
-    let unreadable = every.unreadable.iter().map(|held| held.identity.name.clone());
-    every.found.iter().map(|found| found.name.clone()).chain(unreadable).collect()
+    read.names(K::CODE, "", home).map(str::to_owned).collect()
 }
 
 /// Record `name` as several homes' resolve at `home`: its own, else the lexically first home's

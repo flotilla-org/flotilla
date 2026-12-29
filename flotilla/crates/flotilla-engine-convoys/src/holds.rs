@@ -167,7 +167,7 @@ pub fn holds(read: &impl EngineRead, convoy: &Record<ConvoySpec, impl HeldRecord
 }
 
 /// Whether what `label` is of has not ended: Releasing, it is still there.
-fn live(label: LifecycleLabel) -> bool {
+pub(crate) fn live(label: LifecycleLabel) -> bool {
     matches!(label, LifecycleLabel::Requested | LifecycleLabel::Realised | LifecycleLabel::Releasing)
 }
 
