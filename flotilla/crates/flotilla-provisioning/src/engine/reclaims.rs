@@ -11,20 +11,21 @@ use flotilla_resources::{
     convoy::launch_of,
     AccessDeliverySpec,
 };
-use flotilla_schema::Kind;
-use flotilla_state_machines::{
-    machines::lifecycle::{Lifecycle, LifecycleKind},
-    Resource,
-};
+use flotilla_schema::read::{EngineRead, Record};
+use flotilla_state_machines::machines::lifecycle::{LifecycleKind, LifecycleLabel};
 
 use super::{
     launched,
-    reads::{ReadError, Reading, StoreReads},
-    terminals::holder_vessel,
+    reads::{ReadError, StoreReads},
     vessel::reclaiming,
+    LiveKind,
 };
 use crate::stored::{
-    checkout::CheckoutKind, environment::EnvironmentKind, process::ProcessKind, terminal_session::TerminalSessionKind, Holder,
+    checkout::CheckoutKind,
+    environment::{EnvironmentKind, EnvironmentRequest},
+    process::{ProcessKind, ProcessRequest},
+    terminal_session::{TerminalSessionKind, TerminalSessionRequest},
+    Holder,
 };
 
 /// Withdraws each open message about something `home` has nothing left to release for.
@@ -35,7 +36,7 @@ pub async fn withdraw_ended(attentions: &dyn Attentions, namespace: &str, reads:
     if open.is_empty() {
         return Ok(());
     }
-    let left = reads.read(|read| Left::of(read, home)).map_err(|error| error.to_string())?;
+    let left = reads.read(|read| Left::of(&read.in_place(), home)).map_err(|error| error.to_string())?;
     for told in open.iter().filter(|told| left.releases(&told.subject) == Some(false)) {
         attentions.clear(namespace, Sender::Teardown, &told.subject).await?;
     }
@@ -55,22 +56,33 @@ struct Left {
 }
 
 impl Left {
-    fn of(read: &Reading, home: &str) -> Result<Self, ReadError> {
-        let mut holders = releasing::<EnvironmentKind>(read, home, |request| request.holder.clone())?;
-        holders.extend(releasing::<TerminalSessionKind>(read, home, |request| request.holder.clone())?);
-        holders.extend(releasing::<ProcessKind>(read, home, |request| Some(request.holder.clone()))?);
+    fn of(state: &impl EngineRead, home: &str) -> Result<Self, ReadError> {
+        let environments = releasing::<EnvironmentKind, _>(state, home)?;
+        let terminals = releasing::<TerminalSessionKind, _>(state, home)?;
+        let processes = releasing::<ProcessKind, _>(state, home)?;
+        let mut holders = Vec::new();
+        for environment in &environments {
+            holders.extend(environment.get(EnvironmentRequest::HOLDER)?);
+        }
+        for terminal in &terminals {
+            holders.extend(terminal.get(TerminalSessionRequest::HOLDER)?);
+        }
+        for process in &processes {
+            holders.push(process.get(ProcessRequest::HOLDER)?);
+        }
         let (mut vessels, mut archived_vessels) = (Vec::new(), Vec::new());
-        for (_, holder) in &holders {
-            let Some(vessel) = holder.as_ref().and_then(holder_vessel) else { continue };
-            match reclaiming(read, vessel, home) {
+        for holder in &holders {
+            let Some(vessel) = Holder::vessel_in(holder.as_str()) else { continue };
+            match reclaiming(state, vessel, home) {
                 Some((convoy, Reclaiming::Vessel { vessel })) => vessels.push(Subject::Vessel { convoy, vessel }),
                 _ => archived_vessels.push(launched(vessel).to_owned()),
             }
         }
-        let checkouts = releasing::<CheckoutKind>(read, home, |_| None)?;
-        let checkouts = checkouts.into_iter().map(|(name, _)| launched(&name).to_owned()).collect();
-        let deliveries = read.every::<AccessDeliverySpec>(home)?.whole()?;
-        let convoys = deliveries.iter().filter_map(|delivery| convoy_of_access(&delivery.value.access)).collect();
+        let checkouts = releasing::<CheckoutKind, _>(state, home)?.iter().map(|checkout| launched(checkout.name()).to_owned()).collect();
+        let mut convoys = Vec::new();
+        for delivery in state.every_at::<AccessDeliverySpec>(home)? {
+            convoys.extend(convoy_of_access(delivery?.get(AccessDeliverySpec::ACCESS)?));
+        }
         Ok(Self { home: home.to_owned(), vessels, archived_vessels, checkouts, convoys })
     }
 
@@ -89,16 +101,18 @@ impl Left {
     }
 }
 
-/// The resources of kind `K` at `home` being released, each with its holder.
-fn releasing<K: LifecycleKind>(
-    read: &Reading,
-    home: &str,
-    holder: impl Fn(&K::Request) -> Option<Holder>,
-) -> Result<Vec<(String, Option<Holder>)>, ReadError>
-where
-    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
-{
-    let held = read.every::<Resource<Lifecycle<K>>>(home)?.whole()?;
-    let releasing = held.into_iter().filter(|found| found.value.state().releasing());
-    Ok(releasing.map(|found| (found.name.clone(), holder(found.value.spec()))).collect())
+/// A resource of kind `K`, as `R` holds it.
+type Held<'s, K, R> = Record<<K as LifecycleKind>::Request, <R as EngineRead>::Held<'s>>;
+
+/// The resources of kind `K` at `home` being released. Refused while one whose state does not read may
+/// be one.
+fn releasing<'s, K: LiveKind, R: EngineRead>(read: &'s R, home: &'s str) -> Result<Vec<Held<'s, K, R>>, ReadError> {
+    let mut releasing = Vec::new();
+    for held in read.every_at::<K::Request>(home)? {
+        let held = held?;
+        if held.get(K::STATE)? == LifecycleLabel::Releasing {
+            releasing.push(held);
+        }
+    }
+    Ok(releasing)
 }
