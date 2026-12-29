@@ -67,6 +67,9 @@ completed release and cannot update a fleet pin or be installed directly.
 
 Each artifact contains a tar archive, adjacent SHA-256 and JSON metadata, and
 the fleet installer plus its canonical generation validator inside the archive.
+The Linux run also uploads `flotillad-symbols-linux-x86_64-gnu2.36`, kept 30 days: the whole
+`flotillad` (gzipped) of which the bundle ships a copy without line tables, for
+`flotilla allocations stop --symbols` (`docs/configuration.md`, "Which code allocates").
 On a fresh install, a reviewed checkout's `scripts/fleet-install` verifies and
 activates the first generation itself; every activation writes
 `~/.local/bin/fleet-install` as a managed launcher of `current/install.sh`. On an upgrade, the running installer

@@ -1,4 +1,5 @@
-//! What counting adds to an allocation and its free: `cargo run --release -p rigging-alloc --example cost`.
+//! What counting adds to an allocation and its free, and what a recording adds to that while it is
+//! made: `cargo run --release -p rigging-alloc --example cost`.
 //!
 //! Each round times the system allocator and the counting one in turn; the figure is the lowest of
 //! the rounds, the one least disturbed by whatever else the machine did.
@@ -9,7 +10,7 @@ use std::{
     time::Instant,
 };
 
-use rigging_alloc::CountingAllocator;
+use rigging_alloc::{CountingAllocator, sampling};
 
 const CALLS: u32 = 2_000_000;
 
@@ -26,7 +27,7 @@ fn nanoseconds(allocator: &impl GlobalAlloc, layout: Layout) -> f64 {
 }
 
 fn main() {
-    println!("{:>8} {:>10} {:>10} {:>10}", "bytes", "system ns", "counted ns", "added ns");
+    println!("{:>8} {:>10} {:>10} {:>10} {:>12}", "bytes", "system ns", "counted ns", "added ns", "recording ns");
     for size in [16, 64, 256, 4096, 65536] {
         let layout = Layout::from_size_align(size, 8).expect("layout");
         let (mut system, mut counted) = (f64::MAX, f64::MAX);
@@ -34,6 +35,9 @@ fn main() {
             system = system.min(nanoseconds(&System, layout));
             counted = counted.min(nanoseconds(&CountingAllocator, layout));
         }
-        println!("{size:>8} {system:>10.2} {counted:>10.2} {:>10.2}", counted - system);
+        assert!(sampling::start(512 * 1024), "a recording is being made already");
+        let recorded = (0..15).map(|_| nanoseconds(&CountingAllocator, layout)).fold(f64::MAX, f64::min);
+        sampling::stop();
+        println!("{size:>8} {system:>10.2} {counted:>10.2} {:>10.2} {recorded:>12.2}", counted - system);
     }
 }

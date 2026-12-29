@@ -159,6 +159,16 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # Longer than the candidate: a host may run its generation for weeks. Empty for a commit
+      # Cargo builds.
+      - name: Upload the Linux flotillad's symbols
+        uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32
+        with:
+          name: flotillad-symbols-linux-x86_64-gnu2.36
+          path: symbols/
+          retention-days: 30
+          if-no-files-found: ignore
+
       - name: Prune workspace artifacts before caching
         if: success() && steps.dependency-cache.outputs.cache-hit != 'true'
         shell: bash
