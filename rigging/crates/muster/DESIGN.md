@@ -27,8 +27,8 @@ Addresses come from `rigging-address`. Muster declares four kinds and uses no qu
 |---|---|
 | Person | `person:a0e68b65…` (64 hex digits) |
 | Device | `person:a0e68b65…/device:0d9cb1aa…` (SHA-256 of its key, as Tender names instances) |
-| Agent | `agent:527519aa…` |
-| Service | `service:2c1a1fd6…` |
+| Agent | `agent:b44698d9…` |
+| Service | `service:6bd6f19a…` |
 
 What a service stores is the id. People type and see the short name, `robert`, which is looked up
 in the fleet at hand. A short name is at most 32 characters, so it can't be mistaken for an id.
@@ -87,22 +87,25 @@ that isn't theirs.
 
 ### Membership, agent and service
 
+Agents and services have one shape, a *worker*. `kind` decides its address, `agent:` or `service:`,
+and so what people are told they are dealing with.
+
 ```rust
 struct Membership { person: PersonId, name: ShortName }
 
-struct Agent   { label: String, works_for: Address, keys: Vec<Key> }
-struct Service { label: String, works_for: Address, keys: Vec<Key> }
+struct Worker { kind: WorkerKind, label: String, works_for: Address, keys: Vec<Key> }
+enum WorkerKind { Agent, Service }
 ```
 
 ```json
 {"person": "a0e68b65…", "name": "rob"}
-{"label": "Claude on kiwi", "works_for": "person:a0e68b65…", "keys": ["ed25519:3e77e508…"]}
-{"label": "issue relay",    "works_for": "project:flotilla", "keys": ["ed25519:f5a1e8dd…"]}
+{"kind": "agent",   "label": "Claude on kiwi", "works_for": "person:a0e68b65…", "keys": ["ed25519:3e77e508…"]}
+{"kind": "service", "label": "issue relay",    "works_for": "project:flotilla", "keys": ["ed25519:f5a1e8dd…"]}
 ```
 
 `works_for` is a `person:` or `project:` address, and Muster doesn't look inside a project's.
-An agent's or service's id is the id of the entry that added it. Working for someone else means a
-new entry and a new id. `keys` may be empty for an agent with no key of its own yet; such an agent
+A worker's id is the id of the entry that added it. Working for someone else means a
+new entry and a new id. `keys` may be empty for an agent with no key of its own yet; such a worker
 can be named but not looked up by key.
 
 ### Changes to a person
@@ -147,10 +150,8 @@ enum FleetChange {
     AddPerson     { offer: Signed },                 // Offer<Membership>, signed by their device
     RenamePerson  { person: PersonId, name: ShortName },
     RemovePerson  { person: PersonId },
-    AddAgent      { offer: Signed },                 // Offer<Agent>, signed by each of its keys
-    AddService    { offer: Signed },                 // Offer<Service>, likewise
-    RemoveAgent   { agent: EntryId },
-    RemoveService { service: EntryId },
+    AddWorker     { offer: Signed },                 // Offer<Worker>, signed by each of its keys
+    RemoveWorker  { worker: EntryId },
     Settle        { person: PersonId, heads: BTreeSet<EntryId> }, // "we take their log as of here"
 }
 ```
@@ -165,10 +166,9 @@ enum FleetChange {
     {"to": "90d26174…", "nonce": "58393216…", "offer": {"person": "a0e68b65…", "name": "rob"}}>}
 {"type": "rename-person", "person": "a0e68b65…", "name": "robert"}
 {"type": "remove-person", "person": "a0e68b65…"}
-{"type": "add-agent",   "offer": <signed by 3e77e508…: the agent above, to the fleet>}
-{"type": "add-service", "offer": <signed by f5a1e8dd…: the service above, to the fleet>}
-{"type": "remove-agent",   "agent": "527519aa…"}
-{"type": "remove-service", "service": "2c1a1fd6…"}
+{"type": "add-worker", "offer": <signed by 3e77e508…: the agent above, to the fleet>}
+{"type": "add-worker", "offer": <signed by f5a1e8dd…: the service above, to the fleet>}
+{"type": "remove-worker", "worker": "b44698d9…"}
 {"type": "settle", "person": "a0e68b65…", "heads": ["6530ee8f…"]}
 ```
 
@@ -181,15 +181,14 @@ person's own device. Agents and services sign their own offers and nothing else.
 ```rust
 enum Who {
     Person  { person: PersonId, device: Key, name: Option<ShortName> }, // no name: not in this fleet
-    Agent   { agent: EntryId, works_for: Address },
-    Service { service: EntryId, works_for: Address },
+    Worker  { worker: EntryId, kind: WorkerKind, works_for: Address },
     NotKnown,
     Contested, // two holders list this key
 }
-fn who(&self, fleet: &FleetId, key: &KeyOrFingerprint) -> Who
+fn who(&self, fleet: &FleetId, key: &Fingerprint) -> Who // SHA-256 of the key, as Tender has it
 ```
 
-Tender names a caller by its key's fingerprint, so either form works. `NotKnown` and `Contested`
+`NotKnown` and `Contested`
 are answers in their own right, and no caller may turn them into a person. An agent whose person
 has left the fleet is `NotKnown`.
 
@@ -333,6 +332,13 @@ for a while. A `Settle` ends that: every home then counts only what the settled 
 current member signs it, and for a disputed recovery it must be someone else. If two `Settle`s
 disagree, only what both include counts, until a later one follows both.
 
+**A disputed recovery is settled fleet by fleet.** It is the one time a person's device list can
+differ between two fleets: each might settle on a different `Recover`. The person's own log can't
+decide it, because whoever holds the old words can sign anything the person can. Each fleet instead
+asks someone who knows them. A home that serves both fleets reports the difference, and a new
+`Settle` in one of them ends it. Everything else in the person's log reads the same everywhere
+(question 3).
+
 **A replayed, moved or old record:**
 
 | What arrives | What happens |
@@ -370,16 +376,19 @@ Most far-reaching first.
 2. **Does a device get its own key, separate from its Tender key?** *Recommend yes.* Muster then
    works with no Tender, and Tender doesn't sign other programs' records. Tender would need one
    small addition: signing the device's first entry or offer.
-3. **May anyone in a fleet remove anyone, even everyone?** *Recommend yes for now,* as you said for
+3. **If one recovery code is used twice, may each fleet settle it for itself?** *Recommend yes,* with
+   one other member's word enough. Two fleets could then list different devices for one person until
+   both settle the same way, an exception to "one device list". The alternative gives one answer
+   everywhere: the id ends, and the person starts again as a new one. But then anyone who finds an
+   old, used paper can end someone's id for good.
+4. **May anyone in a fleet remove anyone, even everyone?** *Recommend yes for now,* as you said for
    flotilla-org/flotilla#5370. If a fleet is ever emptied, by mistake or malice, whoever runs its
    homes starts a new fleet log and points them at it.
-4. **May only the recovery code replace the recovery code?** *Recommend yes.* A stolen device then
+5. **May only the recovery code replace the recovery code?** *Recommend yes.* A stolen device then
    can't lock its owner out. The cost: someone who loses the paper, and later every device, starts
    again as a new person.
-5. **Does using the code remove every old device?** *Recommend yes.* A device still in hand is
+6. **Does using the code remove every old device?** *Recommend yes.* A device still in hand is
    approved again in a minute.
-6. **May one other member settle a disputed recovery?** *Recommend yes.* It should be rare, and
-   needing two would strand a fleet of two.
 7. **Is every crew session an agent here?** *Recommend no.* Muster holds lasting agents, such as
    "Claude on kiwi". A session stays flotilla's record and can name the agent it runs as.
 8. **Does an agent belong to one fleet?** *Recommend yes.* It is added again in a second fleet, with
