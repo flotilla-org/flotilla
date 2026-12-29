@@ -126,7 +126,7 @@ pub use rigging_address::Kind as OpenKind;
 #[doc(hidden)]
 pub use state::StateDelta;
 pub use state::{RowEdit, State};
-pub use text::Text;
+pub use text::{Interner, Text};
 pub use time::{CreatedAt, Timestamp};
 pub use token::{Token, Tokens};
 pub use traits::{

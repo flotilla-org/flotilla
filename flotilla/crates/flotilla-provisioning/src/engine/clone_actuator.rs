@@ -20,23 +20,23 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_resources::{remote_condition_type, remote_host};
-use flotilla_schema::{read::EngineRead, Address, Identity, Kind, KindCode, Text};
+use flotilla_schema::{Identity, Kind, KindCode, Text};
 use flotilla_state_machines::{
-    machines::lifecycle::{Lifecycle, LifecycleLabel},
+    machines::lifecycle::{Lifecycle, LifecycleState},
     Cause, CauseCategory, Resource,
 };
 
 use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::host_provider,
+    environment_actuator::{host_provider, state_of},
     launch_log::StagedFacts,
-    reads::{backing_of, label_of, ReadError, Reading, StoreReads},
+    reads::{ReadError, Reading, StoreReads},
 };
 use crate::{
     reconcilers::CloneRuntime,
     stored::{
         clone::{CloneFacts, CloneKind, CloneRequest},
-        environment::{EnvironmentKind, EnvironmentRequest},
+        environment::EnvironmentKind,
         host::{HostObservation, HostRecord, Value},
     },
 };
@@ -134,23 +134,16 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const OBSERVATION: KindCode = <HostObservation as Kind>::CODE;
 
 /// The host whose provider realises environment `name` at `home`.
-pub(crate) fn environment_host(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<String>, ReadError> {
-    let Some(environment) = read.get::<EnvironmentRequest>(name, home)? else { return Ok(None) };
-    let provider = environment.get(EnvironmentRequest::PROVIDER)?.as_str().parse::<Address>();
-    let provider = provider.map_err(|error| ReadError::new(format!("environment {name}'s provider: {error}")))?;
-    Ok(host_provider(&provider).map(|(host, _)| host.to_owned()))
+pub(crate) fn environment_host(read: &Reading, name: &str, home: &str) -> Result<Option<String>, ReadError> {
+    let found = read.get::<Resource<Lifecycle<EnvironmentKind>>>(name, home)?;
+    Ok(found.and_then(|found| host_provider(&found.value.spec().provider).map(|(host, _)| host.to_owned())))
 }
 
 /// The name a person knows the host of environment `name` by: its display name, else its record's.
-pub(crate) fn environment_host_name(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<String>, ReadError> {
+pub(crate) fn environment_host_name(read: &Reading, name: &str, home: &str) -> Result<Option<String>, ReadError> {
     let Some(host) = environment_host(read, name, home)? else { return Ok(None) };
-    if let Some(record) = read.get::<HostRecord>(&host, home)? {
-        let display = record.get(HostRecord::DISPLAY_NAME)?;
-        if !display.is_empty() {
-            return Ok(Some(display.to_owned()));
-        }
-    }
-    Ok(Some(host))
+    let display = read.get::<HostRecord>(&host, home)?.map(|found| found.value.display_name.to_string());
+    Ok(Some(display.filter(|display| !display.is_empty()).unwrap_or(host)))
 }
 
 #[async_trait]
@@ -161,9 +154,14 @@ where
     async fn observe(&self, name: &str, _: &CloneRequest) -> Result<Backing, Cause> {
         // A realised clone is present; a requested one is realised again, which adopts a clone
         // of the same origin already at its path.
-        self.reads
-            .read(|read| Ok(backing_of::<CloneKind>(&read.in_place(), name, &self.home)?))
-            .map_err(|error| Cause::new(CauseCategory::Transient, format!("read clone {name}: {error}")))
+        let state = self
+            .reads
+            .read(|read| Ok(read.get::<Resource<Lifecycle<CloneKind>>>(name, &self.home)?.map(|found| found.value.state().clone())))
+            .map_err(|error| Cause::new(CauseCategory::Transient, format!("read clone {name}: {error}")))?;
+        Ok(match state {
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
+            _ => Backing::Absent { reason: None },
+        })
     }
 
     async fn realise(&self, name: &str, request: &CloneRequest) -> Result<String, ProviderFailure> {
@@ -213,12 +211,12 @@ where
     fn usability(&self, read: &Reading, request: &CloneRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,
         }];
-        let Some(host) = environment_host(&read.in_place(), &environment.name, &environment.home)? else { return Ok(facts) };
+        let Some(host) = environment_host(read, &environment.name, &environment.home)? else { return Ok(facts) };
         let Some(observation) = read.get::<HostObservation>(&host, &self.home)? else { return Ok(facts) };
         let unreachable = remote_host(&request.url)
             .and_then(|remote| observation.value.conditions.get(remote_condition_type(&remote).as_str()).map(|condition| condition.value))

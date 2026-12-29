@@ -214,12 +214,13 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn live(&self) -> Result<Vec<FeederRecord>, String> {
+        let names: Vec<String> =
+            self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
         self.reads
             .read(|read| {
-                let names = read.views().names_at(&ProcessRequest::live(), &home)?;
                 let mut records = Vec::with_capacity(names.len());
-                for name in names {
+                for name in &names {
                     match keyed::<ProcessKind>(read, name, &home).and_then(|view| view.map(|view| record(read, view)).transpose()) {
                         Ok(found) => records.extend(found),
                         // Moved since to what does not read, or its launch facts do not.

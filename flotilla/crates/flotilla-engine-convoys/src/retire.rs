@@ -17,26 +17,20 @@ use flotilla_engine_store::{
     views::{ViewRead, Views},
     watch::EngineWatch,
 };
-use flotilla_provisioning::stored::{
-    account::{AccountBinding, BindingSpec},
-    checkout::{Checkout, CheckoutRequest},
-    definition::ConvoyEnsureDefinition,
-    environment::{Environment, EnvironmentRequest},
-    Holder,
+use flotilla_provisioning::{
+    engine::terminals::holder_vessel,
+    stored::{account::AccountBinding, checkout::Checkout, definition::ConvoyEnsureDefinition, environment::Environment},
 };
 use flotilla_resources::{
     access_delivery::convoy_of_access, account_access::requester_parts, convoy::engine::convoy_records, AccessDeliverySpec, Clock,
 };
-use flotilla_schema::{
-    read::{EngineRead, Recorded},
-    reads, Identity, Kind, KindCode, ReadError, Timestamp,
-};
+use flotilla_schema::{read::EngineRead, reads, Identity, Kind, KindCode, ReadError, Timestamp};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         convoy::{Convoy, ConvoySpec},
         message::Message,
-        vessel::{Vessel, VesselSpec},
+        vessel::Vessel,
     },
     Resource,
 };
@@ -229,43 +223,14 @@ pub fn of_same_role(read: &impl EngineRead, written: &Identity, home: &str, held
     Ok(same)
 }
 
-/// The convoy vessel `name` of `at` serves, when it is homed at `home`; `None` where the vessel is not
-/// held.
-fn convoy_here(read: &impl EngineRead, name: &str, at: &str, home: &str) -> Result<Option<Vec<String>>, ReadError> {
-    let Some(vessel) = read.get::<VesselSpec>(name, at)? else { return Ok(None) };
-    let convoy = vessel.get(VesselSpec::CONVOY)?;
-    Ok(Some(if convoy.home == home { vec![convoy.name.to_owned()] } else { Vec::new() }))
-}
-
-/// The provisioned dependents of a convoy.
-const PROVISIONED: [KindCode; 5] =
-    [CheckoutRequest::RECORDED, VesselSpec::RECORDED, EnvironmentRequest::RECORDED, AccessDeliverySpec::RECORDED, BindingSpec::RECORDED];
-
-/// The convoys provisioned dependent `identity`, of a kind that names at most one, names; `None` where
-/// it is not held.
-pub fn provisioned_names(read: &impl EngineRead, identity: &Identity, home: &str) -> Result<Option<Vec<String>>, ReadError> {
-    let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
-    let named = if kind == CheckoutRequest::RECORDED {
-        let Some(checkout) = read.get::<CheckoutRequest>(name, at)? else { return Ok(None) };
-        checkout.get(CheckoutRequest::HOLDER)?.and_then(|holder| holder.as_str().strip_prefix("convoy:")).map(str::to_owned)
-    } else if kind == VesselSpec::RECORDED {
-        return convoy_here(read, name, at, home);
-    } else if kind == EnvironmentRequest::RECORDED {
-        let Some(environment) = read.get::<EnvironmentRequest>(name, at)? else { return Ok(None) };
-        // Its vessel's lease is homed with it.
-        let Some(vessel) = environment.get(EnvironmentRequest::HOLDER)?.and_then(|holder| Holder::vessel_in(holder.as_str())) else {
-            return Ok(Some(Vec::new()));
-        };
-        return Ok(Some(convoy_here(read, vessel, at, home).ok().flatten().unwrap_or_default()));
-    } else if kind == AccessDeliverySpec::RECORDED {
-        let Some(delivery) = read.get::<AccessDeliverySpec>(name, at)? else { return Ok(None) };
-        convoy_of_access(delivery.get(AccessDeliverySpec::ACCESS)?)
+/// The convoy `vessel` serves, when it is homed at `home`.
+fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
+    let convoy = &vessel.spec().convoy;
+    if convoy.home == home {
+        vec![convoy.name.to_string()]
     } else {
-        let Some(binding) = read.get::<BindingSpec>(name, at)? else { return Ok(None) };
-        let requester = address_in(binding.get(BindingSpec::REQUESTER)?.as_str(), &binding, "requester")?;
-        requester_parts(&requester).map(|(convoy, _)| convoy)
-    };
-    Ok(Some(named.into_iter().collect()))
+        Vec::new()
+    }
 }
 
 /// The convoys AwaitingReply `name` of `home` is about; `None` where it is not held.
@@ -288,8 +253,30 @@ fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>
         })
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
         subject_names(&read.in_place(), name, at).ok().flatten()
-    } else if PROVISIONED.contains(&kind) {
-        provisioned_names(&read.in_place(), identity, home).ok().flatten()
+    } else if kind == <Resource<Checkout> as Kind>::CODE {
+        read.get::<Resource<Checkout>>(name, at).ok().flatten().map(|checkout| {
+            let holder = checkout.spec().holder.as_ref().and_then(|holder| holder.0.strip_prefix("convoy:").map(str::to_owned));
+            holder.into_iter().collect()
+        })
+    } else if kind == <Resource<Vessel> as Kind>::CODE {
+        read.get::<Resource<Vessel>>(name, at).ok().flatten().map(|vessel| convoy_here(&vessel, home))
+    } else if kind == <Resource<Environment> as Kind>::CODE {
+        let environment = read.get::<Resource<Environment>>(name, at).ok().flatten()?;
+        // Its vessel's lease is homed with it.
+        let vessel = environment
+            .spec()
+            .holder
+            .as_ref()
+            .and_then(holder_vessel)
+            .and_then(|vessel| read.get::<Resource<Vessel>>(vessel, at).ok().flatten());
+        Some(vessel.map(|vessel| convoy_here(&vessel, home)).unwrap_or_default())
+    } else if kind == <AccessDeliverySpec as Kind>::CODE {
+        read.get::<AccessDeliverySpec>(name, at).ok().flatten().map(|delivery| convoy_of_access(&delivery.access).into_iter().collect())
+    } else if kind == <Resource<AccountBinding> as Kind>::CODE {
+        read.get::<Resource<AccountBinding>>(name, at)
+            .ok()
+            .flatten()
+            .map(|binding| requester_parts(&binding.spec().requester).map(|(convoy, _)| convoy).into_iter().collect())
     } else if kind == ConvoyEnsureDefinition::CODE {
         None
     } else {

@@ -577,7 +577,8 @@ async fn a_first_listing_reads_each_joined_row_once() {
             for kind in ["Vessel", "TerminalSession", "TerminalLaunchFacts"] {
                 let counts = reads.get(kind).copied().unwrap_or_default();
                 assert_eq!((counts.keyed, counts.index, counts.whole_kind), (0, 0, 1), "{kind} is read in one call: {reads:#?}");
-                assert_eq!((counts.rows, counts.decoded), (n, n), "each {kind} row is read once: {reads:#?}");
+                // The views hold each record decoded: a read decodes none.
+                assert_eq!((counts.rows, counts.decoded), (n, 0), "each {kind} row is read once: {reads:#?}");
             }
             let environments = if own_environments { n } else { 1 };
             let counts = reads.get("Environment").copied().unwrap_or_default();

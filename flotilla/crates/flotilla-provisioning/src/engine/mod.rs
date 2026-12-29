@@ -21,8 +21,6 @@ pub mod host_observation;
 pub mod hosts;
 pub mod image_build_actuator;
 pub mod image_builds;
-#[cfg(test)]
-mod in_place_tests;
 pub mod kind_cursor;
 pub mod kinds;
 pub mod launch_log;
@@ -51,7 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flotilla_engine_store::store::{Read, StoreError};
 use flotilla_engine_store::{views::Views, StoreLog};
-use flotilla_schema::{read::Recorded, Identity, IndexQuery, Kind, State, StateOf, Timestamp};
+use flotilla_schema::{Identity, IndexQuery, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{
@@ -344,16 +342,13 @@ pub trait Lifecycles<K: LifecycleKind>: Send + Sync {
 
 /// A lifecycle kind whose live resources (Requested, Realised or Releasing) a declared partial
 /// index holds: its home reads them there, never the whole kind.
-pub trait LiveKind: LifecycleKind<Request: Recorded> {
-    /// Its state, read in place.
-    const STATE: StateOf<Self::Request, State<LifecycleState>>;
+pub trait LiveKind: LifecycleKind {
     fn live() -> IndexQuery<'static, Self::Request>;
 }
 
 macro_rules! live_kind {
     ($($kind:ty),*) => {$(
         impl LiveKind for $kind {
-            const STATE: StateOf<Self::Request, State<LifecycleState>> = <Self as LifecycleKind>::Request::STATE;
             fn live() -> IndexQuery<'static, Self::Request> {
                 <Self as LifecycleKind>::Request::live()
             }

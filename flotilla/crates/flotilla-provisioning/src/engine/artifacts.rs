@@ -53,7 +53,6 @@ impl flotilla_resources::artifact_records::ArtifactChanges for EngineArtifactCha
     ) -> Result<futures::stream::BoxStream<'static, Result<flotilla_resources::artifact_records::ArtifactChange, String>>, String> {
         use flotilla_engine_store::follow::Followed;
         use flotilla_resources::artifact_records::ArtifactChange;
-        use flotilla_schema::read::EngineRead;
         use futures::StreamExt;
         let watch = flotilla_engine_store::watch::EngineWatch::start(std::sync::Arc::clone(&self.service), [code()])
             .map_err(|error| error.to_string())?;
@@ -65,13 +64,12 @@ impl flotilla_resources::artifact_records::ArtifactChanges for EngineArtifactCha
                 Ok(read) => followed
                     .into_iter()
                     .filter_map(|followed| match followed {
-                        Followed::Changed(identity) => {
-                            let state = read.in_place();
-                            // One whose convoy does not read names none to look at.
-                            let record = state.get::<ArtifactRecord>(&identity.name, &identity.home).ok().flatten()?;
-                            let convoy = record.get(ArtifactRecord::CONVOY).ok()?;
-                            Some(Ok(ArtifactChange::Convoy(convoy.to_owned())))
-                        }
+                        Followed::Changed(identity) => read
+                            .get::<ArtifactRecord>(&identity.name, &identity.home)
+                            // One that does not decode names no convoy to look at.
+                            .ok()
+                            .flatten()
+                            .map(|record| Ok(ArtifactChange::Convoy(record.convoy.clone().into()))),
                         Followed::Rescan(_) => Some(Ok(ArtifactChange::Rescanned)),
                     })
                     .collect(),

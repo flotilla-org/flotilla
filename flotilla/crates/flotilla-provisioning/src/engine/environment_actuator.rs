@@ -27,10 +27,10 @@ use flotilla_engine_store::store::{StoreError, StoreHandle, Write};
 use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
-use flotilla_schema::{read::EngineRead, Address, Identity, Kind, KindCode, ReadError as Unread, Ref, Timestamp};
+use flotilla_schema::{Address, Identity, Kind, KindCode, Ref, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        lifecycle::{Lifecycle, LifecycleLabel, LifecycleState},
+        lifecycle::{Lifecycle, LifecycleState},
         vessel::VesselKind,
     },
     Cause, CauseCategory, ReadMoved, Resource, Version,
@@ -40,8 +40,8 @@ use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environments::{launch_facts, spec_of},
     launch_log::{Fence, StagedFacts},
-    reads::{backing_of, label_of, latest, ReadError, Reading, StoreReads},
-    record_read, Gather, LiveKind,
+    reads::{latest, ReadError, Reading, StoreReads},
+    record_read, Gather,
 };
 use crate::{
     reconcilers::environment::{EnvironmentProvisioning, EnvironmentRuntime},
@@ -88,18 +88,13 @@ pub struct EnvironmentActuator<R> {
     launch: Arc<dyn LaunchEnvironment>,
 }
 
-/// The lifecycle label of the newest launch of `name` at `home`.
-pub(crate) fn latest_label_of<K>(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<LifecycleLabel>, Unread>
+/// The lifecycle state of the newest launch of `name` at `home`.
+pub(crate) fn latest_state_of<K>(read: &Reading, name: &str, home: &str) -> Result<Option<LifecycleState>, ReadError>
 where
-    K: crate::stored::Launches + LiveKind,
+    K: crate::stored::Launches,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    for launch in read.walk_down(K::by_launch(name))? {
-        let launch = launch?;
-        if launch.home() == home {
-            return Ok(Some(launch.get(K::STATE)?));
-        }
-    }
-    Ok(None)
+    Ok(read.query_at::<_, Resource<Lifecycle<K>>>(&K::by_launch(name), home)?.pop().map(|found| found.value.state().clone()))
 }
 
 /// Whether the `K` resource `name` at `home` has ended, as `read` holds it: an end state it
@@ -108,11 +103,11 @@ where
 /// ended, and has not.
 pub(crate) fn has_ended<K>(read: &Reading, name: &str, home: &str) -> Result<bool, ReadError>
 where
-    K: LiveKind,
-    Resource<Lifecycle<K>>: Kind,
+    K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    match label_of::<K>(&read.in_place(), name, home)? {
-        Some(label) => Ok(!label.live()),
+    match state_of::<K>(read, name, home)? {
+        Some(state) => Ok(!state.live()),
         None => read.archived(&Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() }),
     }
 }
@@ -160,6 +155,15 @@ pub(crate) fn host_provider(provider: &Address) -> Option<(&str, &str)> {
         }
         _ => None,
     }
+}
+
+/// The lifecycle state of the `K` resource `name` at `home`.
+pub(crate) fn state_of<K>(read: &Reading, name: &str, home: &str) -> Result<Option<LifecycleState>, ReadError>
+where
+    K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
+{
+    Ok(read.get::<Resource<Lifecycle<K>>>(name, home)?.map(|found| found.value.state().clone()))
 }
 
 impl<R> EnvironmentActuator<R> {
@@ -260,9 +264,14 @@ where
     async fn observe(&self, name: &str, _: &EnvironmentRequest) -> Result<Backing, Cause> {
         // A realised environment is present until the host's probe reports it gone; a requested
         // one is realised again, which adopts a backing that is already there.
-        self.reads
-            .read(|read| Ok(backing_of::<EnvironmentKind>(&read.in_place(), name, &self.home)?))
-            .map_err(|error| Cause::new(CauseCategory::Transient, format!("read environment {name}: {error}")))
+        let state = self
+            .reads
+            .read(|read| Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(name, &self.home)?.map(|found| found.value.state().clone())))
+            .map_err(|error| Cause::new(CauseCategory::Transient, format!("read environment {name}: {error}")))?;
+        Ok(match state {
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
+            _ => Backing::Absent { reason: None },
+        })
     }
 
     async fn realise(&self, name: &str, request: &EnvironmentRequest) -> Result<String, ProviderFailure> {
@@ -353,8 +362,8 @@ where
         if let Some(build) = &request.image_build {
             // A build still being made holds the launch; a finished one, built or not, lets it run.
             // The build's newest launch is read: an operator's retry launches it again.
-            let building = latest_label_of::<ImageBuildKind>(&read.in_place(), &build.name, &build.home)?
-                .is_none_or(|label| label == LifecycleLabel::Requested);
+            let building = latest_state_of::<ImageBuildKind>(read, &build.name, &build.home)?
+                .is_none_or(|state| matches!(state, LifecycleState::Requested { .. }));
             facts.push(Usability {
                 fact: Identity { kind: IMAGE_BUILD, name: build.name.to_string(), home: build.home.to_string() },
                 usable: !building,
@@ -365,15 +374,15 @@ where
 
     fn told_about(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = vessel_of(&request.holder) else { return Ok(None) };
-        Ok(super::vessel::reclaiming(&read.in_place(), vessel, &self.home))
+        Ok(super::vessel::reclaiming(read, vessel, &self.home))
     }
 
     /// The checkouts made in it and the terminal sessions running in it: each is released
     /// before the environment it lives in.
     fn release_blockers(&self, read: &Reading, name: &str, _: &EnvironmentRequest) -> Result<Vec<Identity>, ReadError> {
-        let (environment, read) = (Ref::new(name.to_owned(), self.home.clone()), &read.in_place());
-        let mut blockers = live::<CheckoutKind>(read, CheckoutRequest::by_environment(&environment))?;
-        blockers.extend(live::<TerminalSessionKind>(read, TerminalSessionRequest::by_environment(&environment))?);
+        let environment = Ref::new(name.to_owned(), self.home.clone());
+        let mut blockers = live::<CheckoutKind, _>(read, &CheckoutRequest::by_environment(&environment), CHECKOUT)?;
+        blockers.extend(live::<TerminalSessionKind, _>(read, &TerminalSessionRequest::by_environment(&environment), TERMINAL_SESSION)?);
         Ok(blockers)
     }
 }
@@ -427,19 +436,19 @@ pub fn fenced(
     Ok(Some(Gather { reads, value: loaded.value.state().releasing() }))
 }
 
-/// The live resources of kind `K` that `query` selects, as the views hold them.
-pub(crate) fn live<K: LiveKind>(
-    read: &impl EngineRead,
-    query: flotilla_schema::IndexQuery<'_, K::Request>,
-) -> Result<Vec<Identity>, Unread> {
-    let mut live = Vec::new();
-    for held in read.walk(query)? {
-        let held = held?;
-        if held.get(K::STATE)?.live() {
-            live.push(held.identity());
-        }
-    }
-    Ok(live)
+/// The live resources of kind `K` that `query` selects, as `code` identities, as the views hold
+/// them.
+pub(crate) fn live<K, Q>(read: &Reading, query: &flotilla_schema::IndexQuery<Q>, code: KindCode) -> Result<Vec<Identity>, ReadError>
+where
+    K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
+    Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
+{
+    let found = read.query::<_, Resource<Lifecycle<K>>>(query)?;
+    Ok(found
+        .into_iter()
+        .filter(|found| found.value.state().live())
+        .map(|found| Identity { kind: code, name: found.name, home: found.home.to_string() })
+        .collect())
 }
 
 /// The live resources of kind `K` that `query` selects, as `code` identities, each at its version,

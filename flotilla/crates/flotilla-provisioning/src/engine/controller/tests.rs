@@ -33,7 +33,8 @@ use tokio::sync::{mpsc, Notify};
 use super::{Actuator, Backing, BackingEvent, Controller, DoorChanges, Holding, Holdings, ProviderFailure, Usability};
 use crate::{
     engine::{
-        reads::{latest, ReadError, Reading},
+        environment_actuator::latest_state_of,
+        reads::{ReadError, Reading},
         LifecycleHome, Lifecycles, Step,
     },
     stored::{
@@ -88,7 +89,7 @@ fn record_request() -> ImageBuildRequest {
 }
 
 fn state_of(read: &Reading, name: &str) -> Result<Option<LifecycleState>, ReadError> {
-    Ok(latest::<ImageBuildKind>(read, name, HOME)?.map(|view| view.state))
+    latest_state_of::<ImageBuildKind>(read, name, HOME)
 }
 
 #[derive(Default)]

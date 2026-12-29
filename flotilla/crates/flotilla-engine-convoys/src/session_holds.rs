@@ -41,7 +41,7 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::holds::{first, HoldsError};
+use super::holds::{first, live, HoldsError};
 
 /// What holds `session`, homed at `home`, which has a receipt for each of `received`: empty when
 /// nothing does, `None` when its convoy's record is not here, so its seat is unknown. `fleet` is the
@@ -99,13 +99,13 @@ pub fn holds(
     let reference = flotilla_schema::Ref::new(name, home);
     for terminal in read.walk(TerminalSessionRequest::by_agent_session(&reference))? {
         let terminal = terminal?;
-        if terminal.get(TerminalSessionRequest::STATE)?.live() {
+        if live(terminal.get(TerminalSessionRequest::STATE)?) {
             holds.insert(format!("terminal-session:{}", terminal.name()));
         }
     }
     for process in read.walk(ProcessRequest::by_agent_session(&reference))? {
         let process = process?;
-        if process.get(ProcessRequest::STATE)?.live() {
+        if live(process.get(ProcessRequest::STATE)?) {
             holds.insert(format!("process:{}", process.name()));
         }
     }
