@@ -78,10 +78,12 @@ use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND},
     DummyFleet, DUMMY_AGENT_ADAPTER,
 };
+use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_engine_store::stream::{Frame, Service};
 use flotilla_load_driver::{ConvoyObservation, ConvoyState, FleetTarget, HomeSample, LoadPlan, TargetSample};
 use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
 use flotilla_protocol::{commands::CommandValue, CommandAction, HostName, QueryCursor, QueryId};
+use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     checkout_records::Launches,
@@ -91,8 +93,9 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     vessel_reads, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
 };
-use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
+use flotilla_schema::{Cause, CodeEnum, Kind as _, KindCode, KindSpec};
 use flotilla_state_machines::machines::{agent_session::AgentSessionEdgeKind, message::MessageSpec};
+use flotilla_store::keyed_table::{KeyedRead, KeyedTable, Selection};
 use flotilla_store::load_metrics::{attributed, caller, callers, inherit, LatencyHistogram, ReplicationLoadMetrics};
 use flotilla_test_support::TestDir;
 use futures::StreamExt;
@@ -1138,4 +1141,43 @@ async fn held_at_rest() {
     std::fs::write(&report, lines).expect("the report");
     println!("held {} MB in {report}", profile.totals().1 / 1_000_000);
     drop(fleet);
+}
+
+/// What the inbox table's reads cost over a filled store, in time and allocations: the first read
+/// of a table just opened, then pages of it. Fill `FLOTILLA_LOAD_DIR` with `load_baseline` first.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement: run over a store load_baseline has filled"]
+async fn inbox_reads() {
+    let fleet = InProcessFleet::start(1, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
+    let daemon = &fleet.homes[0].daemon;
+    let opened = || {
+        let kinds = vec![FleetDesignationDefinition::CODE, ProjectDefinition::CODE];
+        InboxView::new(daemon.message_primitives(), NAMESPACE.to_owned(), kinds)
+    };
+    let whole = |take: usize| {
+        let shape = opened().shape();
+        let index = shape.indexes.iter().position(|columns| columns.is_empty()).expect("the index of every row");
+        let selections = (0..shape.part.1.len()).map(|part| Selection { part, index, key: Vec::new() }).collect();
+        KeyedRead { selections, after: None, take }
+    };
+    // The median of `times` reads: what one took on this thread.
+    let measured = |what: &str, times: usize, table: &dyn Fn() -> Arc<InboxView>, read: KeyedRead| {
+        let mut costs = Vec::new();
+        for _ in 0..times {
+            let (table, reads) = (table(), [read.clone()]);
+            let began = std::time::Instant::now();
+            let (found, allocated) = rigging_alloc::counted(|| futures::executor::block_on(table.read(&reads)).expect("the inbox"));
+            costs.push((began.elapsed(), allocated.allocations, allocated.allocated_bytes, found.0[0].rows.len(), found.0[0].count));
+        }
+        costs.sort();
+        let (took, blocks, bytes, rows, count) = costs[times / 2];
+        println!("{what}: {rows} rows of {count} in {took:?}, {blocks} allocations, {bytes} bytes");
+    };
+    measured("first read", 5, &opened, whole(0));
+    let table = opened();
+    let held = || Arc::clone(&table);
+    measured("no rows", 21, &held, whole(0));
+    measured("a page of 50", 21, &held, whole(50));
+    measured("a page of 200", 21, &held, whole(200));
+    measured("every row", 5, &held, whole(usize::MAX));
 }

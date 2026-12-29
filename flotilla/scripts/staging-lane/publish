@@ -22,6 +22,9 @@ host does (Forgejo for the channel and the packages, ntfy for the wake). Publish
    posts to ntfy, which wakes every follower; the lane's install, then run the scenario
    (`after_install`).
 
+Around the channel's move it writes the generation's name to `packages/published` on the build host,
+so that `build-generation` keeps that package when it removes old ones.
+
 Usage:
   publish --config FILE --generation NAME [--no-move]
 
@@ -29,8 +32,8 @@ Usage:
 
   {
     "hosts": ["b3", "b5"],
-    "build_host": "feta",                      # "" runs on this machine
-    "packages": "/srv/scratch/.../w/packages",  # on the build host
+    "build_host": "udder",                     # "" runs on this machine
+    "packages": "/home/.../staging-lane-udder/w/packages",  # on the build host
     "package": {"server_url": "https://forgejo.lab.flotilla.work", "owner": "lab-staging", "name": "flotilla-fleet"},
     "upload": {
       "via": "pull",                           # "pull": the token's host uploads what the relay holds
@@ -289,6 +292,18 @@ def publish_local(config, generation):
     return held + 1
 
 
+def move_published(config, generation, move):
+    """Runs `move`, which moves the channel, keeping the build host's `packages/published` true: until
+    the move is known to be done it names the generations published before as well. Without a file yet,
+    build-generation removes nothing, so one starts only with a finished move."""
+    record = f"{shlex.quote(config['packages'])}/published"
+    on(config["build_host"], f"[ ! -f {record} ] || echo {generation} >>{record}", check=True)
+    sequence = move()
+    if on(config["build_host"], f"echo {generation} >{record}.new && mv {record}.new {record}").returncode != 0:
+        print(f"publish: could not record {generation} in {record}; its old packages stay")
+    return sequence
+
+
 def channel_document(manifest, generation):
     return {
         "schema": 1,
@@ -318,7 +333,7 @@ def main():
     if mode == "local":
         if args.no_move:
             fail("--no-move applies to the Forgejo channel only")
-        sequence = publish_local(config, generation)
+        sequence = move_published(config, generation, lambda: publish_local(config, generation))
         print(f"publish: local channel {CHANNEL} sequence {sequence} names {generation} ({time.monotonic() - started:.0f}s)")
         return
     if mode != "forgejo":
@@ -329,7 +344,8 @@ def main():
     print(f"publish: uploaded in {time.monotonic() - started:.0f}s")
     if args.no_move:
         return
-    sequence = move_channel(config, generation, highest_acted_on(hosts) + 1)
+    minimum = highest_acted_on(hosts) + 1
+    sequence = move_published(config, generation, lambda: move_channel(config, generation, minimum))
     print(f"publish: channel {CHANNEL} sequence {sequence} names {generation} ({time.monotonic() - started:.0f}s)")
 
 

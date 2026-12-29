@@ -5,7 +5,7 @@ try {
     & buck2 test //porthole:windows-helper-channel-checks
     if ($LASTEXITCODE) { throw 'Channel identity checks failed' }
     if (Test-Path publish) { Remove-Item -Recurse -Force publish }
-    & buck2 build //porthole:windows-helper --out publish\buck
+    & buck2 build --materializations all //porthole:windows-helper --out publish\buck
     if ($LASTEXITCODE) { throw 'WinUI publish failed' }
     Copy-Item -Recurse -LiteralPath 'publish\buck\Helper' -Destination 'publish\Helper'
     Remove-Item -Recurse -Force 'publish\buck'
