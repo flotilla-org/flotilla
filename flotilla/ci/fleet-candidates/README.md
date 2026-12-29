@@ -700,9 +700,9 @@ bazel-remote --dir DIR --max_size 46 --grpc_address 0.0.0.0:9092 --http_address 
 The address is a TLS proxy's, on port 443. The proxy holds the certificate, which the workers must
 trust, so the server itself needs none.
 
-The server has a 60 GB disk of its own. A full candidate of both platforms stores 2.8 GiB, so 46 GiB
-holds about 16 of them, and more when little changes: on Linux, a candidate after a line changed in
-`flotilla-store` added 0.5 GiB. The least recently used results go first.
+The server has a 60 GB disk of its own. A full candidate stores 2.5 GiB on Linux, line tables included,
+and about 1.2 GiB on macOS, so 46 GiB holds about 12 of both platforms, and more when little changes.
+The least recently used results go first.
 
 The password's hash must be a cheap one (`htpasswd -nB -C 5 writer`): `buck2/README.md` says why.
 
