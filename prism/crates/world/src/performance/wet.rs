@@ -309,6 +309,18 @@ impl<'a> Ground<'a> {
     }
 
     pub fn height(&self, x: f32, z: f32) -> f32 {
+        self.height_with(x, z, || crate::twin::outcrop(x, z + self.travel))
+    }
+
+    fn spectral_row(&self, z: f32, bed: &mut Vec<f32>) {
+        let rock = crate::twin::outcrops(z + self.travel);
+        for (i, value) in rock.iter().enumerate() {
+            let x = (i as i32 - crate::twin::HALF as i32) as f32 * crate::twin::DX;
+            bed.push(self.height_with(x, z, || *value));
+        }
+    }
+
+    fn height_with(&self, x: f32, z: f32, rock: impl FnOnce() -> f32) -> f32 {
         if self.sea {
             return -2.;
         }
@@ -319,7 +331,7 @@ impl<'a> Ground<'a> {
         let u = ((z + 12.) * 5.).clamp(0., 255.);
         let i = (u as usize).min(254);
         if let Some(twin) = self.twin {
-            return twin.height(x, i, u - i as f32, z + self.travel);
+            return twin.height(x, i, u - i as f32, rock);
         }
         let wave = self.wave[i] + (self.wave[i + 1] - self.wave[i]) * (u - i as f32);
         let road = -0.19 + 0.23 * wave;
@@ -333,7 +345,7 @@ impl<'a> Ground<'a> {
         let base = road + bank * 0.45 + (ridge + outer * 1.35) * (0.7 + 4.8 * wave);
         if let Some(profile) = self.single_bank.filter(|_| bank > 1.125) {
             let blend = ((bank - 1.125) / 0.75).min(1.);
-            let cliff = profile.height(x, i, u - i as f32, z + self.travel);
+            let cliff = profile.height(x, i, u - i as f32, rock);
             return base + (cliff - base) * blend;
         }
         base
@@ -1021,8 +1033,13 @@ impl Fluid {
             let width = half * 2 + 1;
             let mut bed = Vec::with_capacity(width * 256);
             for j in 0..256 {
-                for i in -(half as i32)..=half as i32 {
-                    bed.push(ground.height(i as f32 * dx, j as f32 * 0.2 - 12.));
+                let z = j as f32 * 0.2 - 12.;
+                if spectral {
+                    ground.spectral_row(z, &mut bed);
+                } else {
+                    for i in -(half as i32)..=half as i32 {
+                        bed.push(ground.height(i as f32 * dx, z));
+                    }
                 }
             }
             let start = mesh.vertices.len();
@@ -1215,6 +1232,37 @@ impl Fluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rock_rows_match_point_samples_along_both_roads() {
+        let wave = std::array::from_fn(|i| 0.5 + 0.45 * (i as f32 * 0.11).sin());
+        let banks = crate::TwinRoad::new([
+            (&wave, &[[0., 0.35, 0.4]; 256]),
+            (&wave, &[[0.4, 0.1, 0.]; 256]),
+        ]);
+        let mut row = Vec::new();
+        for twin in [false, true] {
+            let mut ground = Ground::road(&wave);
+            if twin {
+                ground.twin = Some(&banks);
+            } else {
+                ground.single_bank = Some(&banks);
+            }
+            for travel in [-15.2, 0., 9.51, 3521.38] {
+                ground.travel = travel;
+                for j in 0..256 {
+                    let z = j as f32 * 0.2 - 12.;
+                    row.clear();
+                    ground.spectral_row(z, &mut row);
+                    assert_eq!(row.len(), 2 * crate::twin::HALF + 1);
+                    for (i, y) in row.iter().enumerate() {
+                        let x = (i as i32 - crate::twin::HALF as i32) as f32 * crate::twin::DX;
+                        assert_eq!(y.to_bits(), ground.height(x, z).to_bits());
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn pulse_matches_radial_profile_at_both_pitches() {
