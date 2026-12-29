@@ -10,6 +10,7 @@ binnacle-core.workspace = true
 binnacle-group.workspace = true
 foldhash = {workspace = true}
 kdl = {workspace = true}
+rigging-address.workspace = true
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 smallvec.workspace = true

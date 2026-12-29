@@ -74,9 +74,11 @@ impl Address {
         self.clone().qualify(grammar.qualifier(), subject.to_owned(), grammar)
     }
 
-    /// Parses canonical text under `grammar`. Any other spelling is refused.
+    /// Parses canonical text under `grammar`. Any other spelling is refused, but for a qualifier
+    /// the grammar holds as the other ([`Grammar::held_as`]).
     pub fn parse_with<G: Grammar>(text: &str, grammar: &G) -> Result<Self, G::Error> {
         let mut address = Self::empty();
+        let mut respelled = false;
         for raw in text.split('/') {
             if address.about.is_some() {
                 return Err(Error::QualifierNotLast.into());
@@ -84,12 +86,16 @@ impl Address {
             let (token, encoded) = raw.split_once(':').ok_or_else(|| Error::MalformedSegment(raw.to_owned()))?;
             let value = decode_canonical(encoded)?;
             address = match Qualifier::read(token) {
-                Some(qualifier) => address.qualify(qualifier, value, grammar)?,
+                Some(read) => {
+                    let held = grammar.held_as(read);
+                    respelled = held != read;
+                    address.qualify(held, value, grammar)?
+                }
                 None => address.push(Kind::read(token)?, value, grammar)?,
             };
         }
         grammar.check_whole(&address)?;
-        debug_assert_eq!(address.text, text);
+        debug_assert!(respelled || address.text == text, "{text} is read as {}", address.text);
         Ok(address)
     }
 

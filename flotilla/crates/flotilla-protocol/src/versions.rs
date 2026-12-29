@@ -82,6 +82,11 @@ pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
 /// [`CommandAction::CrewStart`](crate::CommandAction::CrewStart).
 pub const HOSTS_START_CREW: u32 = 24;
 
+/// The versions of [`Interface::Hosts`] and [`Interface::Vessel`] from which a side reads an
+/// artifact's address ending `about:<subject>` as well as `of:<subject>`.
+pub const HOSTS_READ_ABOUT: u32 = 25;
+pub const VESSEL_READS_ABOUT: u32 = 23;
+
 /// An interface between builds. Each declares its range here, and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -102,8 +107,8 @@ impl Interface {
     pub const fn range(self) -> VersionRange {
         match self {
             Interface::ClientSocket => VersionRange::new(23, 23),
-            Interface::Hosts => VersionRange::new(23, HOSTS_START_CREW),
-            Interface::Vessel => VersionRange::new(22, 22),
+            Interface::Hosts => VersionRange::new(23, HOSTS_READ_ABOUT),
+            Interface::Vessel => VersionRange::new(22, VESSEL_READS_ABOUT),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }
     }
@@ -198,5 +203,17 @@ mod tests {
         }
         assert_eq!(Interface::Hosts.stated_in("client=22-22, hosts=21-23"), Some(VersionRange::new(21, 23)));
         assert_eq!(Interface::Hosts.stated_in("client=22-22"), None);
+    }
+
+    // A build that reads `about:` still links with the ones before it, which stated these ranges.
+    #[test]
+    fn the_builds_before_about_was_read_are_agreed_with() {
+        for (interface, before, reads) in [
+            (Interface::Hosts, VersionRange::new(23, 24), HOSTS_READ_ABOUT),
+            (Interface::Vessel, VersionRange::new(22, 22), VESSEL_READS_ABOUT),
+        ] {
+            assert_eq!(interface.agree(before, "this build", "the one before"), Ok(before.current));
+            assert_eq!(interface.agree(interface.range(), "this build", "another"), Ok(reads));
+        }
     }
 }

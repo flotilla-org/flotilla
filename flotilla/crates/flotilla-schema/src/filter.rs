@@ -20,8 +20,10 @@ impl Default for Filterable {
     fn default() -> Self {
         let mut schema = Schema::new();
         // `under` is defined on canonical text alone (§4.6 of the design note), so an address
-        // literal must be canonical ADR 0066 text.
-        schema.validate_addresses(|text| text.parse::<flotilla_address::Address>().map(drop).map_err(|error| error.to_string()));
+        // literal is compared as the canonical ADR 0066 text it reads as.
+        schema.read_addresses(|text| {
+            text.parse::<flotilla_address::Address>().map(|address| address.to_string()).map_err(|error| error.to_string())
+        });
         Self { schema, columns: BTreeMap::new(), paths: BTreeMap::new() }
     }
 }

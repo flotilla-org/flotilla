@@ -109,7 +109,7 @@ pub use event::{
     LOG_LIMITS,
 };
 pub use filter::{condition_type, where_operators, Filterable};
-pub use flotilla_address::{Address, Kind as AddressKind};
+pub use flotilla_address::{respell, Address, Kind as AddressKind};
 pub use flotilla_schema_derive::{Describe, Stored};
 pub use frozen::{Freezable, Frozen};
 pub use history::{EdgeEvent, Labelled};
