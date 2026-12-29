@@ -106,9 +106,10 @@ pub(super) struct CredentialEvents {
     deliveries: StdMutex<Weak<Deliveries>>,
     /// Whether a controller over this state has made its start pass: from then it holds the grants.
     started: tokio::sync::watch::Sender<bool>,
-    /// The environments a request was answered for before this daemon had taken them up again
-    /// (#5559). What the request went on to send waits for that delivery.
-    owed: StdMutex<BTreeSet<String>>,
+    /// The environments a request was answered for while this daemon could not reach them: not taken
+    /// up again yet (#5559), their agent not answering, or a delivery over a link that had dropped.
+    /// What the request went on to send waits for that delivery. Each with why it is not made.
+    owed: StdMutex<BTreeMap<String, String>>,
 }
 
 impl CredentialEvents {
@@ -136,14 +137,16 @@ impl CredentialEvents {
     /// Delivers `environment` now, whatever its backoff, and answers how that went. It runs here,
     /// in the caller's task, waiting only for an earlier delivery to the same environment. Fails
     /// when no controller is built to deliver.
-    pub(super) async fn deliver(&self, environment: &str) -> Result<(), String> {
+    pub(super) async fn deliver(&self, environment: &str) -> Result<Delivery, String> {
         let deliveries = self.deliveries().ok_or_else(|| "the credential delivery controller is not running".to_string())?;
-        deliveries.request(environment).instrument(info_span!("credential_delivery.request_wait", environment)).await
+        let requested = deliveries.request(environment, Occasion::Request);
+        requested.instrument(info_span!("credential_delivery.request_wait", environment)).await?;
+        Ok(locked(&self.owed).get(environment).cloned().map_or(Delivery::Made, Delivery::Owed))
     }
 
     /// [`Self::deliver`], on a host with a credential store: a request that comes after a restart
     /// before the controller has made its start pass waits for it (#5559).
-    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<(), String> {
+    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<Delivery, String> {
         // The sender is held here, so the wait ends only once one has started.
         let _ = self.started.subscribe().wait_for(|started| *started).await;
         self.deliver(environment).await
@@ -153,23 +156,35 @@ impl CredentialEvents {
         self.deliveries.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).upgrade()
     }
 
-    /// Delivers `environment` what a request answered before it was taken up again left owed
+    /// Delivers `environment` what a request answered while it could not be reached left owed
     /// (#5559), before a turn is given there: nothing where none is owed. Fails while it is still
-    /// to be taken up, and once where its delivery fails.
+    /// to be taken up or its agent does not answer, and once where its delivery fails.
     pub(super) async fn deliver_owed(&self, environment: &str) -> Result<(), String> {
         let Some(deliveries) = self.deliveries() else { return Ok(()) };
+        // Not tried while its agent is known not to answer: the next that finds it answering says so.
+        if locked(&self.owed).contains_key(environment) {
+            if let Some(silent) = deliveries.state.waits_for_agent(environment) {
+                return Err(format!("{silent}; its credentials are delivered before its turn"));
+            }
+        }
         // Owed until it is tried: one that fails is the controller's to retry, and holds no turn back for it.
-        if !locked(&self.owed).remove(environment) {
+        if locked(&self.owed).remove(environment).is_none() {
             return Ok(());
         }
-        deliveries.request(environment).instrument(info_span!("credential_delivery.owed", environment)).await?;
-        match locked(&self.owed).contains(environment) {
-            true => {
-                Err(format!("environment {environment} is not taken up on this host yet; its credentials are delivered before its turn"))
-            }
-            false => Ok(()),
+        deliveries.request(environment, Occasion::Owed).instrument(info_span!("credential_delivery.owed", environment)).await?;
+        match locked(&self.owed).get(environment) {
+            Some(why) => Err(format!("{why}; its credentials are delivered before its turn")),
+            None => Ok(()),
         }
     }
+}
+
+/// How a request to deliver an environment was answered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Made,
+    /// Not made yet, for this reason: retried on its own, and tried before the next turn there.
+    Owed(String),
 }
 
 /// An environment's failing delivery: how many attempts in a row, and when the next timed one
@@ -201,6 +216,34 @@ enum Occasion {
     Event,
     /// Crew operations or a person asked, and are told how it went.
     Request,
+    /// A turn is due where an earlier request was answered with its delivery owed.
+    Owed,
+}
+
+impl Occasion {
+    /// Whether someone waits for the answer.
+    fn asked(self) -> bool {
+        matches!(self, Self::Request | Self::Owed)
+    }
+}
+
+/// Why an environment's delivery failed.
+enum Fault {
+    /// Its crews' requirements contradict each other: no retry fixes it.
+    Conflict,
+    /// Something outside the environment.
+    Elsewhere,
+    /// Delivering into the environment.
+    Inside,
+}
+
+/// Whether an environment whose delivery failed answers.
+enum Answers {
+    Yes,
+    /// It runs, as far as its provider knows, and its agent does not answer.
+    No(String),
+    /// No provider made it, or its backing is gone: there is nothing to wait for.
+    Moot,
 }
 
 /// One environment's wanted delivery, from the crews standing on it.
@@ -502,12 +545,12 @@ impl CredentialDelivery {
 impl Deliveries {
     /// A request to deliver `environment` now, whatever its backoff, run in the requester's task.
     /// Its cards follow what was delivered at the loop's next pass.
-    async fn request(&self, environment: &str) -> Result<(), String> {
+    async fn request(&self, environment: &str, occasion: Occasion) -> Result<(), String> {
         let started = tokio::time::Instant::now();
         self.metrics.wakes.increment();
         self.metrics.woke(environment);
         locked(&self.failures).remove(environment);
-        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, Occasion::Request)).await;
+        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, occasion)).await;
         self.metrics.reconcile.record(started.elapsed());
         if result.is_err() {
             self.metrics.failures.increment();
@@ -583,6 +626,21 @@ impl Deliveries {
                 }
             };
             let delivered = self.deliver_environment(environment, wanted, occasion).await;
+            // A person or a crew waits on a request: one that finds the link down is answered, and owed.
+            let mut owed = None;
+            if let Err((error, Fault::Inside)) = &delivered {
+                if occasion.asked() {
+                    owed = match self.answers(environment).await {
+                        Answers::No(reason) => {
+                            self.state.agent_silent(&flotilla_protocol::EnvironmentId::new(environment), &reason);
+                            Some(reason)
+                        }
+                        // The link is back. What was owed and fails over it is the controller's to retry.
+                        Answers::Yes if occasion == Occasion::Request => Some(error.clone()),
+                        Answers::Yes | Answers::Moot => None,
+                    };
+                }
+            }
             let number = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
             let mut numbers = locked(&self.delivered);
             if self.every_in_flight.load(Ordering::SeqCst) > 0 {
@@ -596,9 +654,12 @@ impl Deliveries {
                     }
                     Ok(())
                 }
-                Err((error, retryable)) => {
-                    self.fail(environment, &error, retryable);
-                    Err(error)
+                Err((error, fault)) => {
+                    self.fail(environment, &error, !matches!(fault, Fault::Conflict));
+                    let Some(reason) = owed else { return Err(error) };
+                    info!(%environment, %reason, "a request's credentials are owed, and delivered before the next turn there");
+                    locked(&self.events.owed).insert(environment.to_owned(), reason);
+                    Ok(())
                 }
             }
         }
@@ -612,6 +673,27 @@ impl Deliveries {
         result
     }
 
+    /// Whether `environment`, into which a delivery failed, answers now: its agent's link is
+    /// restored where it dropped.
+    async fn answers(&self, environment: &str) -> Answers {
+        let made = match self.state.environment(environment).await {
+            Ok(found) => found.is_some_and(|found| found.spec.docker.is_some() || found.spec.cloud_sandbox.is_some()),
+            Err(_) => false,
+        };
+        if !made {
+            return Answers::Moot;
+        }
+        let ready = match self.state.vessel_agent(environment, None).await {
+            Ok(agent) => agent.ready().await,
+            Err(error) => Err(error),
+        };
+        let Err(reason) = ready else { return Answers::Yes };
+        match super::environments::backing_gone_now(&self.state, environment).await {
+            Some(_) => Answers::Moot,
+            None => Answers::No(reason),
+        }
+    }
+
     fn fail(&self, environment: &str, error: &str, retryable: bool) {
         let mut failures = locked(&self.failures);
         let attempts = failures.get(environment).map_or(0, |failure| failure.attempts).saturating_add(1);
@@ -620,9 +702,9 @@ impl Deliveries {
         failures.insert(environment.to_owned(), failure);
     }
 
-    async fn deliver_environment(&self, environment: &str, wanted: Wanted, occasion: Occasion) -> Result<(), (String, bool)> {
+    async fn deliver_environment(&self, environment: &str, wanted: Wanted, occasion: Occasion) -> Result<(), (String, Fault)> {
         if let Some(conflict) = wanted.conflict {
-            return Err((conflict, false));
+            return Err((conflict, Fault::Conflict));
         }
         let Wanted { granted, running, scopes, live_scopes, permissions, .. } = wanted;
         let permissions = permissions.into_iter().filter_map(|(name, value)| value.map(|value| (name, value))).collect();
@@ -634,11 +716,11 @@ impl Deliveries {
             Some(runner) => runner,
             None => {
                 let found = self.state.environment(environment).await;
-                let found = found.map_err(|error| (format!("read environment {environment}: {error}"), true))?;
+                let found = found.map_err(|error| (format!("read environment {environment}: {error}"), Fault::Elsewhere))?;
                 // A live record not registered here has yet to be made or taken up, which names it again.
                 let live = found.filter(|found| !found.reading.ended());
                 return match live {
-                    Some(_) if occasion != Occasion::Request => {
+                    Some(_) if !occasion.asked() => {
                         debug!(%environment, "an environment not registered here yet has its credentials delivered once it is");
                         Ok(())
                     }
@@ -647,18 +729,19 @@ impl Deliveries {
                     // ([`CredentialEvents::deliver_owed`]).
                     Some(found) if found.spec.docker.is_some() || found.spec.cloud_sandbox.is_some() => {
                         info!(%environment, "a request's credentials are delivered once its environment is taken up again");
-                        locked(&self.events.owed).insert(environment.to_owned());
+                        let why = format!("environment {environment} is not taken up again yet");
+                        locked(&self.events.owed).insert(environment.to_owned(), why);
                         Ok(())
                     }
                     // The environment and its filesystem are gone: forget its registrations and material.
                     // Nothing is left to deliver there, so nothing is owed.
                     _ if running.is_empty() => {
                         locked(&self.events.owed).remove(environment);
-                        self.store.forget_environment(environment).await.map_err(|error| (error, true))
+                        self.store.forget_environment(environment).await.map_err(|error| (error, Fault::Elsewhere))
                     }
                     _ => {
                         locked(&self.events.owed).remove(environment);
-                        Err((format!("command runner unavailable for credential delivery to environment {environment}"), true))
+                        Err((format!("command runner unavailable for credential delivery to environment {environment}"), Fault::Elsewhere))
                     }
                 };
             }
@@ -668,19 +751,21 @@ impl Deliveries {
                 self.store
                     .adopt_github_app_deliveries_with_permissions(environment, &running, &scopes, &permissions, runner.clone())
                     .await
-                    .map_err(|error| (format!("mint work credentials for environment {environment}: {}", error.message), true))?;
+                    .map_err(|error| {
+                        (format!("mint work credentials for environment {environment}: {}", error.message), Fault::Elsewhere)
+                    })?;
             }
             self.store.set_github_app_scopes(environment, &live_scopes).await;
         }
         self.store
             .reconcile_work_delivery_with_permissions(environment, &granted, &running, &scopes, &permissions, runner)
             .await
-            .map_err(|error| (format!("reconcile work credentials for environment {environment}: {error}"), true))?;
+            .map_err(|error| (format!("reconcile work credentials for environment {environment}: {error}"), Fault::Inside))?;
         // Beside the code tokens just delivered, the issues-only tokens of their crews' trackers.
         self.store
             .set_github_app_issue_trackers(environment, &live_scopes)
             .await
-            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), true))?;
+            .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), Fault::Elsewhere))?;
         locked(&self.events.owed).remove(environment);
         Ok(())
     }

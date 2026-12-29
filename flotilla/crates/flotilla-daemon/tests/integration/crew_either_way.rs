@@ -343,12 +343,19 @@ async fn times_given(daemon: &TestDaemon, way: &str, thread: &str, server: Optio
     crate::given_once::prompts(server, thread).await.iter().map(|given| given.matches(prompt).count()).sum()
 }
 
-// Behaviour (#5559): a resume sent after a daemon restart, before the daemon has taken its crew's
-// vessel up again, is accepted and kept. The crew is given it once the vessel is taken up, once.
-#[tokio::test(start_paused = true)]
-async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_given_once() {
-    const PROMPT: &str = "Carry on after the restart.";
-    for way in WAYS {
+/// A crew run some way that a resume is given to at once, and where to look for what it was given.
+struct Resumable {
+    way: &'static str,
+    seat: Seat,
+    thread: String,
+    server: Option<PathBuf>,
+    /// Its vessel's environment.
+    environment: String,
+}
+
+impl Resumable {
+    /// Starts the crew on a daemon whose crews are granted a credential, which a resume delivers.
+    async fn start(way: &'static str) -> (TestDaemon, Self) {
         // A resume is given at once to a crew that is not at work: a terminal's has stalled, and a
         // feeder's idles at a turn's end.
         let daemon = TestDaemon::builder().tender(true).session_log_store(true).agent("stall_rate = 1.0").start().await;
@@ -369,35 +376,59 @@ async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_giv
         let thread = daemon.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == seat.session);
         let thread = text(&thread.expect("the worker's session"), "thread_id").to_owned();
         let environment = format!("env-{}", seat.vessel.replace([':', '/', '#'], "-"));
+        (daemon, Self { way, seat, thread, server, environment })
+    }
 
-        // The vessel's agent is silent as the daemon starts, so it is taken up only once it answers.
-        let stopped = daemon.stop().await;
-        assert!(stopped.vendor().silence_agent(&environment, true), "{way}: {environment} is the vendor's");
-        let daemon = stopped.start().await;
-        let resume = |prompt: &str| CommandAction::ConvoyResume {
+    async fn resume(&self, daemon: &TestDaemon, prompt: &str) -> CommandValue {
+        let resume = CommandAction::ConvoyResume {
             namespace: Some(NAMESPACE.into()),
-            name: seat.convoy.clone(),
+            name: self.seat.convoy.clone(),
             prompt: prompt.into(),
             vessel: None,
             role: None,
             reopen: false,
             invocation: Some(uuid::Uuid::new_v4().to_string()),
         };
-        let resumed = daemon.execute(resume(PROMPT)).await;
-        assert!(!matches!(resumed, CommandValue::Error { .. }), "{way}: {resumed:?}");
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert!(daemon.vendor().silence_agent(&environment, false));
+        daemon.execute(resume).await
+    }
 
-        let given = async || times_given(&daemon, way, &thread, server.as_ref(), PROMPT).await;
+    async fn given(&self, daemon: &TestDaemon, prompt: &str) -> usize {
+        times_given(daemon, self.way, &self.thread, self.server.as_ref(), prompt).await
+    }
+
+    /// Asserts that the crew comes to be given `prompt`, once.
+    async fn is_given_once(&self, daemon: &TestDaemon, prompt: &str) {
         for _ in 0..600 {
-            if given().await > 0 {
+            if self.given(daemon, prompt).await > 0 {
                 break;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         // Long enough for one given twice to be seen twice.
         tokio::time::sleep(3 * DELIVERY_HOLD_FOR.to_std().expect("a hold")).await;
-        assert_eq!(given().await, 1, "{way}: the crew is given the resume once");
+        assert_eq!(self.given(daemon, prompt).await, 1, "{}: the crew is given the resume once", self.way);
+    }
+}
+
+// Behaviour (#5559): a resume sent after a daemon restart, before the daemon has taken its crew's
+// vessel up again, is accepted and kept. The crew is given it once the vessel is taken up, once.
+#[tokio::test(start_paused = true)]
+async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_given_once() {
+    const PROMPT: &str = "Carry on after the restart.";
+    for way in WAYS {
+        let (daemon, crew) = Resumable::start(way).await;
+        let environment = crew.environment.clone();
+
+        // The vessel's agent is silent as the daemon starts, so it is taken up only once it answers.
+        let stopped = daemon.stop().await;
+        assert!(stopped.vendor().silence_agent(&environment, true), "{way}: {environment} is the vendor's");
+        let daemon = stopped.start().await;
+        let resumed = crew.resume(&daemon, PROMPT).await;
+        assert!(!matches!(resumed, CommandValue::Error { .. }), "{way}: {resumed:?}");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(daemon.vendor().silence_agent(&environment, false));
+
+        crew.is_given_once(&daemon, PROMPT).await;
 
         // A vessel that is gone is not one still to be taken up: a resume there is refused. The
         // terminal's crew finished once resumed, and its vessel went with its convoy.
@@ -406,7 +437,27 @@ async fn a_resume_sent_before_its_crews_vessel_is_taken_up_again_is_kept_and_giv
             text(row, "resource.name") == environment && ["Lost", "Gone"].contains(&text(row, "state"))
         };
         daemon.wait_row("the vessel's environment gone", "environment", "", gone).await;
-        let refused = daemon.execute(resume("Carry on without a vessel.")).await;
+        let refused = crew.resume(&daemon, "Carry on without a vessel.").await;
         assert!(matches!(refused, CommandValue::Error { .. }), "{way}: {refused:?}");
+    }
+}
+
+// Behaviour (#5667): a resume sent while the daemon's link to its crew's vessel is down, as just after
+// the vessel's drydockd restarted, is accepted and kept. The crew is given it once the vessel answers,
+// once, whether the link is back as the resume waits for it or only later.
+#[tokio::test(start_paused = true)]
+async fn a_resume_sent_while_its_crews_vessel_does_not_answer_is_kept_and_given_once() {
+    const PROMPT: &str = "Carry on after the drydock's restart.";
+    for (way, down) in WAYS.into_iter().flat_map(|way| [(way, 1), (way, 120)]) {
+        let (daemon, crew) = Resumable::start(way).await;
+        assert!(daemon.vendor().drop_link(&crew.environment, true), "{way}: {} is the vendor's", crew.environment);
+        let restored = async {
+            tokio::time::sleep(Duration::from_secs(down)).await;
+            assert_eq!(crew.given(&daemon, PROMPT).await, 0, "{way}: nothing reaches the crew over a link that is down");
+            assert!(daemon.vendor().drop_link(&crew.environment, false));
+        };
+        let (resumed, ()) = tokio::join!(crew.resume(&daemon, PROMPT), restored);
+        assert!(!matches!(resumed, CommandValue::Error { .. }), "{way}, down {down} s: {resumed:?}");
+        crew.is_given_once(&daemon, PROMPT).await;
     }
 }

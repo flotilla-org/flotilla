@@ -297,13 +297,19 @@ async fn a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing(kind: &st
 // launch stays requested, the vessel is kept, and the crew starts there, once, when the agent answers.
 async fn a_crew_still_being_seated_as_the_daemon_restarts_waits_for_its_silent_vessel(kind: &str) {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    // A daemon goes on seating a crew while it stops, so the crew is kept out until it has (#5787).
+    daemon.vendor().hold_launches(true);
     daemon.dispatch(CrewMix::Coder, kind).await;
     let environment = realised(&daemon).await;
-    assert_eq!(daemon.counts().sessions_launched, 0, "its crew is not seated yet");
-    assert!(daemon.vendor().silence_agent(&environment, true));
-    let mut daemon = daemon;
-    for silent_for in [AGENT_HELLO / 2, AGENT_HELLO * 20, AGENT_HELLO * 4, AGENT_HELLO * 4] {
-        daemon = daemon.restart().await;
+    daemon.wait_row("its crew's launch", "terminal_session", "", |row| text(row, "state") == "Requested").await;
+    let stopped = daemon.stop().await;
+    assert!(stopped.vendor().silence_agent(&environment, true));
+    stopped.vendor().hold_launches(false);
+    let mut daemon = stopped.start().await;
+    for (restarts, silent_for) in [AGENT_HELLO / 2, AGENT_HELLO * 20, AGENT_HELLO * 4, AGENT_HELLO * 4].into_iter().enumerate() {
+        if restarts > 0 {
+            daemon = daemon.restart().await;
+        }
         tokio::time::sleep(silent_for).await;
         let counts = daemon.counts();
         assert_eq!((counts.sessions_launched, counts.environments_destroyed), (0, 0), "silent for {silent_for:?}: {counts:?}");

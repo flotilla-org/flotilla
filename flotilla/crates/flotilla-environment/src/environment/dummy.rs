@@ -21,7 +21,8 @@
 //! [`DummyEnvironmentProvider::stop`],
 //! [`DummyEnvironmentProvider::fail_commands`],
 //! [`DummyEnvironmentProvider::hang_commands`],
-//! [`DummyEnvironmentProvider::silence_agent`] and
+//! [`DummyEnvironmentProvider::silence_agent`],
+//! [`DummyEnvironmentProvider::drop_link`] and
 //! [`DummyEnvironmentProvider::refuse_provisioning`]: the provider then reports
 //! only what the vendor did, and no stored record is touched.
 //!
@@ -297,8 +298,9 @@ impl DummyEnvironmentProvider {
             directories: Mutex::new(directories),
             ..DummyCommandRunner::default()
         });
+        let link = Arc::new(tokio::sync::watch::Sender::new(Link::Up));
         DummyEnvironment {
-            commands: Arc::new(DaemonCommands { inner: Arc::clone(&runner), trouble: Mutex::default() }),
+            commands: Arc::new(DaemonCommands { inner: Arc::clone(&runner), trouble: Mutex::default(), link: Arc::clone(&link) }),
             runner,
             container_name: format!("flotilla-dummy-{id}"),
             local_image_id: dummy_image_id(&image),
@@ -306,7 +308,11 @@ impl DummyEnvironmentProvider {
             image: ImageId::new(image),
             mounts,
             environment,
-            agent: Arc::new(DummyAgentState { holding_directories: Arc::clone(&self.holding_directories), ..Default::default() }),
+            agent: Arc::new(DummyAgentState {
+                holding_directories: Arc::clone(&self.holding_directories),
+                link,
+                ..DummyAgentState::default()
+            }),
             id,
             destroyed: AtomicBool::new(false),
             vendor: AtomicU8::new(RUNNING),
@@ -434,6 +440,7 @@ impl DummyEnvironmentProvider {
         if handle.vendor.swap(VANISHED, Ordering::AcqRel) == VANISHED {
             return false;
         }
+        handle.agent.link.send_replace(Link::Gone);
         self.vanished.fetch_add(1, Ordering::Relaxed);
         #[cfg(unix)]
         handle.runner.fearnought.stop_all();
@@ -490,6 +497,16 @@ impl DummyEnvironmentProvider {
     pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
         handle.agent.silent.send_replace(silent);
+        true
+    }
+
+    /// While `dropped`, the daemon's link to `environment`'s backing is down, as while the drydockd
+    /// that carries it restarts: each command and file operation there fails at once, and a hello
+    /// waits for the link. The backing and the processes in it carry on. False when the vendor holds
+    /// no such backing.
+    pub fn drop_link(&self, environment: &str, dropped: bool) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        handle.agent.link.send_replace(if dropped { Link::Dropped } else { Link::Up });
         true
     }
 
@@ -768,6 +785,28 @@ struct DummyEnvironment {
 struct DaemonCommands {
     inner: Arc<DummyCommandRunner>,
     trouble: Mutex<CommandTrouble>,
+    link: Arc<tokio::sync::watch::Sender<Link>>,
+}
+
+/// The daemon's link to a backing, which its commands and its agent's operations go over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Link {
+    #[default]
+    Up,
+    /// Its vendor [dropped](DummyEnvironmentProvider::drop_link) it.
+    Dropped,
+    /// The backing vanished.
+    Gone,
+}
+
+impl Link {
+    fn carries(self) -> Result<(), String> {
+        match self {
+            Link::Up => Ok(()),
+            Link::Dropped => Err("operation was canceled".into()),
+            Link::Gone => Err("the vessel is gone: connection refused".into()),
+        }
+    }
 }
 
 /// What the vendor does to the daemon's commands that contain `naming`.
@@ -787,6 +826,7 @@ impl DaemonCommands {
     }
 
     async fn reach(&self, command: &str) -> Result<(), String> {
+        self.link.borrow().carries()?;
         let hangs = match &mut *self.trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
             CommandTrouble::Fails { naming, times } if *times > 0 && command.contains(naming.as_str()) => {
                 *times -= 1;
@@ -827,16 +867,26 @@ struct DummyAgentState {
     environment: Mutex<BTreeMap<String, String>>,
     /// Whether it leaves the daemon's hellos unanswered.
     silent: tokio::sync::watch::Sender<bool>,
+    link: Arc<tokio::sync::watch::Sender<Link>>,
     /// Its vendor's [hold](DummyEnvironmentProvider::hold_directories) on making directories.
     holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl DummyAgentState {
     async fn hello(&self) -> Result<(), String> {
-        match tokio::time::timeout(AGENT_HELLO, self.silent.subscribe().wait_for(|silent| !silent)).await {
-            Ok(_) => Ok(()),
+        let answers = async {
+            let _ = self.silent.subscribe().wait_for(|silent| !silent).await;
+            let _ = self.link.subscribe().wait_for(|link| *link != Link::Dropped).await;
+        };
+        match tokio::time::timeout(AGENT_HELLO, answers).await {
+            Ok(()) => self.reach(),
             Err(_) => Err(format!("no hello from the vessel agent within {AGENT_HELLO:?}")),
         }
+    }
+
+    /// Refuses an operation while the link does not carry it.
+    fn reach(&self) -> Result<(), String> {
+        self.link.borrow().carries()
     }
 }
 
@@ -857,17 +907,21 @@ impl super::VesselAgent for DummyVesselAgent {
         self.state.hello().await
     }
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        self.state.reach()?;
         Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
     }
     #[cfg(unix)]
     async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        self.state.reach()?;
         Ok(self.runner.fearnought.sockets(guest.parent().unwrap_or(guest)).conversations)
     }
     #[cfg(unix)]
     async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        self.state.reach()?;
         Ok(self.runner.fearnought.sockets(guest.parent().unwrap_or(guest)).control)
     }
     async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
+        self.state.reach()?;
         for tool in tools {
             for asset in &tool.assets {
                 let source = format!("dummy vessel copy of {}\n", asset.host_path.as_path().display());
@@ -880,10 +934,12 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok(())
     }
     async fn forward_controller_socket(&self, _guest: &Path, _tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
+        self.state.reach()?;
         *self.state.controller_forward.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(controller.to_path_buf());
         Ok(())
     }
     async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
+        self.state.reach()?;
         self.state.environment.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(environment);
         Ok(())
     }
@@ -894,6 +950,7 @@ impl super::VesselAgent for DummyVesselAgent {
         self.runner.writable_config_base(None, Path::new(super::runner::CONTAINED_WRITABLE_CONFIG_BASE)).await
     }
     async fn stat(&self, path: &Path) -> Result<Option<super::EntryKind>, String> {
+        self.state.reach()?;
         Ok(if self.runner.files().contains_key(path) {
             Some(super::EntryKind::File)
         } else if self.runner.directories().contains(path) {
@@ -903,11 +960,13 @@ impl super::VesselAgent for DummyVesselAgent {
         })
     }
     async fn create_dir(&self, path: &Path, _mode: u32) -> Result<(), String> {
+        self.state.reach()?;
         self.runner.writable(path)?;
         self.own_dir(path).await
     }
     /// As the vessel's root, which may make a directory anywhere.
     async fn own_dir(&self, path: &Path) -> Result<(), String> {
+        self.state.reach()?;
         // Its sender lives in `self.state`, so the wait ends only with the hold.
         let _ = self.state.holding_directories.subscribe().wait_for(|held| !held).await;
         if self.runner.files().contains_key(path) {
@@ -919,6 +978,7 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok(())
     }
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        self.state.reach()?;
         match self.runner.files().get(path) {
             Some(content) if content.len() as u64 > limit => Err(format!("{} is larger than {limit} bytes", path.display())),
             Some(content) => Ok(Some(content.clone().into_bytes())),
@@ -926,15 +986,18 @@ impl super::VesselAgent for DummyVesselAgent {
         }
     }
     async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+        self.state.reach()?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{} must be UTF-8 in a dummy vessel", path.display()))?;
         self.runner.write_file_with_mode(path, &text, mode).await
     }
     async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+        self.state.reach()?;
         // The tree holds no links: the path reads as what it points at, as following one does.
         let content = self.runner.files().get(target).cloned().unwrap_or_default();
         self.runner.write_file(path, &content).await
     }
     async fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        self.state.reach()?;
         if self.runner.has_path(to) {
             return Err(format!("{} already exists", to.display()));
         }
@@ -948,10 +1011,12 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok("amd64".into())
     }
     async fn fetch_artifact(&self, sha256: &str, urls: &[String], _unpack: super::PinUnpack) -> Result<(), String> {
+        self.state.reach()?;
         let entry = format!("dummy vessel copy of {}\n", urls.join(" "));
         self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await
     }
     async fn push_artifact(&self, sha256: &str, file: &Path, _unpack: super::PinUnpack) -> Result<(), String> {
+        self.state.reach()?;
         let entry = format!("dummy vessel copy of {}\n", file.display());
         self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await
     }
@@ -962,12 +1027,14 @@ impl super::VesselAgent for DummyVesselAgent {
         self.symlink(path, &Path::new(ARTIFACT_STORE).join(sha256)).await
     }
     async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+        self.state.reach()?;
         Ok(self.runner.has_path(&Path::new(ARTIFACT_STORE).join(sha256)))
     }
     fn follows_files(&self) -> Result<bool, String> {
         Ok(true)
     }
     async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, String> {
+        self.state.reach()?;
         if !self.runner.directories().contains(path) {
             return Ok(None);
         }
@@ -997,6 +1064,7 @@ impl super::VesselAgent for DummyVesselAgent {
     /// path holds no file, or one that does not begin with what was sent.
     #[cfg(unix)]
     async fn follow_file(&self, path: &Path, start: u64) -> Result<super::FileFollow, String> {
+        self.state.reach()?;
         let content = self.runner.files().get(path).cloned().ok_or_else(|| format!("{} is absent in the dummy vessel", path.display()))?;
         let start = usize::try_from(start).map_err(|error| error.to_string())?;
         if content.len() < start {

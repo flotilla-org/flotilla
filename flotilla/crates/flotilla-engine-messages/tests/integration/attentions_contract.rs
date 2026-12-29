@@ -160,6 +160,8 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
         7 => Attention::new(Fact::AgentUnreachable { convoy: convoy(), vessel: "work".into() }, reason, began_at),
         // About a host, and no convoy: the same sender as the silent agent's.
         8 => Attention::new(Fact::ConversationsUnsaved { host: "home-a".into() }, reason, began_at),
+        // The same seat again, from the sender of the two before.
+        9 => Attention::new(Fact::ConversationEndLost { convoy: convoy(), role: "coder".into() }, reason, began_at),
         // About a checkout at its host: told through the convoy, but not a record under it.
         _ => Attention::new(
             Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Checkout { host: "home-a".into(), checkout: "demo-work".into() } },
@@ -180,7 +182,7 @@ async fn episode_start() -> DateTime<Utc> {
     flotilla_resources::clock::now()
 }
 
-const FACTS: usize = 9;
+const FACTS: usize = 10;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
@@ -334,6 +336,20 @@ fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
             check(&engine, &mut model, &steps[..=index]).await;
         }
     });
+}
+
+// Behaviour: a stall told of as its convoy ends, whatever its teller last read, is never a message:
+// the person's inbox holds none, not even one withdrawn.
+#[tokio::test(start_paused = true)]
+async fn a_stall_of_a_convoy_that_ended_is_never_sent() {
+    let engine = Engine::open().await;
+    let stall = Fact::Stalled { convoy: engine.demo.clone(), role: Some("coder".into()), person: None };
+    let stall = Attention::new(stall, "stopped", episode_start().await);
+    let launch = engine.home.convoy(&engine.demo).launch;
+    let before = engine.stored().await;
+    engine.home.convoys.path().abandon(&launch, "operator", "abandoned").await.expect("abandoned");
+    engine.attentions().raise(NAMESPACE, &stall).await.expect("nothing to tell is no error");
+    assert_eq!(engine.stored().await, before, "no message is stored");
 }
 
 // Behaviour: an acknowledgement answers its episode's raises, a clear leaves it as it is, and the
