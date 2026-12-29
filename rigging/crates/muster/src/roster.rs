@@ -918,11 +918,13 @@ impl<'a> Rules<'a> {
         self.doubted.as_ref().is_some_and(came_by)
     }
 
-    /// Those of `about` that leave the word out, and that none of the later ones overrides. A settlement overrides those it follows, and then its own word goes.
+    /// Those of `about` that leave the word out, and that none of the later ones overrides. A
+    /// settlement overrides those it follows by keeping the word. One that leaves it out as well
+    /// only says so again: whether it counts must make no difference.
     fn against(&self, place: usize, word: &Word, about: &Places, counts: &Places, might: &Places) -> impl Iterator<Item = &Settlement<'a>> {
         let mut against = about.and(might).without(&word.keeping);
         against.remove(place);
-        let overriding = about.and(counts);
+        let overriding = about.and(counts).and(&word.keeping);
         let settlements = self.settlements.iter().filter(move |settlement| against.contains(settlement.place));
         settlements.filter(move |settlement| !settlement.followed_by.meets(&overriding))
     }
@@ -1044,12 +1046,13 @@ impl<'a> Rules<'a> {
     fn on_path(&self, person: &PersonId, path: &Path, counts: &Places, might: &Places) -> bool {
         path.starts.iter().filter(|start| start.rivals.len() > 1).all(|start| {
             let picks: Vec<_> = self.picks(person, start).collect();
-            let about: Vec<_> = picks.iter().map(|(place, _)| *place).collect();
+            // A later pick overrides those it follows. One of a third recovery is itself in the way.
+            let these: Vec<_> = picks.iter().filter(|(_, picked)| *picked == start.place).map(|(place, _)| *place).collect();
             (self.by_arrival && start.came_first || picks.iter().any(|(place, picked)| *picked == start.place && counts.contains(*place)))
                 && picks
                     .iter()
                     .filter(|(place, picked)| *picked != start.place && might.contains(*place))
-                    .all(|(place, _)| self.overridden(*place, &about, counts))
+                    .all(|(place, _)| self.overridden(*place, &these, counts))
         })
     }
 

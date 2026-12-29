@@ -1101,6 +1101,27 @@ mod flows {
         assert_eq!(keeper.unsettled(&lab).count(), 0);
     }
 
+    /// This keeper heard james's old device remove sam before that device was gone. robert has settled
+    /// that, and sam has only said the same, which can't put it back in doubt.
+    #[test]
+    fn saying_the_same_as_a_settlement_doesnt_reopen_it() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        let sam = person(&mut keeper, "sam");
+        add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+        let mut other = common::keeper();
+        other.receive(everything(&keeper)).expect("memory");
+        let remove = roster_change(&keeper, &lab, &james, "studio", RosterAction::RemovePerson { person: sam.clone() });
+        let remove = keep(&mut keeper, remove.expect("a draft"));
+        add_device(&mut other, &james, "studio", "desk");
+        remove_device(&mut other, &james, "desk", "studio");
+        settle(&mut other, &lab, (&robert, "kiwi"), &james, None);
+        settle(&mut other, &lab, (&sam, "sam"), &james, None);
+        keeper.receive(everything(&other)).expect("memory");
+        assert_eq!(standing(&keeper, &lab, &remove), Standing::Ended);
+        assert!(keeper.member(&lab, &sam).is_some());
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {
