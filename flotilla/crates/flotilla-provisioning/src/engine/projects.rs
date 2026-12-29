@@ -30,7 +30,7 @@ use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{names_at, written_since, StoreReads};
+use super::reads::{joined, names_at, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::manifest_root::ManifestRoot;
 use crate::stored::project::{ProjectDefinition, ProjectOpsRecord};
@@ -341,21 +341,12 @@ impl KindRecords<Project> for EngineProjects {
 
     /// A root's change names every Project of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let read = self.reads.viewed()?;
-        let (changed, through) = match written_since(&read, &[PROJECT, OPS, ROOT], position) {
-            Ok(written) => written,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        let mut names = BTreeSet::new();
-        for identity in changed {
-            if identity.kind == ROOT {
-                names.extend(names_at::<ProjectDefinition>(&read, &identity.home));
-                names.extend(names_at::<ProjectOpsRecord>(&read, &identity.home));
-            } else {
-                names.insert(identity.name);
-            }
-        }
-        Ok(Since::Changed { names, through: LogPosition::logged(through) })
+        self.reads
+            .joined_since(&[PROJECT, OPS, ROOT], position, |read, home, entry| match entry.kind == ROOT {
+                true => joined(home, names_at::<ProjectDefinition>(read, home)),
+                false => joined(home, [entry.name.clone()]),
+            })
+            .await
     }
 
     /// Every home's record `name`.

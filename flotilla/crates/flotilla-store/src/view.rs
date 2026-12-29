@@ -92,8 +92,8 @@ impl<T: Resource> Followed<T> {
 
 fn event_name<T: Resource>(event: &ReadWatchEvent<T>) -> String {
     match event {
-        ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => item.object.metadata.name.clone(),
-        ReadWatchEvent::DeletedByName { tombstone, .. } => tombstone.name.clone(),
+        ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) => item.object.metadata.name.clone(),
+        ReadWatchEvent::Deleted { tombstone, .. } => tombstone.name.clone(),
     }
 }
 
@@ -143,10 +143,10 @@ impl<T: Resource> ViewState<T> {
     }
     pub fn apply(&mut self, event: ReadWatchEvent<T>) -> Result<(), ResourceError> {
         let identity = match &event {
-            ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => {
+            ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) => {
                 (item.object.metadata.namespace.clone(), item.object.metadata.name.clone())
             }
-            ReadWatchEvent::DeletedByName { tombstone, .. } => (tombstone.namespace.clone(), tombstone.name.clone()),
+            ReadWatchEvent::Deleted { tombstone, .. } => (tombstone.namespace.clone(), tombstone.name.clone()),
         };
         self.apply_source(event)?;
         self.refresh_definition(&identity)
@@ -254,10 +254,7 @@ impl<T: Resource> ViewState<T> {
                 let item = Arc::new(item);
                 self.objects.insert(key, item);
             }
-            ReadWatchEvent::Deleted(item) => {
-                self.remove_source(&item.object.metadata.namespace, &item.object.metadata.name, &item.provenance);
-            }
-            ReadWatchEvent::DeletedByName { tombstone, provenance } => {
+            ReadWatchEvent::Deleted { tombstone, provenance } => {
                 self.remove_source(&tombstone.namespace, &tombstone.name, &provenance);
             }
         }
@@ -758,7 +755,7 @@ mod tests {
             assert_eq!(view.snapshot_partition().unwrap().index.names(&query).len(), 1);
             let old = StoreQuery { labels: BTreeMap::from([("team".into(), "old".into())]), ..StoreQuery::default() };
             assert_eq!(view.query(&old).unwrap().items.len(), size - 1);
-            view.apply(ReadWatchEvent::Deleted(item(selected, "deleted"))).unwrap();
+            view.apply(ReadWatchEvent::deleted(item(selected, "deleted"))).unwrap();
             assert!(view.query(&query).unwrap().items.is_empty());
         }
     }
@@ -814,11 +811,11 @@ mod tests {
                     expected.insert((name, origin), item);
                 }
                 2 => {
-                    view.apply(ReadWatchEvent::Deleted(item)).unwrap();
+                    view.apply(ReadWatchEvent::deleted(item)).unwrap();
                     expected.remove(&(name, origin));
                 }
                 _ => {
-                    view.apply(ReadWatchEvent::DeletedByName {
+                    view.apply(ReadWatchEvent::Deleted {
                         tombstone: flotilla_resources::ResourceTombstone {
                             namespace: "test".into(),
                             name: format!("object-{name}"),
