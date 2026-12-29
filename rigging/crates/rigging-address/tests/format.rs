@@ -235,3 +235,25 @@ fn a_grammar_is_checked_building_and_parsing() {
     assert_eq!(Address::parse_with("person:ada/about:x", &Rules), Err(Error::QualifiesNothing));
     assert_eq!(Address::parse_with("person:ada/session:7", &Rules), Err(Error::QualifiesNothing), "not whole");
 }
+
+/// A publisher that holds either qualifier as `of:`.
+struct HoldsOf;
+
+impl Grammar for HoldsOf {
+    type Error = Error;
+
+    fn held_as(&self, _read: Qualifier) -> Qualifier {
+        Qualifier::Of
+    }
+}
+
+// A grammar that holds one qualifier as the other reads both as one address; by default each is
+// held as it is read.
+#[test]
+fn a_grammar_may_hold_one_qualifier_as_the_other() {
+    let read = Address::parse_with("person:ada/about:x%2Fy", &HoldsOf).expect("about");
+    assert_eq!(read.as_str(), "person:ada/of:x%2Fy");
+    assert_eq!(Address::parse_with(read.as_str(), &HoldsOf), Ok(read));
+    let (of, about): (Address, Address) = ("person:ada/of:x".parse().expect("of"), "person:ada/about:x".parse().expect("about"));
+    assert_ne!(of, about);
+}

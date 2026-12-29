@@ -94,8 +94,8 @@ one field rather than walking maps.
 
 Address literals and bound address values must be canonical text of the shared
 format (`rigging-address`), since `under` is defined on canonical text alone.
-`Schema::validate_addresses` sets a stricter check, for a consumer whose own
-grammar has one.
+`Schema::read_addresses` reads them by a consumer's own grammar instead: it
+refuses one, or gives the canonical text to compare in its place.
 
 Declared variables (`row.convoy`, `param.limit`, `revision`) appear only on
 the right. `bind` substitutes them as literals, checking the value's type;

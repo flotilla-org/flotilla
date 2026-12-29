@@ -9,9 +9,17 @@ use flotilla_schema_sqlite::{
     Applied, Store, StoreError, StoreOptions,
 };
 
+use flotilla_state_machines::machines::{
+    awaiting_reply::{Awaited, AwaitingReplySpec, AwaitingReplyState},
+    convoy::{SeatName, Submission},
+    message::MessageReference,
+};
 use rusqlite::Connection;
 
-use crate::fixtures::{carry, origin, write_kind_tables};
+use crate::fixtures::{
+    carry, convoy, engine::resource, later_build::spelled, message, origin, registry, write_kind_tables, AwaitingReply, Convoy, Message,
+    Resource,
+};
 
 mod earlier {
     use flotilla_schema::{State, Stored, Unknown};
@@ -483,4 +491,75 @@ fn a_closed_kinds_snapshot_holding_an_undeclared_field_installs_unread() {
     let id = read.resolve(pass_closed::Pass::CODE, "gated", "far").expect("resolve").expect("stored");
     let refused = read.load::<pass_closed::Pass>(id).map(|loaded| loaded.map(|loaded| loaded.value));
     assert!(matches!(&refused, Err(StoreError::Unread { name, .. }) if name == "gated"), "{refused:?}");
+}
+
+// Behaviour (rigging#93; shim `address-about-qualifier`): a submission, a turn about an artifact
+// with a delivery condition on it, and the record of its awaited reply, which this build writes
+// ending `of:`, arrive from a later build ending `about:`. Each reads as what this build writes,
+// the index finds the one about the artifact by its `of:`, and it is so again from the log and
+// from a snapshot. The log keeps the entries as they were sent.
+#[test]
+fn an_about_from_a_later_build_is_the_of_this_one_writes() {
+    let report = "convoy:c/role:coder/artifact:report/of:project%3Ap";
+    let address: flotilla_schema::Address = report.parse().expect("the report");
+    let sample = convoy::sample();
+    let mut spec = sample.spec().clone();
+    let mut promise = spec.promises.iter().next().expect("a promise").record.clone();
+    let submission = Submission { address: address.clone(), revision: "abc".into(), by: SeatName::new("coder", "") };
+    promise.submissions.append(0, submission).expect("room");
+    spec.promises = Default::default();
+    spec.promises.append(0, promise).expect("room");
+    let submitted = sample.with_spec(spec);
+    let mut spec = message::sample_spec();
+    spec.references = vec![MessageReference { address: address.clone(), revision: "abc".into(), subject: true }];
+    spec.delivery_condition = Some(format!("{report} .phase == Done").parse().expect("a condition"));
+    let turn = message::sample().with_spec(spec);
+    let awaited = AwaitingReplySpec {
+        message: flotilla_schema::Ref::new("turn", "far"),
+        sender: "project:p".parse().expect("address"),
+        recipient: "project:q".parse().expect("address"),
+        subject: Some(address.clone()),
+        kind: "stall".into(),
+        awaited: Awaited::Reply,
+        deadline: None,
+        report: None,
+        stall_reason: None,
+        proposed_disposition: None,
+    };
+    let awaited: Resource<AwaitingReply> = resource(awaited, State::new(AwaitingReplyState::Open, Timestamp(1)));
+
+    let mut far = Store::in_memory("far", registry()).expect("the later home");
+    let mut write = far.write().expect("write");
+    write.insert("submitted", &submitted, &origin()).expect("convoy");
+    write.insert("turn", &turn, &origin()).expect("message");
+    write.insert("awaited", &awaited, &origin()).expect("awaiting reply");
+    write.commit().expect("commit");
+    let written = far.read().expect("read").changes_since("far", 0, 10).expect("log");
+    assert!(!format!("{written:?}").contains("/about:"), "this build writes `of:`");
+    let sent: Vec<_> = written.iter().map(|event| spelled(event, |text| text.replace("/of:", "/about:"))).collect();
+    assert!(!format!("{sent:?}").contains("/of:"));
+
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("near");
+    let mut near = Store::open(&path, "near", registry()).expect("this build's store");
+    let mut write = near.write().expect("write");
+    for event in &sent {
+        assert!(matches!(carry(&mut far, &mut write, event), Ok(Applied::Applied(_))), "{event:?}");
+    }
+    write.commit().expect("commit");
+    let mut check = |near: &mut Store| {
+        assert_eq!(load::<Resource<Convoy>>(near, "submitted", "far"), load(&mut far, "submitted", "far"));
+        assert_eq!(load::<Resource<Message>>(near, "turn", "far"), load(&mut far, "turn", "far"));
+        assert_eq!(load::<Resource<AwaitingReply>>(near, "awaited", "far"), load(&mut far, "awaited", "far"));
+        let mut read = near.read().expect("read");
+        assert_eq!(read.page(&AwaitingReplySpec::open_by_subject(&address), None, 10).expect("page").ids.len(), 1);
+        assert_eq!(read.changes_since("far", 0, 10).expect("log"), sent);
+    };
+    check(&mut near);
+    drop(near);
+    let mut near = Store::open(&path, "near", registry()).expect("from the log");
+    check(&mut near);
+    near.snapshot_now().expect("a snapshot");
+    drop(near);
+    check(&mut Store::open(&path, "near", registry()).expect("from a snapshot"));
 }
