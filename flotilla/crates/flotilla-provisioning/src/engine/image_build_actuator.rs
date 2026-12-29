@@ -256,7 +256,7 @@ impl ImageBuildActuator {
     /// The slots this host offers for `architecture`, as its records say now.
     fn host_slots(&self, read: &Reading, architecture: &str) -> Result<Option<u32>, ReadError> {
         let host = read.get::<HostRecord>(&self.host, &self.home)?.map(|found| found.value);
-        let state = read.views().in_place();
+        let state = read.in_place();
         let observed = state.get::<HostObservation>(&self.host, &self.home)?;
         let observed = observed.as_ref().map(|observed| observed.get(HostObservation::ARCHITECTURE)).transpose()?.flatten();
         Ok(slots(host.as_deref(), observed, architecture))
@@ -264,7 +264,7 @@ impl ImageBuildActuator {
 
     /// The try `name` runs next: one past its failed tries.
     fn attempt(&self, name: &str) -> u32 {
-        self.reads.read(|read| failures_of::<ImageBuildKind>(read, name, &self.home)).unwrap_or(0) + 1
+        self.reads.read(|read| Ok(failures_of::<ImageBuildKind>(&read.in_place(), name, &self.home)?)).unwrap_or(0) + 1
     }
 }
 
@@ -284,7 +284,7 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
     async fn observe(&self, name: &str, _: &ImageBuildRequest) -> Result<Backing, Cause> {
         // A built image is kept where it was delivered; a requested build is built again.
         self.reads
-            .read(|read| backing_of::<ImageBuildKind>(read, name, &self.home))
+            .read(|read| Ok(backing_of::<ImageBuildKind>(&read.in_place(), name, &self.home)?))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read image build {name}: {error}")))
     }
 

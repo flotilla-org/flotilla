@@ -194,7 +194,7 @@ pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: Defin
 }
 
 /// The bound roots at `home`.
-fn declaring_roots(read: &impl EngineRead, home: &str) -> Result<Vec<DeclaringRoot>, ReadError> {
+pub(super) fn declaring_roots(read: &impl EngineRead, home: &str) -> Result<Vec<DeclaringRoot>, ReadError> {
     let mut roots = Vec::new();
     for root in read.every::<RootSpec>(home)? {
         let root = root?;
@@ -317,17 +317,21 @@ fn load_root(read: &ViewRead, root: &Identity) -> Option<Root> {
 /// whole. None while the state of one of them does not read: which generation reads for the root is
 /// not known.
 fn live_generation(read: &ViewRead, root: &Identity) -> Option<Arc<Resource<ManifestRoot>>> {
-    let state = read.in_place();
+    read.get(&reading_generation(&read.in_place(), root)?, &root.home).ok()?
+}
+
+/// The name of the generation [`live_generation`] reads.
+pub(super) fn reading_generation(read: &impl EngineRead, root: &Identity) -> Option<String> {
     let (mut newest, mut bound) = (None, None);
     for generation in 0.. {
         let name = generation_name(&root.name, generation);
-        let Some(held) = state.get::<RootSpec>(&name, &root.home).ok()? else { break };
+        let Some(held) = read.get::<RootSpec>(&name, &root.home).ok()? else { break };
         if held.get(RootSpec::STATE).ok()? == RootLabel::Bound {
             bound = Some(name.clone());
         }
         newest = Some(name);
     }
-    read.get(&bound.or(newest)?, &root.home).ok()?
+    bound.or(newest)
 }
 
 #[cfg(test)]

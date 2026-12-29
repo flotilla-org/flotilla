@@ -23,7 +23,7 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     ImageBuildReservation, ImageBuildSpec, ImageDelivery,
 };
-use flotilla_schema::{read::EngineRead, reads::carry, Frozen, Kind, NewChange, Ref, Timestamp};
+use flotilla_schema::{read::EngineRead, reads::carry, Frozen, Kind, NewChange, ReadError as Unread, Ref, Timestamp};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
@@ -120,9 +120,9 @@ pub fn spec_of(request: &ImageBuildRequest, builder: &str) -> ImageBuildSpec {
 }
 
 /// The home of the builder build `name` is demanded of, as the first home's demand names it.
-pub(crate) fn builder_home(read: &Reading, homes: &[String], name: &str) -> Result<Option<String>, ReadError> {
+pub(crate) fn builder_home(read: &impl EngineRead, homes: &[String], name: &str) -> Result<Option<String>, Unread> {
     for home in homes {
-        if let Some(demand) = read.views().in_place().get::<ImageBuildDemand>(name, home)? {
+        if let Some(demand) = read.get::<ImageBuildDemand>(name, home)? {
             return Ok(Some(demand.get(ImageBuildDemand::BUILDER)?.home.to_owned()));
         }
     }
@@ -172,7 +172,7 @@ fn record(view: View<ImageBuildKind>, builder: &str) -> ImageBuildRecord {
 /// The builder host of the launches at `home`: the Host record homed there that its demands
 /// name, read from any demand of `name`.
 fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> Result<String, ReadError> {
-    let state = read.views().in_place();
+    let state = read.in_place();
     for demand_home in homes {
         if let Some(demand) = state.get::<ImageBuildDemand>(name, demand_home)? {
             let builder = demand.get(ImageBuildDemand::BUILDER)?;
@@ -331,7 +331,9 @@ impl ImageBuildRecords for EngineImageBuilds {
 
     fn builder_home(&self, name: &str) -> Result<Option<String>, String> {
         let homes = (self.homes)();
-        self.reads.read(|read| builder_home(read, &homes, name)).map_err(|error| format!("find the builder of {name}: {error}"))
+        self.reads
+            .read(|read| Ok(builder_home(&read.in_place(), &homes, name)?))
+            .map_err(|error| format!("find the builder of {name}: {error}"))
     }
 
     fn retry(&self, name: &str) -> Result<String, String> {

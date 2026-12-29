@@ -188,7 +188,7 @@ where
         }
         if let Some(session) = &request.agent_session {
             let state = |session: Record<AgentSessionSpec, _>| session.get(AgentSessionSpec::STATE);
-            let state = read.views().in_place().get(&session.name, &session.home)?.map(state).transpose()?;
+            let state = read.in_place().get(&session.name, &session.home)?.map(state).transpose()?;
             if state.is_some_and(|state| state != AgentSessionLabel::Live) {
                 return Ok(Holding::followed(true, session.identity()));
             }
@@ -200,12 +200,13 @@ where
 
     fn told_about(&self, read: &Reading, _: &str, request: &ProcessRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = holder_vessel(&request.holder) else { return Ok(None) };
-        Ok(super::vessel::reclaiming(read, vessel, &self.home))
+        Ok(super::vessel::reclaiming(&read.in_place(), vessel, &self.home))
     }
 
     fn usability(&self, read: &Reading, request: &ProcessRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised = label_of::<EnvironmentKind>(read, &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
+        let realised =
+            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
         Ok(vec![Usability { fact: environment.identity(), usable: realised }])
     }
 }

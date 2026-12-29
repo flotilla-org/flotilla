@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_engine_store::store::{StoreError, StoreHandle};
+use flotilla_engine_store::store::{MemoryReading, StoreError, StoreHandle};
 use flotilla_engine_store::{
     unreadable::Selected,
     views::{Found, ResourceLog, ViewRead, Views},
@@ -19,7 +19,9 @@ use flotilla_resources::{
     engine_records::{Change, Happened, LogPosition, Since},
     unreadable::UnreadableRecord,
 };
-use flotilla_schema::{engine, read::EngineRead, reads::carry, Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
+use flotilla_schema::{
+    engine, read::EngineRead, reads::carry, Address, Identity, IndexQuery, Kind, KindCode, ReadError as Unread, Ref, Timestamp,
+};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleLabel, LifecycleState, VanishCause},
@@ -221,6 +223,11 @@ impl Reading {
     /// The views as read.
     pub fn views(&self) -> &ViewRead {
         &self.read
+    }
+
+    /// The state read in place: see [`ViewRead::in_place`].
+    pub fn in_place(&self) -> MemoryReading<'_> {
+        self.read.in_place()
     }
 
     /// The name of the registered kind `code`.
@@ -729,39 +736,29 @@ where
     Ok(newest)
 }
 
-/// The lifecycle label of the `K` resource `name` at `home`, and what it is realised under while it
-/// is Realised.
-pub(crate) fn standing<K: LiveKind>(read: &Reading, name: &str, home: &str) -> Result<Option<(LifecycleLabel, Option<String>)>, ReadError> {
-    let state = read.views().in_place();
-    let Some(held) = state.get::<K::Request>(name, home)? else { return Ok(None) };
-    let label = held.get(K::STATE)?;
-    let identity = match label {
-        LifecycleLabel::Realised => held.datum(K::STATE, LifecycleState::IDENTITY)?.map(str::to_owned),
-        _ => None,
-    };
-    Ok(Some((label, identity)))
-}
-
 /// The lifecycle label of the `K` resource `name` at `home`.
-pub(crate) fn label_of<K: LiveKind>(read: &Reading, name: &str, home: &str) -> Result<Option<LifecycleLabel>, ReadError> {
-    let state = read.views().in_place();
-    let Some(held) = state.get::<K::Request>(name, home)? else { return Ok(None) };
+pub(crate) fn label_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<LifecycleLabel>, Unread> {
+    let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(None) };
     Ok(Some(held.get(K::STATE)?))
 }
 
 /// The counted failures of the `K` resource `name` at `home`, while it is Requested.
-pub(crate) fn failures_of<K: LiveKind>(read: &Reading, name: &str, home: &str) -> Result<u32, ReadError> {
-    let state = read.views().in_place();
-    let Some(held) = state.get::<K::Request>(name, home)? else { return Ok(0) };
+pub(crate) fn failures_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<u32, Unread> {
+    let Some(held) = read.get::<K::Request>(name, home)? else { return Ok(0) };
     Ok(held.datum(K::STATE, LifecycleState::FAILURES)?.unwrap_or(0))
 }
 
-/// The backing `state`, a present resource's or a requested one's, was observed under.
-pub(crate) fn backing_of<K: LiveKind>(read: &Reading, name: &str, home: &str) -> Result<Backing, ReadError> {
-    Ok(match standing::<K>(read, name, home)? {
-        Some((_, Some(identity))) => Backing::Present { identity },
-        _ => Backing::Absent { reason: None },
-    })
+/// The backing of the `K` resource `name` at `home`, of a kind whose record is what says it: present
+/// while the resource is Realised.
+pub(crate) fn backing_of<K: LiveKind>(read: &impl EngineRead, name: &str, home: &str) -> Result<Backing, Unread> {
+    if let Some(held) = read.get::<K::Request>(name, home)? {
+        if held.get(K::STATE)? == LifecycleLabel::Realised {
+            if let Some(identity) = held.datum(K::STATE, LifecycleState::IDENTITY)? {
+                return Ok(Backing::Present { identity: identity.to_owned() });
+            }
+        }
+    }
+    Ok(Backing::Absent { reason: None })
 }
 
 pub(crate) fn indexed<K, Q>(read: &Reading, query: &IndexQuery<Q>) -> Result<Vec<View<K>>, ReadError>

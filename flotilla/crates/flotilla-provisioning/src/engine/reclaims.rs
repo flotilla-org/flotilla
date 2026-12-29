@@ -16,7 +16,7 @@ use flotilla_state_machines::machines::lifecycle::{LifecycleKind, LifecycleLabel
 
 use super::{
     launched,
-    reads::{ReadError, Reading, StoreReads},
+    reads::{ReadError, StoreReads},
     vessel::reclaiming,
     LiveKind,
 };
@@ -36,7 +36,7 @@ pub async fn withdraw_ended(attentions: &dyn Attentions, namespace: &str, reads:
     if open.is_empty() {
         return Ok(());
     }
-    let left = reads.read(|read| Left::of(read, home)).map_err(|error| error.to_string())?;
+    let left = reads.read(|read| Left::of(&read.in_place(), home)).map_err(|error| error.to_string())?;
     for told in open.iter().filter(|told| left.releases(&told.subject) == Some(false)) {
         attentions.clear(namespace, Sender::Teardown, &told.subject).await?;
     }
@@ -56,11 +56,10 @@ struct Left {
 }
 
 impl Left {
-    fn of(read: &Reading, home: &str) -> Result<Self, ReadError> {
-        let state = read.views().in_place();
-        let environments = releasing::<EnvironmentKind, _>(&state, home)?;
-        let terminals = releasing::<TerminalSessionKind, _>(&state, home)?;
-        let processes = releasing::<ProcessKind, _>(&state, home)?;
+    fn of(state: &impl EngineRead, home: &str) -> Result<Self, ReadError> {
+        let environments = releasing::<EnvironmentKind, _>(state, home)?;
+        let terminals = releasing::<TerminalSessionKind, _>(state, home)?;
+        let processes = releasing::<ProcessKind, _>(state, home)?;
         let mut holders = Vec::new();
         for environment in &environments {
             holders.extend(environment.get(EnvironmentRequest::HOLDER)?);
@@ -74,12 +73,12 @@ impl Left {
         let (mut vessels, mut archived_vessels) = (Vec::new(), Vec::new());
         for holder in &holders {
             let Some(vessel) = Holder::vessel_in(holder.as_str()) else { continue };
-            match reclaiming(read, vessel, home) {
+            match reclaiming(state, vessel, home) {
                 Some((convoy, Reclaiming::Vessel { vessel })) => vessels.push(Subject::Vessel { convoy, vessel }),
                 _ => archived_vessels.push(launched(vessel).to_owned()),
             }
         }
-        let checkouts = releasing::<CheckoutKind, _>(&state, home)?.iter().map(|checkout| launched(checkout.name()).to_owned()).collect();
+        let checkouts = releasing::<CheckoutKind, _>(state, home)?.iter().map(|checkout| launched(checkout.name()).to_owned()).collect();
         let mut convoys = Vec::new();
         for delivery in state.every::<AccessDeliverySpec>(home)? {
             convoys.extend(convoy_of_access(delivery?.get(AccessDeliverySpec::ACCESS)?));

@@ -27,7 +27,7 @@ use flotilla_engine_store::store::{StoreError, StoreHandle, Write};
 use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
-use flotilla_schema::{read::EngineRead, Address, Identity, Kind, KindCode, Ref, Timestamp};
+use flotilla_schema::{read::EngineRead, Address, Identity, Kind, KindCode, ReadError as Unread, Ref, Timestamp};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{Lifecycle, LifecycleLabel, LifecycleState},
@@ -89,11 +89,11 @@ pub struct EnvironmentActuator<R> {
 }
 
 /// The lifecycle label of the newest launch of `name` at `home`.
-pub(crate) fn latest_label_of<K>(read: &Reading, name: &str, home: &str) -> Result<Option<LifecycleLabel>, ReadError>
+pub(crate) fn latest_label_of<K>(read: &impl EngineRead, name: &str, home: &str) -> Result<Option<LifecycleLabel>, Unread>
 where
     K: crate::stored::Launches + LiveKind,
 {
-    for launch in read.views().in_place().walk_down(K::by_launch(name))? {
+    for launch in read.walk_down(K::by_launch(name))? {
         let launch = launch?;
         if launch.home() == home {
             return Ok(Some(launch.get(K::STATE)?));
@@ -111,7 +111,7 @@ where
     K: LiveKind,
     Resource<Lifecycle<K>>: Kind,
 {
-    match label_of::<K>(read, name, home)? {
+    match label_of::<K>(&read.in_place(), name, home)? {
         Some(label) => Ok(!label.live()),
         None => read.archived(&Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() }),
     }
@@ -261,7 +261,7 @@ where
         // A realised environment is present until the host's probe reports it gone; a requested
         // one is realised again, which adopts a backing that is already there.
         self.reads
-            .read(|read| backing_of::<EnvironmentKind>(read, name, &self.home))
+            .read(|read| Ok(backing_of::<EnvironmentKind>(&read.in_place(), name, &self.home)?))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read environment {name}: {error}")))
     }
 
@@ -353,8 +353,8 @@ where
         if let Some(build) = &request.image_build {
             // A build still being made holds the launch; a finished one, built or not, lets it run.
             // The build's newest launch is read: an operator's retry launches it again.
-            let building =
-                latest_label_of::<ImageBuildKind>(read, &build.name, &build.home)?.is_none_or(|label| label == LifecycleLabel::Requested);
+            let building = latest_label_of::<ImageBuildKind>(&read.in_place(), &build.name, &build.home)?
+                .is_none_or(|label| label == LifecycleLabel::Requested);
             facts.push(Usability {
                 fact: Identity { kind: IMAGE_BUILD, name: build.name.to_string(), home: build.home.to_string() },
                 usable: !building,
@@ -365,13 +365,13 @@ where
 
     fn told_about(&self, read: &Reading, _: &str, request: &EnvironmentRequest) -> Result<Option<(String, Reclaiming)>, ReadError> {
         let Some(vessel) = vessel_of(&request.holder) else { return Ok(None) };
-        Ok(super::vessel::reclaiming(read, vessel, &self.home))
+        Ok(super::vessel::reclaiming(&read.in_place(), vessel, &self.home))
     }
 
     /// The checkouts made in it and the terminal sessions running in it: each is released
     /// before the environment it lives in.
     fn release_blockers(&self, read: &Reading, name: &str, _: &EnvironmentRequest) -> Result<Vec<Identity>, ReadError> {
-        let environment = Ref::new(name.to_owned(), self.home.clone());
+        let (environment, read) = (Ref::new(name.to_owned(), self.home.clone()), &read.in_place());
         let mut blockers = live::<CheckoutKind>(read, CheckoutRequest::by_environment(&environment))?;
         blockers.extend(live::<TerminalSessionKind>(read, TerminalSessionRequest::by_environment(&environment))?);
         Ok(blockers)
@@ -428,9 +428,12 @@ pub fn fenced(
 }
 
 /// The live resources of kind `K` that `query` selects, as the views hold them.
-pub(crate) fn live<K: LiveKind>(read: &Reading, query: flotilla_schema::IndexQuery<'_, K::Request>) -> Result<Vec<Identity>, ReadError> {
+pub(crate) fn live<K: LiveKind>(
+    read: &impl EngineRead,
+    query: flotilla_schema::IndexQuery<'_, K::Request>,
+) -> Result<Vec<Identity>, Unread> {
     let mut live = Vec::new();
-    for held in read.views().in_place().walk(query)? {
+    for held in read.walk(query)? {
         let held = held?;
         if held.get(K::STATE)?.live() {
             live.push(held.identity());
