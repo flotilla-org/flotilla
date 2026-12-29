@@ -79,13 +79,14 @@ host_python_bootstrap_toolchain(
 
 # `-c flotilla.release=true` builds Cargo's release profile: optimized, without
 # debug assertions, overflow checks or debug info. Candidates and images build
-# that way (#5004); per-crate opt-levels (third-party/opt_levels.bzl) come later
-# on the command line and keep theirs.
+# that way (#5004); `-c flotilla.line_tables=true` adds line tables, for a build
+# that keeps its symbols apart from what it ships. Per-crate opt-levels
+# (third-party/opt_levels.bzl) come later on the command line and keep theirs.
 RELEASE_RUSTC_FLAGS = [
     "-Copt-level=3",
     "-Cdebug-assertions=off",
     "-Coverflow-checks=off",
-    "-Cdebuginfo=0",
+    "-Cdebuginfo=" + ("line-tables-only" if read_config("flotilla", "line_tables", "") == "true" else "0"),
 ] if read_config("flotilla", "release", "") == "true" else []
 
 system_rust_toolchain(

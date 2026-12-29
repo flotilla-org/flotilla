@@ -1,4 +1,7 @@
 //! Process-local tracing context. No context belongs in a stored resource.
+pub mod allocations;
+pub mod pprof;
+
 use std::{
     cell::Cell,
     fmt,
@@ -15,15 +18,16 @@ use opentelemetry_sdk::{
     trace::{IdGenerator, RandomIdGenerator},
 };
 use sha2::{Digest, Sha256};
-use tracing::Span;
+use tracing::{span::Id, Dispatch, Metadata, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 use tracing_subscriber::{
+    filter::filter_fn,
     fmt::{
         format::{FormatEvent, FormatFields, Writer},
         FmtContext,
     },
     registry::LookupSpan,
-    Layer,
+    Layer, Registry,
 };
 
 pub use opentelemetry::{trace::TracerProvider, KeyValue};
@@ -108,9 +112,27 @@ impl Injector for CarrierMut<'_> {
         self.0.insert(key.to_owned(), value);
     }
 }
+/// What `read` finds in the nearest span current here that is part of a trace. A span that only
+/// names an operation ([`allocations::traced`]) is passed over for the one it runs in.
+pub fn in_traced_span<T>(read: impl FnOnce(&Id, &'static Metadata<'static>, &Dispatch) -> T) -> Option<T> {
+    let current = Span::current();
+    if current.metadata().is_some_and(allocations::traced) {
+        return current.with_subscriber(|(id, dispatch)| current.metadata().map(|metadata| read(id, metadata, dispatch))).flatten();
+    }
+    current
+        .with_subscriber(|(id, dispatch)| {
+            let spans = dispatch.downcast_ref::<Registry>()?;
+            let (id, metadata) =
+                spans.span(id)?.scope().find(|span| allocations::traced(span.metadata())).map(|span| (span.id(), span.metadata()))?;
+            Some(read(&id, metadata, dispatch))
+        })
+        .flatten()
+}
+
 pub fn inject() -> WireContext {
     let mut carrier = WireContext::new();
-    TraceContextPropagator::new().inject_context(&Span::current().context(), &mut CarrierMut(&mut carrier));
+    let context = in_traced_span(|id, _, dispatch| tracing_opentelemetry::get_otel_context(id, dispatch)).flatten().unwrap_or_default();
+    TraceContextPropagator::new().inject_context(&context, &mut CarrierMut(&mut carrier));
     carrier
 }
 pub fn receive(carrier: &WireContext) -> Span {
@@ -135,7 +157,8 @@ impl<S: tracing::Subscriber> Layer<S> for TraceDispatch {
 
 /// A JSON log layer that resolves IDs through its own subscriber, including
 /// scoped dispatchers and explicitly parented events. Keeping only a weak
-/// dispatch avoids a subscriber/formatter reference cycle.
+/// dispatch avoids a subscriber/formatter reference cycle. A span that only names an operation
+/// ([`allocations::traced`]) is no part of a log line.
 pub fn json_layer<S, W>(writer: W) -> impl Layer<S>
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
@@ -144,6 +167,7 @@ where
     let dispatch = Arc::new(OnceLock::new());
     TraceDispatch(Arc::clone(&dispatch))
         .and_then(tracing_subscriber::fmt::layer().json().event_format(JsonWithTrace(dispatch)).with_ansi(false).with_writer(writer))
+        .with_filter(filter_fn(allocations::traced))
 }
 impl<S, N> FormatEvent<S, N> for JsonWithTrace
 where
@@ -224,10 +248,15 @@ mod tests {
     fn wire_context_round_trip_and_invalid_context() {
         let exporter = InMemorySpanExporter::default();
         let provider = SdkTracerProvider::builder().with_simple_exporter(exporter.clone()).build();
-        tracing::subscriber::with_default(tracing_subscriber::registry().with(layer().with_tracer(provider.tracer("wire"))), || {
+        let exported = layer().with_tracer(provider.tracer("wire")).with_filter(filter_fn(allocations::traced));
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(allocations::layer()).with(exported), || {
             let root = tracing::info_span!("request");
             let carrier = root.in_scope(inject);
             assert!(carrier.contains_key("traceparent"));
+            // A named caller's scope is no part of the trace, and does not hide it.
+            let scope = flotilla_schema::reads::caller("a sender");
+            let scoped = root.in_scope(|| flotilla_schema::reads::within(&scope, inject));
+            assert_eq!(scoped, carrier);
             let child = receive(&carrier);
             assert_eq!(root.context().span().span_context().trace_id(), child.context().span().span_context().trace_id());
             let invalid = root.in_scope(|| receive(&WireContext::from([("traceparent".into(), "invalid".into())])));

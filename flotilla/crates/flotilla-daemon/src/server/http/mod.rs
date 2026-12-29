@@ -35,11 +35,15 @@ mod verb_api;
 #[cfg(test)]
 mod verb_tests;
 
-use std::sync::{Arc, OnceLock};
+use std::{
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context, Poll},
+};
 
 use axum::{
     body::Body,
-    extract::{RawQuery, Request, State},
+    extract::{MatchedPath, RawQuery, Request, State},
     http::{header, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -49,6 +53,7 @@ use axum::{
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::versions::Interface;
 use futures::StreamExt;
+use tracing::Instrument;
 
 pub(in crate::server) use auth::CallerAuth;
 pub(in crate::server) use commands::CREW_COMMAND_REFUSAL;
@@ -254,6 +259,8 @@ impl HttpRouter {
             .route("/", get(root::handle))
             .route("/metrics", get(metrics::handle))
             .route(HELLO_PATH, get(hello))
+            .route("/v1/allocations", get(allocations))
+            .route("/v1/allocations/recording", post(start_recording).delete(stop_recording))
             .route("/tables", get(table_api::list))
             .route("/tables/{table}", get(table_api::describe))
             .route("/tables/{table}/rows", get(table_api::rows))
@@ -278,7 +285,8 @@ impl HttpRouter {
             .route("/v1/shutdown", axum::routing::any(commands::handle))
             .fallback(resource_api)
             .with_state(RouterState(Arc::new(self)))
-            .layer(middleware::from_fn(caller_from_listener));
+            .layer(middleware::from_fn(caller_from_listener))
+            .layer(middleware::from_fn(as_operation));
         // Tests stand in for the kernel's peer evidence on the main socket.
         #[cfg(test)]
         let router = router.layer(middleware::from_fn(auth::inject_evidence));
@@ -313,6 +321,89 @@ async fn caller_from_listener(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(CallerAuth::Anonymous);
     }
     next.run(request).await
+}
+
+/// Answers each request as an operation named by its method and route, its body included: the
+/// connection asks for that after the response is returned.
+async fn as_operation(request: Request, next: Next) -> Response {
+    let route = request.extensions().get::<MatchedPath>().map_or("/apis", MatchedPath::as_str);
+    let operation = flotilla_schema::reads::operation(&format!("{} {route}", request.method()));
+    let response = next.run(request).instrument(operation.clone()).await;
+    response.map(|body| Body::new(OperationBody { operation, body }))
+}
+
+/// A response's body, made within its request's operation.
+struct OperationBody {
+    operation: tracing::Span,
+    body: Body,
+}
+
+impl hyper::body::Body for OperationBody {
+    type Data = bytes::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        let Self { operation, body } = &mut *self;
+        operation.in_scope(|| Pin::new(body).poll_frame(cx))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> hyper::body::SizeHint {
+        self.body.size_hint()
+    }
+}
+
+/// What each of the daemon's operations has allocated.
+async fn allocations(Extension(caller): Extension<CallerAuth>) -> Response {
+    if let Some(refused) = caller.refusal_unless_authenticated() {
+        return refused;
+    }
+    Json(flotilla_tracing::allocations::report()).into_response()
+}
+
+/// Starts recording which code allocates: `every` is the mean bytes a thread allocates between two
+/// samples.
+async fn start_recording(
+    State(router): State<RouterState>,
+    Extension(caller): Extension<CallerAuth>,
+    RawQuery(query): RawQuery,
+) -> Response {
+    if let Some(refused) = caller.refusal_unless_user() {
+        return refused;
+    }
+    let query = query.unwrap_or_default();
+    let every = url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "every");
+    let every = match every.map(|(_, value)| value.parse::<u64>()) {
+        None => flotilla_tracing::pprof::EVERY,
+        Some(Ok(every)) => every,
+        Some(Err(_)) => return auth::refusal(StatusCode::BAD_REQUEST, "`every` is a number of bytes"),
+    };
+    match flotilla_tracing::pprof::start(every, nanos(router.0.logins.now())) {
+        true => StatusCode::NO_CONTENT.into_response(),
+        false => auth::refusal(StatusCode::CONFLICT, "allocations are being recorded already"),
+    }
+}
+
+/// Ends the recording and answers with its profile, by address: the daemon holds no symbols.
+async fn stop_recording(State(router): State<RouterState>, Extension(caller): Extension<CallerAuth>) -> Response {
+    if let Some(refused) = caller.refusal_unless_user() {
+        return refused;
+    }
+    let now = nanos(router.0.logins.now());
+    let stopped = tokio::task::spawn_blocking(move || flotilla_tracing::pprof::stop(now).map(|profile| profile.to_file())).await;
+    match stopped {
+        Ok(Some(Ok(file))) => ([(header::CONTENT_TYPE, "application/octet-stream")], file).into_response(),
+        Ok(None) => auth::refusal(StatusCode::CONFLICT, "no allocations are being recorded"),
+        Ok(Some(Err(error))) => auth::refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        Err(error) => auth::refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+    }
+}
+
+fn nanos(at: chrono::DateTime<chrono::Utc>) -> i64 {
+    at.timestamp_nanos_opt().unwrap_or_default()
 }
 
 /// The daemon's build identity and the version range of each interface it serves.

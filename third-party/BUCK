@@ -317,6 +317,12 @@ third_party.rust_library(
     ],
 )
 
+alias(
+    name = "addr2line",
+    actual = ":addr2line-0.27",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "addr2line-0.27.1.crate",
     sha256 = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4",
@@ -349,14 +355,26 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
+    features = [
+        "loader",
+        "rustc-demangle",
+        "std",
+    ],
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":gimli-0.34"],
+    deps = [
+        ":gimli-0.34",
+        ":memmap2-0.9",
+        ":object-0.40",
+        ":rustc-demangle-0.1",
+        ":typed-arena-2",
+    ],
 )
 
 http_archive(
@@ -10458,12 +10476,14 @@ third_party.rust_library(
     features = [
         "read",
         "read-core",
+        "std",
     ],
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -19272,6 +19292,12 @@ third_party.rust_library(
     ],
 )
 
+alias(
+    name = "object",
+    actual = ":object-0.40",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "object-0.40.0.crate",
     sha256 = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c",
@@ -19307,10 +19333,13 @@ third_party.rust_library(
     features = [
         "archive",
         "coff",
+        "compression",
         "elf",
         "macho",
         "pe",
+        "read",
         "read_core",
+        "std",
         "unaligned",
         "xcoff",
     ],
@@ -19319,9 +19348,14 @@ third_party.rust_library(
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":memchr-2"],
+    deps = [
+        ":flate2-1",
+        ":memchr-2",
+        ":ruzstd-0.9",
+    ],
 )
 
 alias(
@@ -25686,6 +25720,12 @@ third_party.rust_library(
     ],
 )
 
+alias(
+    name = "rustc-demangle",
+    actual = ":rustc-demangle-0.1",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "rustc-demangle-0.1.28.crate",
     sha256 = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb",
@@ -26648,6 +26688,54 @@ third_party.buildscript_run(
         "windows-msvc": dict(),
     },
     version = "1.0.23",
+)
+
+http_archive(
+    name = "ruzstd-0.9.1.crate",
+    sha256 = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5",
+    size_bytes = 106716,
+    strip_prefix = "ruzstd-0.9.1",
+    urls = ["https://static.crates.io/crates/ruzstd/0.9.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "ruzstd-0.9",
+    srcs = [":ruzstd-0.9.1.crate"],
+    crate = "ruzstd",
+    crate_root = "ruzstd-0.9.1.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "ruzstd",
+        "CARGO_CRATE_NAME": "ruzstd",
+        "CARGO_MANIFEST_DIR": "ruzstd-0.9.1.crate",
+        "CARGO_PKG_AUTHORS": "Moritz Borcherding <moritz.borcherding@web.de>",
+        "CARGO_PKG_DESCRIPTION": "A decoder for the zstd compression format",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/KillingSpark/zstd-rs",
+        "CARGO_PKG_NAME": "ruzstd",
+        "CARGO_PKG_README": "Readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/KillingSpark/zstd-rs",
+        "CARGO_PKG_RUST_VERSION": "1.87",
+        "CARGO_PKG_VERSION": "0.9.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "hash",
+        "std",
+    ],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":twox-hash-2"],
 )
 
 http_archive(
@@ -29357,7 +29445,10 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["alloc"],
+    features = [
+        "alloc",
+        "std",
+    ],
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),
@@ -33350,6 +33441,49 @@ third_party.rust_library(
         ":sha1-0.11",
         ":thiserror-2",
     ],
+)
+
+http_archive(
+    name = "twox-hash-2.1.5.crate",
+    sha256 = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2",
+    size_bytes = 38461,
+    strip_prefix = "twox-hash-2.1.5",
+    urls = ["https://static.crates.io/crates/twox-hash/2.1.5/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "twox-hash-2",
+    srcs = [":twox-hash-2.1.5.crate"],
+    crate = "twox_hash",
+    crate_root = "twox-hash-2.1.5.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "twox_hash",
+        "CARGO_CRATE_NAME": "twox_hash",
+        "CARGO_MANIFEST_DIR": "twox-hash-2.1.5.crate",
+        "CARGO_PKG_AUTHORS": "Jake Goulding <jake.goulding@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "A Rust implementation of the XXHash and XXH3 algorithms",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "twox-hash",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/shepmaster/twox-hash",
+        "CARGO_PKG_RUST_VERSION": "1.81",
+        "CARGO_PKG_VERSION": "2.1.5",
+        "CARGO_PKG_VERSION_MAJOR": "2",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "5",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["xxhash64"],
+    platform = {
+        "linux-arm64": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
 )
 
 http_archive(

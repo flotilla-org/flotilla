@@ -1,3 +1,7 @@
+/// Counts what each thread allocates, which `flotilla_tracing::allocations` gives to operations.
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 #[cfg(not(unix))]
 fn main() -> Result<(), String> {
     Err("flotillad is only supported on Unix".to_string())

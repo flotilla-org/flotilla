@@ -119,6 +119,15 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # Longer than the candidate: a host may run its generation for weeks.
+      - name: Upload the Linux flotillad's symbols
+        uses: https://code.forgejo.org/actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32
+        with:
+          name: flotillad-symbols-linux-x86_64-gnu2.36
+          path: symbols/
+          retention-days: 30
+          if-no-files-found: error
+
       - name: Save the toolchains
         if: success() && steps.tools.outputs.cache-hit != 'true'
         uses: https://code.forgejo.org/actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c

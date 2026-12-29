@@ -188,6 +188,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-relay-store` | This install's bucket on flotilla.work as an `ObjectStore`: `object_store`'s S3 client against the relay's `/i/<install>/objects`, with the `[relay]` consumer token read for each request |
 | `flotilla-relay-store-testkit` | Dev-only relay stand-in serving an install's bucket in memory; `store()` reaches a running relay instead when `FLOTILLA_TEST_RELAY` is set |
 | `flotilla-review-bundle-object-store` | Object-store/S3 byte adapter for the review-bundle port |
+| `rigging-alloc` (in `rigging/`) | flotillad's global allocator, counting per thread; `flotilla_tracing::allocations` gives the counts to spans, and every named scope in `flotilla_schema::reads` is an operation of its own |
 | `rigging-tls` (in `rigging/`) | TLS provider selection and reqwest builders |
 | `rigging-process` (in `rigging/`) | Command supervision, invocation macros, the one implementation behind runner wrappers (`CommandRewrite`), whole-file replacement (`write_atomic`, `write_atomic_async`), environment variables, filesystem/space probes, scan cache and binary/version detection |
 | `rigging-http-serve` (in `rigging/`) | Axum serving over Unix sockets, accepted connections and loopback TCP: typed caller identity, the token file, and the Host/Origin/cookie-Origin TCP policy around consumer authentication |
