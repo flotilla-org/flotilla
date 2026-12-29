@@ -308,7 +308,11 @@ impl DummyEnvironmentProvider {
             image: ImageId::new(image),
             mounts,
             environment,
-            agent: Arc::new(DummyAgentState { holding_directories: Arc::clone(&self.holding_directories), link, ..DummyAgentState::default() }),
+            agent: Arc::new(DummyAgentState {
+                holding_directories: Arc::clone(&self.holding_directories),
+                link,
+                ..DummyAgentState::default()
+            }),
             id,
             destroyed: AtomicBool::new(false),
             vendor: AtomicU8::new(RUNNING),

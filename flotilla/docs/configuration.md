@@ -1438,8 +1438,13 @@ Conversations aren't being saved on feta:
 
 The causes are a launch that recorded no harness home or version (and whose
 vessel does not say the version), a harness version whose log layout Flotilla
-has not recorded, a vessel whose agent cannot follow files, and a store that
-does not open the log or refuses a write. A crew whose harness has not yet named
+has not recorded, a vessel whose agent cannot follow files, a vessel that answers
+and cannot give the transcript, and a store that does not open the log or refuses
+a write. A store is named only when it failed. A vessel that does not answer, as
+while its drydock restarts, is not a cause: its log ships on once it answers, and
+the message about the vessel's agent covers one that stays away. A crew whose
+vessel is lost before its log was shipped to its end is told of once, in a message
+of its own that says up to when it was saved. A crew whose harness has not yet named
 its thread has no conversation and is not counted. The host has one
 message however many crews and causes there are: it is replaced as crews join
 and causes end, and a cause that is new on the host is told afresh, also to a
