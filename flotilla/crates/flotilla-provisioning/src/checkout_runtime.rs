@@ -369,7 +369,8 @@ pub async fn sweep_host_empty_convoy_directories(
     // A late Git materialisation after the launch is gone recreates missing parents;
     // rmdir can race only while empty and cannot remove materialised files.
     // A launch that cannot be read is still held: its roots are kept too.
-    let live = convoys.every()?.names().map(flotilla_resources::convoy::engine::launch_slug).collect::<BTreeSet<_>>();
+    let live =
+        convoys.unretired()?.iter().map(|convoy| flotilla_resources::convoy::engine::launch_slug(&convoy.name)).collect::<BTreeSet<_>>();
     // The host's own environments are homed here, and never released.
     let mut roots = BTreeSet::new();
     for environment in environments.live()? {

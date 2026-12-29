@@ -275,7 +275,7 @@ fn a_pass_reads_what_changed_and_writes_only_then(tc: hegel::TestCase) {
         }
         let numbers: Vec<u64> = (1..=count).collect();
         let mut crew = CrewGithubLoginsByRequest::default();
-        let mut cache = ForgeCache::under(host.path(), "observations");
+        let mut cache = ForgeCache::under(host.path());
         pass(&forge, &cache, &numbers, &crew).await;
         assert_eq!(forge.take_details(), vec![numbers.iter().copied().collect()]);
         for ((step, number), (at, conclusion)) in steps.into_iter().zip(changes) {
@@ -304,7 +304,7 @@ fn a_pass_reads_what_changed_and_writes_only_then(tc: hegel::TestCase) {
                 }
             }
             if restarted {
-                cache = ForgeCache::under(host.path(), "observations");
+                cache = ForgeCache::under(host.path());
             } else {
                 std::fs::write(&file, b"unread").unwrap();
             }
@@ -367,7 +367,7 @@ async fn an_older_builds_file_is_taken_over_without_a_burst() {
     let older = json!({"pending": null, "issues": empty, "pulls": {"cursor": null, "revisions": revisions, "details": details}});
     CacheDirectory::from(observations(host.path())).write(KEY, &older).unwrap();
 
-    let cache = ForgeCache::under(host.path(), "observations");
+    let cache = ForgeCache::under(host.path());
     let shown = pass(&forge, &cache, &numbers, &Default::default()).await;
     assert_eq!(forge.take_details(), vec![BTreeSet::from([7, 9])]);
     let first_pages = 39;
@@ -388,7 +388,7 @@ async fn an_older_builds_file_is_taken_over_without_a_burst() {
 async fn a_pull_request_nothing_follows_is_forgotten() {
     let host = tempfile::tempdir().unwrap();
     let forge = Forge::with_pulls([1, 2], true);
-    let cache = ForgeCache::under(host.path(), "observations");
+    let cache = ForgeCache::under(host.path());
     let crew = Default::default();
     pass(&forge, &cache, &[1, 2], &crew).await;
     forge.take_details();
@@ -443,7 +443,7 @@ fn checks_with_an_unread_page_are_never_passing(tc: hegel::TestCase) {
             }
             *forge.unread.lock().unwrap() = Some((failed_page, how));
             let expected = forge.pulls.lock().unwrap().clone();
-            let cache = ForgeCache::under(host.path(), "observations");
+            let cache = ForgeCache::under(host.path());
             let numbers = [1, 2, 3, 4];
             let observed = outcomes(&forge, &cache, &numbers, &Default::default()).await;
             if how == Unread::RateLimit {

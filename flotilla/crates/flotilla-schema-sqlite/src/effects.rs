@@ -8,13 +8,13 @@ use std::{
 };
 
 use flotilla_schema::{
-    Change, CreatedAt, DecodeError, EdgeHeader, EdgeParts, EdgeRow, Effect, Hash, KindCode, LabelCheck, Named, Row, RowEdit, RowPath, Rows,
-    TableRole, Value,
+    held_code, Cell, Change, CreatedAt, DecodeError, EdgeHeader, EdgeParts, EdgeRow, Effect, Hash, KindCode, LabelCheck, Named, Row,
+    RowEdit, RowPath, Rows, TableRole, Value,
 };
 
 use crate::{
     effect::named,
-    engine_state::{Cell, Flat},
+    engine_state::Flat,
     error::StoreError,
     record::ResourceId,
     sql::{KindSql, TableSql},
@@ -119,6 +119,7 @@ pub(crate) fn edge(sql: &KindSql, id: ResourceId, held: &Flat, parts: EdgeParts)
     let missing = || StoreError::EdgeTarget { table: root.name.clone(), field: from.field.to_owned() };
     let label = root.fields.iter().find(|field| field.name == from.field).ok_or_else(missing)?;
     let stored = match held.rows(0).next().and_then(|row| row.value(label.columns.start)) {
+        Some(Cell::Code(tag)) => held_code(tag).as_str().to_owned(),
         Some(Cell::Text(label) | Cell::Str(label)) => label.to_owned(),
         _ => return Err(missing()),
     };

@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use flotilla_schema::{ColumnDef, ColumnType, Guard, Rule, Table, TableSet, When};
+use flotilla_schema::{held_code, Cell, ColumnDef, ColumnType, Guard, Rule, Table, TableSet, When};
 
 use crate::{
-    engine_state::{Cell, Flat, FlatRow},
+    engine_state::{Flat, FlatRow},
     StoreError,
 };
 
@@ -49,7 +49,7 @@ fn fits(column: &ColumnDef, value: Cell<'_>) -> bool {
         (_, Cell::Null) => column.nullable,
         (ColumnType::Bool, Cell::Int(value)) => matches!(value, 0 | 1),
         (ColumnType::Integer | ColumnType::Timestamp, Cell::Int(_)) => true,
-        (ColumnType::Text | ColumnType::Code(_), Cell::Text(_)) => true,
+        (ColumnType::Text, Cell::Text(_)) | (ColumnType::Code(_), Cell::Code(_) | Cell::Text(_)) => true,
         (ColumnType::Blob | ColumnType::Cbor, Cell::Blob(_)) => true,
         (ColumnType::Interned(_), Cell::Str(_)) => true,
         (ColumnType::Ref, Cell::Ref(_)) => true,
@@ -68,7 +68,7 @@ fn holds(table: &Table, guard: &Guard, row: FlatRow<'_>) -> bool {
     let active = match (&guard.when, cell(table, row, &guard.column)) {
         (_, None | Some(Cell::Null)) => false,
         (When::Present, Some(_)) => true,
-        (When::Is(code), Some(value)) => matches!(value, Cell::Text(text) if text == code.as_str()),
+        (When::Is(code), Some(value)) => matches!(value, Cell::Code(tag) if held_code(tag).as_str() == code),
     };
     match active {
         true => !guard.required.iter().any(null) && guard.absent.iter().all(null),

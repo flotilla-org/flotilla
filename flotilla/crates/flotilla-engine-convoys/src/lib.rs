@@ -8,6 +8,7 @@ pub mod convoy_records;
 pub mod convoys;
 pub mod delivery;
 pub mod holds;
+pub mod reads;
 pub mod retire;
 pub mod session_holds;
 pub mod session_retire;

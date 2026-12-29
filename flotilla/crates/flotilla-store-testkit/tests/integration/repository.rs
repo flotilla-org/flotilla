@@ -71,7 +71,6 @@ async fn declared_issue_source_does_not_hide_an_unavailable_member_repository() 
         default_workflow_ref: "single-agent".into(),
         supervision: None,
         issue_source_bindings: vec![IssueSourceBindingSpec::builder().source(override_source.clone()).alias("widgets".to_string()).build()],
-        dispatch_policy: None,
         repositories: vec![ProjectRepositorySpec {
             charter_store: None,
             repo: RepositoryKey("repository-not-present-on-this-host".into()),
@@ -117,7 +116,6 @@ async fn project_issue_bindings_add_exclude_and_filter_derived_sources() {
                 .filter(IssueFilter { match_fields: BTreeMap::from([("component".into(), IssueFieldValue::One("terminal".into()))]) })
                 .build(),
         ],
-        dispatch_policy: None,
         repositories: vec![ProjectRepositorySpec::builder()
             .repo(github.key())
             .alias("zellij".to_string())
@@ -160,7 +158,6 @@ fn creatable_issue_binding_must_create_values_matching_its_filter() {
         supervision: None,
         issue_source_bindings: vec![binding],
         repositories: vec![ProjectRepositorySpec::builder().repo(RepositoryKey("app".into())).build()],
-        dispatch_policy: None,
     };
 
     assert!(normalize_project_spec(spec)
@@ -187,7 +184,6 @@ fn issue_bindings_reject_state_as_band_semantics() {
             .filter(IssueFilter { match_fields: BTreeMap::from([("state".into(), IssueFieldValue::One("open".into()))]) })
             .build()],
         repositories: vec![ProjectRepositorySpec::builder().repo(RepositoryKey("app".into())).build()],
-        dispatch_policy: None,
     };
 
     assert_eq!(normalize_project_spec(spec).expect_err("state is not a binding field"), "issue source bindings cannot configure state");
@@ -221,7 +217,6 @@ async fn project_issue_sources_are_the_deduplicated_union_of_repository_forges()
             .source(IssueSource { service: "https://github.com".into(), scope: "flotilla-org/flotilla".into() })
             .filter(IssueFilter { match_fields: BTreeMap::from([("labels".into(), IssueFieldValue::One("ready".into()))]) })
             .build()],
-        dispatch_policy: None,
         repositories: vec![
             ProjectRepositorySpec {
                 charter_store: None,
@@ -295,7 +290,6 @@ async fn project_issue_source_uses_canonical_service_for_a_live_remote_alias() {
         supervision: None,
         repositories: vec![ProjectRepositorySpec::builder().repo(key).roles([ProjectRepositoryRole::Code].into()).build()],
         issue_source_bindings: Vec::new(),
-        dispatch_policy: None,
     };
 
     let IssueSourceResolution::Available { bindings } = resolve_project_issue_sources(&*repositories, NS, &project).await else {
@@ -328,7 +322,6 @@ async fn project_issue_source_resolution_reports_typed_unavailability() {
         default_workflow_ref: "single-agent".into(),
         supervision: None,
         issue_source_bindings: Vec::new(),
-        dispatch_policy: None,
         repositories: vec![ProjectRepositorySpec {
             charter_store: None,
             repo: local.key(),
@@ -536,7 +529,6 @@ fn project_normalization_sorts_entries_and_omits_whole_repo_subpath() {
         default_workflow_ref: " single-agent ".to_string(),
         supervision: None,
         issue_source_bindings: Vec::new(),
-        dispatch_policy: None,
         repositories: vec![
             ProjectRepositorySpec {
                 charter_store: None,
@@ -587,7 +579,6 @@ fn project_subpaths_reject_absolute_and_parent_traversal() {
             default_workflow_ref: "single-agent".to_string(),
             supervision: None,
             issue_source_bindings: Vec::new(),
-            dispatch_policy: None,
             repositories: vec![ProjectRepositorySpec {
                 charter_store: None,
                 repo: RepositoryKey("repo".to_string()),

@@ -13,7 +13,7 @@ use flotilla_protocol::{Relationship, Subject};
 
 use crate::{
     convoy_compose::joined,
-    convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, UnreadableLaunch, WorkFacts},
+    convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, Over, UnreadableLaunch, WorkFacts},
     lifecycle_reads::LifecycleReads,
     promises::Promise,
     unreadable::{crew_codes, no_launch, refused_by},
@@ -200,18 +200,6 @@ impl ConvoyRead {
         self
     }
 
-    /// How many of its seats are not settled, which is the capacity it takes: a settled seat
-    /// releases its share before the convoy lands. One with no agent seat takes one.
-    pub fn active_crew(&self) -> usize {
-        if self.is_over() {
-            return 0;
-        }
-        if self.crew.values().all(BTreeMap::is_empty) {
-            return 1;
-        }
-        self.crew.values().flat_map(BTreeMap::values).filter(|state| !state.phase.is_terminal()).count()
-    }
-
     /// What the crew reported when it declared `stall`: none for an inferred stall, where no crew
     /// declared anything.
     pub fn stall_report(&self, stall: &StalledCondition) -> Option<&str> {
@@ -241,6 +229,28 @@ pub fn get(reads: &dyn LifecycleReads, name: &str) -> Result<Option<ConvoyRead>,
     }
     records.truncate(1);
     Ok(of_launches(reads, records)?.pop())
+}
+
+/// Whether launch `name`, as [`get`] finds it, is over; `None` when no home holds it. Its works are
+/// read only where its record and its vessels leave it to them.
+pub fn is_over(reads: &dyn LifecycleReads, name: &str) -> Result<Option<bool>, String> {
+    let Some((home, over)) = reads.convoys()?.over(name)? else { return Ok(None) };
+    Ok(Some(match over {
+        Over::Ended => true,
+        Over::Open => false,
+        Over::AsItsWorksRead => works_over(reads, name, &home)?,
+    }))
+}
+
+/// Whether the works of launch `name` of `home` make it over. One not read here is not known to be.
+fn works_over(reads: &dyn LifecycleReads, name: &str, home: &str) -> Result<bool, String> {
+    Ok(named(reads, name, Some(home))?.convoys.pop().is_some_and(|convoy| convoy.is_over()))
+}
+
+/// Whether this home holds a vessel, as [`ConvoyRecords::holds_vessel`] says: only its own hold its
+/// host awake.
+pub fn holds_vessel(reads: &dyn LifecycleReads) -> Result<bool, String> {
+    reads.convoys()?.holds_vessel(&|name, home| works_over(reads, name, home))
 }
 
 /// Launch `name` of this home, retired or not. One that cannot be read is an error saying why.
@@ -375,34 +385,5 @@ pub(crate) fn sample_workflow(roles: &[&str]) -> WorkflowSnapshot {
         stall_nudges: Default::default(),
         supervision: None,
         vessels: vec![crate::VesselRequirement::builder().name("work".to_owned()).crew(roles.iter().map(agent).collect()).build()],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::CrewWorkPhase::*;
-
-    // #2783: a convoy takes capacity for each seat not yet settled, one when it has no agent seat,
-    // and none once it is over.
-    #[test]
-    fn a_settled_seat_releases_its_share_before_the_convoy_lands() {
-        let mut convoy = sample("job#1", sample_workflow(&["coder", "reviewer"]));
-        for (phase, unsettled) in [
-            (Pending, true),
-            (Working, true),
-            (Interrupted, true),
-            (Stalled, true),
-            (Done, false),
-            (HandedBack, false),
-            (Failed, false),
-            (Ended, false),
-        ] {
-            convoy.crew.get_mut("work").and_then(|roles| roles.get_mut("coder")).expect("coder").phase = phase;
-            assert_eq!(convoy.active_crew(), 1 + usize::from(unsettled), "{phase:?}");
-        }
-        assert_eq!(sample("job#1", sample_workflow(&[])).active_crew(), 1);
-        convoy.phase = ConvoyPhase::Landed;
-        assert_eq!(convoy.active_crew(), 0);
     }
 }

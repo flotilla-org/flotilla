@@ -331,7 +331,8 @@ async fn provisioning_load() {
     let mut paged = 0;
     for n in (0..convoys).step_by(7) {
         let home = if n % LOCAL_ONE_IN == 0 { "local" } else { "remote" };
-        let query = CheckoutRequest::by_environment(&StoredRef::new(format!("env-{n}"), home));
+        let environment = StoredRef::new(format!("env-{n}"), home);
+        let query = CheckoutRequest::by_environment(&environment);
         paged += local.lock().expect("local").read().expect("read").page(&query, None, 100).expect("page").ids.len();
     }
     let queries = convoys.div_ceil(7);

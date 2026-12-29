@@ -85,9 +85,6 @@ impl Exposition {
             }
             "flotilla_convoys_waiting_capacity" => "Convoys this home holds that wait for capacity on a host their placement chose.",
             "flotilla_convoys_unreadable" => "Convoy launches, at any home, whose records cannot be read; each is listed with why.",
-            "flotilla_dispatch_time_from_ready_seconds" => {
-                "Time from an issue entering the dispatch queue to its convoy's creation, in seconds."
-            }
             "flotilla_disk_free_bytes" => "Free bytes on the filesystem convoy admission measures.",
             "flotilla_admission_free_space_floor_bytes" => "The free space below which this host admits no convoy, in bytes.",
             "flotilla_daemon_info" => "This daemon's version, as a label; always 1.",
@@ -273,10 +270,6 @@ fn render(
     let convoys = daemon.engine_convoys().memory();
     out.number("flotilla_convoys_waiting_capacity", "gauge", "", convoys.capacity_waits());
     out.number("flotilla_convoys_unreadable", "gauge", "", convoys.unreadable());
-    for ((project, workflow), histogram) in crate::dispatch_reconciler::DispatchMetrics::global().snapshot() {
-        let labels = format!(",project=\"{}\",workflow=\"{}\"", escaped(&project), escaped(&workflow));
-        out.histogram("flotilla_dispatch_time_from_ready_seconds", &labels, &histogram);
-    }
     let replication = metrics.replication.snapshot();
     for (name, value) in [
         ("snapshots", replication.snapshots),
@@ -455,7 +448,6 @@ mod tests {
         })
         .await
         .expect("dummy crew launched before scrape");
-        crate::dispatch_reconciler::DispatchMetrics::global().record("metrics-project", "implement", Duration::from_secs(90));
         let logins = Arc::new(super::super::LoginStore::new(daemon.clock_for_scenarios()));
         let router = HttpRouter::for_daemon(daemon.clone(), logins.clone(), Default::default())
             .with_load_metrics(metrics.clone(), true)
@@ -496,7 +488,6 @@ mod tests {
             "flotilla_forge_budget_window_reported_cost",
             "flotilla_forge_budget_window_unreported_calls",
             "flotilla_forge_budget_window_start_seconds",
-            "flotilla_dispatch_time_from_ready_seconds",
             "flotilla_store_wal_frames",
             "flotilla_store_wal_uncheckpointed_frames",
             "flotilla_store_wal_checkpoints_total",
@@ -518,9 +509,6 @@ mod tests {
                 _ => panic!("unexpected summary"),
             }
         }
-        assert!(text.lines().any(|line| line.starts_with("flotilla_dispatch_time_from_ready_seconds_sum{")
-            && line.contains("project=\"metrics-project\",workflow=\"implement\"")
-            && line.ends_with(" 90")));
         for name in ["flotilla_store_queue_wait_seconds_count", "flotilla_store_execution_seconds_count"] {
             assert!(text.lines().filter(|line| line.starts_with(name)).any(|line| line
                 .rsplit_once(' ')

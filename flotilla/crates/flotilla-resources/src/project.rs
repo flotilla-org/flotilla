@@ -47,8 +47,6 @@ impl Resource for Project {
     }
 }
 
-pub const DEFAULT_DISPATCH_QUEUE_STALE_AFTER_SECONDS: u64 = 3600;
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct ProjectSpec {
     /// Declares one bounded charter source. Omission preserves legacy authoring.
@@ -91,11 +89,6 @@ pub struct ProjectSpec {
     #[builder(default)]
     #[serde(default)]
     pub repositories: Vec<ProjectRepositorySpec>,
-    /// Daemon-side dispatch proposing and observation is opt-in. Removing this
-    /// field is the project-level kill switch; `enabled: false` retains a
-    /// reviewed policy while stopping it immediately.
-    #[serde(default)]
-    pub dispatch_policy: Option<DispatchPolicy>,
     /// Crew image selection (ADR 0062). Omission applies the installation
     /// defaults; a project layer at `.flotilla/image/` is included regardless.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -174,63 +167,10 @@ pub struct ResolvedIssueSourceBinding {
     pub creatable: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct DispatchPolicy {
-    // Previous-generation policies omit these (ADR 0047). Defaults also define optional charter inputs and remain after the roll.
-    #[builder(default)]
-    #[serde(default)]
-    pub missions: Vec<DispatchMission>,
-    #[builder(default)]
-    #[serde(default)]
-    pub lanes: Vec<DispatchLane>,
-    #[builder(default = "routine".into())]
-    #[serde(default = "default_routine_lane")]
-    pub routine_lane: String,
-    #[builder(default = 1)]
-    #[serde(default = "default_project_share")]
-    pub project_share: u32,
-    #[builder(default = true)]
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[builder(default = DEFAULT_DISPATCH_QUEUE_STALE_AFTER_SECONDS)]
-    #[serde(default = "default_dispatch_queue_stale_after_seconds")]
-    pub stale_after_seconds: u64,
-}
-
-fn default_routine_lane() -> String {
-    "routine".into()
-}
-fn default_project_share() -> u32 {
-    1
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct DispatchMission {
-    pub name: String,
-    pub issue: Option<flotilla_protocol::IssueRef>,
-    #[builder(default)]
-    #[serde(default)]
-    pub attributes: flotilla_protocol::MissionAttributes,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchLane {
-    pub mission: String,
-    /// All labels must match. Empty rules deliberately catch all remaining work.
-    pub labels: BTreeSet<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declaration_refused: Option<DeclarationRefusedCondition>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub dispatch_queue: Vec<DispatchQueueEntry>,
-    /// Previous-generation Projects omit this; remove the default after one fleet roll.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_queue_error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub dispatch_queue_attention: Option<DispatchQueueAttention>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operational_entries: Option<OperationalEntriesCondition>,
 }
@@ -250,31 +190,8 @@ pub struct OperationalEntriesCondition {
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchQueueEntry {
-    // Previous-generation status omits the score; remove after one roll (ADR 0047).
-    #[serde(default)]
-    pub score: Option<flotilla_protocol::DispatchScore>,
-    pub issue: flotilla_protocol::IssueRef,
-    pub title: String,
-    pub issue_as_of: DateTime<Utc>,
-    pub ready_observed_at: DateTime<Utc>,
-    pub observed_at: DateTime<Utc>,
-    pub provenance: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DispatchQueueAttention {
-    pub count: usize,
-    pub oldest_ready_observed_at: DateTime<Utc>,
-    pub stale_since: DateTime<Utc>,
-    pub observed_at: DateTime<Utc>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectStatusPatch {
-    DispatchQueueError { message: Option<String> },
-    ReplaceDispatchQueue { queue: Vec<DispatchQueueEntry>, attention: Option<DispatchQueueAttention> },
     ReplaceOperationalEntries { ready: bool, message: String },
     DeclarationRefused { condition: Option<DeclarationRefusedCondition> },
 }
@@ -282,25 +199,12 @@ pub enum ProjectStatusPatch {
 impl StatusPatch<ProjectStatus> for ProjectStatusPatch {
     fn apply(&self, status: &mut ProjectStatus) {
         match self {
-            Self::DispatchQueueError { message } => status.dispatch_queue_error.clone_from(message),
             Self::DeclarationRefused { condition } => status.declaration_refused.clone_from(condition),
-            Self::ReplaceDispatchQueue { queue, attention } => {
-                status.dispatch_queue.clone_from(queue);
-                status.dispatch_queue_attention.clone_from(attention);
-            }
             Self::ReplaceOperationalEntries { ready, message } => {
                 status.operational_entries = Some(OperationalEntriesCondition { ready: *ready, message: message.clone() });
             }
         }
     }
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_dispatch_queue_stale_after_seconds() -> u64 {
-    DEFAULT_DISPATCH_QUEUE_STALE_AFTER_SECONDS
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -580,40 +484,6 @@ pub fn normalize_project_spec(mut spec: ProjectSpec) -> Result<ProjectSpec, Stri
             pair[0].repo
         ));
     }
-    if let Some(policy) = &mut spec.dispatch_policy {
-        for mission in &mut policy.missions {
-            if let Some(reference) = &mut mission.issue {
-                reference.source = normalize_issue_source(&reference.source);
-                if reference.source.service == "github" {
-                    reference.source.service = "https://github.com".into();
-                }
-                if reference.source.service == "https://github.com" {
-                    reference.source.scope = reference.source.scope.to_ascii_lowercase();
-                }
-            }
-        }
-        if policy.project_share == 0 || policy.routine_lane.trim().is_empty() {
-            return Err("dispatch project_share must be positive and routine_lane nonempty".into());
-        }
-        let mut names = BTreeSet::new();
-        let mut issues = BTreeSet::new();
-        for mission in &policy.missions {
-            if mission.issue.as_ref().is_some_and(|issue| {
-                issue.id.trim().is_empty() || issue.source.service.trim().is_empty() || issue.source.scope.trim().is_empty()
-            }) || mission.name.trim().is_empty()
-                || !names.insert(&mission.name)
-                || mission.issue.as_ref().is_some_and(|i| !issues.insert(i))
-            {
-                return Err("dispatch mission names and tracking issues must be unique and nonempty".into());
-            }
-        }
-        if policy.lanes.iter().any(|lane| !names.contains(&lane.mission)) {
-            return Err("dispatch lane must name a declared mission".into());
-        }
-        if policy.stale_after_seconds == 0 {
-            return Err("dispatch policy stale_after_seconds must be at least 1".to_string());
-        }
-    }
     Ok(spec)
 }
 
@@ -704,47 +574,6 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_policy_defaults_to_enabled_with_a_staleness_threshold() {
-        let policy: DispatchPolicy = serde_json::from_str("{}").expect("policy defaults");
-
-        assert!(policy.enabled);
-        assert_eq!(policy.stale_after_seconds, DEFAULT_DISPATCH_QUEUE_STALE_AFTER_SECONDS);
-    }
-
-    #[test]
-    fn dispatch_policy_rejects_zero_staleness_threshold() {
-        let spec = ProjectSpec {
-            charter: None,
-            role_definitions: BTreeMap::new(),
-            charter_prose: BTreeMap::new(),
-            parent: None,
-            platform_matrix: Vec::new(),
-            display_name: "Widgets".to_string(),
-            default_workflow_ref: "implement".to_string(),
-            role_needs: BTreeMap::new(),
-            skills: BTreeMap::new(),
-            supervision: None,
-            issue_source_bindings: vec![IssueSource { service: "https://github.com".to_string(), scope: "acme/widgets".to_string() }.into()],
-            repositories: vec![ProjectRepositorySpec {
-                charter_store: None,
-                repo: RepositoryKey("acme/widgets".to_string()),
-                alias: None,
-                roles: BTreeSet::new(),
-                subpath: None,
-                subpaths: Vec::new(),
-                default_branch: None,
-            }],
-            dispatch_policy: Some(DispatchPolicy::builder().stale_after_seconds(0).build()),
-            image: None,
-        };
-
-        assert_eq!(
-            normalize_project_spec(spec).expect_err("zero threshold must fail"),
-            "dispatch policy stale_after_seconds must be at least 1"
-        );
-    }
-
-    #[test]
     fn duplicate_repository_refusal_names_aliases_and_repository_key() {
         let key = RepositoryKey("repo-key".to_string());
         let member = |alias: &str| ProjectRepositorySpec {
@@ -769,7 +598,6 @@ mod tests {
             supervision: None,
             issue_source_bindings: Vec::new(),
             repositories: vec![member("ghostty"), member("ghostty-ops")],
-            dispatch_policy: None,
             image: None,
         };
 

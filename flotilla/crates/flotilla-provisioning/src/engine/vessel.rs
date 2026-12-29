@@ -40,7 +40,7 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{Identity, Kind, Text, Timestamp};
+use flotilla_schema::{Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},
@@ -334,7 +334,7 @@ impl VesselRecords for EngineVessels {
                     let id = ConvoyId::new(convoy, &*found.home);
                     for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
                         let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
-                        for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, &launch_of.into()))? {
+                        for view in indexed::<VesselKind, _>(read, &VesselSpec::by_launch(&id, launch_of.as_str()))? {
                             launches.push(record(view));
                         }
                     }
@@ -353,7 +353,8 @@ impl VesselRecords for EngineVessels {
 
     fn launches(&self, convoy: &str, convoy_home: &str, launch_of: &str, home: Option<&str>) -> Result<Vec<VesselRecord>, String> {
         let home = home.unwrap_or(self.home()).to_owned();
-        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
+        let of = ConvoyId::new(convoy, convoy_home);
+        let query = VesselSpec::by_launch(&of, launch_of);
         let mut records = self.records(&format!("{launch_of} of convoy {convoy}@{convoy_home}"), |read| {
             Ok(indexed::<VesselKind, _>(read, &query)?.into_iter().filter(|view| view.home == home).collect())
         })?;
@@ -367,7 +368,8 @@ impl VesselRecords for EngineVessels {
             .read(|read| {
                 let mut records = Vec::new();
                 for (convoy_home, launch_of) in launches {
-                    let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
+                    let of = ConvoyId::new(convoy, convoy_home);
+                    let query = VesselSpec::by_launch(&of, launch_of.as_str());
                     for home in &homes {
                         if let Some(found) = read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
                             records.push(record(view::<VesselKind>(read, found)?));
@@ -381,7 +383,8 @@ impl VesselRecords for EngineVessels {
 
     fn newest(&self, convoy: &str, convoy_home: &str, launch_of: &str, home: Option<&str>) -> Result<Option<VesselRecord>, String> {
         let home = home.unwrap_or(self.home());
-        let query = VesselSpec::by_launch(&ConvoyId::new(convoy, convoy_home), &Text::from(launch_of));
+        let of = ConvoyId::new(convoy, convoy_home);
+        let query = VesselSpec::by_launch(&of, launch_of);
         self.reads
             .read(|read| match read.query_at::<_, Resource<Vessel>>(&query, home)?.pop() {
                 Some(found) => Ok(Some(record(view::<VesselKind>(read, found)?))),
@@ -491,7 +494,8 @@ impl EngineVessels {
             return Ok(true);
         }
         let convoy = &held.spec().convoy;
-        let checkouts = CheckoutRequest::by_holder(&holder_of(&CheckoutHolder::Convoy(convoy.name.to_string())));
+        let holder = holder_of(&CheckoutHolder::Convoy(convoy.name.to_string()));
+        let checkouts = CheckoutRequest::by_holder(&holder);
         let home = self.lifecycles.home().to_owned();
         let (read, blockers) = self
             .reads
