@@ -5,7 +5,8 @@
 //! Ignored by default because it needs Docker and network and compiles Rust:
 //!
 //! ```sh
-//! buck2 run //flotilla:flotilla-daemon-test-stdlib_image_build -- --ignored --nocapture
+//! FLOTILLA_TREE_COMMIT=$(git rev-parse HEAD) \
+//!   buck2 run //flotilla:flotilla-daemon-test-stdlib_image_build -- --ignored --nocapture
 //! ```
 use std::sync::Arc;
 
@@ -14,13 +15,21 @@ use flotilla_environment::environment::{
     image::{ImageBuildRequest, ImageBuildService, ImageDeliveryTarget},
     OwnedBuilderSettings,
 };
-use flotilla_resources::{image_identity, stdlib::stdlib_image_layers, ImageProbeOutcome};
+use flotilla_resources::{
+    image_identity,
+    stdlib::{initialize_tree_commit, stdlib_image_layers},
+    ImageProbeOutcome,
+};
 
 const FEARNOUGHT_COMPOSITION: [&str; 6] = ["base-ubuntu-24.04", "node", "rust", "crew-utilities", "fearnought", "harness-claude-code"];
 
 /// Builds `names` from the shipped stdlib into this host's Docker, checks every probe passed, and
 /// returns the loaded image ID with the prelude wrapper crews launch under.
 async fn build_composition(names: &[&str]) -> (String, String) {
+    // The Fearnought layer fetches the tree at this commit, which `flotillad` holds and a test does not.
+    if let Ok(commit) = std::env::var("FLOTILLA_TREE_COMMIT") {
+        initialize_tree_commit(commit.leak());
+    }
     let stdlib = stdlib_image_layers().expect("stdlib parses");
     let layers: Vec<_> = names
         .iter()

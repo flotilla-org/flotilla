@@ -49,8 +49,11 @@ fi
 grep -Fq 'cp -R "$flotilla_root/share/flotilla/codex-home/." "$codex_home_bundle/"' "$builder"
 # shellcheck disable=SC2016
 grep -Fq 'generation_validation.py" codex-home "$codex_home_bundle"' "$builder"
-grep -Fq 'actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c' "$workflow"
-grep -Fq 'actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c' "$workflow"
+# Both jobs, and only their build steps, get the shared action cache.
+# shellcheck disable=SC2016
+test "$(grep -Fc 'FLEET_ACTION_CACHE: ${{ vars.FLEET_ACTION_CACHE }}' "$workflow")" -eq 2
+# shellcheck disable=SC2016
+test "$(grep -Fc '${{ secrets.FLEET_ACTION_CACHE_AUTHORIZATION }}' "$workflow")" -eq 2
 # Each platform's bundle, and the Linux flotillad's symbols, which no bundle ships.
 test "$(grep -Fc 'actions/upload-artifact@a8a3f3ad30e3422c9c7b888a15615d19a852ae32' "$workflow")" -eq 3
 test "$(grep -Ec '^ +name: fleet-candidate-(linux-x86_64-gnu2\.36|darwin-aarch64)$' "$workflow")" -eq 2

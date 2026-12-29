@@ -54,6 +54,33 @@ read_protocol_version() {
   return 1
 }
 
+# Turns on the shared action cache FLEET_ACTION_CACHE names (grpcs://HOST:PORT) and starts the
+# tree's Buck2 daemon with it, so that the build reuses what earlier candidates built.
+# FLEET_ACTION_CACHE_AUTHORIZATION, an authorization header's value, lets it store what it builds.
+# With no address, or no answer, the build runs without. The staging lane sets no address: it has
+# started a cache of its own (scripts/staging-lane/build-generation).
+start_action_cache() {
+  local tree="$1" cache="$2/cache.sh" said
+  if [[ -z "${FLEET_ACTION_CACHE:-}" ]]; then
+    echo 'FLEET_ACTION_CACHE is not set: building without the shared action cache'
+    return
+  fi
+  if said="$("$cache" remote --address "$FLEET_ACTION_CACHE" --authorization-env FLEET_ACTION_CACHE_AUTHORIZATION \
+      --host --salt "$tree" --salt-file "$tree/rust-toolchain.toml" 2>&1)" \
+      && (cd "$tree" && .tools/bin/buck2 server >/dev/null); then
+    trap "'$cache' stop" EXIT
+    echo "$said"
+    # buck2/timing.py --cache then says what the build stored.
+    [[ "$said" != *', reads and writes, '* ]] || export BUCK2_CACHE_WRITES=true
+  else
+    "$cache" stop
+    (cd "$tree" && .tools/bin/buck2 kill) || true
+    printf '%s\nbuilding without the shared action cache\n' "$said"
+  fi
+  # The daemon has read it; the packages the TypeScript host installs need not.
+  unset FLEET_ACTION_CACHE_AUTHORIZATION
+}
+
 require_node_toolchain() {
   local minimum='24.18.0' version
   command -v node >/dev/null 2>&1 || { echo "drydock's TypeScript host needs node >= $minimum on the builder; node is not on PATH" >&2; return 1; }
@@ -260,7 +287,11 @@ python3 "$(dirname "$0")/generation_validation.py" codex-home "$codex_home_bundl
 # The siblings `flotilla` hands commands to (#4249): its allowlist, read from the source, less any
 # whose crate has not landed yet (no `flotilla-<command>` binary in the workspace).
 siblings=()
-buck_binaries="$(cd "$tree_root" && buck2/fetch-tools.sh >/dev/null && .tools/bin/buck2 uquery 'kind(rust_binary, //flotilla:)')"
+buck2_scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../buck2" && pwd)"
+build_started="$(date +%s)"
+(cd "$tree_root" && buck2/fetch-tools.sh >/dev/null)
+start_action_cache "$tree_root" "$buck2_scripts"
+buck_binaries="$(cd "$tree_root" && .tools/bin/buck2 uquery 'kind(rust_binary, //flotilla:)')"
 while IFS= read -r sibling; do
   if grep -Fxq "root//flotilla:flotilla-$sibling-bin-flotilla-$sibling" <<<"$buck_binaries"; then
     siblings+=("$sibling")
@@ -269,21 +300,22 @@ while IFS= read -r sibling; do
   fi
 done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" siblings "$flotilla_root/crates/flotilla-client/src/sibling.rs")
 
+# Cargo's release profile, stamped with the tree commit, which leads the build id
+# (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
+# Clean: fetch_exact checked the commit out with --force and cleaned the checkout.
+buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.tree_dirty=false
+  -c flotilla.incremental=false)
+if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
+  # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
+  # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
+  # (stdlib/guest-layers), so it links Ghostty's shared library.
+  # Line tables are for the symbols kept beside the bundle; nothing in it ships them.
+  buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true
+    -c flotilla.line_tables=true)
+fi
+
 (
   cd "$tree_root"
-  # Cargo's release profile, stamped with the tree commit, which leads the build id
-  # (`wire=`) and names the stdlib layer and Cleat's revision (buck2/README.md).
-  # Clean: fetch_exact checked the commit out with --force and cleaned the checkout.
-  buck_config=(-c flotilla.release=true -c "flotilla.tree_commit=$flotilla_sha" -c flotilla.tree_dirty=false
-    -c flotilla.incremental=false)
-  if [[ "$platform" == linux-x86_64-gnu2.36 ]]; then
-    # The bundle's glibc and Zig's default Linux version range, not this builder's kernel (S4).
-    # Cleat loads libghostty-vt.so.0 from lib/, as the guest tools declare
-    # (stdlib/guest-layers), so it links Ghostty's shared library.
-    # Line tables are for the symbols kept beside the bundle; nothing in it ships them.
-    buck_config+=(-c flotilla.ghostty_zig_target=x86_64-linux-gnu.2.36 -c flotilla.ghostty_shared=true
-      -c flotilla.line_tables=true)
-  fi
   # Each output's name, beside the target that builds it.
   outputs=(
     flotilla=//flotilla:flotilla-bin-flotilla
@@ -305,20 +337,44 @@ done < <(python3 "$(dirname "${BASH_SOURCE[0]}")/generation_validation.py" sibli
   fi
   rm -rf "$target_dir"
   mkdir -p "$target_dir/release"
-  # FLEET_BUCK2_EVENT_LOGS (the staging lane's) keeps each build's Buck event log there, for
-  # buck2/timing.py (#5028): Buck keeps only its last dozen, fewer than this loop runs.
-  for output in "${outputs[@]}"; do
-    .tools/bin/buck2 build --materializations all "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}" \
-      ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/${output%%=*}.pb.zst"}
-  done
-  .tools/bin/buck2 kill
+  # One build for every output, so that the programs' actions overlap. FLEET_BUCK2_EVENT_LOGS (the
+  # staging lane's) keeps its Buck event log there, for buck2/timing.py (#5028). Under a shared
+  # cache Buck leaves its outputs there unless told to fetch them.
+  "$buck2_scripts/cache_guard.py" .tools/bin/buck2 build "${buck_config[@]}" --materializations all \
+    --build-report "$target_dir/report.json" \
+    ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/candidate.pb.zst"} "${outputs[@]#*=}"
+  python3 - "$target_dir" "${outputs[@]}" <<'PY'
+import json
+import shutil
+import sys
+from pathlib import Path
+
+target_dir = Path(sys.argv[1])
+results = json.loads((target_dir / "report.json").read_text())["results"]
+for output in sys.argv[2:]:
+    name, target = output.split("=", 1)
+    label, _, provider = target.rstrip("]").partition("[")
+    [built] = results[f"root{label}"]["outputs"][provider or "DEFAULT"]
+    if Path(built).is_dir():
+        shutil.copytree(built, target_dir / "release" / name, symlinks=True)
+    else:
+        shutil.copy2(built, target_dir / "release" / name)
+PY
   # The TypeScript host comes from the same tree commit.
   build_typescript_host "$tree_root/drydock" "$target_dir/drydock-host-typescript"
 )
 
 # Descriptor handover is a release gate on the host, below the provider/Docker
 # seam. Passthrough is sufficient: this proves PTY ownership, not rendering.
-"$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$tree_root"
+"$(dirname "${BASH_SOURCE[0]}")/test-tools-handover.sh" "$tree_root" "${buck_config[@]}" \
+  ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/handover.pb.zst"}
+# What each command ran, what the cache gave it and how long it took.
+(
+  cd "$tree_root"
+  python3 "$buck2_scripts/timing.py" --cache --since "$build_started" \
+    ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"} || true
+  .tools/bin/buck2 kill
+)
 install -m 0755 "$target_dir/release/flotilla" "$bundle/bin/flotilla"
 install -m 0755 "$target_dir/release/flotillad" "$bundle/bin/flotillad"
 install -m 0755 "$target_dir/release/drydockd" "$bundle/bin/drydockd"

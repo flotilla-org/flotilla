@@ -88,6 +88,21 @@ class Salt(unittest.TestCase):
             self.assertEqual(len(set(salts)), len(salts), salts)
             self.assertEqual(salt("a", "--host"), salts[3])
 
+    # On macOS (#5708) the compiler and the SDK are Xcode's, and `dpkg-query` and `/etc/os-release` are absent.
+    def test_on_macos_xcode_and_homebrew_s_packages_change_the_salt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def salt(xcode="Xcode 26.6", packages="openssl@3 3.4"):
+                for name, says in {"uname": "Darwin", "sw_vers": "ProductVersion: 26.1", "xcodebuild": xcode, "brew": packages}.items():
+                    (Path(directory) / name).write_text(f"#!/bin/sh\necho '{says}'\n")
+                    (Path(directory) / name).chmod(0o755)
+                done = subprocess.run([BUCK2 / "cache.sh", "salt", "--host"], env={**os.environ, "PATH": f"{directory}:{os.environ['PATH']}"},
+                                      check=True, capture_output=True, text=True)
+                self.assertEqual(done.stderr, "")
+                return done.stdout
+            salts = [salt(), salt(xcode="Xcode 26.7"), salt(packages="")]
+            self.assertEqual(len(set(salts)), len(salts), salts)
+            self.assertEqual(salt(), salts[0])
+
 
 class Remote(unittest.TestCase):
     @classmethod

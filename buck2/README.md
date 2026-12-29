@@ -181,7 +181,7 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 | Script | Under Cargo (coverage) | Under Buck |
 |---|---|---|
 | `flotilla`, `flotilla-tui`, `flotilla-table`, `flotilla-mcp`, `flotilla-vessel` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
-| `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
+| `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | all zeros for the commit, whatever `-c flotilla.tree_commit` says, so that a new commit rebuilds nothing above it: `flotillad` puts the real one in when it starts. `FLOTILLA_TREE_DIRECTORIES` from the generator |
 | `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY` from `-c flotilla.tree_dirty=true\|false` (`unknown` unstamped) |
 | `cleat` build profile | Cargo's `PROFILE` | `PROFILE`: `release` under `-c flotilla.release=true`, otherwise `debug` |
 
