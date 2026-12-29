@@ -1,0 +1,14 @@
+# workerd, the runtime Cloudflare runs Workers on, from its npm package: it
+# runs rigging-sqlite's suite in Durable Objects here. The sha256 is of the
+# tarball the registry serves.
+
+http_archive(
+    name = "dist",
+    urls = ["https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-1.20261225.1.tgz"],
+    sha256 = "16118f7be6034c27579e2f545d1b1594b26ff232ba23c4b8702313b014834910",
+    strip_prefix = "package",
+    type = "tar.gz",
+    sub_targets = ["bin/workerd"],
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)
