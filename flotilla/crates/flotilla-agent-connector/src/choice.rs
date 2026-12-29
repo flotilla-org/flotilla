@@ -120,8 +120,10 @@ impl ChosenSegments {
     pub fn parse<'a>(written: impl IntoIterator<Item = &'a str>, segments: &Segments) -> Result<Self, String> {
         let mut chosen = Self::default();
         for value in written {
-            if !valid_token(value) {
-                return Err(format!("`{value}` is not a segment: segments are alphanumerics, `.`, `_` and `-`"));
+            if !valid_model(value) {
+                return Err(format!(
+                    "`{value}` is not a segment: segments are alphanumerics, `.`, `_` and `-`, and a model may have `/` between them"
+                ));
             }
             let kind = segments.segment_of(value).ok_or_else(|| format!("`{value}` names no segment this harness declares"))?;
             let slot = chosen.slot(kind);
@@ -157,6 +159,12 @@ impl ChosenSegments {
         let fill = |kind| self.get(kind).or_else(|| segments.default(kind)).map(str::to_owned);
         Self { model: fill(SegmentKind::Model), shape: fill(SegmentKind::Shape) }
     }
+}
+
+/// Whether `model` is a model's name: tokens with `/` between them, as OpenCode names a model by
+/// its provider, `opencode-go/kimi-k3`.
+pub fn valid_model(model: &str) -> bool {
+    model.split('/').all(valid_token)
 }
 
 pub fn valid_token(token: &str) -> bool {

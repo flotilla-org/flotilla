@@ -643,6 +643,20 @@ pub struct AgentRequirement {
 }
 
 const CLAUDE_CODE_ADAPTER_ID: &str = "claude-code";
+const OPENCODE_ADAPTER_ID: &str = "opencode";
+
+/// The requester's bound OpenCode home and its key file. OpenCode without both is refused: nothing
+/// falls through to a login already on the host (#5758).
+fn bound_opencode_home(environment: &TerminalEnvVars) -> Result<(&str, &str), String> {
+    let lookup = |key: &str| environment.iter().rev().find(|(name, _)| name == key).map(|(_, value)| value.as_str());
+    match (lookup(crate::account_access::OPENCODE_CONFIG_DIR_ENV), lookup(crate::account_access::OPENCODE_KEY_FILE_ENV)) {
+        (Some(home), Some(key_file)) if Path::new(home).is_absolute() && Path::new(key_file).is_absolute() => Ok((home, key_file)),
+        _ => {
+            Err("OpenCode requires the requester's bound account home: no account binding delivered `OPENCODE_CONFIG_DIR` and its key file"
+                .into())
+        }
+    }
+}
 
 /// The requester's bound Claude home and its token file. A Claude harness without both is
 /// refused: nothing falls through to `~/.claude` or an ambient token (#3907 contract 8).
@@ -893,6 +907,9 @@ enum AdapterFlavor {
     /// Codex gates on a persisted per-project trust level, so the workspace has
     /// to be marked trusted in its config before launch.
     Codex { trust_config: Option<CodexTrustConfig>, trust_lock: Arc<Mutex<()>> },
+    /// OpenCode runs in the agent view alone, whose feeder answers its permissions and gives it
+    /// its home and key, so nothing is seeded before it runs.
+    OpenCode,
 }
 
 /// Names the bash or zsh Claude Code's Bash tool runs in, instead of one it picks
@@ -910,6 +927,11 @@ pub const CLAUDE_CODE_VERIFIED: &str = "2.1.354";
 /// classifiers match, and the hook schemas and trust records in [`crate::hooks`].
 /// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
 pub const CODEX_VERIFIED: &str = "0.179.0";
+
+/// The OpenCode release its feeder's recordings were made with (`fearnought/feeders/acp`), and its
+/// environment variables were read at. `ci/crew-image/test-harness-pins.py` fails when the stdlib
+/// pin moves past it.
+pub const OPENCODE_VERIFIED: &str = "2.7.0";
 
 /// Names the flotilla environment a session runs in. Docker vessels and
 /// SSH hosts with daemon reach applied carry it; a host-direct session on
@@ -930,6 +952,7 @@ impl AdapterFlavor {
         match self {
             Self::ClaudeCode { .. } => CLAUDE_CODE_ADAPTER_ID,
             Self::Codex { .. } => "codex",
+            Self::OpenCode => OPENCODE_ADAPTER_ID,
         }
     }
 
@@ -939,7 +962,7 @@ impl AdapterFlavor {
         match (self, prepared) {
             (Self::ClaudeCode { .. }, Prepared::Terminal) => &[CLAUDE_MANAGED_SETTINGS_PATH],
             (Self::ClaudeCode { .. }, Prepared::Feeder) => &[CLAUDE_FEEDER_SETTINGS_PATH],
-            (Self::Codex { .. }, _) => &[],
+            (Self::Codex { .. } | Self::OpenCode, _) => &[],
         }
     }
 }
@@ -971,6 +994,7 @@ impl CliAgentAdapter {
         match &self.flavor {
             AdapterFlavor::ClaudeCode { .. } => vec!["--settings".into(), CLAUDE_MANAGED_SETTINGS_PATH.into()],
             AdapterFlavor::Codex { .. } => crate::codex_hook_overrides().into_iter().flat_map(|value| ["-c".to_owned(), value]).collect(),
+            AdapterFlavor::OpenCode => Vec::new(),
         }
     }
 
@@ -1039,6 +1063,10 @@ impl AgentAdapter for CliAgentAdapter {
                 ("--claude", vec!["--settings-file".to_owned(), settings])
             }
             AdapterFlavor::Codex { .. } => ("--codex", Vec::new()),
+            AdapterFlavor::OpenCode => {
+                let (home, key_file) = bound_opencode_home(environment)?;
+                ("--program", ["--home", home, "--key-file", key_file].map(str::to_owned).to_vec())
+            }
         };
         // The harness a terminal here would run; a bare name is for the feeder to find on its PATH.
         if Path::new(&self.binary).is_absolute() {
@@ -1071,7 +1099,7 @@ impl AgentAdapter for CliAgentAdapter {
         match &self.flavor {
             // Claude Code reports its own permission prompts through the hook
             // path, which is more precise than matching rendered text.
-            AdapterFlavor::ClaudeCode { .. } => None,
+            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
             AdapterFlavor::Codex { .. } => Some(if codex_screen_needs_input(screen) {
                 TerminalAttentionState::NeedsInput
             } else if screen.lines().any(codex_working_line) || codex_streaming_hint(screen) {
@@ -1086,7 +1114,7 @@ impl AgentAdapter for CliAgentAdapter {
 
     fn classify_screen_obstruction(&self, screen: &str) -> Option<flotilla_resources::ScreenObstruction> {
         match &self.flavor {
-            AdapterFlavor::ClaudeCode { .. } => None,
+            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
             AdapterFlavor::Codex { .. } => {
                 if codex_hook_review(screen) {
                     return Some(flotilla_resources::ScreenObstruction::HookReview);
@@ -1099,7 +1127,7 @@ impl AgentAdapter for CliAgentAdapter {
     fn screen_output_digest(&self, screen: &str) -> Option<String> {
         use sha2::{Digest, Sha256};
         match self.flavor {
-            AdapterFlavor::ClaudeCode { .. } => None,
+            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
             AdapterFlavor::Codex { .. } => {
                 let output = screen.lines().filter(|line| !codex_working_line(line)).collect::<Vec<_>>().join("\n");
                 Some(format!("{:x}", Sha256::digest(output.as_bytes())))
@@ -1139,7 +1167,7 @@ impl AgentAdapter for CliAgentAdapter {
 
     fn classify_screen_failure(&self, screen: &str) -> Option<&'static str> {
         match &self.flavor {
-            AdapterFlavor::ClaudeCode { .. } => None,
+            AdapterFlavor::ClaudeCode { .. } | AdapterFlavor::OpenCode => None,
             AdapterFlavor::Codex { .. } => codex_auth_failure(screen),
         }
     }
@@ -1247,6 +1275,7 @@ impl CliAgentAdapter {
                     .ok_or_else(|| "cannot determine Codex config path because neither CODEX_HOME nor HOME was detected".to_string())?;
                 seed_codex_workspace_trust(&*self.runner, cwd.as_path(), config, session_is_contained(environment)).await?;
             }
+            AdapterFlavor::OpenCode => {}
         }
         self.runner.write_file(&cwd.as_path().join(&brief.path), &brief.content).await?;
         Ok(())
@@ -1570,9 +1599,10 @@ pub struct Harness {
 }
 
 /// The harnesses whose binary discovery looks for by default.
-pub const PROBED_HARNESSES: [Harness; 2] = [
+pub const PROBED_HARNESSES: [Harness; 3] = [
     Harness { adapter: "claude-code", binary: "claude", account_access: Some(crate::account_access::CLAUDE_SUBSCRIPTION) },
     Harness { adapter: "codex", binary: "codex", account_access: None },
+    Harness { adapter: OPENCODE_ADAPTER_ID, binary: "opencode", account_access: Some(crate::account_access::OPENCODE_GO) },
 ];
 
 /// Whether `binary` is a built-in harness's executable, so a probe of the harnesses looks for it.
@@ -1608,6 +1638,10 @@ pub const CLAUDE_CODE_ACCOUNT_STATE: AccountState = AccountState::new("claude-co
 pub const CODEX_ACCOUNT_STATE: AccountState =
     AccountState::new("codex").homes(&["CODEX_HOME"]).secrets(&["OPENAI_API_KEY", "CODEX_API_KEY"]);
 
+/// OpenCode's settings home, and the variable that authenticates it directly.
+pub const OPENCODE_ACCOUNT_STATE: AccountState =
+    AccountState::new(OPENCODE_ADAPTER_ID).homes(&[crate::account_access::OPENCODE_CONFIG_DIR_ENV]).secrets(&["OPENCODE_API_KEY"]);
+
 #[derive(Clone, Default)]
 pub struct AgentAdapterRegistry {
     adapters: BTreeMap<String, Arc<dyn AgentAdapter>>,
@@ -1616,7 +1650,7 @@ pub struct AgentAdapterRegistry {
 impl AgentAdapterRegistry {
     /// The account state of the harnesses built-in detection can register.
     pub fn built_in_account_state() -> &'static [AccountState] {
-        &[CLAUDE_CODE_ACCOUNT_STATE, CODEX_ACCOUNT_STATE]
+        &[CLAUDE_CODE_ACCOUNT_STATE, CODEX_ACCOUNT_STATE, OPENCODE_ACCOUNT_STATE]
     }
 
     /// Take each adapter of `found` this registry does not hold.
@@ -1680,12 +1714,16 @@ impl AgentAdapterRegistry {
             let trust_lock = Arc::new(Mutex::new(()));
             registry.insert(Arc::new(CliAgentAdapter {
                 binary: binary.as_path().display().to_string(),
-                runner,
+                runner: Arc::clone(&runner),
                 flavor: AdapterFlavor::Codex {
                     trust_config: config_path.map(|path| CodexTrustConfig { path, lock: Arc::clone(&trust_lock) }),
                     trust_lock,
                 },
             }));
+        }
+        if let Some(binary) = harness_binary(OPENCODE_ADAPTER_ID).and_then(|name| env.find_binary(name)) {
+            let binary = binary.as_path().display().to_string();
+            registry.insert(Arc::new(CliAgentAdapter { binary, runner, flavor: AdapterFlavor::OpenCode }));
         }
         registry
     }
@@ -3001,6 +3039,7 @@ mod tests {
             .with(EnvironmentAssertion::env_var("CODEX_HOME", home.join("codex").display().to_string()))
             .with(EnvironmentAssertion::binary("claude", "/tools/claude"))
             .with(EnvironmentAssertion::binary("codex", "/tools/codex"))
+            .with(EnvironmentAssertion::binary("opencode", "/tools/opencode"))
             .with(EnvironmentAssertion::binary("git", "/usr/bin/git"));
         let registry = AgentAdapterRegistry::discover(&env, Arc::new(ProcessCommandRunner));
         let cwd = ExecutionEnvironmentPath::new(&workspace);
@@ -3039,6 +3078,20 @@ mod tests {
         assert_eq!(args, ["--codex", "/tools/codex"]);
         let trusted = std::fs::read_to_string(home.join("codex/config.toml")).expect("codex config");
         assert!(trusted.contains("trust_level = \"trusted\""), "{trusted}");
+
+        // OpenCode's feeder is given its crew's bound home and key file, and never starts without
+        // them, whatever login the host has (#5758).
+        let opencode = registry.get("opencode").expect("opencode adapter");
+        let unbound = opencode.prepare_feeder(&cwd, &brief, &environment, vcs.as_ref()).await.expect_err("no account");
+        assert!(unbound.contains("requires the requester's bound account home"), "{unbound}");
+        let account = crate::account_access::AccountProvisioners::seeded()
+            .for_access(&flotilla_resources::account_access::AccessName(crate::account_access::OPENCODE_GO.into()))
+            .expect("its provisioner")
+            .environment("/homes/opencode", "/run/opencode");
+        let bound = environment.iter().cloned().chain(account).collect();
+        let args = opencode.prepare_feeder(&cwd, &brief, &bound, vcs.as_ref()).await.expect("prepare the opencode feeder");
+        let key_file = "/run/opencode/.flotilla-opencode-key";
+        assert_eq!(args, ["--home", "/homes/opencode", "--key-file", key_file, "--program", "/tools/opencode"]);
 
         let status = ProcessCommand::new("git").arg("-C").arg(&workspace).args(["status", "--short"]).output().expect("git status");
         assert!(status.stdout.is_empty(), "nothing written can enter a commit: {status:?}");

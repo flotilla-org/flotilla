@@ -27,12 +27,14 @@ class HarnessPins(unittest.TestCase):
     def test_harness_pins_stay_at_the_verified_releases(self):
         # Each harness's contracts (Codex's screen text, hook schemas, trust
         # records, launch overrides and ChatGPT auth; Claude Code's
-        # CLAUDE_CODE_SHELL and hook payloads) were read at one release. A pin
+        # CLAUDE_CODE_SHELL and hook payloads; OpenCode's recorded ACP
+        # sessions) were read at one release. A pin
         # bump must re-read them and then move the verified release.
         adapter = (ROOT / "crates/flotilla-agent/src/adapter.rs").read_text(encoding="utf-8")
         for layer, constant in [
             ("harness-codex", "CODEX_VERIFIED"),
             ("harness-claude-code", "CLAUDE_CODE_VERIFIED"),
+            ("harness-opencode", "OPENCODE_VERIFIED"),
         ]:
             match = re.search(rf'^pub const {constant}: &str = "([^"]+)";', adapter, re.M)
             self.assertTrue(match, constant)
@@ -41,7 +43,7 @@ class HarnessPins(unittest.TestCase):
     def test_harness_probes_expect_the_pinned_version(self):
         # The image build runs the probe against the installed binary, so a
         # probe left at the old version fails every crew image build.
-        for layer in ["harness-codex", "harness-claude-code"]:
+        for layer in ["harness-codex", "harness-claude-code", "harness-opencode"]:
             probe = re.search(r"^probe: \|\n((?:  .*\n)+)", layer_text(layer), re.M)
             self.assertTrue(probe, layer)
             versions = re.findall(r"\d+\.\d+\.\d+", probe.group(1).replace("\\", ""))

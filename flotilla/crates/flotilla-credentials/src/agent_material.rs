@@ -179,8 +179,9 @@ impl AgentMaterialRegistry {
             homes_dir.clone(),
             codex_delivery_supported,
         ));
-        let claude_code: Arc<dyn AgentMaterialAdapter> = Arc::new(ClaudeCodeMaterialAdapter);
-        let mut adapters = BTreeMap::from([(codex.id(), codex), (claude_code.id(), Arc::clone(&claude_code))]);
+        let claude_code: Arc<dyn AgentMaterialAdapter> = Arc::new(BoundHomeMaterialAdapter::CLAUDE_CODE);
+        let opencode: Arc<dyn AgentMaterialAdapter> = Arc::new(BoundHomeMaterialAdapter::OPENCODE);
+        let mut adapters = BTreeMap::from([(codex.id(), codex), (claude_code.id(), Arc::clone(&claude_code)), (opencode.id(), opencode)]);
         // The canary exercises normal skill staging without login material.
         // Its private config home uses the same layout as Claude crews.
         if env.get("FLOTILLA_FLEET_CANARY").as_deref() == Some("1") {
@@ -194,7 +195,7 @@ impl AgentMaterialRegistry {
     /// registry already keeps the material of stays as it is.
     pub fn with_claude_homes(mut self, harnesses: impl IntoIterator<Item = &'static str>) -> Self {
         for harness in harnesses {
-            self.adapters.entry(harness).or_insert_with(|| Arc::new(ClaudeCodeMaterialAdapter));
+            self.adapters.entry(harness).or_insert_with(|| Arc::new(BoundHomeMaterialAdapter::CLAUDE_CODE));
         }
         self
     }
@@ -687,12 +688,24 @@ impl AgentMaterialAdapter for CodexMaterialAdapter {
     }
 }
 
-struct ClaudeCodeMaterialAdapter;
+/// A harness whose crews each run in their requester's own home, on the account bound to it.
+struct BoundHomeMaterialAdapter {
+    id: &'static str,
+    /// The variable that names the home.
+    variable: &'static str,
+    /// The home's directory name, as its account's provisioner names it.
+    name: &'static str,
+}
+
+impl BoundHomeMaterialAdapter {
+    const CLAUDE_CODE: Self = Self { id: CLAUDE_CODE_ADAPTER_ID, variable: "CLAUDE_CONFIG_DIR", name: "claude" };
+    const OPENCODE: Self = Self { id: "opencode", variable: "OPENCODE_CONFIG_DIR", name: "opencode" };
+}
 
 #[async_trait]
-impl AgentMaterialAdapter for ClaudeCodeMaterialAdapter {
+impl AgentMaterialAdapter for BoundHomeMaterialAdapter {
     fn id(&self) -> &'static str {
-        CLAUDE_CODE_ADAPTER_ID
+        self.id
     }
 
     fn fragment(&self, _environment: &BTreeMap<String, String>) -> Option<Fragment> {
@@ -700,7 +713,7 @@ impl AgentMaterialAdapter for ClaudeCodeMaterialAdapter {
     }
 
     fn config_home_variable(&self) -> &'static str {
-        "CLAUDE_CONFIG_DIR"
+        self.variable
     }
 
     fn is_delivered_login_home(&self, config_home: &Path, config_base: &Path) -> bool {
@@ -708,7 +721,7 @@ impl AgentMaterialAdapter for ClaudeCodeMaterialAdapter {
     }
 
     fn host_home_name(&self) -> &'static str {
-        "claude"
+        self.name
     }
 
     fn requester_bound(&self) -> bool {

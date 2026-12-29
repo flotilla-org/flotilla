@@ -26,11 +26,12 @@ RUN set -eu; \
     cd /; \
     chmod 0755 "${dest}/bin/fearnought"; \
     feeders="${src}/{source-directory:fearnought}feeders"; \
-    cp -R "${feeders}/claude-sdk" "${feeders}/claude-log" "${feeders}/codex" "${dest}/feeders/"; \
+    cp -R "${feeders}/claude-sdk" "${feeders}/claude-log" "${feeders}/codex" "${feeders}/acp" "${dest}/feeders/"; \
     npm_config_cache=/tmp/npm-cache npm ci --prefix "${dest}/feeders/claude-sdk" --omit=dev --omit=optional --no-audit --no-fund; \
     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/claude-sdk/claude-sdk-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-claude-sdk-feeder"; \
     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/codex/codex-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-codex-feeder"; \
-    chmod 0755 "${dest}/bin/fearnought-claude-sdk-feeder" "${dest}/bin/fearnought-codex-feeder"; \
+    printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/acp/acp-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-acp-feeder"; \
+    chmod 0755 "${dest}/bin/fearnought-claude-sdk-feeder" "${dest}/bin/fearnought-codex-feeder" "${dest}/bin/fearnought-acp-feeder"; \
     rm -rf "${src}" "${HOME}/.buck" /tmp/npm-cache; \
     chmod -R a+rX,go-w "${dest}"
 

@@ -405,6 +405,7 @@ fn stdlib_layers_generate_for_both_architectures() {
         "crew-utilities",
         "harness-claude-code",
         "harness-codex",
+        "harness-opencode",
     ];
     let layers: Vec<_> = order.iter().map(|name| read_layer(&root.join(name))).collect();
     assert_eq!(layers.iter().map(|layer| layer.name.as_str()).collect::<Vec<_>>(), order);
@@ -413,6 +414,7 @@ fn stdlib_layers_generate_for_both_architectures() {
         assert_structure(&layers, architecture, &generated.dockerfile);
         assert!(generated.dockerfile.contains("FROM flotilla-layer-7 AS harness-codex-fetch\n"));
         assert!(generated.dockerfile.contains("FROM flotilla-layer-7 AS flotilla-layer-8\n"));
+        assert!(generated.dockerfile.contains("FROM flotilla-layer-8 AS harness-opencode-fetch\n"));
         let contexts: Vec<_> = generated.contexts.iter().map(|context| context.name.as_str()).collect();
         assert_eq!(contexts, ["display-x11", "formal-modelling", "rust", "crew-utilities"]);
         let formal = &generated.contexts[1].files;

@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use crate::{conversation::Conversation, memory::MemoryTree};
 
 /// A harness's own id for a conversation thread. It becomes a segment of a store key and a
-/// command-line argument, so it is ASCII letters, digits and `-`, and does not start with `-`.
+/// command-line argument, so it is ASCII letters, digits, `-` and `_`, and does not start with `-`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ThreadId(String);
 
@@ -22,7 +22,7 @@ impl ThreadId {
     pub fn new(id: impl Into<String>) -> Result<Self, String> {
         let id = id.into();
         if !is_segment(&id) {
-            return Err(format!("`{id}` is not a thread id: it needs ASCII letters, digits and `-`, not starting with `-`"));
+            return Err(format!("`{id}` is not a thread id: it needs ASCII letters, digits, `-` and `_`, not starting with `-`"));
         }
         Ok(Self(id))
     }
@@ -39,6 +39,12 @@ impl fmt::Display for ThreadId {
 }
 
 fn is_segment_char(c: char) -> bool {
+    is_file_thread_char(c) || c == '_'
+}
+
+/// What `{thread}` matches in a file's name: not `_`, which ends the thread in the name of a
+/// Codex rollout after a revert. No harness that puts `_` in its ids keeps a log file a thread.
+fn is_file_thread_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '-'
 }
 
@@ -115,7 +121,7 @@ pub enum LogRole {
 
 /// One kind of file in threads' logs: a path under the harness home whose `/`-separated
 /// segments may use `*` for any run of characters within the segment, `?` for one character,
-/// and `{thread}`, exactly once, for the thread's id.
+/// and `{thread}`, exactly once, for the thread's id, which holds no `_` there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogFilePattern {
     pub role: LogRole,
@@ -155,7 +161,7 @@ fn glob(pattern: &[char], segment: &[char]) -> Option<Option<String>> {
         Some('*') => (0..=segment.len()).find_map(|skip| glob(&pattern[1..], &segment[skip..])),
         Some('?') => glob(&pattern[1..], segment.get(1..)?),
         Some(_) if pattern.starts_with(&thread) => {
-            let run = segment.iter().take_while(|c| is_segment_char(**c)).count();
+            let run = segment.iter().take_while(|c| is_file_thread_char(**c)).count();
             (1..=run).rev().find_map(|take| {
                 let rest = glob(&pattern[thread.len()..], &segment[take..])?;
                 rest.is_none().then(|| Some(segment[..take].iter().collect()))

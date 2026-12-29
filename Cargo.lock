@@ -3371,6 +3371,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-connector-opencode"
+version = "0.1.0"
+dependencies = [
+ "flotilla-agent-connector",
+ "flotilla-build-features",
+ "flotilla-build-features-base",
+ "flotilla-build-features-types",
+]
+
+[[package]]
 name = "flotilla-core"
 version = "0.1.0"
 dependencies = [
@@ -4798,6 +4808,7 @@ dependencies = [
  "flotilla-connector-claude-code",
  "flotilla-connector-codex",
  "flotilla-connector-dummy",
+ "flotilla-connector-opencode",
  "flotilla-schema",
  "gethostname",
  "hegeltest 0.49.2",

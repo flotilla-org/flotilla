@@ -1,0 +1,19 @@
+# OpenCode harness (ADR 0062, A6). The fetch stage downloads and unpacks the
+# native binary; the output stage copies only its directory with COPY --link,
+# so the layer's blob is independent of the layers beneath it.
+FROM ${BASE} AS harness-opencode-fetch
+RUN set -eu; \
+    curl -fsSL "${PIN_OPENCODE_URL}" -o /tmp/opencode.tar.gz; \
+    printf '%s  %s\n' "${PIN_OPENCODE_SHA256}" /tmp/opencode.tar.gz | sha256sum --check --strict -; \
+    dest="/opt/flotilla/harnesses/opencode/${PIN_OPENCODE_VERSION}"; \
+    mkdir -p "${dest}/bin"; \
+    tar -xzf /tmp/opencode.tar.gz -C "${dest}/bin" --no-same-owner; \
+    rm /tmp/opencode.tar.gz; \
+    test -x "${dest}/bin/opencode"; \
+    chmod -R a+rX,go-w "${dest}"
+
+FROM ${BASE}
+COPY --link --from=harness-opencode-fetch /opt/flotilla/harnesses/opencode/${PIN_OPENCODE_VERSION}/ /opt/flotilla/harnesses/opencode/${PIN_OPENCODE_VERSION}/
+ENV PATH="/opt/flotilla/bin:/opt/flotilla/harnesses/opencode/${PIN_OPENCODE_VERSION}/bin:${PATH}"
+# The image owns the harness version: a bump is a new layer version (A6).
+ENV OPENCODE_DISABLE_AUTOUPDATE=1

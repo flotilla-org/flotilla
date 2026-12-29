@@ -250,7 +250,8 @@ The flag is `--agent [capability=]adapter[:segment]...`, or
 `--agent [capability=]:model` for a model alone, and is repeatable, once per
 capability. Each segment after the harness is one its connector declares,
 recognised by its value: a model, or a session shape. `claude-code` runs `tui`
-(the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
+(the default) or `sdk`, `codex` runs `tui` or `app-server`, and `opencode` runs
+`acp` alone, on a model named with its provider (`opencode:opencode-go/kimi-k3`); so
 `claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
 segment left out takes the connector's default at launch. A shape other than
 `tui` runs the session as a conversation of the vessel's Fearnought server, and
@@ -258,7 +259,8 @@ admission refuses it on a placement whose vessels have no `fearnought`
 (`tool:fearnought`). A composed crew image gets it from the stdlib `fearnought`
 layer. A host's own host-direct kind is granted it while `fearnought` and both
 feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
-host's PATH; the fleet release installs `fearnought` alone. A vessel's server starts
+host's PATH; `opencode` needs `fearnought-acp-feeder` there too, whose absence
+fails its launch. The fleet release installs `fearnought` alone. A vessel's server starts
 before its first feeder and stops after its last, and the socket it serves
 conversations on is published to the account's Tender as
 `agent-view/fearnought` in the vessel's scope, for the
