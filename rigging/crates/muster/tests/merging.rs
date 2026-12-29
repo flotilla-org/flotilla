@@ -359,17 +359,15 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
     }
     // The first person's place in the fleet rests on nobody's word, so while every keeper has them
     // there, with a device and no dispute of their own, they can settle anything. But whoever's
-    // recovery they would settle may have removed them, and then that can be for nobody to settle.
+    // recovery they would settle may have removed them, or have vouched for someone who did, and
+    // then that is for someone else to settle.
     let founder = &world.people[0];
     let can_settle = |keeper: &Memory| {
         let theirs = |unsettled: &Unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if person == founder);
-        let disputed = |whose: &PersonId| {
-            keeper.unsettled(&world.fleet).any(|unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if person == whose))
-        };
-        let removed = keeper.roster_changes(&world.fleet).any(|(_, change, _)| {
-            matches!(&change.action, RosterAction::RemovePerson { person } if person == founder) && disputed(&change.by.person)
-        });
-        !removed
+        let disputed = keeper.unsettled(&world.fleet).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. }));
+        let mut changes = keeper.roster_changes(&world.fleet);
+        let removed = changes.any(|(_, change, _)| matches!(&change.action, RosterAction::RemovePerson { person } if person == founder));
+        !(removed && disputed)
             && !keeper.unsettled(&world.fleet).any(theirs)
             && keeper.member(&world.fleet, founder).is_some_and(|member| !member.devices.is_empty())
     };

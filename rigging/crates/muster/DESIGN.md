@@ -371,6 +371,8 @@ differ.) Two things follow:
 - If one code is used twice, and a member settles on each `Recover` and puts the other's member out,
   nothing in the record shows which is right. Each keeper goes by its side and keeps reporting it.
   People have to agree which it is, or start a new roster.
+- Nobody can settle a dispute if that would show they had been removed themselves, such as by someone
+  whom the disputed person vouched for. Someone else has to.
 
 **A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
 shows it back, and only for what it does after that. The device can write that `Settle` itself: it
