@@ -6,6 +6,20 @@ static FLEET: LazyLock<[Mesh; 2]> = LazyLock::new(|| {
     let mut hulls = [build(AMBER, false), build(PINK, true)];
     transfer::apply(&mut hulls[0], include_bytes!("../transfer/launch-0.light"));
     transfer::apply(&mut hulls[1], include_bytes!("../transfer/launch-1.light"));
+    // The baked hull stays independent of its replaceable instrument kit and crew.
+    for (hull, accent) in hulls.iter_mut().zip([AMBER, PINK]) {
+        fittings::install(hull);
+        driver::seated(
+            hull,
+            driver::Cockpit {
+                seat: SEAT + Vec3::Y * 0.025,
+                helmet_top: 0.653,
+                hub: HUB,
+                rim: (RIM_INNER + RIM_OUTER) * 0.5,
+            },
+            accent,
+        );
+    }
     hulls
 });
 
@@ -18,7 +32,27 @@ pub(super) fn place(mesh: &mut Mesh, origin: Vec3, axes: Mat3, side: usize) {
     });
 }
 
+mod fittings;
 mod trim;
+
+const SEAT: Vec3 = v(0., 0.378, -0.17);
+const HUB: Vec3 = v(0., 0.454, 0.063);
+const RIM_INNER: f32 = 0.067;
+const RIM_OUTER: f32 = 0.080;
+const DISPLAY: Vec3 = v(0., 0.451, 0.132);
+
+fn filler(side: f32) -> Vec3 {
+    v(side * 0.422, 0.323, -0.11)
+}
+
+fn cleat_root(side: f32) -> Vec3 {
+    v(side * 0.338, 0.353, 0.45)
+}
+
+fn gauge(side: f32) -> Vec3 {
+    v(side * 0.13, 0.414, 0.135)
+}
+
 const PORCELAIN: Finish = Shading::Plain.finish(v(0.83, 0.90, 0.99), 0.22, 0.);
 
 // Sweep hard chines along the hull. The final two points meet at the deck ridge.
@@ -229,7 +263,7 @@ fn build(color: Vec3, twin: bool) -> Mesh {
             );
         }
         // Flush fuel filler below the side window and a pair of deck cleats.
-        let cap = v(s * 0.422, 0.323, -0.11);
+        let cap = filler(s);
         m.lathe(
             cap,
             Vec3::Y,
@@ -244,7 +278,7 @@ fn build(color: Vec3, twin: bool) -> Mesh {
             ],
         );
         m.block(cap + Vec3::Y * 0.01, v(0.021, 0.007, 0.078), CARBON);
-        let cleat = v(s * 0.338, 0.353, 0.45);
+        let cleat = cleat_root(s);
         for sign in [-1., 1.] {
             m.lathe(
                 cleat + Vec3::Z * sign * 0.031,
@@ -408,7 +442,7 @@ fn fair(a: Vec3, b: Vec3, c: Vec3, d: Vec3, t: f32) -> Vec3 {
 fn helm(m: &mut Model, paint: Finish, strip: Finish) {
     let pad = Shading::Plain.finish(v(0.046, 0.058, 0.079), 0.72, 0.);
     m.block(v(0., 0.343, -0.075), v(0.48, 0.018, 0.79), CARBON);
-    m.block(v(0., 0.378, -0.17), v(0.23, 0.05, 0.31), pad);
+    m.block(SEAT, v(0.23, 0.05, 0.31), pad);
     m.blade(
         v(0., 0.36, -0.295),
         v(0., 0.548, -0.355),
@@ -479,7 +513,7 @@ fn helm(m: &mut Model, paint: Finish, strip: Finish) {
         );
     }
     for s in [-1., 1.] {
-        let dial = v(0.13 * s, 0.414, 0.135);
+        let dial = gauge(s);
         m.lathe(
             dial,
             -Vec3::Z,
@@ -500,21 +534,21 @@ fn helm(m: &mut Model, paint: Finish, strip: Finish) {
         );
     }
     m.block(
-        v(0., 0.451, 0.132),
+        DISPLAY,
         v(0.167, 0.041, 0.009),
         Shading::Paint.finish(CYAN, 0.21, 1.6),
     );
-    let hub = v(0., 0.454, 0.063);
+    let hub = HUB;
     m.lathe(
         hub,
         Vec3::Z,
         48,
         &[
-            (-0.012, 0.067, RUBBER),
-            (0.012, 0.067, RUBBER),
-            (0.012, 0.080, RUBBER),
-            (-0.012, 0.080, RUBBER),
-            (-0.012, 0.067, RUBBER),
+            (-0.012, RIM_INNER, RUBBER),
+            (0.012, RIM_INNER, RUBBER),
+            (0.012, RIM_OUTER, RUBBER),
+            (-0.012, RIM_OUTER, RUBBER),
+            (-0.012, RIM_INNER, RUBBER),
         ],
     );
     m.lathe(

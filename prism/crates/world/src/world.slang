@@ -487,7 +487,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
         paint*=1.+stone*(.48*aggregate-.14*wear);
         rough=clamp(rough+stone*(.25*aggregate-.21*wear),.12,1.);
     }
-    if(abs(tag+SpectralRoadOffset)<.5 && abs(s.station.x)>5.625) {
+    if(abs(tag+SpectralRoadOffset)<.5 && abs(s.station.x)>4.5) {
         // Inclined mineral beds cut through the moving spectrum. Keep
         // the seams in course coordinates through turns and reflections.
         float z=s.station.y+frame.motion.x*frame.motion.y;
@@ -501,7 +501,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce,float pixelHeight=frame.
         float seam=pow(saturate(.5+.5*shelf),6.);
         float chip=grain(uv*21.)*detail;
         float vein=sin(phase*3.7+sin(5.*z))*detail;
-        float exposed=smoothstep(5.625,6.375,across)*(1.-saturate(s.paint.w*2.));
+        float exposed=smoothstep(4.5,6.1875,across)*(1.-saturate(s.paint.w*2.));
         // The shoulder retains the road finish through the last light strip.
         // In the rock, interpolated shelter attenuates skylight and confines
         // pale, weathered deposits to exposed shelves.
