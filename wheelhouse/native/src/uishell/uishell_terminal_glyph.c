@@ -225,6 +225,15 @@ uishell_terminal_selection_diagnostics(void)
   }
   String8 linear = uishell_terminal_selection_text_from_feed(scratch.arena, &feed, txt_pt(0, 1), txt_pt(0, 3), 0);
   ok = ok && str8_match(linear, str8_lit("b"), 0);
+  // What surrounds the cells takes the color most of the edge has: a status
+  // line along the foot doesn't change it, nor does the middle.
+  {
+    cleat_cell edge[5*4] = {0};
+    cleat_rgb page = {40, 42, 54}, line = {200, 0, 0}, middle = {0, 0, 200};
+    for EachElement(i, edge) { edge[i].bg = i >= 15 ? line : (i%5 > 0 && i%5 < 4 && i/5 > 0) ? middle : page; }
+    cleat_rgb found = uishell_terminal_edge_background(edge, 5, 4);
+    if(!MemoryMatchStruct(&found, &page)) { fprintf(stderr, "terminal edge background: not the page's\n"); ok = 0; }
+  }
   // Provider boundary fixture: native Copy consumes this same cached feed.
   // A command wraps after a meaningful space and retains its logical bytes.
   cleat_render_cell render_cells[18] = {0};
@@ -5457,6 +5466,30 @@ uishell_terminal_cell_feed_from_cache(UIShell_TerminalCellCache *cache)
   return result;
 }
 
+// The background that most of the cells along the four edges have.
+internal cleat_rgb
+uishell_terminal_edge_background(cleat_cell const *cells, U64 cols, U64 rows)
+{
+  // More colors than this along the edge, and the later ones don't count.
+  struct { cleat_rgb color; U64 count; } seen[8] = {0};
+  U64 seen_count = 0, most = 0;
+  for(U64 row = 0; row < rows; row += 1)
+  {
+    U64 step = (row == 0 || row+1 == rows || cols == 1) ? 1 : cols-1;
+    for(U64 col = 0; col < cols; col += step)
+    {
+      cleat_rgb color = uishell_terminal_cell_bg(&cells[row*cols + col]);
+      U64 i = 0;
+      for(; i < seen_count && !MemoryMatchStruct(&seen[i].color, &color); i += 1) {}
+      if(i == ArrayCount(seen)) { continue; }
+      if(i == seen_count) { seen[i].color = color; seen_count += 1; }
+      seen[i].count += 1;
+      if(seen[i].count > seen[most].count) { most = i; }
+    }
+  }
+  return seen[most].color;
+}
+
 internal void
 uishell_terminal_cell_cache_apply_render_update(UIShell_TerminalCellCache *cache, cleat_render_update const *update)
 {
@@ -5601,6 +5634,7 @@ uishell_terminal_cell_cache_apply_render_update(UIShell_TerminalCellCache *cache
     {
       arena_release(cache->arena);
     }
+    new_cache.edge_background = uishell_terminal_edge_background(new_cells, update->cols, update->rows);
     *cache = new_cache;
   }
 }
