@@ -21,16 +21,84 @@ const SEA: u32 = 0x08000000;
 const BLUE: u32 = 0x174f82;
 const BELLY: u32 = 0xffdd9e;
 
-fn singer(m: &mut Paint, t: f32, trim: u32) {
+// Each voice travels down the paper ribs in invitation order, starting
+// on the same beat as its firework. No state to rebuild on a seek.
+fn seam(g: &Game, distance: f32, resting: u32) -> (f32, u32) {
+    if let Some((tick, _)) = g.answer {
+        let elapsed = g.age(tick) - distance * 1.35;
+        for (i, &guest) in g.invited.iter().enumerate() {
+            let phase = elapsed - i as f32 * 0.34;
+            if (0.0..0.33).contains(&phase) {
+                let pulse = (phase * TAU / 0.66).sin();
+                let channel = |shift: u32| {
+                    let start = ((resting >> shift) & 255) as f32;
+                    let goal = ((COLORS[guest] >> shift) & 255) as f32;
+                    ((start + (goal - start) * pulse).round() as u32) << shift
+                };
+                return (pulse, channel(16) | channel(8) | channel(0));
+            }
+        }
+    }
+    (0., resting)
+}
+
+// Folded fan. The body sets the root edge at both ends. The outer
+// spars follow the shoulder stroke with increasing delay and twist.
+fn fin(m: &mut Paint, t: f32, side: f32, trim: u32) {
+    let shoulder = surface(0.37, side * 1.92, t);
+    let roots: [Vec3; 7] = std::array::from_fn(|i| {
+        let u = i as f32 / 6.;
+        surface(0.37 + 0.135 * u, side * (1.92 + 0.08 * u), t) - shoulder
+    });
+    let section = |s: f32| -> [Vec3; 7] {
+        let stroke = 2. * t + 0.95 * (1. - s);
+        let span = vec3(
+            -2.0 * s - 4.0 * s * s,
+            s * (-1.3 + 2.22 * stroke.sin()),
+            6. * s * side,
+        );
+        std::array::from_fn(|i| {
+            let u = i as f32 / 6.;
+            let fold = if i % 2 == 0 { 0. } else { 0.31 };
+            let bow = 4. * s * (1. - s);
+            let pleat = vec3(-1.28 * u, fold + 0.65 * u * stroke.cos(), side * u * 0.89);
+            shoulder + span + roots[i] * (1. - s) + bow * pleat
+        })
+    };
+    let mut last = section(0.);
+    for step in 1..=10 {
+        let next = section(step as f32 / 10.);
+        for i in 0..6 {
+            let colour = [0x65dfdc, 0x2aacbf, 0x54cdd1, 0x2485ac, 0x318aa6, BLUE][i];
+            if step == 10 {
+                m.tri(last[i], next[i], last[i + 1], SEA | colour);
+            } else {
+                m.quad(last[i], next[i], next[i + 1], last[i + 1], SEA | colour);
+            }
+        }
+        m.tube(last[0], next[0], 0.074, LIGHT | GOLD);
+        m.tube(last[6], next[6], 0.038, LIGHT | trim);
+        if (2..9).contains(&step) {
+            m.tube(last[3], next[3], 0.034, LIGHT | MILK);
+        }
+        last = next;
+    }
+}
+
+fn singer(m: &mut Paint, t: f32, g: &Game) {
+    let trim = COLORS[g.invited[0]];
     let bands = 32;
-    let steps = 38;
+    const STEPS: usize = 38;
+    const GAP: usize = 6;
+    let ribs: [_; STEPS.div_ceil(GAP)] =
+        std::array::from_fn(|i| seam(g, (GAP * i + GAP / 2) as f32 / STEPS as f32, trim));
     for j in 0..bands {
         let a = j as f32 * TAU / bands as f32;
         let b = (j + 1) as f32 * TAU / bands as f32;
         let dip = (a + 0.5 * TAU / bands as f32).cos();
-        for k in 0..steps {
-            let u = k as f32 / steps as f32;
-            let v = (k + 1) as f32 / steps as f32;
+        for k in 0..STEPS {
+            let u = k as f32 / STEPS as f32;
+            let v = (k + 1) as f32 / STEPS as f32;
             let x = surface(u, a, t);
             let y = surface(v, a, t);
             let col = if dip < -0.38 && u < 0.81 {
@@ -50,8 +118,9 @@ fn singer(m: &mut Paint, t: f32, trim: u32) {
             if (j == 10 || j == 22) && k < 23 {
                 m.tube(x, y, 0.081, LIGHT | GOLD);
             }
-            if k % 6 == 3 && dip > -0.38 {
-                m.tube(x, surface(u, b, t), 0.036, LIGHT | trim);
+            if k % GAP == GAP / 2 && dip > -0.38 {
+                let (pulse, colour) = ribs[k / GAP];
+                m.tube(x, surface(u, b, t), 0.036 + 0.108 * pulse, LIGHT | colour);
             }
         }
     }
@@ -72,15 +141,7 @@ fn singer(m: &mut Paint, t: f32, trim: u32) {
                 m.ball(p, 0.056 + 0.08 * rand(i + 33), LIGHT | GOLD);
             }
         }
-        // Hinged pectoral fins, swept towards the tail.
-        let shoulder = surface(0.37, side * 1.92, t);
-        let tip = shoulder + vec3(-6., -1.3 + 2.22 * (2. * t).sin(), side * 6.);
-        let wrist = shoulder + vec3(-1.1, -0.72, side * 3.6);
-        let back = shoulder + vec3(-4.9, 0.4, side * 1.4);
-        m.quad(shoulder, wrist, tip, back, SEA | 0x3395b0);
-        m.tri(shoulder, back, shoulder - Vec3::X * 4., SEA | BLUE);
-        m.tube(shoulder, wrist, 0.08, LIGHT | trim);
-        m.tube(wrist, tip, 0.068, LIGHT | GOLD);
+        fin(m, t, side, trim);
         // Twin flukes.
         let root = spine(0.91, t);
         let tail = spine(1., t);
@@ -108,8 +169,41 @@ fn singer(m: &mut Paint, t: f32, trim: u32) {
         SEA | 0xf78444,
         10,
     );
+    // The striped keeper's tower and its octagonal lantern gallery.
+    m.cone(
+        p + Vec3::Y * 0.61,
+        p + Vec3::Y * 1.18,
+        1.10,
+        0.98,
+        SEA | MILK,
+        10,
+    );
+    m.cone(
+        p + Vec3::Y * 2.13,
+        p + Vec3::Y * 2.42,
+        0.81,
+        1.27,
+        SEA | RED,
+        10,
+    );
     m.tube(p + Vec3::Y * 2.42, p + Vec3::Y * 2.66, 1.39, INK);
-    m.tube(p + Vec3::Y * 2.67, p + Vec3::Y * 4., 0.83, FIRE | GOLD);
+    let (_, colour) = seam(g, 0., GOLD);
+    m.tube(p + Vec3::Y * 2.66, p + Vec3::Y * 4., 0.79, FIRE | colour);
+    m.tube(p + Vec3::Y * 3.92, p + Vec3::Y * 4.04, 1.09, INK);
+    for i in 0..8 {
+        let post = |j: i32, h, r| {
+            let (s, c) = (j as f32 * TAU / 8.).sin_cos();
+            p + vec3(c * r, h, s * r)
+        };
+        m.tube(post(i, 2.64, 0.88), post(i, 3.99, 0.88), 0.065, INK);
+        m.tube(post(i, 2.55, 1.29), post(i, 2.98, 1.29), 0.037, INK);
+        m.tube(
+            post(i, 2.98, 1.29),
+            post(i + 1, 2.98, 1.29),
+            0.032,
+            SEA | GOLD,
+        );
+    }
     m.cone(
         p + Vec3::Y * 4.,
         p + Vec3::Y * 5.5,
@@ -119,10 +213,29 @@ fn singer(m: &mut Paint, t: f32, trim: u32) {
         10,
     );
     m.tube(p + Vec3::Y * 5., p + Vec3::Y * 6.93, 0.041, MILK);
+    let edge = |s: f32, h: f32| {
+        let phase = s * 5.3 - t * 6.;
+        p + vec3(
+            -2.1 * s,
+            6.36 + s * (0.14 + 0.24 * phase.sin()) + h * (1. - s),
+            0.48 * s * phase.cos(),
+        )
+    };
+    for i in 0..5 {
+        let a = i as f32 / 6.;
+        let b = (i + 1) as f32 / 6.;
+        m.quad(
+            edge(a, 0.57),
+            edge(a, -0.56),
+            edge(b, -0.56),
+            edge(b, 0.57),
+            LIGHT | trim,
+        );
+    }
     m.tri(
-        p + Vec3::Y * 6.93,
-        p + Vec3::Y * 5.8,
-        p + vec3(-2.1, 6.5, 0.),
+        edge(5. / 6., 0.57),
+        edge(5. / 6., -0.56),
+        edge(1., 0.),
         LIGHT | trim,
     );
 }
@@ -158,7 +271,7 @@ pub fn parade(m: &mut Paint, g: &Game) {
         p,
         Quat::from_rotation_y(yaw) * Quat::from_rotation_z(0.13 * (1.5 * a).sin()),
         1.,
-        |m| singer(m, a, COLORS[g.invited[0]]),
+        |m| singer(m, a, g),
     );
     for j in 0..156 {
         let cycle = (a * 0.091 + rand(24 + j) * 0.94).fract();
