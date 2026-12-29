@@ -210,14 +210,6 @@ impl Ask {
         Self::project("project.explain", Some(name.to_owned()), json!({}))
     }
 
-    pub fn dispatch_board(project: Option<String>) -> Self {
-        Self::project("project.dispatch_board", project, json!({}))
-    }
-
-    pub fn dispatch_queue(project: Option<String>) -> Self {
-        Self::project("project.dispatch_queue", project, json!({}))
-    }
-
     pub fn fleet(project: Option<String>, convoy: Option<&str>) -> Self {
         Self::project("project.fleet", project, json!({ "convoy": convoy }))
     }

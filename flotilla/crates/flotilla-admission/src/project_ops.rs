@@ -141,7 +141,6 @@ fn whole_repository_project_spec(repository_key: RepositoryKey, display_name: St
             subpaths: Vec::new(),
             default_branch: None,
         }],
-        dispatch_policy: None,
         image: None,
     })
 }
@@ -757,9 +756,6 @@ impl ProjectService<'_> {
                 .or_else(|| existing_project.as_ref().map(|project| project.spec.issue_source_bindings.clone()))
                 .unwrap_or_default(),
             repositories: members,
-            dispatch_policy: declaration
-                .dispatch_policy
-                .or_else(|| existing_project.as_ref().and_then(|project| project.spec.dispatch_policy.clone())),
             image: declaration.image,
         })?;
         let mut meta = existing_project

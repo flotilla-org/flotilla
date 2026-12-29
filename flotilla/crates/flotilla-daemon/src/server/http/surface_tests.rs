@@ -342,17 +342,15 @@ async fn a_cursor_moves_only_with_its_tables_kinds_at_any_home() {
     assert_eq!(resumed(&mut client, "table-kind", &cursor).await, ["resync", "table", "rows", "synced"]);
 }
 
-// A table read wholly from the log, as an engine kind's is, resumes across a daemon restart. One
-// with state its home holds in memory, as Projects' dispatch judgements are, starts again with
-// each daemon run.
+// A table read wholly from the log resumes across a daemon restart.
 #[tokio::test]
-async fn a_cursor_from_before_a_restart_resumes_only_a_table_read_wholly_from_the_log() {
+async fn a_cursor_from_before_a_restart_resumes_a_table_read_wholly_from_the_log() {
     let (reads, store) = engine_reads();
     create(&reads, "a").await;
     reads.keyed::<AccessDelivery>().create("test", &InputMeta::builder().name("a".into()).build(), delivery("demo")).await.unwrap();
     let served = router(reads.clone(), &store);
     let mut client = user(&served, surface::CBOR).await;
-    let tables = [("logged", "access_delivery"), ("held", "projects")];
+    let tables = [("deliveries", "access_delivery"), ("projects", "projects")];
     let mut cursors = Vec::new();
     for (id, table) in tables {
         client.send(json!({"type": "subscribe", "id": id, "table": table, "namespace": "test"})).await;
@@ -370,7 +368,7 @@ async fn a_cursor_from_before_a_restart_resumes_only_a_table_read_wholly_from_th
         let messages = client.until(|message| message["id"] == id && message["type"] == "synced").await;
         resumed.push(types(&of(&messages, id)));
     }
-    assert_eq!(resumed, [vec!["synced"], vec!["resync", "table", "rows", "synced"]]);
+    assert_eq!(resumed, [["synced"], ["synced"]]);
 }
 
 /// The message types a subscription `id` from `cursor` receives up to its `synced`.

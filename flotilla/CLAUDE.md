@@ -129,10 +129,10 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-ai-utility` | AI utility trait, Claude API/CLI implementations and factories |
 | `flotilla-cloud-agent` | Cloud session provider trait, Claude/Codex/Cursor implementations, factories and detectors |
 | `flotilla-forge-forgejo` | Shared Forgejo HTTP client, authentication values and discovery-time credential resolution |
-| `flotilla-github-providers` | GitHub change-request tracker, issue provider, dispatch-board reader and factories |
+| `flotilla-github-providers` | GitHub change-request tracker, issue provider and factories |
 | `flotilla-forgejo-providers` | Forgejo change-request tracker, issue provider and factories |
 | `flotilla-change-request` | Forge-neutral change-request tracker and observation-source traits, observation decoding and branch-absence observer |
-| `flotilla-issue-tracker` | Forge-neutral source-addressed issue-provider trait, mission-field decoding and provider contract |
+| `flotilla-issue-tracker` | Forge-neutral source-addressed issue-provider trait and provider contract |
 | `flotilla-agent` | Agent harness adapters and registry, crew brief rendering (`SeatBrief`), every built-in agent prompt as a template in one minijinja environment (`prompts`), hook parsing and installation, agent state store, process-exit receipts |
 | `flotilla-agent-connector` | The traits a harness connector implements (session shapes and launch, hook parsing, state readings marked native or inferred, per-operation and per-version transport declarations, per-version session logs with their memory files, and the stream and memory keys), value types, state arbitration and the `TransportRouter` that picks one agent transport per delivery; no resource types or store (#2951, #3545) |
 | `flotilla-dummy-fleet` | Load-testing dummies installed behind `daemon.toml` `[dummy_fleet]`: scripted crews in an in-process terminal pool and agent adapter, a dummy VCS, a dummy forge's change-request tracker, and the workflow/policy catalog (#3206); the dummy environment provider (a container and a cloud-sandbox vendor, each controllable through `DummyVendor`) lives in `flotilla-environment` |
@@ -160,7 +160,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-cbor` | The CBOR profile over `cbor2`: deterministic writers, safe readers, limits, framing and the conformance corpus; no flotilla dependencies; a path dependency on `rigging/crates/flotilla-cbor` in this tree |
 | `flotilla-capability-contract` | Session capability contract: `CredentialCapability`, `SessionCapabilitySource`, endpoint and credential-card helpers; no flotilla dependencies |
 | `flotilla-credentials` | Host-local credential minting/delivery, agent homes and skills, private vessel configuration composition |
-| `flotilla-projections` | Surface read models, host/fleet views, dispatch board, query actions, durable/observed aggregation and demand-backed issue materialization; reads host inputs through ports |
+| `flotilla-projections` | Surface read models, host/fleet views, query actions, durable/observed aggregation and demand-backed issue materialization; reads host inputs through ports |
 | `flotilla-read-surface` | The daemon's generic resource read surface (#4412 E): each kind's engine port, answering the resource API's, the tables' and `flotilla manifest explain`'s list, get, query and watch, the Aggregator's resident views, and each kind's write path for apply, status patch and delete; only projections, executor, core, daemon and the dev-only testkits may depend on it (`ci/boundaries/check.py`), so no controller lists a kind whole |
 | `flotilla-resources` | Resource kinds, lifecycle authority, typed list/watch shapes and shared pure helpers, including convoy-address selection, terminal delivery/attention evidence, unmet-expectation explanations and landing-evidence freshness; no storage dependencies |
 | `flotilla-state-machines` | The engine: machine declarations whose states are values, with typed edge dispatch and stable codes, gated edges at a single writer, judgements and typed reads through a recording handle, and each machine's stored kind; uses `flotilla-schema`'s records, time, codes and edge events and `flotilla-address`'s conditions, and reaches no other workspace crate; its production dependents are the engine-store, inbox and engine-messages crates, `flotilla-core` and `flotilla-daemon` (#3317) |
@@ -243,7 +243,6 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `crates/flotilla-projections/src/read_projections.rs` | Store-backed explanation, host/fleet, project and crew-stall views; environment and leaf-evidence ports |
 | `crates/flotilla-projections/src/projections_actions.rs` | Query conversion, enrichment and resource watch handlers over host ports |
 | `crates/flotilla-projections/src/host_registry.rs` | Host read models from Host records, each linked while replication follows its home |
-| `crates/flotilla-projections/src/dispatch_board.rs` | Shared tracker observation cache and dispatch-board assembly over stores and issue resolvers |
 | `crates/flotilla-core/src/in_process/projection_ports.rs` | Composition adapters for aggregator resolvers, environment reads, immutable message receiver evidence and leaf subscription evidence |
 | `crates/flotilla-credentials/src/lib.rs` | Runtime-facing credential/material operations and agent-environment composition |
 | `crates/flotilla-messaging/src/` | Message inbox and receiver snapshots, transport delivery, conditions and charter notification routing |

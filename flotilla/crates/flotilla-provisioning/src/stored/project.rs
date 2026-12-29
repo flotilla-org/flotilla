@@ -10,10 +10,9 @@
 //! declaring Repository at its commit, not a path in it. Like a WorkflowTemplate's `project`, it
 //! is a column the origin is rebuilt with.
 //!
-//! The old Project status has two writers. Project operations' two conditions, the declaration
-//! refusal and the operational entries' readiness, become [`ProjectOpsRecord`], one per project
-//! at the home that runs its operations: latest values, per the observation ruling. The dispatch
-//! queue is recomputed by the dispatch reconciler and is not stored (layer 3b-ii).
+//! A Project's status is project operations' two conditions, the declaration refusal and the
+//! operational entries' readiness: [`ProjectOpsRecord`], one per project at the home that runs its
+//! operations, latest values, per the observation ruling.
 
 use std::collections::BTreeMap;
 

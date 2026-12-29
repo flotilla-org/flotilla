@@ -2463,7 +2463,6 @@ async fn supervisor_authority_is_a_project_bound_revocable_subject_check() {
     let project_verbs = [
         crew_verb("convoy.start", Kind::Project, &[InProject, Supervised]),
         crew_verb("project.explain", Kind::Project, &[Supervised]),
-        crew_verb("project.dispatch_board", Kind::Project, &[Supervised]),
         crew_verb("project.stalls", Kind::Project, &[Supervised]),
     ];
     for (project, allowed) in [("project-a", true), ("project-b", false)] {

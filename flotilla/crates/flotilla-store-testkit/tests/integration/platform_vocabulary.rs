@@ -25,7 +25,6 @@ fn project_with_matrix(platforms: &[&str]) -> ProjectSpec {
             subpaths: Vec::new(),
             default_branch: None,
         }],
-        dispatch_policy: None,
     }
 }
 

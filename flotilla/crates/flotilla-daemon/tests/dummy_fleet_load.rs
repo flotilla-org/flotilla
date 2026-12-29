@@ -350,7 +350,6 @@ fn clients(root: &std::path::Path, index: usize, home: &Home) -> Vec<AbortOnDrop
             QueryId::Independents { scope: None },
             QueryId::Checkouts { scope: None },
             QueryId::StandingRoles { scope: None },
-            QueryId::DispatchReady { scope: None },
         ]
         .map(|query| QueryCursor { query, since: None });
         let mut events = daemon.subscribe();

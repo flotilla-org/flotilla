@@ -65,8 +65,6 @@ pub enum QueryId {
     StandingRoles { scope: Option<QueryScope> },
     /// Authoritative Project repository definitions, including known-empty projects.
     ProjectRepositories { scope: Option<QueryScope> },
-    /// Contract-ready work maintained by the daemon.
-    DispatchReady { scope: Option<QueryScope> },
 }
 
 /// The Project scope owned by a curated query family. Repository membership
@@ -93,7 +91,6 @@ impl QueryId {
         QueryId::Checkouts { scope: None },
         QueryId::StandingRoles { scope: None },
         QueryId::ProjectRepositories { scope: None },
-        QueryId::DispatchReady { scope: None },
     ];
 
     /// The description of this query's rows.
@@ -106,7 +103,6 @@ impl QueryId {
             Self::Checkouts { .. } => CheckoutRow::table_set(),
             Self::Awareness { .. } => AwarenessNode::table_set(),
             Self::StandingRoles { .. } => StandingRoleRow::table_set(),
-            Self::DispatchReady { .. } => crate::DispatchQueueRow::table_set(),
             Self::ProjectRepositories { .. } => ProjectRepositoriesRow::table_set(),
         }
     }
@@ -120,7 +116,6 @@ impl QueryId {
             Self::Awareness { .. } => "awareness",
             Self::StandingRoles { .. } => "standing_roles",
             Self::ProjectRepositories { .. } => "project_repositories",
-            Self::DispatchReady { .. } => "dispatch_ready",
         }
     }
 }
@@ -217,11 +212,6 @@ pub enum QueryChanges {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         removed: Vec<ResourceRef>,
     },
-    DispatchReady {
-        scope: Option<QueryScope>,
-        changed: Vec<crate::DispatchQueueRow>,
-        removed: Vec<crate::DispatchReadyKey>,
-    },
     ProjectRepositories {
         scope: Option<QueryScope>,
         changed: Vec<ProjectRepositoriesRow>,
@@ -244,7 +234,6 @@ impl QueryChanges {
             }
             Self::StandingRoles { scope, .. } => QueryId::StandingRoles { scope: scope.clone() },
             Self::ProjectRepositories { scope, .. } => QueryId::ProjectRepositories { scope: scope.clone() },
-            Self::DispatchReady { scope, .. } => QueryId::DispatchReady { scope: scope.clone() },
         }
     }
 
@@ -257,7 +246,6 @@ impl QueryChanges {
             Self::Awareness { changed, .. } => changed.len(),
             Self::StandingRoles { changed, .. } => changed.len(),
             Self::ProjectRepositories { changed, .. } => changed.len(),
-            Self::DispatchReady { changed, .. } => changed.len(),
         }
     }
 
@@ -269,7 +257,6 @@ impl QueryChanges {
             | Self::StandingRoles { removed, .. }
             | Self::ProjectRepositories { removed, .. } => removed.len(),
             Self::Issues { removed, .. } => removed.len(),
-            Self::DispatchReady { removed, .. } => removed.len(),
             Self::Awareness { removed, .. } => removed.len(),
         }
     }
@@ -334,14 +321,13 @@ impl QueryChanges {
             | Self::Checkouts { removed, .. }
             | Self::StandingRoles { removed, .. }
             | Self::ProjectRepositories { removed, .. } => Some(removed),
-            Self::Issues { .. } | Self::DispatchReady { .. } | Self::Awareness { .. } => None,
+            Self::Issues { .. } | Self::Awareness { .. } => None,
         }
     }
 
     pub fn removed_issues(&self) -> Option<&[IssueRef]> {
         match self {
             Self::Issues { removed, .. } => Some(removed),
-            Self::DispatchReady { .. } => None,
             Self::Convoys { .. }
             | Self::Independents { .. }
             | Self::Checkouts { .. }
@@ -431,10 +417,6 @@ pub enum Rows {
         scope: Option<QueryScope>,
         rows: Vec<StandingRoleRow>,
     },
-    DispatchReady {
-        scope: Option<QueryScope>,
-        rows: Vec<crate::DispatchQueueRow>,
-    },
     ProjectRepositories {
         scope: Option<QueryScope>,
         rows: Vec<ProjectRepositoriesRow>,
@@ -452,7 +434,6 @@ impl Rows {
             Self::Checkouts { rows, .. } => RowWriter::rows(root, rows),
             Self::Awareness { rows, .. } => RowWriter::rows(root, rows),
             Self::StandingRoles { rows, .. } => RowWriter::rows(root, rows),
-            Self::DispatchReady { rows, .. } => RowWriter::rows(root, rows),
             Self::ProjectRepositories { rows, .. } => RowWriter::rows(root, rows),
         }
     }
@@ -475,7 +456,6 @@ impl Rows {
             }
             Self::StandingRoles { scope, .. } => QueryId::StandingRoles { scope: scope.clone() },
             Self::ProjectRepositories { scope, .. } => QueryId::ProjectRepositories { scope: scope.clone() },
-            Self::DispatchReady { scope, .. } => QueryId::DispatchReady { scope: scope.clone() },
         }
     }
 
@@ -488,7 +468,6 @@ impl Rows {
             Self::Awareness { rows, .. } => rows.len(),
             Self::StandingRoles { rows, .. } => rows.len(),
             Self::ProjectRepositories { rows, .. } => rows.len(),
-            Self::DispatchReady { rows, .. } => rows.len(),
         }
     }
 
@@ -1860,18 +1839,12 @@ mod description_tests {
             StandingRoleRow::table_set(),
             AwarenessNode::table_set(),
             ConvoyRow::table_set(),
-            crate::DispatchQueueRow::table_set(),
         ];
         for set in sets {
             set.validate().unwrap_or_else(|error| panic!("{}: {error}", set.kind));
             assert!(!set.tables[0].columns.is_empty(), "{}", set.kind);
             assert!(set.tables.iter().all(|table| table.generated.is_empty()));
         }
-        let dispatch = crate::DispatchQueueRow::table_set();
-        let weight = dispatch.tables[0].columns.iter().find(|column| column.name == "score_attributes_weight").unwrap();
-        assert_eq!(weight.ty, ColumnType::Number);
-        assert!(weight.nullable);
-        assert_eq!(Rows::DispatchReady { scope: None, rows: vec![] }.table_set(), dispatch);
         let awareness = AwarenessNode::table_set();
         assert!(awareness
             .tables
@@ -1883,7 +1856,7 @@ mod description_tests {
 #[cfg(test)]
 mod serde_category_tests {
     use super::*;
-    use crate::{Priority, Relationship, SubjectKind};
+    use crate::{Relationship, SubjectKind};
     use flotilla_schema::Describe;
 
     fn serialized_code<T: Serialize>(value: &T, tag: Option<&str>) -> String {
@@ -1922,7 +1895,6 @@ mod serde_category_tests {
         categories!(LifecycleAuthority, None, Observed => LifecycleAuthority::Observed, Adopted => LifecycleAuthority::Adopted, Managed => LifecycleAuthority::Managed);
         categories!(ChangeRequestStatus, None, Open => ChangeRequestStatus::Open, Draft => ChangeRequestStatus::Draft, Merged => ChangeRequestStatus::Merged, Closed => ChangeRequestStatus::Closed);
         categories!(IssueState, None, Open => IssueState::Open, Closed => IssueState::Closed);
-        categories!(Priority, None, Urgent => Priority::Urgent, High => Priority::High, Medium => Priority::Medium, Low => Priority::Low);
         categories!(SubjectKind, None, ChangeRequest => SubjectKind::ChangeRequest, Issue => SubjectKind::Issue);
         categories!(Relationship, None, WorksOn => Relationship::WorksOn, Produces => Relationship::Produces, Adopts => Relationship::Adopts, Supersedes => Relationship::Supersedes, References => Relationship::References);
     }

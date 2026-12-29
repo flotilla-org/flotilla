@@ -52,6 +52,7 @@ mod project_clones;
 mod project_directories;
 mod project_home;
 mod project_rekey;
+mod quiet_forge;
 mod random_faults;
 mod reconciled_remote_turn;
 mod restored_homes;

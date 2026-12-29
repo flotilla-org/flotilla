@@ -1,6 +1,6 @@
 //! The rules of every listing: each is keyset-paged and limited.
 
-use flotilla_schema::{KindCode, Value};
+use flotilla_schema::{Cell, KindCode, Value};
 
 use crate::{error::StoreError, record::ResourceId};
 
@@ -25,13 +25,13 @@ pub struct Cursor {
 }
 
 impl Cursor {
-    pub(crate) fn after(kind: KindCode, index: &'static str, eq: &[Value], key: Vec<Value>, id: i64) -> Cursor {
-        Cursor { kind, index, eq: eq.to_vec(), key, id: ResourceId(id) }
+    pub(crate) fn after(kind: KindCode, index: &'static str, eq: &[Cell<'_>], key: Vec<Value>, id: i64) -> Cursor {
+        Cursor { kind, index, eq: eq.iter().map(|cell| Value::from(*cell)).collect(), key, id: ResourceId(id) }
     }
 
     /// The key and id it is after, for the query it was made by.
-    pub(crate) fn place(&self, kind: KindCode, index: &str, eq: &[Value]) -> Result<(Vec<Value>, i64), StoreError> {
-        match self.kind == kind && self.index == index && self.eq == eq {
+    pub(crate) fn place(&self, kind: KindCode, index: &str, eq: &[Cell<'_>]) -> Result<(Vec<Value>, i64), StoreError> {
+        match self.kind == kind && self.index == index && eq.iter().eq(&self.eq) {
             true => Ok((self.key.clone(), self.id.0)),
             false => Err(StoreError::CursorMismatch { index: index.to_owned() }),
         }

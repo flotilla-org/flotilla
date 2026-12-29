@@ -14,19 +14,20 @@ use std::{
 };
 
 use flotilla_schema::{
+    engine::DocumentSource,
     engine::{
         snapshot::{SnapshotDeleted, SnapshotDocument, SnapshotRecord, SnapshotTable},
         Batch, Entry, EntryLog, FullCopy, History, LogError, LogStep, LogWrite, Logged, PageLimit, Saved, SnapshotPart, Started, What, Why,
     },
     reads::{self, ReadShape},
-    whole_log_topic, Cause, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash, Identity,
-    IndexQuery, Kind, KindCode, KindRegistry, NewChange, Rows, Timestamp, Value,
+    whole_log_topic, Cause, Cell, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash,
+    Identity, IndexQuery, Kind, KindCode, KindRegistry, NewChange, RecordName as Named, Rows, Timestamp, Value,
 };
 
 use crate::{
     checks::check_rows,
     effects,
-    engine_state::{Flat, Found, MemoryState, Named, Placed},
+    engine_state::{Flat, Found, MemoryReading, MemoryState, Placed},
     error::{Malformed, StoreError},
     line::{Base, Core, LogCheck, Permit, Replayed, Temporary, Told},
     query::{page_limit, Cursor, Page},
@@ -338,7 +339,7 @@ impl<'a> View<'a> {
             }
         }
         if !wanted.is_empty() {
-            held.extend(self.core.log.documents(&wanted)?);
+            held.extend(EntryLog::documents(&*self.core.log, &wanted)?);
         }
         match hashes.iter().find(|hash| !held.contains_key(hash)) {
             Some(hash) => Err(DecodeError::MissingObject { hash: *hash }.into()),
@@ -733,7 +734,7 @@ impl<'a> View<'a> {
             return Err(unknown());
         }
         let from = after.map(|cursor| cursor.place(kind, query.index(), eq)).transpose()?;
-        if eq.contains(&Value::Null) {
+        if eq.contains(&Cell::Null) {
             return Ok(Page { ids: Vec::new(), next: None });
         }
         // One row beyond the limit tells whether another page follows.
@@ -760,10 +761,10 @@ impl<'a> View<'a> {
         if plan.order() != 1 || eq.len() != plan.eq || !plan.integer_order() {
             return Err(StoreError::IntegerIndex { kind, index });
         }
-        if eq.contains(&Value::Null) {
+        if eq.contains(&Cell::Null) {
             return Ok(Vec::new());
         }
-        let from = eq.iter().cloned().chain([Value::Int(after)]).collect();
+        let from = eq.iter().map(|cell| Value::from(*cell)).chain([Value::Int(after)]).collect();
         let rows = self.state.index_rows(kind, at, eq, Some((from, i64::MAX)));
         let keys = rows.filter_map(|(key, id)| match key.values().pop() {
             Some(Value::Int(order)) => Some((ResourceId(*id), order)),
@@ -810,7 +811,18 @@ pub struct Read<'s> {
     state: MemoryState,
 }
 
+impl DocumentSource for Read<'_> {
+    fn documents(&self, hashes: &[Hash]) -> Result<BTreeMap<Hash, Vec<u8>>, String> {
+        self.view().documents(hashes).map_err(|error| error.to_string())
+    }
+}
+
 impl Read<'_> {
+    /// The state read in place: see [`flotilla_schema::read`].
+    pub fn in_place(&self) -> MemoryReading<'_> {
+        self.state.reading(self)
+    }
+
     pub(crate) fn view(&self) -> View<'_> {
         View::of(self.core, &self.state)
     }

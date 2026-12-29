@@ -242,7 +242,7 @@ ADMIN="https://fake-forge.rehearsal:3444/admin/v1"
 AUTH="Authorization: Bearer $(cat /etc/flotilla-fake-forge/admin-token)"
 REPO="$ADMIN/forges/github/repos/flotilla-org/flotilla"
 
-# Open an issue a dispatch board picks up.
+# Open an issue labelled `ready`.
 curl -sS -H "$AUTH" -H 'Content-Type: application/json' \
   -d '{"title": "Rehearsal task", "labels": ["ready"]}' "$REPO/issues"
 

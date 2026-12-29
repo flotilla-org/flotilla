@@ -13,6 +13,7 @@ mod edges;
 mod engine_crash;
 mod engine_durable;
 mod engine_log;
+mod engine_read;
 mod engine_state;
 use flotilla_schema_sqlite_testkit as fixtures;
 mod handle;

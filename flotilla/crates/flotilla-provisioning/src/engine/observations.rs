@@ -666,7 +666,7 @@ impl ChangeRequestBranches for EngineObservations {
     }
 
     async fn on_branch(&self, service: &str, scope: &str, branch: &str) -> Result<Vec<BranchChangeRequest>, String> {
-        let query = ChangeRequestRecord::by_branch(&service.into(), &scope.into(), &branch.into());
+        let query = ChangeRequestRecord::by_branch(service, scope, branch);
         let found = self
             .reads
             .viewed()?
