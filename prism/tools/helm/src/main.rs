@@ -1,4 +1,6 @@
 //! A Swell launch with an optional local interactive panel.
+#[cfg(not(feature = "suspension"))]
+mod cradle;
 mod dawn;
 mod depth;
 mod instrument;
@@ -182,6 +184,8 @@ impl Sea {
             };
             #[cfg(feature = "suspension")]
             let base = suspension::sample(mesh, base, tick);
+            #[cfg(not(feature = "suspension"))]
+            cradle::fit(mesh, base);
             return base;
         }
         unreachable!()
