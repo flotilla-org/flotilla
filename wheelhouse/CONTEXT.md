@@ -360,8 +360,12 @@ _Avoid_: Socket path (one platform's rendering), pipe name, marker file
 A user's choice of which **Content Providers** to subscribe to, together with the **Structure**, section, order and display choices that turn their entries into a **Workspace Inventory**. Likely to be called a *flotilla dashboard*, even while the **Core** defines it. It can be shared across devices and frontends, for example through cloud storage. Each Wheelhouse process opens one, as a directory of the core's records (`--dashboard`) and its list of provider subscriptions, each with a subscription ID that is the provider of every entity it publishes. Wheelhouse reads a Flotilla subscription through a **Content Provider** over a flotillad's described tables: its own on this machine, or another host's through the Tender Binding of its publication, whose state the subscription shows while it isn't following.
 _Avoid_: Project, RAD project, sidebar config
 
+**You**:
+A person's settings and shortcuts, the same on every device: only what they changed from the defaults, as one KDL record the core reads and writes and the host stores. A device can differ in any of them, and those only ever a device's (fonts, permissions) are never part of it. See `docs/design/settings.md`.
+_Avoid_: User file (this device's settings), preferences, profile
+
 **Presentation State**:
-State that belongs to one frontend on one device: absolute geometry (window size and position, pixel sizes), **Detached Cards**, the **Visible Workspace** and **Workspace Focus** of each window, section collapse, fonts, keybindings and chrome. It also holds a **Presentation**'s view state: selection, focus and the camera. It is keyed by stable IDs from the **Dashboard** and **Workspaces**, and is never shared between frontends. A workspace's panel tree, including relative split weights, is not Presentation State: it is part of the **Workspace**, and each frontend adapts it to its own space.
+State that belongs to one frontend on one device: absolute geometry (window size and position, pixel sizes), **Detached Cards**, the **Visible Workspace** and **Workspace Focus** of each window, section collapse, fonts, and the settings that differ on this device. It also holds a **Presentation**'s view state: selection, focus and the camera. It is keyed by stable IDs from the **Dashboard** and **Workspaces**, and is never shared between frontends. A workspace's panel tree, including relative split weights, is not Presentation State: it is part of the **Workspace**, and each frontend adapts it to its own space.
 _Avoid_: Workspace, layout (ambiguous), project
 
 **View Spec**:

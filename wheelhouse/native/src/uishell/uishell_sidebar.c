@@ -6839,8 +6839,7 @@ read_only global String8 uishell_sidebar_agent_opens_as[] = {
 internal void
 uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state)
 {
-  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-  String8 value = cfg_node_child_from_string(user, str8_lit("agent_opens_as"))->first->string;
+  String8 value = rd_user_setting(str8_lit("agent_opens_as"));
   U32 index = 0;
   for(U32 i = 0; i < ArrayCount(uishell_sidebar_agent_opens_as); i += 1)
   {

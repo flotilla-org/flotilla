@@ -65,7 +65,7 @@ loop_reset(void)
   rd_state->idle_poll_due_us = 0;
   rd_state->idle_poll = loop_poll;
   rd_state->autosave_due_us = 0;
-  rd_state->autosave_change_gen = cfg_change_gen();
+  rd_state->autosave_change_gen = rd_autosave_gen();
   rd_state->wakeups_built = wm_wakeups_sent();
   rd_state->first_window_state->render_pending = 0;
   rd_state->first_window_state->frames_alive = 2;
@@ -253,11 +253,11 @@ entry_point(CmdLine *cmdline)
   // then waits the autosave's delay.
   loop_reset();
   rd_request_idle_poll_at(1250000);
-  rd_state->autosave_change_gen = cfg_change_gen()-1;
+  rd_state->autosave_change_gen = rd_autosave_gen()-1;
   b = loop_run();
   LoopCheck(!b.built && loop_polls == 2);
-  LoopCheck(b.at_us == 1250000 + (cfg_change_gen() == 1 ? RD_FIRST_AUTOSAVE_DELAY_US : RD_AUTOSAVE_DELAY_US));
-  LoopCheck(rd_state->autosave_change_gen == cfg_change_gen());
+  LoopCheck(b.at_us == 1250000 + (rd_autosave_gen() == 1 ? RD_FIRST_AUTOSAVE_DELAY_US : RD_AUTOSAVE_DELAY_US));
+  LoopCheck(rd_state->autosave_change_gen == rd_autosave_gen());
 
   // A window manager's call for a frame while one is on the stack doesn't
   // enter it: that frame comes after.

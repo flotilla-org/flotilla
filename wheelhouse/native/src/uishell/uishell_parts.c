@@ -1444,6 +1444,23 @@ uishell_list_row_button(RD_IconKind icon, String8 id, String8 tip)
   return pressed;
 }
 
+// Where the row's value comes from, and on a row in use, the button that
+// changes that. A device that differs always has the way back.
+internal B32
+uishell_list_row_from(UIShell_ListRow *row)
+{
+  B32 pressed = 0;
+  F32 size = ui_top_font_size();
+  UI_TagF("weak") UI_FontSize(size*0.85f) UI_PrefWidth(ui_text_dim(size*0.75f, 1.f)) UI_TextAlignment(UI_TextAlign_Center)
+  {
+    ui_build_box_from_string(UI_BoxFlag_DrawText, push_str8f(ui_build_arena(), "%S###from", row->from));
+    if(row->here == UIShell_ListHere_Differs || (row->here == UIShell_ListHere_CanDiffer && row->selected))
+      UI_Column UI_Padding(ui_pct(1, 0)) UI_PrefHeight(ui_px(floor_f32(size*1.75f), 1.f)) UI_CornerRadius(size*0.5f)
+    { pressed = ui_clicked(ui_button(row->here == UIShell_ListHere_Differs ? str8_lit("Same as everywhere###here") : str8_lit("Only on this device###here"))); }
+  }
+  return pressed;
+}
+
 // The round handle of a switch or a slider.
 internal void
 uishell_list_row_handle(F32 height)
@@ -1543,7 +1560,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
   UI_Box *outer = ui_build_box_from_stringf(UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_Clickable|(!!row->shaded*UI_BoxFlag_DrawBackground)|
                                             (!!row->last*UI_BoxFlag_DrawSideBottom), "%S", id);
   UI_Parent(outer) UI_FocusHot(row->selected ? UI_FocusKind_On : UI_FocusKind_Off) UI_FocusActive(editing ? UI_FocusKind_On : UI_FocusKind_Off)
-    UI_TagF(row->depth ? "weak" : "") UI_TextAlignment(UI_TextAlign_Left)
+    UI_TagF(row->bad ? "bad" : row->depth ? "weak" : "") UI_TextAlignment(UI_TextAlign_Left)
   {
     if(editing) { ui_set_next_hover_cursor(WM_Cursor_IBar); }
     UI_Box *box = &ui_nil_box;
@@ -1620,6 +1637,7 @@ uishell_list_row(UIShell_ListRow *row, String8 id)
       }
       else if(sets) UI_FocusHot(UI_FocusKind_Off)
       {
+        if(row->from.size != 0) { result.here = uishell_list_row_from(row); }
         if(row->value.size != 0)
         {
           DR_FStrList value = {0};

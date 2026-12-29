@@ -14961,6 +14961,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
+    features = ["span"],
     platform = {
         "linux-arm64": dict(),
         "linux-x86_64": dict(),

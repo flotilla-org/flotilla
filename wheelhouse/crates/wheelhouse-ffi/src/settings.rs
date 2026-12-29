@@ -1,6 +1,7 @@
 //! Settings (wheelhouse-core's settings.rs) as typed values.
 use super::*;
-use wheelhouse_core::settings::{is_path, Level, Query, Settings, Value, Want, LEVELS};
+use wheelhouse_core::settings::shortcuts::{Chord, Platform};
+use wheelhouse_core::settings::{is_path, part_of, Level, Old, Part, Query, Settings, Value, Want, Written, LEVELS};
 
 /// Where a setting's value comes from, most specific first: the first level
 /// with one wins.
@@ -8,9 +9,13 @@ pub const WHEELHOUSE_SETTING_VIEW: u32 = 0;
 pub const WHEELHOUSE_SETTING_PANEL: u32 = 1;
 pub const WHEELHOUSE_SETTING_WORKSPACE: u32 = 2;
 pub const WHEELHOUSE_SETTING_WINDOW: u32 = 3;
-pub const WHEELHOUSE_SETTING_USER: u32 = 4;
-pub const WHEELHOUSE_SETTING_PROJECT: u32 = 5;
-pub const WHEELHOUSE_SETTING_LEVELS: usize = 6;
+/// This device, for all the person's windows.
+pub const WHEELHOUSE_SETTING_DEVICE: u32 = 4;
+/// What the person changed, which WheelhouseSettings holds: `saved` has
+/// nothing of theirs.
+pub const WHEELHOUSE_SETTING_YOU: u32 = 5;
+pub const WHEELHOUSE_SETTING_PROJECT: u32 = 6;
+pub const WHEELHOUSE_SETTING_LEVELS: usize = 7;
 const _: () = assert!(LEVELS.len() == WHEELHOUSE_SETTING_LEVELS && Level::Project as u32 == WHEELHOUSE_SETTING_PROJECT);
 
 /// The type a setting is read as.
@@ -25,7 +30,7 @@ pub struct WheelhouseSettingQuery {
     pub name: Text,
     /// The View's kind.
     pub kind: Text,
-    /// The user's `look`, as saved.
+    /// This device's own `look`, if it has one.
     pub look: Text,
     /// By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
     pub saved: [Text; WHEELHOUSE_SETTING_LEVELS],
@@ -44,20 +49,26 @@ pub struct WheelhouseSettingValue {
     pub on: u32,
     pub count: u64,
     pub amount: f32,
-    /// As saved, or a default, which lives as long as the library.
+    /// As saved, which for the person's own lives until it changes; or a
+    /// default, which lives as long as the library.
     pub text: Text,
     /// Set the first time a saved value can't be read, when `value` is the
     /// default instead: what to tell the user. It lives until the next read.
     pub message: Text,
 }
 
-pub struct WheelhouseSettings(Settings);
+pub struct WheelhouseSettings {
+    pub(crate) settings: Settings,
+    report: String,
+}
 
-/// Reads settings, and remembers which saved values it has said it can't
-/// read. Free it with wheelhouse_settings_free.
+/// Reads settings, holds "You" (what a person changed, the same on every
+/// device), and remembers which saved values it has said it can't read. Free
+/// it with wheelhouse_settings_free.
 #[no_mangle]
 pub extern "C" fn wheelhouse_settings_new() -> *mut WheelhouseSettings {
-    Box::into_raw(Box::new(WheelhouseSettings(Settings::default())))
+    let platform = if cfg!(target_os = "macos") { Platform::Mac } else { Platform::Other };
+    Box::into_raw(Box::new(WheelhouseSettings { settings: Settings::new(platform), report: String::new() }))
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_settings_free(h: *mut WheelhouseSettings) {
@@ -114,13 +125,18 @@ pub unsafe extern "C" fn wheelhouse_setting_read(
         _ => return 0,
     };
     let asked = Query { want, ..query_from(query) };
-    let Ok(reading) = (*h).0.read(&asked) else { return 0 };
+    let Ok(reading) = (*h).settings.read(&asked) else { return 0 };
     let out = &mut *out;
     match reading.value {
         Value::Switch(on) => out.on = on as u32,
         Value::Count(count) => out.count = count,
         Value::Amount(amount) => out.amount = amount,
-        Value::Text(text) => out.text = reading.level.map_or(Text::borrowed(text), |level| query.saved[level as usize]),
+        Value::Text(text) => {
+            out.text = match reading.level {
+                None | Some(Level::You) => Text::borrowed(text),
+                Some(level) => query.saved[level as usize],
+            }
+        }
     }
     if let Some(message) = reading.message {
         out.message = Text::borrowed(message);
@@ -135,4 +151,181 @@ pub unsafe extern "C" fn wheelhouse_setting_is_path(scope: Text, name: Text) -> 
         (Ok(scope), Ok(name)) => is_path(scope, name) as u32,
         _ => 0,
     }
+}
+
+/// Whether the user's setting `name` is this device's alone, not the person's.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_setting_is_devices(name: Text) -> u32 {
+    name.borrow().is_ok_and(|name| part_of(name) == Part::Device) as u32
+}
+
+/// What the person changed `name` to, or empty. It lives until it changes.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_setting_yours(h: *const WheelhouseSettings, name: Text) -> Text {
+    Text::borrowed(name.borrow().ok().and_then(|name| (*h).settings.you().get(name)).unwrap_or(""))
+}
+
+/// Nothing changed: the value isn't of the setting's type.
+pub const WHEELHOUSE_WRITTEN_NOWHERE: u32 = 0;
+/// The person's settings have it.
+pub const WHEELHOUSE_WRITTEN_YOU: u32 = 1;
+/// It is this device's, for the host to save.
+pub const WHEELHOUSE_WRITTEN_DEVICE: u32 = 2;
+
+/// Gives the user's setting `name` a value; an empty one goes back to what it
+/// has without. `differs`: this device already has its own. Returns where it
+/// went, a WHEELHOUSE_WRITTEN_NOWHERE to _DEVICE.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_setting_write(h: *mut WheelhouseSettings, name: Text, value: Text, differs: u32) -> u32 {
+    let (Ok(name), Ok(value)) = (name.borrow(), value.borrow()) else { return WHEELHOUSE_WRITTEN_NOWHERE };
+    match (*h).settings.write(name, value, differs != 0) {
+        Written::Nowhere => WHEELHOUSE_WRITTEN_NOWHERE,
+        Written::You => WHEELHOUSE_WRITTEN_YOU,
+        Written::Device => WHEELHOUSE_WRITTEN_DEVICE,
+    }
+}
+
+/// Moves whenever what the person changed does.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_generation(h: *const WheelhouseSettings) -> u64 {
+    (*h).settings.you().generation()
+}
+
+/// What isn't text in it, the core reads as a mistake.
+unsafe fn file_text(text: *const Text) -> Option<String> {
+    text.as_ref().map(|text| String::from_utf8_lossy(slice(text.data, text.len).unwrap_or_default()).into_owned())
+}
+
+/// Starts from what the person's file holds: `text`, or NULL where there is
+/// no file.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_load(h: *mut WheelhouseSettings, text: *const Text) {
+    (*h).settings.you_mut().load(file_text(text).as_deref());
+}
+
+/// What is wrong in the file, by line, naming it `file`; or empty. It lives
+/// until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_report(h: *mut WheelhouseSettings, file: Text) -> Text {
+    let h = &mut *h;
+    h.report = h.settings.you().report(file.borrow().unwrap_or("")).unwrap_or_default();
+    Text::borrowed(&h.report)
+}
+
+/// Whether there is anything to write to the file.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_unsaved(h: *const WheelhouseSettings) -> u32 {
+    (*h).settings.you().unsaved() as u32
+}
+
+/// What to write to the file, given what it holds now (NULL where there is
+/// none): returns 0 for nothing, and for a file with a mistake in it. Free
+/// `out` with wheelhouse_bytes_free, and say so with wheelhouse_you_saved
+/// once it is written.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_save(h: *mut WheelhouseSettings, now: *const Text, out: *mut Bytes) -> u32 {
+    let Some(text) = (*h).settings.you_mut().save(file_text(now).as_deref()) else { return 0 };
+    write_bytes(out, text.into_bytes()).is_ok() as u32
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_saved(h: *mut WheelhouseSettings, text: Text) {
+    if let Ok(text) = text.borrow() {
+        (*h).settings.you_mut().saved(text);
+    }
+}
+
+/// A theme color the person changed: its tags, and its value as 0xrrggbbaa.
+/// Returns 0 past the last.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_color(h: *const WheelhouseSettings, index: usize, tags: *mut Text, value: *mut u32) -> u32 {
+    let Some((name, color)) = (*h).settings.you().colors().get(index) else { return 0 };
+    (*tags, *value) = (Text::borrowed(name), *color);
+    1
+}
+
+/// The modifiers held with a shortcut's key.
+pub const WHEELHOUSE_MODIFIER_CTRL: u32 = 1;
+pub const WHEELHOUSE_MODIFIER_SHIFT: u32 = 2;
+pub const WHEELHOUSE_MODIFIER_ALT: u32 = 4;
+pub const WHEELHOUSE_MODIFIER_SUPER: u32 = 8;
+
+/// A command and the keys that run it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseShortcut {
+    pub command: Text,
+    /// The key's name, such as `page_up`.
+    pub key: Text,
+    pub modifiers: u32,
+}
+
+/// The shortcut at `index`: where two commands have the same keys, the first
+/// has them. Returns 0 past the last. Its texts live until one changes.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_shortcut(h: *const WheelhouseSettings, index: usize, out: *mut WheelhouseShortcut) -> u32 {
+    let Some(shortcut) = (*h).settings.you().shortcuts().get(index) else { return 0 };
+    let (key, modifiers) = (Text::borrowed(shortcut.chord.key), shortcut.chord.modifiers.into());
+    *out = WheelhouseShortcut { command: Text::borrowed(&shortcut.command), key, modifiers };
+    1
+}
+
+unsafe fn chord(h: &WheelhouseSettings, shortcut: &WheelhouseShortcut) -> Option<Chord> {
+    Chord::pressed(shortcut.key.borrow().ok()?, shortcut.modifiers as u8, h.settings.you().platform())
+}
+
+/// Changes one of `command`'s shortcuts from `was` to `now`: NULL for `was`
+/// adds one, NULL for `now` removes one.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_shortcut_change(
+    h: *mut WheelhouseSettings,
+    command: Text,
+    was: *const WheelhouseShortcut,
+    now: *const WheelhouseShortcut,
+) {
+    let h = &mut *h;
+    let Ok(command) = command.borrow() else { return };
+    let (was, now) = (was.as_ref().and_then(|was| chord(h, was)), now.as_ref().and_then(|now| chord(h, now)));
+    h.settings.you_mut().change_shortcut(command, was, now);
+}
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_shortcuts_reset(h: *mut WheelhouseSettings) {
+    (*h).settings.you_mut().reset_shortcuts();
+}
+
+/// A setting an older file has: its name and what it saved.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseOldSetting {
+    pub name: Text,
+    pub value: Text,
+}
+
+/// A theme color an older file has: its tags, and its value as 0xrrggbbaa.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseOldColor {
+    pub tags: Text,
+    pub value: u32,
+}
+
+/// Reads an older file's settings into the person's, once: what differs from
+/// the defaults.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_you_import(
+    h: *mut WheelhouseSettings,
+    settings: *const WheelhouseOldSetting,
+    setting_count: usize,
+    colors: *const WheelhouseOldColor,
+    color_count: usize,
+    shortcuts: *const WheelhouseShortcut,
+    shortcut_count: usize,
+) {
+    let h = &mut *h;
+    let pairs = slice(settings, setting_count).unwrap_or_default().iter();
+    let pairs: Vec<_> = pairs.filter_map(|of| Some((of.name.borrow().ok()?, of.value.borrow().ok()?))).collect();
+    let colors = slice(colors, color_count).unwrap_or_default().iter();
+    let colors: Vec<_> = colors.filter_map(|of| Some((of.tags.borrow().ok()?, of.value))).collect();
+    let shortcuts = slice(shortcuts, shortcut_count).unwrap_or_default().iter();
+    let shortcuts: Vec<_> = shortcuts.filter_map(|of| Some((of.command.borrow().ok()?, chord(h, of)?))).collect();
+    h.settings.import(&Old { settings: &pairs, colors: &colors, shortcuts: &shortcuts });
 }
