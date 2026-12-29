@@ -499,7 +499,12 @@ impl DaemonRuntime {
             tokio::spawn(attributed(caller("blob store sync"), Arc::clone(&blob_store).run_sync())),
             tokio::spawn(attributed(
                 caller("artifact uploads"),
-                crate::artifact::run_upload_records(daemon.resource_reads().listed(), options.namespace.clone(), Arc::clone(&blob_store)),
+                crate::artifact::run_upload_records(
+                    daemon.artifact_records(),
+                    daemon.resource_reads().keyed(),
+                    options.namespace.clone(),
+                    Arc::clone(&blob_store),
+                ),
             )),
             tokio::spawn(attributed(
                 caller("artifact gc"),

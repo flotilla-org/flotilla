@@ -97,6 +97,11 @@ impl<K: PlainKind> PlainRecords<K> {
         })
     }
 
+    /// The views its records are read from.
+    pub(super) fn reads(&self) -> &StoreReads {
+        &self.reads
+    }
+
     fn now(&self) -> Timestamp {
         Timestamp::from_datetime(&self.clock.now())
     }

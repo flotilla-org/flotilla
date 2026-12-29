@@ -13,12 +13,13 @@ use flotilla_protocol::CallerCrew;
 use flotilla_resources::unreadable;
 use flotilla_resources::{
     address::artifact_slot_record_name,
+    artifact_records::ArtifactRecords,
     crew_sessions::{self, CrewSession},
     lifecycle_reads::LifecycleReads,
     terminal_records::launched,
     Artifact, ArtifactSpec, InputMeta, ReadWatchEvent, ResourceError, ResourceObject,
 };
-use flotilla_store::kind_ports::KindListed;
+use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
 use self::retention::Retention;
 use crate::blobs::{BlobDigest, BlobStore, TieredBlobStore};
@@ -86,15 +87,17 @@ pub(crate) fn read_decision_ledger(path: &Path) -> Result<Vec<u8>, String> {
 /// Records, on each of this home's artifacts whose body is `digest` (every one not yet recorded
 /// uploaded, when none is named) and whose upload to the fleet landed, that it did.
 pub(crate) async fn record_uploaded(
-    artifacts: &dyn KindListed<Artifact>,
+    records: &dyn ArtifactRecords,
+    artifacts: &dyn KindKeyed<Artifact>,
     namespace: &str,
     blobs: &TieredBlobStore,
     digest: Option<&BlobDigest>,
 ) -> Result<(), String> {
-    let listed = artifacts.local(namespace).await.map_err(|error| error.to_string())?;
-    for artifact in listed {
-        if digest.is_none_or(|digest| digest.as_str() == artifact.spec.digest) {
-            record_upload_of(artifacts, namespace, blobs, &artifact).await?;
+    for name in records.awaiting_upload(digest.map(BlobDigest::as_str))? {
+        match artifacts.get(namespace, &name).await {
+            Ok(artifact) => record_upload_of(artifacts, namespace, blobs, &artifact).await?,
+            Err(ResourceError::NotFound { .. }) => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
     Ok(())
@@ -102,7 +105,7 @@ pub(crate) async fn record_uploaded(
 
 /// Records on `artifact` that its body is uploaded, once it is.
 async fn record_upload_of(
-    artifacts: &dyn KindListed<Artifact>,
+    artifacts: &dyn KindKeyed<Artifact>,
     namespace: &str,
     blobs: &TieredBlobStore,
     artifact: &ResourceObject<Artifact>,
@@ -121,7 +124,12 @@ async fn record_upload_of(
 
 /// Records each upload the fleet sync lands on the artifacts that name its body, until the blob
 /// store goes.
-pub(crate) async fn run_upload_records(artifacts: Arc<dyn KindListed<Artifact>>, namespace: String, blobs: Arc<TieredBlobStore>) {
+pub(crate) async fn run_upload_records(
+    records: Arc<dyn ArtifactRecords>,
+    artifacts: Arc<dyn KindKeyed<Artifact>>,
+    namespace: String,
+    blobs: Arc<TieredBlobStore>,
+) {
     let mut uploaded = blobs.follow_uploaded();
     loop {
         let digest = match uploaded.recv().await {
@@ -130,7 +138,7 @@ pub(crate) async fn run_upload_records(artifacts: Arc<dyn KindListed<Artifact>>,
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         };
-        if let Err(error) = record_uploaded(&*artifacts, &namespace, &blobs, digest.as_ref()).await {
+        if let Err(error) = record_uploaded(&*records, &*artifacts, &namespace, &blobs, digest.as_ref()).await {
             tracing::warn!(%error, "an artifact's upload could not be recorded");
         }
     }
@@ -514,7 +522,12 @@ mod tests {
         let namespace = "flotilla";
         let home = EngineHome::open_in("home", namespace);
         let artifacts = home.reads().listed::<Artifact>();
-        let records = tokio::spawn(run_upload_records(Arc::clone(&artifacts), namespace.into(), Arc::clone(&blobs)));
+        let records = tokio::spawn(run_upload_records(
+            Arc::clone(&home.engine.ports.artifacts),
+            home.reads().keyed(),
+            namespace.into(),
+            Arc::clone(&blobs),
+        ));
         tokio::task::yield_now().await;
         let writer = SystemBriefArtifactWriter { artifacts: Arc::clone(&artifacts), blobs: Arc::clone(&blobs), retention_days: 30 };
         let uploaded = || async {
@@ -535,6 +548,37 @@ mod tests {
         writer.put_brief(namespace, "c1", "coder", "c1", b"# brief\n", None).await.expect("put the same body again");
         assert!(uploaded().await.is_some(), "the same body stays uploaded");
         records.abort();
+    }
+
+    // Behaviour: recording an upload builds only the artifacts it is of, however many others there
+    // are, uploaded or not.
+    #[tokio::test(start_paused = true)]
+    async fn recording_an_upload_builds_only_its_own_artifact() {
+        let decoded_among = async |others: usize| {
+            let state = tempfile::tempdir().expect("home state");
+            let fleet: Arc<dyn BlobStore> = Arc::new(MemoryBlobStore::default());
+            let blobs = Arc::new(TieredBlobStore::new(state.path(), vec![("fleet".into(), fleet)]));
+            let namespace = "flotilla";
+            let home = EngineHome::open_in("home", namespace);
+            let artifacts = home.reads().listed::<Artifact>();
+            let writer = SystemBriefArtifactWriter { artifacts: Arc::clone(&artifacts), blobs: Arc::clone(&blobs), retention_days: 30 };
+            for n in 0..others {
+                let convoy = format!("c{n}");
+                writer.put_brief(namespace, &convoy, "coder", &convoy, format!("# {n}\n").as_bytes(), None).await.expect("put");
+            }
+            let digest = writer.put_brief(namespace, "own", "coder", "own", b"# own\n", None).await.expect("put");
+            blobs.sync_once().await.expect("sync to the fleet");
+            let digest = BlobDigest::parse(&digest).expect("digest");
+            let keyed = home.reads().keyed();
+            let recording = record_uploaded(&*home.engine.ports.artifacts, &*keyed, namespace, &blobs, Some(&digest));
+            let (recorded, counts) = flotilla_schema::reads::measure(recording).await;
+            recorded.expect("recorded");
+            let uploaded: Vec<_> =
+                artifacts.local(namespace).await.expect("artifacts").into_iter().filter(|held| held.spec.uploaded.is_some()).collect();
+            assert_eq!(uploaded.iter().map(|held| held.spec.subject.as_str()).collect::<Vec<_>>(), ["own"]);
+            counts.values().map(|kind| kind.decoded).sum::<u64>()
+        };
+        assert_eq!(decoded_among(1).await, decoded_among(20).await);
     }
 
     #[test]
