@@ -831,7 +831,8 @@ uishell_edit_menu_ui_diagnostics(RD_WindowState *ws)
           UI_Box *button = ui_box_from_key(button_key);
           MenuEditCheck(!ui_box_is_nil(button));
           if(ui_box_is_nil(button)) { break; }
-          mouse = center_2f32(button->rect);
+          // Its name: a shortcut beside that would start being recorded.
+          mouse = v2f32(button->rect.x0+40, center_2f32(button->rect).y);
           UI_Event press = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = mouse, .timestamp_us = 9000000};
           UI_Event release = {.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = mouse, .timestamp_us = 9000010};
           ui_event_list_push(arena, &events, &press); ui_event_list_push(arena, &events, &release);
