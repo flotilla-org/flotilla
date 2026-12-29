@@ -26,8 +26,11 @@ use flotilla_engine_messages::{
     inbox_view::{spoken_for, waiting_on, waits_on},
     MessagePrimitives, PERSON,
 };
+use flotilla_engine_store::store::StoreError;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
+use flotilla_schema::{read::EngineRead, ReadError};
+use flotilla_state_machines::machines::convoy::ConvoySpec;
 use flotilla_store::keyed_table::{KeyedChange, KeyedTable};
 use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::{Deserialize, Serialize};
@@ -222,16 +225,29 @@ impl Topic {
 /// What a push of a message spoken for `sender` is titled: its convoy's title, else the convoy's
 /// name, else, for one in no convoy, its address.
 fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
-    use flotilla_state_machines::{machines::convoy::Convoy, Resource};
     let Some(convoy) = sender.get(Kind::Convoy) else { return sender.to_string() };
     let title = match daemon.views().read() {
-        Ok(read) => read.named::<Resource<Convoy>>(convoy).found.into_iter().find_map(|found| found.value.spec().title.clone()),
+        Ok(read) => convoy_title(&read.in_place(), convoy).map_err(StoreError::from),
+        Err(error) => Err(error),
+    };
+    let title = match title {
+        Ok(title) => title,
         Err(error) => {
             warn!(%error, %convoy, "the convoy's title is unreadable; the push is titled with its name");
             None
         }
     };
-    title.map(|title| title.to_string()).filter(|title| !title.trim().is_empty()).unwrap_or_else(|| convoy.to_owned())
+    title.filter(|title| !title.trim().is_empty()).unwrap_or_else(|| convoy.to_owned())
+}
+
+/// The title of the convoy `name`, as the first home whose copy reads and has one titles it.
+fn convoy_title(read: &impl EngineRead, name: &str) -> Result<Option<String>, ReadError> {
+    for convoy in read.named::<ConvoySpec>(name)? {
+        if let Some(title) = convoy?.get(ConvoySpec::TITLE).ok().flatten() {
+            return Ok(Some(title.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 /// The Messages of `inbox` waiting on the person, the oldest first, with their inboxes' holders, each

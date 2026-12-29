@@ -69,6 +69,7 @@ pub struct SqliteHeld<'s, 'a> {
     reading: &'s SqliteReading<'a>,
     id: ResourceId,
     identity: Identity,
+    version: u64,
     /// What has been read of each of its kind's tables, packed as the state in memory packs it.
     tables: Box<[OnceCell<Flat>]>,
 }
@@ -84,13 +85,27 @@ impl SqliteState {
 impl<'a> SqliteReading<'a> {
     fn held(&self, id: ResourceId) -> Result<SqliteHeld<'_, 'a>, ReadError> {
         let missing = || ReadError::storage(format!("record {} has no identity", id.0));
-        let (identity, _) = self.read.borrow_mut().identity(id).map_err(ReadError::storage)?.ok_or_else(missing)?;
+        let (identity, version) = self.read.borrow_mut().identity(id).map_err(ReadError::storage)?.ok_or_else(missing)?;
         let tables = (0..self.codec.table_count(identity.kind)).map(|_| OnceCell::new()).collect();
-        Ok(SqliteHeld { reading: self, id, identity, tables })
+        Ok(SqliteHeld { reading: self, id, identity, version, tables })
     }
 
     fn each(&self, ids: Vec<ResourceId>) -> impl Iterator<Item = Result<SqliteHeld<'_, 'a>, ReadError>> + use<'_, 'a> {
-        ids.into_iter().map(|id| self.held(id))
+        ids.into_iter().filter_map(|id| self.seen(id).transpose())
+    }
+
+    /// The record `id` is; none while it is marked unread, as no reader reads those.
+    fn seen(&self, id: ResourceId) -> Result<Option<SqliteHeld<'_, 'a>>, ReadError> {
+        let held = self.held(id)?;
+        let Identity { kind, name, home } = &held.identity;
+        if !self.codec.closed(*kind) {
+            return Ok(Some(held));
+        }
+        let read = self.read.borrow();
+        let extras = read_state(read.transaction(), home).map_err(ReadError::storage)?.map(|(_, extras)| extras.of(*kind, name));
+        let unread = read.marked(*kind, id).map_err(ReadError::storage)? || extras.is_some_and(|extras| extras.holds_values());
+        drop(read);
+        Ok((!unread).then_some(held))
     }
 }
 
@@ -101,6 +116,10 @@ impl HeldRecord for SqliteHeld<'_, '_> {
 
     fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         self.reading.read.borrow_mut().created(self.id).map_err(ReadError::storage)
+    }
+
+    fn version(&self) -> Result<u64, ReadError> {
+        Ok(self.version)
     }
 
     fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError> {
@@ -128,7 +147,7 @@ impl<'a> EngineRead for SqliteReading<'a> {
 
     fn find(&self, record: RecordName<'_>) -> Result<Option<SqliteHeld<'_, 'a>>, ReadError> {
         let id = self.read.borrow_mut().resolve(record.kind, record.name, record.home).map_err(ReadError::storage)?;
-        let Some(held) = id.map(|id| self.held(id)).transpose()? else { return Ok(None) };
+        let Some(held) = id.map(|id| self.seen(id)).transpose()?.flatten() else { return Ok(None) };
         // A deleted record keeps its identity, and has no root row.
         let present = held.table(0)?.next().is_some();
         Ok(present.then_some(held))
@@ -143,13 +162,38 @@ impl<'a> EngineRead for SqliteReading<'a> {
         Ok(self.each(ids))
     }
 
+    fn prefixed_of<'s>(
+        &'s self,
+        kind: KindCode,
+        prefix: &'s str,
+        home: &'s str,
+    ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
+        let mut named = Vec::new();
+        let mut after = None;
+        loop {
+            let ids = self.read.borrow_mut().identity_page(home, kind, after, MAX_PAGE).map_err(ReadError::storage)?;
+            let Some(last) = ids.last().copied() else { break };
+            after = Some(last);
+            for id in ids {
+                let held = self.read.borrow_mut().identity(id).map_err(ReadError::storage)?;
+                named.extend(held.filter(|(record, _)| record.name.starts_with(prefix)).map(|(record, _)| record.name));
+            }
+        }
+        named.sort();
+        Ok(named.into_iter().filter_map(move |name| self.find(RecordName { kind, name: &name, home }).transpose()))
+    }
+
     fn indexed<'s>(
         &'s self,
         kind: KindCode,
         index: &str,
         eq: EqCells<'s>,
+        down: bool,
     ) -> Result<impl Iterator<Item = Result<SqliteHeld<'s, 'a>, ReadError>>, ReadError> {
-        let ids = self.read.borrow_mut().indexed(kind, index, eq.cells()).map_err(ReadError::storage)?;
+        let mut ids = self.read.borrow_mut().indexed(kind, index, eq.cells()).map_err(ReadError::storage)?;
+        if down {
+            ids.reverse();
+        }
         Ok(self.each(ids))
     }
 

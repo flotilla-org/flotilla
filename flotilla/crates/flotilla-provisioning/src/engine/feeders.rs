@@ -168,7 +168,7 @@ impl FeederRecords for EngineFeeders {
             .read(|read| {
                 let mut records = Vec::new();
                 for home in &homes {
-                    let mut facts = Joined::<ProcessLaunchFacts>::at(read, home);
+                    let mut facts = Joined::<ProcessLaunchFacts>::at(read, home)?;
                     records.extend(scan::<ProcessKind, _>(read, home, Scan::Listing, |view| {
                         let agent = facts.take(&view.name)?.map(|found| agent_view(&found.value.agent));
                         Ok(record_with(view, agent))

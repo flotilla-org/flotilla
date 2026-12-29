@@ -20,7 +20,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_engine_store::views::ViewRead;
+use flotilla_engine_store::{unreadable::Selected, views::ViewRead};
 
 use flotilla_protocol::RepositoryKey;
 use flotilla_resources::{
@@ -182,7 +182,7 @@ pub(crate) fn declared_elsewhere(root: &str, homes: &[&str]) -> String {
 pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: DefinitionOrigin) -> Result<DefinitionOrigin, String> {
     let Some(root) = stamped_root(&origin) else { return Ok(origin) };
     let read = reads.viewed()?;
-    let held = read.named::<Resource<ManifestRoot>>(root).resolving(home).map_err(|error| error.to_string())?;
+    let held = read.named::<Resource<ManifestRoot>>(root).and_then(|held| held.resolving(home)).map_err(|error| error.to_string())?;
     if held.iter().any(|held| *held.home == *home) {
         return Ok(origin);
     }
@@ -191,7 +191,7 @@ pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: Defin
     }
     let here: Vec<DeclaringRoot> = read
         .every::<Resource<ManifestRoot>>(home)
-        .whole()
+        .and_then(Selected::whole)
         .map_err(|error| error.to_string())?
         .into_iter()
         .filter(|held| matches!(held.value.state(), RootState::Bound { .. }))

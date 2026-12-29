@@ -2946,7 +2946,7 @@ impl InProcessDaemon {
         let views = self.views().clone();
         primitives.install_host_names(Arc::new(move |home| {
             use flotilla_provisioning::stored::host::{Connection, HostRecord};
-            let hosts = views.read().ok()?.every::<HostRecord>(home);
+            let hosts = views.read().ok()?.every::<HostRecord>(home).ok()?;
             let named = |host: &HostRecord| matches!(host.connection, Connection::Daemon) && !host.display_name.is_empty();
             hosts.found.into_iter().find(|host| named(&host.value)).map(|host| host.value.display_name.to_string())
         }))?;
