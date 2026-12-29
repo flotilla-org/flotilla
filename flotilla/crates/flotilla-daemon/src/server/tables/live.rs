@@ -258,37 +258,36 @@ impl Flow {
     }
 
     /// Reads from the start again, saying why; a third failure in a row ends the watch.
-    async fn again(&mut self, lost: Lost) {
+    async fn again(&mut self, mut lost: Lost) {
         let live = self.live.as_mut().expect("the watch");
         (live.catching, live.pending) = (None, VecDeque::new());
-        let reason = match lost {
-            Lost::Again(reason) => reason,
-            Lost::Failed(failure) => {
-                live.failures += 1;
-                if live.failures >= 3 {
-                    live.say(&Message::Resync { reason: failure.to_string() });
-                    live.done = true;
+        loop {
+            let reason = match lost {
+                Lost::Again(reason) => reason,
+                Lost::Failed(failure) => {
+                    live.failures += 1;
+                    if live.failures >= 3 {
+                        live.say(&Message::Resync { reason: failure.to_string() });
+                        live.done = true;
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    failure.to_string()
+                }
+            };
+            let (source, query, carrier) = (live.source.clone(), live.query.clone(), live.carrier.clone());
+            let fresh = async {
+                let schema = source.describe().await?.schema;
+                start(source, schema, query, carrier, None, vec![Message::Resync { reason }]).await
+            };
+            match fresh.await {
+                Ok(Flow { opening, live: fresh }) => {
+                    let failures = live.failures;
+                    (self.opening, self.live) = (opening, fresh);
+                    self.live.as_mut().expect("a watch follows its answer").failures = failures;
                     return;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                failure.to_string()
-            }
-        };
-        let (source, query, carrier) = (live.source.clone(), live.query.clone(), live.carrier.clone());
-        let fresh = async {
-            let schema = source.describe().await?.schema;
-            start(source, schema, query, carrier, None, vec![Message::Resync { reason: reason.clone() }]).await
-        };
-        match fresh.await {
-            Ok(Flow { opening, live: fresh }) => {
-                let failures = live.failures;
-                (self.opening, self.live) = (opening, fresh);
-                self.live.as_mut().expect("a watch follows its answer").failures = failures;
-            }
-            Err(error) => {
-                live.say(&Message::Resync { reason });
-                live.say(&Message::Resync { reason: error.to_string() });
-                live.done = true;
+                Err(failure) => lost = Lost::Failed(failure),
             }
         }
     }
@@ -321,10 +320,9 @@ impl Live {
     /// starting again. A failure leaves it where it was.
     async fn pass_over(&mut self) {
         let (Some(service), Held::Positions(at)) = (self.source.service(), &mut self.held) else { return };
-        let (shape, from) = (self.query.shape.clone(), mem::take(at));
-        let passed = off_runtime(move || (State::unmoved(&service, &shape, &from), from)).await;
-        if let Ok((moved, from)) = passed {
-            *at = moved.ok().flatten().unwrap_or(from);
+        let (shape, from) = (self.query.shape.clone(), at.clone());
+        if let Ok(Ok(Some(moved))) = off_runtime(move || State::unmoved(&service, &shape, &from)).await {
+            *at = moved;
             self.sequence = at.values().sum();
         }
     }
