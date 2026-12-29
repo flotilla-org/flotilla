@@ -172,6 +172,29 @@ pub fn lean(t: f32) -> f32 {
     0.29 * (ease(t, 16.4, 19.5) - ease(t, 20.5, 23.1))
 }
 
+/// A speaker and the times of its mouth movements in the loop.
+pub struct VoiceCue {
+    pub level: usize,
+    pub start: f32,
+    /// Times below are relative to the start of this yawn.
+    pub part: f32,
+    pub full: f32,
+    pub close: f32,
+}
+
+/// The outer sleeper appears again after crossing all eight worlds.
+pub fn voices() -> impl Iterator<Item = VoiceCue> {
+    SHOW.iter().enumerate().flat_map(|(world, script)| {
+        script.iter().enumerate().map(move |(turn, y)| VoiceCue {
+            level: world + turn * SHOW.len(),
+            start: y.start,
+            part: y.part,
+            full: y.full,
+            close: y.close,
+        })
+    })
+}
+
 /// Scale of the picture, in levels. Whole numbers frame one performer.
 pub fn zoom(t: f32) -> f32 {
     // Spend half a second from the opening hold on the last three

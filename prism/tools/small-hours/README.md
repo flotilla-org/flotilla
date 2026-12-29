@@ -79,3 +79,21 @@ with Slang 2026.24, and commit the source and the WGSL together.
 `prism/tools/check-shaders.sh` checks that they match.
 
 [What changed between takes, measurements and engine notes](../../docs/small-hours.md)
+
+### Optional sound for the exported film
+
+Run these commands from this directory after rendering the full loop as
+`hours.mp4`. The cue exporter samples the same acting script and camera
+as the viewer. The Python example generates breath, vowels, cloth and
+environmental effects in stereo at 48 kHz. It wraps room reflections across
+the loop boundary. All input sounds are synthesised locally.
+
+```sh
+cargo run --locked --release --example hours-cues > hours.txt
+uv run --with numpy --with scipy python examples/foley.py hours.txt hours.wav
+ffmpeg -i hours.mp4 -i hours.wav -map 0:v -map 1:a -c:v copy -c:a aac -b:a 256k -movflags +faststart bedtime.mp4
+```
+
+The viewer remains silent. Use the uncompressed WAV for gapless looping.
+The sound pass expects the eight-level cast. Several spot effects, including
+the final hiccup, have authored timings that need checking after edits.

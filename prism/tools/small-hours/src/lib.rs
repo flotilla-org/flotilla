@@ -2,7 +2,7 @@
 //! next. The camera never moves. The worlds shrink.
 mod act;
 mod hours_grid;
-pub use act::{zoom, SECONDS};
+pub use act::{voices, zoom, VoiceCue, SECONDS};
 use glam::{vec3, Vec3};
 use hours_grid::*;
 use prism_world::{
