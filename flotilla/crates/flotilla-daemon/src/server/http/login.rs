@@ -50,6 +50,11 @@ struct LoginState {
 }
 
 impl LoginStore {
+    /// The router's clock.
+    pub(super) fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
     pub(in crate::server) fn new(clock: Arc<dyn Clock>) -> Self {
         Self { clock, state: Mutex::new(LoginState::default()) }
     }
