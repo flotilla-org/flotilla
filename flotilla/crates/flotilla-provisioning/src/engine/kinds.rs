@@ -27,7 +27,7 @@ use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewCha
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{by_name, joined, names_at, resolvable, resolved, StoreReads};
+use super::reads::{by_name, joined, names_at, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::{manifest_root::ManifestRoot, placement::FulfilmentKindDefinition};
 
@@ -232,8 +232,7 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
         let read = self.reads.viewed()?;
         let roots = &mut provenance::Roots::default();
         let held = resolvable::<FulfilmentKindDefinition>(&read, &self.home).map_err(|error| error.to_string())?;
-        let records = held.into_iter().map(|(key, found)| (key, object(&read, roots, &found))).collect();
-        Ok(resolved(&records, &self.home).into_iter().map(|(_, _, held)| held.clone()).collect())
+        Ok(held.iter().map(|found| object(&read, roots, found)).collect())
     }
 
     async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {

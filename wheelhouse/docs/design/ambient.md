@@ -1,7 +1,7 @@
 # Local Mac dashboard image lease
 
 The optional receiver draws in Getting Started and the empty root panel.
-The dashboard stays plain by default. On Mac, choose a built-in background in User Settings → Welcome Background.
+The dashboard stays plain by default. On Mac, choose a built-in background in Settings → Welcome Background.
 See the [miniature gallery and checks](miniatures.md). A launcher can
 override that preference for one run or supply an external image grant.
 See [theme and backend direction](theme-backgrounds.md) for proposed extensions. The lease experiment

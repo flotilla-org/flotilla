@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     attempt, edges, states, Admission, AttemptPolicy, Cause, EdgeDef, EdgePayload, Ended, Failure, Gathered, Handle, InputRead, Kind,
-    Machine, MachineDef, NoRecords, Outcome, Ref, Source, Table, Version, WrongState,
+    Machine, MachineDef, NoRecords, Outcome, Ref, Source, StateValue, Table, Version, WrongState,
 };
 
 /// One kind sharing the lifecycle: its name, request and retry policy.
@@ -166,6 +166,13 @@ states! {
 /// every `K`, since the kinds share the labels, edges and arguments.
 pub type LifecycleEvent = EdgeEvent<LifecycleLabel, LifecycleEdgeKind, EdgePayload<LifecycleEdge>>;
 
+impl LifecycleLabel {
+    /// Spec `live`: see [`LifecycleState::live`].
+    pub fn live(self) -> bool {
+        matches!(self, LifecycleLabel::Requested | LifecycleLabel::Realised | LifecycleLabel::Releasing)
+    }
+}
+
 impl LifecycleState {
     /// Requested, with no attempt yet.
     pub const fn requested() -> Self {
@@ -175,7 +182,7 @@ impl LifecycleState {
     /// Spec `live`: not ended, Releasing included, so what it occupies stays counted until it is
     /// gone.
     pub fn live(&self) -> bool {
-        matches!(self, LifecycleState::Requested { .. } | LifecycleState::Realised { .. } | LifecycleState::Releasing { .. })
+        self.label().live()
     }
 
     /// Spec `accepting`: live and not releasing, so a new dependent may still take it.
