@@ -317,3 +317,85 @@ fn run(
     );
     Ok(captured)
 }
+
+#[test]
+#[ignore = "requires a graphics adapter"]
+fn cropped_hdr_cannot_replace_the_full_observer_view() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = wait(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
+    let (d, q) = wait(adapter.request_device(&Default::default()))?;
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(&d, format);
+    let mut world = World::default();
+    world.select(&RACE, &[&crate::TOUCH])?;
+    let subject = world.mount_behaviour(&RACE, "cars", &COUPES)?;
+    world.mount_behaviour(&RACE, "road", &TRACKSIDE)?;
+    let state = [0., 0., 0., 0.2, 0., 0., 6., 0.];
+    world.extract(
+        &RACE,
+        &Input {
+            ground: Ground::road(&[0.5; 256]),
+            state,
+            fingers: [None; 2],
+        },
+    );
+    let dims = [320, 192];
+    let full = [0, 0, dims[0], dims[1]];
+    let layout = Composition::Single {
+        camera: crate::low_chase(
+            dims,
+            Default::default(),
+            world.observations(subject).unwrap().cars(),
+        ),
+        original: false,
+    };
+    let target = d
+        .create_texture(&TextureDescriptor {
+            label: Some("observer"),
+            size: Extent3d {
+                width: dims[0],
+                height: dims[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default());
+    let mut e = d.create_command_encoder(&Default::default());
+    renderer.prepare(&d, &q, &mut e, &world.output.mesh, Sun::performance(state));
+    let crop = [76, 52, 83, 42];
+    for (request, expected, reuse) in [
+        (Some(crop), crop, false),
+        (Some(crop), crop, true),
+        (None, full, false),
+        (Some([u32::MAX, 0, 2, 1]), full, true),
+        (Some([20, 15, 0, 1]), full, true),
+    ] {
+        if let Some(rect) = request {
+            renderer.defer_hdr_region(&d, rect);
+        }
+        let before = renderer.resolved_reuses();
+        let role = if request.is_some() {
+            crate::ViewRole::Primary
+        } else {
+            crate::ViewRole::Observer
+        };
+        assert!(renderer.compose_for(&d, &q, &mut e, &target, dims, None, layout, role));
+        assert_eq!(renderer.take_deferred_hdr().is_some(), request.is_some());
+        assert_eq!(
+            renderer.views.image.resolved.as_ref().unwrap().coverage,
+            expected
+        );
+        assert_eq!(renderer.resolved_reuses() > before, reuse);
+    }
+    q.submit([e.finish()]);
+    d.poll(PollType::wait_indefinitely())?;
+    Ok(())
+}
