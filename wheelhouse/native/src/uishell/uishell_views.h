@@ -38,6 +38,7 @@ WH_VIEW_UI_FUNCTION_DEF(scroll_region_fixture);
 WH_VIEW_UI_FUNCTION_DEF(table);
 WH_VIEW_UI_FUNCTION_DEF(rich_text);
 internal B32 uishell_rt_view_is_conversation(RD_ViewAddress view);
+internal B32 uishell_terminal_view_background(RD_ViewState *vs, Vec4F32 *color);
 WH_VIEW_UI_FUNCTION_DEF(sessions);
 WH_VIEW_UI_FUNCTION_DEF(binary);
 WH_VIEW_UI_FUNCTION_DEF(placeholder);
