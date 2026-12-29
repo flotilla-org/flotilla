@@ -20,9 +20,13 @@ use flotilla_resources::{
     unreadable::UnreadableRecord,
 };
 use flotilla_schema::{
-    engine, read::EngineRead, reads::carry, Address, Identity, IndexQuery, Kind, KindCode, ReadError as Unread, Ref, Timestamp,
+    engine,
+    read::{DatumOf, EngineRead, HeldRecord, Record},
+    reads::carry,
+    Address, Identity, IndexQuery, Kind, KindCode, ReadError as Unread, Ref, Text, Timestamp,
 };
 use flotilla_state_machines::{
+    attempt::Failure,
     edge_event,
     machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleLabel, LifecycleState, VanishCause},
     Cause, Resource,
@@ -659,21 +663,74 @@ where
     K::Request: Clone,
 {
     let state = found.value.state().clone();
-    let judgement = match judge::<K>(&state) {
-        Judgement::Lost { .. } => {
-            let identity = Identity { kind: Resource::<Lifecycle<K>>::CODE, name: found.name.clone(), home: found.home.to_string() };
-            Judgement::Lost { reason: read.history(&identity, lost_reason::<K>)? }
-        }
-        judgement => judgement,
-    };
+    let identity = || Identity { kind: Resource::<Lifecycle<K>>::CODE, name: found.name.clone(), home: found.home.to_string() };
     Ok(View {
-        judgement,
+        judgement: judgement_of::<K>(read, &state, identity)?,
         created: found.created_at.to_datetime(),
         name: found.name,
         home: found.home.to_string(),
         request: found.value.spec().clone(),
         since: found.value.since(),
         state,
+    })
+}
+
+/// The judgement of `state`, that of the resource `identity` names, with why it was lost.
+fn judgement_of<K: LifecycleKind>(
+    read: &Reading,
+    state: &LifecycleState,
+    identity: impl FnOnce() -> Identity,
+) -> Result<Judgement, ReadError> {
+    Ok(match judge::<K>(state) {
+        Judgement::Lost { .. } => Judgement::Lost { reason: read.history(&identity(), lost_reason::<K>)? },
+        judgement => judgement,
+    })
+}
+
+/// The judgement of `held`, a `K` read in place, as its [`View`] carries it.
+pub(crate) fn judgement_in_place<K: LiveKind>(read: &Reading, held: &Record<K::Request, impl HeldRecord>) -> Result<Judgement, ReadError> {
+    judgement_of::<K>(read, &state_in_place::<K>(held)?, || held.identity())
+}
+
+/// The state of `held`, a `K`, from its columns alone.
+fn state_in_place<K: LiveKind>(held: &Record<K::Request, impl HeldRecord>) -> Result<LifecycleState, Unread> {
+    let lacking = |field| Unread::Unreadable { record: held.identity(), field };
+    let cause = |of: DatumOf<LifecycleState, Cause>| {
+        let category = held.datum(K::STATE, of.then(Cause::CATEGORY))?.ok_or_else(|| lacking("category"))?;
+        let detail = held.datum(K::STATE, of.then(Cause::DETAIL))?.ok_or_else(|| lacking("detail"))?;
+        Ok::<_, Unread>(Cause::new(category, detail))
+    };
+    let last_failure = LifecycleState::LAST_FAILURE;
+    Ok(match held.get(K::STATE)? {
+        LifecycleLabel::Requested => LifecycleState::Requested {
+            failures: held.datum(K::STATE, LifecycleState::FAILURES)?.ok_or_else(|| lacking("failures"))?,
+            last_failure: match held.datum(K::STATE, last_failure.then(Failure::AT))? {
+                Some(at) => Some(Failure {
+                    at,
+                    cause: cause(last_failure.then(Failure::CAUSE))?,
+                    retryable: held.datum(K::STATE, last_failure.then(Failure::RETRYABLE))?.ok_or_else(|| lacking("retryable"))?,
+                }),
+                None => None,
+            },
+        },
+        LifecycleLabel::Realised => LifecycleState::Realised {
+            identity: held.datum(K::STATE, LifecycleState::IDENTITY)?.ok_or_else(|| lacking("identity"))?.into(),
+        },
+        LifecycleLabel::Releasing => {
+            LifecycleState::Releasing { identity: held.datum(K::STATE, LifecycleState::IDENTITY)?.map(Text::from) }
+        }
+        LifecycleLabel::Gone => {
+            let ending = held.datum(K::STATE, LifecycleState::ENDING)?.ok_or_else(|| lacking("ending"))?;
+            let reason = held.datum(K::STATE, LifecycleState::ENDING.then_in(Ending::REASON))?;
+            let ending = match reason {
+                Some(reason) => Ending::Failed { reason: reason.into() },
+                None if ending == Ending::RELEASED => Ending::Released,
+                None if ending == Ending::LOST => Ending::Lost,
+                None => return Err(lacking("reason")),
+            };
+            LifecycleState::Gone { ending }
+        }
+        LifecycleLabel::GaveUp => LifecycleState::GaveUp { cause: cause(LifecycleState::CAUSE)? },
     })
 }
 

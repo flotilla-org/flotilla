@@ -307,6 +307,22 @@ impl VesselRecords for EngineVessels {
             .map_err(|error| format!("engine Vessel/{name}: {error}"))
     }
 
+    fn convoy_of(&self, name: &str) -> Result<Option<String>, String> {
+        let here = self.home();
+        self.reads
+            .read(|read| {
+                let mut found = None;
+                for held in read.in_place().named::<VesselSpec>(name)? {
+                    let held = held?;
+                    if found.is_none() || held.home() == here {
+                        found = Some(held.get(VesselSpec::CONVOY)?.name.to_owned());
+                    }
+                }
+                Ok(found)
+            })
+            .map_err(|error| format!("engine Vessel/{name}: {error}"))
+    }
+
     /// Read by the `by_launch` index, once for each home's launch `convoy`, a work's launches
     /// together. Where no home holds a launch of that name (it is gone, or only named by its vessels'
     /// references), its vessels are found by a scan, so the launches it leaves behind are still read.

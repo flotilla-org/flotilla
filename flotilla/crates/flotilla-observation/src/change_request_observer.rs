@@ -1723,13 +1723,13 @@ mod tests {
 
         // Another checkout's change reads nothing; this one's, still live, keeps it.
         let changed = |name: &str| [RecordChange::Changed { name: name.into(), home: "node".into() }];
-        assert!(!refresher.recheck_holding(&mut demands, &changed("other#1")).await);
+        assert!(refresher.recheck_holding(&mut demands, &changed("other#1")).await.is_empty());
         assert_eq!(reads.0.reads(), 1);
-        assert!(!refresher.recheck_holding(&mut demands, &changed("co#1")).await);
+        assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await.is_empty());
         assert_eq!(reads.0.reads(), 2);
 
         reads.0.set("co#1", &launch, LifecycleReading::Released);
-        assert!(refresher.recheck_holding(&mut demands, &changed("co#1")).await, "its last checkout was released");
+        assert_eq!(refresher.recheck_holding(&mut demands, &changed("co#1")).await, [launch.clone()], "its last checkout was released");
         refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert!(demanded(&demands).is_empty(), "the release ended the demand: {demands:?}");
         assert_eq!(refresher.active_demands().await, 0);

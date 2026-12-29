@@ -18,7 +18,7 @@ use flotilla_resources::{
     held_joins::HeldJoins,
     lifecycle_reads::{LifecycleReads, ProvisioningKind, RecordChange},
     terminal_records::{
-        TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal,
+        TerminalLaunchRequest, TerminalObservations, TerminalProgram, TerminalRecord, TerminalRecords, TerminalRenewal, TerminalStart,
     },
     vessel_records::{VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     workflow_template::{CrewSource, CrewSpec, Selector, VesselRequirement},
@@ -71,8 +71,7 @@ fn session(vessel: &str, role: &str, reading: LifecycleReading) -> TerminalRecor
         role: role.into(),
         pool: "cleat".into(),
         cwd: "/work".into(),
-        env: BTreeMap::new(),
-        source: TerminalLaunchSource::Tool { command: "true".into() },
+        program: TerminalProgram::Tool { command: "true".into() },
         requested_at: at(110),
         since: at(111),
         reading,
@@ -235,6 +234,9 @@ impl TerminalRecords for Terminals {
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<TerminalRecord>, String> {
         let home = home.unwrap_or(HERE);
         Ok(self.records().into_iter().find(|record| record.name == name && record.home == home))
+    }
+    fn start(&self, _launch: &str, _home: Option<&str>) -> Result<Option<TerminalStart>, String> {
+        Err("not started here".into())
     }
     fn named(&self, name: &str) -> Result<Vec<TerminalRecord>, String> {
         let named = self.records().into_iter().filter(|record| record.name == name || record.session_name() == name);

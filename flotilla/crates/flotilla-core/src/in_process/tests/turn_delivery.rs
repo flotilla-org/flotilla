@@ -42,7 +42,8 @@ async fn fresh_turn_stores_intent_independently_of_boot_brief() {
     // The session's next launch boots with the same brief; the turn is not written into it.
     let relaunched = terminals.record("resume-staging-session");
     assert_ne!(relaunched.name, exited.name);
-    assert_eq!(relaunched.source, exited.source);
+    assert_eq!(relaunched.program, exited.program);
+    assert_eq!(probe.engine.terminals.start(&relaunched.name), probe.engine.terminals.start(&exited.name));
     let messages = crew_messages(&daemon, "flotilla").await;
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].spec.body, "fresh turn");

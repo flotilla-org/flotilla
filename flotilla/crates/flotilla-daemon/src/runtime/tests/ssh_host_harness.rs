@@ -495,7 +495,7 @@ impl SshHostRuntime {
     async fn launch(&self) -> Result<LaunchedSession, String> {
         let SshHostRuntime { state, pool, agents, vessel, spec, .. } = self;
         let before = pool.ensured.lock().await.len();
-        let launched = TerminalControllerRuntime { state: Arc::clone(state) }.ensure_session(&requested(spec), &[]).await;
+        let launched = TerminalControllerRuntime { state: Arc::clone(state) }.ensure_session(&requested(spec), &starting(spec), &[]).await;
         let ensured = pool.ensured.lock().await;
         if let Err(error) = launched {
             assert_eq!(ensured.len(), before, "a refused launch started a session");

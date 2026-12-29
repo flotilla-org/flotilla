@@ -382,7 +382,7 @@ mod tests {
     use super::*;
     use crate::{
         feeder_records::FeederRecord,
-        terminal_records::{TerminalLaunchSource, TerminalRecord, PROCESS_EXITED},
+        terminal_records::{TerminalProgram, TerminalRecord, PROCESS_EXITED},
         ConvoyPhase,
     };
 
@@ -431,8 +431,7 @@ mod tests {
             role: "coder".into(),
             pool: "cleat".into(),
             cwd: "/work".into(),
-            env: BTreeMap::new(),
-            source: TerminalLaunchSource::Tool { command: "true".into() },
+            program: TerminalProgram::Tool { command: "true".into() },
             requested_at: at(10),
             since: at(30),
             reading,
@@ -447,12 +446,7 @@ mod tests {
     fn an_exited_or_lost_wanted_agent_interrupts_a_ready_vessel() {
         let ready = record("kiwi", LifecycleReading::Ready { identity: "env-c-work-2".into() });
         let mut exited = terminal(LifecycleReading::Lost { reason: Some(format!("{PROCESS_EXITED}: 0")) });
-        exited.source = TerminalLaunchSource::Agent {
-            capability: "code".into(),
-            adapter: None,
-            model: None,
-            brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
-        };
+        exited.program = TerminalProgram::Agent { capability: "code".into(), adapter: None, model: None };
         let mut lost = exited.clone();
         lost.reading = LifecycleReading::Lost { reason: Some("its pool no longer has it".into()) };
         let running = terminal(LifecycleReading::Ready { identity: "pool-1".into() });

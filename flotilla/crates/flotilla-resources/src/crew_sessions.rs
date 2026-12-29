@@ -235,14 +235,6 @@ impl CrewLaunch {
         of_record!(self, record => record.agent_session.as_deref())
     }
 
-    /// The brief its agent starts with; none for a tool's.
-    pub fn brief(&self) -> Option<&TerminalBrief> {
-        match &self.0 {
-            Record::Terminal(record) => record.brief(),
-            Record::Feeder(record) => Some(&record.brief),
-        }
-    }
-
     /// The build parallelism it was given, as limits, where it was given its own.
     pub fn limits(&self) -> Option<ConfiguredResourceLimits> {
         self.terminal()?.limits()
@@ -568,6 +560,16 @@ pub fn launches_named(reads: &dyn LifecycleReads, name: &str) -> Result<Vec<Crew
     sources(reads)?.launches(|terminals| terminals.named(name), |feeders| feeders.named(name))
 }
 
+/// The vessel launches those [`launches_named`] reads are held for.
+pub fn vessels_of(reads: &dyn LifecycleReads, name: &str) -> Result<BTreeSet<String>, String> {
+    let sources = sources(reads)?;
+    let mut vessels: BTreeSet<String> = sources.terminals.vessels_of(name)?.into_iter().collect();
+    if let Some(feeders) = sources.feeders {
+        vessels.extend(feeders.named(name)?.into_iter().map(|record| record.vessel));
+    }
+    Ok(vessels)
+}
+
 /// This home's launches that have not ended and can be read.
 pub fn live_launches(reads: &dyn LifecycleReads) -> Result<Vec<CrewLaunch>, String> {
     sources(reads)?.launches(|terminals| terminals.live(), |feeders| feeders.live())
@@ -866,8 +868,7 @@ pub(crate) fn sample(reading: LifecycleReading) -> CrewSession {
         role: "coder".into(),
         pool: "cleat".into(),
         cwd: "/work".into(),
-        env: BTreeMap::new(),
-        source: crate::terminal_records::TerminalLaunchSource::Tool { command: "true".into() },
+        program: crate::terminal_records::TerminalProgram::Tool { command: "true".into() },
         requested_at: crate::clock::fixed(),
         since: crate::clock::fixed(),
         reading,

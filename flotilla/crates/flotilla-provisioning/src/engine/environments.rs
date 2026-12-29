@@ -11,7 +11,7 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_schema::{Frozen, Identity, Kind, Ref, Text, Timestamp};
+use flotilla_schema::{read::EngineRead, Frozen, Identity, Kind, Ref, Text, Timestamp};
 use flotilla_state_machines::Resource;
 
 use super::{
@@ -348,6 +348,23 @@ impl EnvironmentRecords for EngineEnvironments {
     fn archived(&self, name: &str) -> Result<bool, String> {
         let identity = Identity { kind: <Resource<Environment> as Kind>::CODE, name: name.to_owned(), home: self.home().to_owned() };
         self.reads.read(|read| read.archived(&identity)).map_err(|error| format!("engine Environment/{name}'s archive: {error}"))
+    }
+
+    fn vessel_of(&self, name: &str) -> Result<Option<String>, String> {
+        let here = self.home();
+        self.reads
+            .read(|read| {
+                let mut found = None;
+                for held in read.in_place().named::<EnvironmentRequest>(name)? {
+                    let held = held?;
+                    if found.is_none() || held.home() == here {
+                        let holder = held.get(EnvironmentRequest::HOLDER)?;
+                        found = Some(holder.and_then(|holder| Holder::vessel_in(holder.as_str())).map(str::to_owned));
+                    }
+                }
+                Ok(found.flatten())
+            })
+            .map_err(|error| format!("engine Environment/{name}: {error}"))
     }
 
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String> {

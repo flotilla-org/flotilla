@@ -24,7 +24,7 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy_reads,
     lifecycle_reads::{LifecycleReads, TerminalsOnly},
-    terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
+    terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalProgram, TerminalRecord, TerminalStart},
     vessel_reads,
     vessel_records::{launched, work_of, VesselRecord},
     FulfilmentKind, Host, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalCrewContext, TerminalOccupancy,
@@ -373,17 +373,27 @@ pub(super) fn terminal_liveness(agent: bool, liveness: TerminalSessionLiveness) 
 }
 
 impl TerminalControllerRuntime {
+    /// What `launch` starts with.
+    fn start_of(&self, launch: &TerminalRecord) -> Result<TerminalStart, String> {
+        let start = self.state.daemon.lifecycle_reads().terminals(TerminalsOnly::LAUNCH)?.start(&launch.name, Some(&launch.home))?;
+        start.ok_or_else(|| format!("terminal session {} is not held here", launch.name))
+    }
+
     async fn brief_ready_for(&self, launch: &TerminalRecord) -> Result<bool, String> {
-        let Some(brief) = launch.brief() else { return Ok(true) };
+        if !launch.is_agent() {
+            return Ok(true);
+        }
+        let Some(brief) = self.start_of(launch)?.brief else { return Ok(true) };
         let Some(digest) = &brief.artifact_digest else { return Ok(true) };
         let store = self.state.blob_store.as_ref().ok_or("brief blob store unavailable")?;
         Ok(store.get(&BlobDigest::parse(digest)?).await?.is_some())
     }
 
-    /// Starts `launch`: the crew's id is its launch name (#3108).
+    /// Starts `launch` with `start`: the crew's id is its launch name (#3108).
     pub(super) async fn ensure_session(
         &self,
         launch: &TerminalRecord,
+        start: &TerminalStart,
         tags: &[flotilla_terminal::TerminalSessionTag],
     ) -> Result<TerminalLaunched, String> {
         let name = launch.session_name();
@@ -451,14 +461,15 @@ impl TerminalControllerRuntime {
         // harness homes produced, with the wrapper directories a declared
         // `PATH` names. No other declared variable joins it.
         let mut bound_material = credential_env.clone();
-        bound_material.extend(launch.env.get("PATH").map(|path| ("PATH".to_string(), path.clone())));
-        let mut declared_env = launch.env.clone();
+        bound_material.extend(start.env.get("PATH").map(|path| ("PATH".to_string(), path.clone())));
+        let mut declared_env = start.env.clone();
         declared_env.extend(credential_env);
         credential_env = declared_env.into_iter().collect();
         place_environment(&self.state, &launch.environment, vessel.as_deref(), &mut credential_env).await;
-        let (command, mut env, crew) = match &launch.source {
-            TerminalLaunchSource::Tool { command } => (command.clone(), credential_env.clone(), None),
-            TerminalLaunchSource::Agent { brief, .. } => {
+        let (command, mut env, crew) = match &launch.program {
+            TerminalProgram::Tool { command } => (command.clone(), credential_env.clone(), None),
+            TerminalProgram::Agent { .. } => {
+                let brief = start.brief.as_ref().ok_or_else(|| format!("agent session {} has no brief", launch.name))?;
                 let context = &self.crew_context(launch)?;
                 let mut materialized_brief = brief.clone();
                 materialized_brief.content = brief_body(&self.state, brief).await?;
@@ -856,8 +867,8 @@ impl TerminalControllerRuntime {
         pool.kill_session(session_id).await
     }
 
-    pub(super) async fn cleanup_session_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
-        let Some(brief) = launch.brief() else { return Ok(()) };
+    pub(super) async fn cleanup_session_artifacts(&self, launch: &TerminalRecord, start: &TerminalStart) -> Result<(), String> {
+        let Some(brief) = &start.brief else { return Ok(()) };
         let requirement = requirement_of(launch)?;
         let adapter = self.session_adapter(launch, &requirement.adapter).await?;
 
@@ -1068,7 +1079,7 @@ impl TerminalProvider for TerminalControllerRuntime {
         self.make_agent_session(launch).await.map_err(LaunchFailure::failed)?;
         let started = async {
             let tags = self.launch_tags(launch)?;
-            self.ensure_session(launch, &tags).await
+            self.ensure_session(launch, &self.start_of(launch)?, &tags).await
         };
         match started.await {
             Ok(launched) => Ok(launched),
@@ -1134,7 +1145,7 @@ impl TerminalProvider for TerminalControllerRuntime {
     }
 
     async fn cleanup_artifacts(&self, launch: &TerminalRecord) -> Result<(), String> {
-        self.cleanup_session_artifacts(launch).await
+        self.cleanup_session_artifacts(launch, &self.start_of(launch)?).await
     }
 
     async fn pool_sessions(&self, launch: &TerminalRecord) -> Result<Vec<String>, String> {
