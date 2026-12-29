@@ -289,7 +289,8 @@ impl World {
     }
 
     /// Whoever can settles what `keeper` finds unsettled, one thing after another: two settlements
-    /// made without one another can disagree. If `best`, whoever leaves the least unsettled does.
+    /// made without one another can disagree. If `best`, it is the first whose settlement leaves less
+    /// unsettled, if there is one.
     fn settle(&self, keeper: &Memory, best: bool) -> Vec<Signed> {
         let mut settlements = Vec::new();
         let mut trying = Keeper::open(keeper.store().clone()).expect("what it kept");
@@ -327,11 +328,14 @@ impl World {
             let by = who.flat_map(|(person, devices)| devices.iter().map(move |device| (person, device.as_str())));
             let mut drafts = by.flat_map(|by| recoveries.iter().map(move |recovery| (by, *recovery))).filter_map(|(by, of)| draft(by, of));
             let signed = if best {
-                drafts.min_by_key(|signed| {
+                let left = |signed: &Signed| {
                     let mut after = Keeper::open(keeper.store().clone()).expect("what it kept");
                     after.receive(vec![signed.clone()]).expect("memory");
                     after.unsettled(&self.fleet).count()
-                })
+                };
+                let before = keeper.unsettled(&self.fleet).count();
+                let drafts: Vec<_> = drafts.collect();
+                drafts.iter().find(|signed| left(signed) < before).or(drafts.first()).cloned()
             } else {
                 drafts.next()
             };
@@ -371,7 +375,7 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
     while !keepers.iter().all(settled) && rounds < 6 {
         rounds += 1;
         for at in 0..keepers.len() {
-            let settlements = world.settle(&keepers[at], rounds > 2);
+            let settlements = world.settle(&keepers[at], rounds == 3 && at == 0);
             for keeper in &mut keepers {
                 keeper.receive(settlements.clone()).expect("memory");
             }
@@ -387,7 +391,7 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         let mut changes = keeper.roster_changes(&world.fleet);
         let removed = changes.any(|(_, change, _)| matches!(&change.action, RosterAction::RemovePerson { person } if person == founder));
         // Someone the founder's lost device added can have settled that it did remove the founder.
-        // Those two can't close that. Someone else may have, in the rounds that try everyone.
+        // Those two can't close that. Someone else may have, in the round that tries everyone.
         let changes: BTreeMap<_, _> = keeper.roster_changes(&world.fleet).map(|(id, change, _)| (id, change)).collect();
         let follows_removal = |change: &RosterChange| {
             let (mut seen, mut next) = (BTreeSet::new(), change.after.iter().collect::<Vec<_>>());

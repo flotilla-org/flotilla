@@ -573,6 +573,8 @@ impl<S: Store> Keeper<S> {
             });
             disputed.map_or(Refusal::NotThere, Refusal::WhichRecovery)
         })?;
+        // Before saying what else to choose: no choice helps a device that can't sign.
+        roster.check_listed(by)?;
         let start = path.last().expect("a first change").place;
         let present = list.devices(start, None).present;
         let passed_over = DeviceList::passed_over(path);

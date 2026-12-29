@@ -273,13 +273,17 @@ impl Roster {
         }
     }
 
+    /// Whether `author`'s device is on their list as this keeper has it.
+    pub fn check_listed(&self, author: &Author) -> Result<(), Refusal> {
+        let listed = self.view.starts.get(&author.person).is_some_and(|(_, devices)| devices.contains_key(&author.device));
+        if listed { Ok(()) } else { Err(Refusal::NoLongerListed(author.device.clone())) }
+    }
+
     /// Whether this keeper's own view makes `node` a mistake to sign: what its author would want
     /// to be told, though two keepers may differ on it.
     pub fn check_draft(&self, node: &RosterNode) -> Result<(), Refusal> {
         let author = node.author();
-        if !self.view.starts.get(&author.person).is_some_and(|(_, devices)| devices.contains_key(&author.device)) {
-            return Err(Refusal::NoLongerListed(author.device.clone()));
-        }
+        self.check_listed(author)?;
         // A settlement can be what shows that its author is here, so that is only tried out.
         if node.settles().is_none() && !self.view.people.contains_key(&author.person) {
             return Err(Refusal::NoLongerInTheFleet(author.person.clone()));

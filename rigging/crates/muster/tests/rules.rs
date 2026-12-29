@@ -1617,6 +1617,26 @@ mod flows {
         }
     }
 
+    /// anna can choose better. A device that can't sign is told that instead.
+    #[test]
+    fn a_device_that_cannot_sign_is_not_told_what_to_choose() {
+        let mut keeper = common::keeper();
+        let anna = person(&mut keeper, "anna");
+        let lab = fleet(&mut keeper, "lab", &anna, "anna", "anna");
+        let robert = person(&mut keeper, "kiwi");
+        add_device(&mut keeper, &robert, "kiwi", "tablet");
+        let joined = add_person(&mut keeper, &lab, (&anna, "anna"), (&robert, "tablet"), "robert");
+        let rename = RosterAction::RenamePerson { person: anna.clone(), name: name("ann") };
+        let rename = roster_change(&keeper, &lab, &robert, "kiwi", rename).expect("a draft");
+        let rename = keep(&mut keeper, rename);
+        remove_device(&mut keeper, &robert, "kiwi", "tablet");
+        let choices = Choices { keep: [rename].into(), end: [joined].into(), ..Choices::default() };
+        let draft = |by| choose(&keeper, &lab, by, &robert, &choices).expect_err("the rename rests on the adding");
+        assert!(matches!(draft((&anna, "anna")), Refusal::KeepsAlso { .. }));
+        assert_eq!(draft((&robert, "tablet")), Refusal::NoLongerListed(key("tablet")));
+        assert_eq!(draft((&anna, "never hers")), Refusal::NoLongerListed(key("never hers")));
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {
