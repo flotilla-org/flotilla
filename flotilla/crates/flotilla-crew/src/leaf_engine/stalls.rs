@@ -2771,7 +2771,8 @@ impl super::LeafSubscriptionTable {
 
     /// Raises the one attention about the stall `condition` of `convoy`, saying `reason`, to
     /// `person`, a principal, or without one to the convoy's dispatching principal. Raised again
-    /// for another reason it is replaced, and once acknowledged it waits for the next stall.
+    /// for another reason it is replaced, and once acknowledged it waits for the next stall. A convoy
+    /// that ended since `convoy` was read has no stall to tell of.
     pub(super) async fn tell_person(
         &self,
         namespace: &str,
@@ -2780,8 +2781,16 @@ impl super::LeafSubscriptionTable {
         person: Option<&str>,
         reason: String,
     ) -> Result<(), String> {
+        if self.has_ended(convoy.name())? {
+            return Ok(());
+        }
         let fact = Fact::Stalled { convoy: convoy.name().to_owned(), role: told_role(condition), person: person.map(str::to_owned) };
         self.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, condition.began_at)).await
+    }
+
+    /// Whether convoy `name` is over, read now.
+    fn has_ended(&self, name: &str) -> Result<bool, String> {
+        Ok(convoy_reads::is_over(self.inner.lifecycle_reads.as_ref(), name)?.unwrap_or(false))
     }
 
     /// Whether [`Self::person_told`] holds a stall about `condition`'s seat.

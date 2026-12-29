@@ -351,6 +351,9 @@ impl MessagePrimitives {
             Fact::AccountLimit { role, .. } => {
                 Cause::AccountLimit { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
+            Fact::ConversationEndLost { role, .. } => {
+                Cause::ConversationEndLost { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+            }
         };
         Ok((cause, inbox))
     }
@@ -364,14 +367,28 @@ impl MessagePrimitives {
     }
 
     /// Sends attention `spec` in place of `replaced`, the open ones homed here that it says again.
-    pub(crate) async fn send_replacing(&self, mut spec: MessageSpec, replaced: &[Resource<Message>]) -> Result<(), String> {
+    /// One that says a convoy is stalled holds only `while_open`, that launch: none is sent once it
+    /// has ended.
+    pub(crate) async fn send_replacing(
+        &self,
+        mut spec: MessageSpec,
+        replaced: &[Resource<Message>],
+        while_open: Option<&str>,
+    ) -> Result<(), String> {
         if let Some(older) = replaced.first() {
             // The supersede gate asks that the sender saw the message it replaces, at its version.
             let reference = MessageRef::new(older.name(), self.home.clone());
             self.world.update(|world| world.sent.put_at(&sent(&reference), (), Version(older.version().0)));
             spec.supersedes = Some(reference);
         }
-        let id = self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?;
+        let id = match while_open {
+            Some(launch) => {
+                let admitted = self.inbox.enqueue_while_open(spec, launch.to_owned()).await.map_err(|error| error.to_string())?;
+                let Some(id) = admitted else { return Ok(()) };
+                id
+            }
+            None => self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?,
+        };
         for older in replaced {
             self.supersede(older.name(), &id, false).await;
         }
@@ -432,7 +449,11 @@ impl Attentions for MessagePrimitives {
         let (cause, inbox) = self.cause(namespace, &roles, attention).await?;
         let spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
         let replaced: Vec<_> = open.into_iter().filter(|held| held.home == self.home).map(|held| held.message).collect();
-        self.send_replacing(spec, &replaced).await
+        let while_open = match &attention.fact {
+            Fact::Stalled { convoy, .. } => Some(convoy.as_str()),
+            _ => None,
+        };
+        self.send_replacing(spec, &replaced, while_open).await
     }
 
     async fn clear(&self, namespace: &str, sender: Sender, subject: &Subject) -> Result<(), String> {
