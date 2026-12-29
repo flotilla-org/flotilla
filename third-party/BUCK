@@ -2478,6 +2478,58 @@ third_party.rust_library(
     visibility = [],
 )
 
+alias(
+    name = "bip39",
+    actual = ":bip39-2",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "bip39-2.2.2.crate",
+    sha256 = "90dbd31c98227229239363921e60fcf5e558e43ec69094d46fc4996f08d1d5bc",
+    size_bytes = 106823,
+    strip_prefix = "bip39-2.2.2",
+    urls = ["https://static.crates.io/crates/bip39/2.2.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "bip39-2",
+    srcs = [":bip39-2.2.2.crate"],
+    crate = "bip39",
+    crate_root = "bip39-2.2.2.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "bip39",
+        "CARGO_CRATE_NAME": "bip39",
+        "CARGO_MANIFEST_DIR": "bip39-2.2.2.crate",
+        "CARGO_PKG_AUTHORS": "Steven Roose <steven@stevenroose.org>",
+        "CARGO_PKG_DESCRIPTION": "Library for BIP-39 Bitcoin mnemonic codes",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/rust-bitcoin/rust-bip39/",
+        "CARGO_PKG_NAME": "bip39",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rust-bitcoin/rust-bip39/",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "2.2.2",
+        "CARGO_PKG_VERSION_MAJOR": "2",
+        "CARGO_PKG_VERSION_MINOR": "2",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["zeroize"],
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":bitcoin_hashes-0.14",
+        ":zeroize-1",
+    ],
+)
+
 http_archive(
     name = "bit-set-0.8.0.crate",
     sha256 = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3",
@@ -2642,6 +2694,50 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     features = ["std"],
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
+    name = "bitcoin_hashes-0.14.101.crate",
+    sha256 = "bca4c7abb40c8817d77403c880988cfd484f23ab2365726afb2f798363e2c4a2",
+    size_bytes = 50890,
+    strip_prefix = "bitcoin_hashes-0.14.101",
+    urls = ["https://static.crates.io/crates/bitcoin_hashes/0.14.101/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "bitcoin_hashes-0.14",
+    srcs = [":bitcoin_hashes-0.14.101.crate"],
+    crate = "bitcoin_hashes",
+    crate_root = "bitcoin_hashes-0.14.101.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "bitcoin_hashes",
+        "CARGO_CRATE_NAME": "bitcoin_hashes",
+        "CARGO_MANIFEST_DIR": "bitcoin_hashes-0.14.101.crate",
+        "CARGO_PKG_AUTHORS": "Andrew Poelstra <apoelstra@wpsoftware.net>",
+        "CARGO_PKG_DESCRIPTION": "Hash functions used by the rust-bitcoin eccosystem",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "bitcoin_hashes",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rust-bitcoin/rust-bitcoin",
+        "CARGO_PKG_RUST_VERSION": "1.60.0",
+        "CARGO_PKG_VERSION": "0.14.101",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "14",
+        "CARGO_PKG_VERSION_PATCH": "101",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    named_deps = {
+        "hex": ":hex-conservative-0.2",
+    },
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
@@ -10068,7 +10164,9 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
-        "wasm32": dict(),
+        "wasm32": dict(
+            features = ["custom"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11621,6 +11719,48 @@ third_party.rust_library(
     visibility = [],
 )
 
+http_archive(
+    name = "hex-conservative-0.2.3.crate",
+    sha256 = "db3fef046dca3ca91ee1408a8c1b80ab777e80a4d308d1bf4e7adb3fcb047e08",
+    size_bytes = 24498,
+    strip_prefix = "hex-conservative-0.2.3",
+    urls = ["https://static.crates.io/crates/hex-conservative/0.2.3/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "hex-conservative-0.2",
+    srcs = [":hex-conservative-0.2.3.crate"],
+    crate = "hex_conservative",
+    crate_root = "hex-conservative-0.2.3.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "hex_conservative",
+        "CARGO_CRATE_NAME": "hex_conservative",
+        "CARGO_MANIFEST_DIR": "hex-conservative-0.2.3.crate",
+        "CARGO_PKG_AUTHORS": "Martin Habovštiak <martin.habovstiak@gmail.com>:Andrew Poelstra <apoelstra@wpsoftware.net>",
+        "CARGO_PKG_DESCRIPTION": "A hex encoding and decoding crate with a conservative MSRV and dependency policy.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "hex-conservative",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/rust-bitcoin/hex-conservative",
+        "CARGO_PKG_RUST_VERSION": "1.56.1",
+        "CARGO_PKG_VERSION": "0.2.3",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "2",
+        "CARGO_PKG_VERSION_PATCH": "3",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":arrayvec-0.7"],
+)
+
 alias(
     name = "hickory-proto",
     actual = ":hickory-proto-0.25",
@@ -11682,6 +11822,12 @@ third_party.rust_library(
         ":tracing-0.1",
         ":url-2",
     ],
+)
+
+alias(
+    name = "hkdf",
+    actual = ":hkdf-0.12",
+    visibility = ["PUBLIC"],
 )
 
 http_archive(
