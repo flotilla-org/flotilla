@@ -787,21 +787,48 @@ mod flows {
     /// james sides with the thief, but it is the settled side that removed james.
     #[test]
     fn nobody_removed_reopens_a_dispute_by_siding_with_the_thief() {
-        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        for removed_first in [true, false] {
+            let Lab { mut keeper, robert, james, lab, joined } = lab();
+            let sam = person(&mut keeper, "sam");
+            add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+            let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+            let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+            let stolen = keep(&mut keeper, stolen);
+            let real = keep(&mut keeper, real);
+            settle(&mut keeper, &lab, (&sam, "sam"), &robert, Some(&real));
+            let remove = roster_change(&keeper, &lab, &robert, "laptop", RosterAction::RemovePerson { person: james.clone() });
+            let side = RosterAction::Settle { person: robert.clone(), heads: [stolen].into() };
+            let side = raw_roster(&lab, &[&joined], &james, "studio", side);
+            let mut both = vec![remove.expect("a draft"), side];
+            if !removed_first {
+                both.reverse();
+            }
+            both.into_iter().for_each(|change| _ = keep(&mut keeper, change));
+            assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+            assert_eq!(keeper.member(&lab, &james), None);
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+        }
+    }
+
+    /// The laptop removes james, whose settlement is for the laptop's side but leaves robert out.
+    #[test]
+    fn a_side_can_remove_someone_who_settled_for_it() {
+        let mut keeper = common::keeper();
         let sam = person(&mut keeper, "sam");
-        add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
-        let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        let lab = fleet(&mut keeper, "lab", &sam, "sam", "sam");
+        let (robert, james) = (person(&mut keeper, "kiwi"), person(&mut keeper, "studio"));
+        let joined = add_person(&mut keeper, &lab, (&sam, "sam"), (&james, "studio"), "james");
+        add_person(&mut keeper, &lab, (&sam, "sam"), (&robert, "kiwi"), "robert");
         let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
-        let stolen = keep(&mut keeper, stolen);
+        let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
         let real = keep(&mut keeper, real);
-        settle(&mut keeper, &lab, (&sam, "sam"), &robert, Some(&real));
         let remove = roster_change(&keeper, &lab, &robert, "laptop", RosterAction::RemovePerson { person: james.clone() });
-        keep(&mut keeper, remove.expect("a draft"));
-        let side = RosterAction::Settle { person: robert.clone(), heads: [stolen].into() };
+        keep(&mut keeper, stolen);
+        let side = RosterAction::Settle { person: robert.clone(), heads: [real].into() };
         keep(&mut keeper, raw_roster(&lab, &[&joined], &james, "studio", side));
+        keep(&mut keeper, remove.expect("a draft"));
         assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
         assert_eq!(keeper.member(&lab, &james), None);
-        assert_eq!(keeper.unsettled(&lab).count(), 0);
     }
 
     /// However it came back, and whoever had said before that it was listed.
