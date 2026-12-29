@@ -289,8 +289,8 @@ impl World {
     }
 
     /// Whoever can settles what `keeper` finds unsettled, one thing after another: two settlements
-    /// made without one another can disagree.
-    fn settle(&self, keeper: &Memory) -> Vec<Signed> {
+    /// made without one another can disagree. If `best`, whoever leaves the least unsettled does.
+    fn settle(&self, keeper: &Memory, best: bool) -> Vec<Signed> {
         let mut settlements = Vec::new();
         let mut trying = Keeper::open(keeper.store().clone()).expect("what it kept");
         let unsettled: BTreeSet<_> = keeper.unsettled(&self.fleet).cloned().collect();
@@ -303,34 +303,38 @@ impl World {
                 Unsettled::Recovery { person, recoveries } => (person, recoveries.iter().map(Some).collect()),
                 Unsettled::GoneDevice { person, .. } => (person, vec![None]),
             };
-            let signed = self.people.iter().zip(&self.devices).filter(|(person, _)| recoveries[0].is_none() || *person != about).find_map(
-                |(person, devices)| {
-                    // On one of the recoveries, whoever settles may turn out to have been removed.
-                    devices.iter().flat_map(|device| recoveries.iter().map(move |recovery| (device, *recovery))).find_map(
-                        |(device, recovery)| {
-                            let choose = |keep: BTreeSet<ChangeId>, end: BTreeSet<ChangeId>| {
-                                let choices = Choices { recovery: recovery.cloned(), keep, end };
-                                choose(keeper, &self.fleet, (person, device), about, &choices)
-                            };
-                            let set = |ids: Vec<ChangeId>| ids.into_iter().collect::<BTreeSet<_>>();
-                            let none = BTreeSet::new;
-                            // Each refusal says what can be named to be kept, or ended.
-                            match choose(none(), none()) {
-                                Err(Refusal::KeepsAlso { left_out, kept }) => {
-                                    choose(set(left_out), none()).or_else(|_| choose(none(), set(kept))).ok()
-                                }
-                                Err(Refusal::SettlesOtherwise(these)) => {
-                                    choose(set(these.clone()), none()).or_else(|_| choose(none(), set(these))).ok()
-                                }
-                                // What a device did before it was gone can be what removes whoever
-                                // settles. Then they have to end that.
-                                Err(Refusal::WouldNotCount) => choose(none(), keeper.left_out(&self.fleet, about)).ok(),
-                                settled => settled.ok(),
-                            }
-                        },
-                    )
-                },
-            );
+            let draft = |by: (&PersonId, &str), recovery: Option<&ChangeId>| {
+                let choose = |keep: BTreeSet<ChangeId>, end: BTreeSet<ChangeId>| {
+                    let choices = Choices { recovery: recovery.cloned(), keep, end };
+                    choose(keeper, &self.fleet, by, about, &choices)
+                };
+                let set = |ids: Vec<ChangeId>| ids.into_iter().collect::<BTreeSet<_>>();
+                let none = BTreeSet::new;
+                // Each refusal says what can be named to be kept, or ended.
+                match choose(none(), none()) {
+                    Err(Refusal::KeepsAlso { left_out, kept }) => choose(set(left_out), none()).or_else(|_| choose(none(), set(kept))).ok(),
+                    Err(Refusal::SettlesOtherwise(these)) => {
+                        choose(set(these.clone()), none()).or_else(|_| choose(none(), set(these))).ok()
+                    }
+                    // What a device did before it was gone can be what removes whoever settles. Then
+                    // they have to end that.
+                    Err(Refusal::WouldNotCount) => choose(none(), keeper.left_out(&self.fleet, about)).ok(),
+                    settled => settled.ok(),
+                }
+            };
+            // On one of the recoveries, whoever settles may turn out to have been removed.
+            let who = self.people.iter().zip(&self.devices).filter(|(person, _)| recoveries[0].is_none() || *person != about);
+            let by = who.flat_map(|(person, devices)| devices.iter().map(move |device| (person, device.as_str())));
+            let mut drafts = by.flat_map(|by| recoveries.iter().map(move |recovery| (by, *recovery))).filter_map(|(by, of)| draft(by, of));
+            let signed = if best {
+                drafts.min_by_key(|signed| {
+                    let mut after = Keeper::open(keeper.store().clone()).expect("what it kept");
+                    after.receive(vec![signed.clone()]).expect("memory");
+                    after.unsettled(&self.fleet).count()
+                })
+            } else {
+                drafts.next()
+            };
             if let Some(signed) = signed {
                 trying.receive(vec![signed.clone()]).expect("memory");
                 settlements.push(signed);
@@ -367,7 +371,7 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
     while !keepers.iter().all(settled) && rounds < 6 {
         rounds += 1;
         for at in 0..keepers.len() {
-            let settlements = world.settle(&keepers[at]);
+            let settlements = world.settle(&keepers[at], rounds > 2);
             for keeper in &mut keepers {
                 keeper.receive(settlements.clone()).expect("memory");
             }
@@ -383,7 +387,7 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         let mut changes = keeper.roster_changes(&world.fleet);
         let removed = changes.any(|(_, change, _)| matches!(&change.action, RosterAction::RemovePerson { person } if person == founder));
         // Someone the founder's lost device added can have settled that it did remove the founder.
-        // Those two can't close that, so it can be for someone else to.
+        // Those two can't close that. Someone else may have, in the rounds that try everyone.
         let changes: BTreeMap<_, _> = keeper.roster_changes(&world.fleet).map(|(id, change, _)| (id, change)).collect();
         let follows_removal = |change: &RosterChange| {
             let (mut seen, mut next) = (BTreeSet::new(), change.after.iter().collect::<Vec<_>>());

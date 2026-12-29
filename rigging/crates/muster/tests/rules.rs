@@ -1563,6 +1563,60 @@ mod flows {
         }
     }
 
+    /// tim closed it, by the word of anna's first device. When she replaces that, it is open again. sam
+    /// can close it if the laptop added him before the loss, and anna if james's adding was ended and
+    /// he was added again.
+    #[test]
+    fn replacing_the_first_persons_device_can_reopen_what_a_lost_one_did() {
+        for way in ["sam since", "sam before", "added again"] {
+            let mut keeper = common::keeper();
+            let anna = person(&mut keeper, "anna");
+            for device in ["tablet", "laptop"] {
+                add_device(&mut keeper, &anna, "anna", device);
+            }
+            let lab = fleet(&mut keeper, "lab", &anna, "anna", "anna");
+            let (james, tim, sam) = (person(&mut keeper, "studio"), person(&mut keeper, "tim"), person(&mut keeper, "sam"));
+            add_person(&mut keeper, &lab, (&anna, "anna"), (&tim, "tim"), "tim");
+            if way == "sam before" {
+                add_person(&mut keeper, &lab, (&anna, "laptop"), (&sam, "sam"), "sam");
+            }
+            let added = add_person(&mut keeper, &lab, (&anna, "tablet"), (&james, "studio"), "james");
+            let gone = remove_device(&mut keeper, &anna, "anna", "tablet");
+            let remove = RosterAction::RemovePerson { person: anna.clone() };
+            let removed = keep(&mut keeper, raw_roster(&lab, &[&added], &anna, "tablet", remove));
+            let stands = RosterAction::Settle { person: anna.clone(), heads: [gone].into() };
+            keep(&mut keeper, raw_roster(&lab, &[&removed], &james, "studio", stands));
+            let choices = if way == "added again" {
+                Choices { end: [added, removed].into(), ..Choices::default() }
+            } else {
+                Choices { keep: [added].into(), end: [removed].into(), ..Choices::default() }
+            };
+            let settled = choose(&keeper, &lab, (&tim, "tim"), &anna, &choices).expect("a draft");
+            keep(&mut keeper, settled);
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+            if way == "sam since" {
+                add_person(&mut keeper, &lab, (&anna, "laptop"), (&sam, "sam"), "sam");
+            } else if way == "added again" {
+                add_person(&mut keeper, &lab, (&anna, "laptop"), (&james, "studio"), "james");
+            }
+            remove_device(&mut keeper, &anna, "laptop", "anna");
+            assert!(keeper.unsettled(&lab).next().is_some());
+            for by in [(&anna, "laptop"), (&tim, "tim"), (&james, "studio"), (&sam, "sam"), (&anna, "laptop")] {
+                if let Ok(settled) = settlement(&keeper, &lab, by, &anna, None, &[]) {
+                    keep(&mut keeper, settled);
+                }
+            }
+            let mut late = common::keeper();
+            late.receive(everything(&keeper)).expect("memory");
+            for keeper in [&keeper, &late] {
+                assert_eq!(keeper.unsettled(&lab).next().is_none(), way != "sam since", "{way}");
+            }
+            if way != "sam since" {
+                assert!([&anna, &james, &tim].iter().all(|person| late.member(&lab, person).is_some()));
+            }
+        }
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {

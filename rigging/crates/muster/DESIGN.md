@@ -364,7 +364,7 @@ to by another's, needs a `Settle` about each.
 without going by what came first, and reports what differs. So keepers that have the same changes and
 report nothing agree on the fleet: who is in it, their names and devices, and what counts. (A disputed
 list of someone no longer in the fleet isn't reported, so which of their keys `who` still knows can
-differ.) Four things follow:
+differ.) Five things follow:
 
 - A `Settle` closes a question only if a newcomer could believe whoever made it. If the lost device is
   what added James, his `Settle` about it counts where he was already in, but stays reported until
@@ -379,11 +379,15 @@ differ.) Four things follow:
 - Everyone's place goes back to the first person's. If they are removed and one of their devices is
   gone, a newcomer can't tell whether they or that device added the others. It believes the first
   person over those others, and once they settle, it reports nothing. Keepers that were there stay
-  with the removal and keep reporting it. If a lost device of theirs removes them, and someone it
-  added settles that this stands, those two can't close it between them, even once they agree: a
-  newcomer shows neither in the fleet, and reports it, until someone settles whose place doesn't
-  rest on that device. A fleet that has removed its first person should start a new roster before it
-  takes in new keepers.
+  with the removal and keep reporting it. A fleet that has removed its first person should start a
+  new roster before it takes in new keepers.
+- If a lost device of the first person's removes them, and someone it added settles that this
+  stands, those two can't close it between them, even once they agree. A newcomer shows neither in
+  the fleet, and reports it. Whoever closes it has to be someone another device had added before
+  that, and it is best closed by ending the adding too, then adding them again. If the adding is
+  kept, replacing that other device opens the question again for everyone. Then only someone else
+  can close it whom a device still listed had added before the loss, and if there is nobody, the
+  fleet starts a new roster.
 
 **A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
 shows it back, and only for what it does after that. The device can write that `Settle` itself: it
