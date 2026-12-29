@@ -479,9 +479,9 @@ mod flows {
         assert_eq!((fleet_labels(&keeper, &lab, &robert), keeper.member(&lab, &sam)), (vec!["tablet".to_owned()], None));
         assert!(open(&late) && open(&keeper));
 
-        // sam has seen what james settled, and still says the same.
+        // sam saying it again doesn't settle it: a newcomer has only one side's word for either.
         settle(&mut late, &lab, (&sam, "sam"), &robert, Some(&real));
-        assert!(!open(&late));
+        assert!(open(&late));
     }
 
     /// What a thief's friend says about the list, which counts for nothing, changes none of that.
@@ -796,7 +796,7 @@ mod flows {
             for keeper in [&keeper, &late] {
                 assert_eq!(keeper.member(&lab, &mallory), None);
                 assert!(keeper.member(&lab, &sam).is_some());
-                assert_eq!(keeper.unsettled(&lab).count(), 0);
+                assert_eq!(keeper.unsettled(&lab).count() == 0, by.0 != &sam);
             }
             // It takes naming it, and then it stays.
             settle_keeping(&mut keeper, &lab, by, &robert, None, std::slice::from_ref(&bad));

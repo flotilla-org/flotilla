@@ -148,8 +148,6 @@ pub(crate) struct View {
     /// Changes that settlements about a person left out, each with those settlements, whether or not
     /// they count.
     left_out: BTreeMap<(PersonId, usize), BTreeSet<usize>>,
-    /// Settlements that don't count here, but pick another recovery than the one this keeper goes by.
-    contesting: Places,
     /// All that might count. A settlement here that doesn't count stands against another, and only
     /// one that follows both decides.
     might: Places,
@@ -323,8 +321,18 @@ impl Roster {
     }
 
     /// Works the roster out again, after it or a device list it needs has changed.
+    ///
+    /// It does so twice, and once without going by what came first. Where the two differ, another
+    /// keeper can too, and that is what is unsettled. So keepers that have the same changes, and
+    /// report nothing, have the same answer.
     pub fn work_out(&mut self, lists: &BTreeMap<PersonId, DeviceList>) {
-        self.view = Rules::new(self, lists).view();
+        let mut anywhere = Rules::new(self, lists);
+        let mut here = Rules { by_arrival: true, ..anywhere.clone() };
+        for rules in [&mut anywhere, &mut here] {
+            rules.bar();
+            rules.grant();
+        }
+        self.view = here.view(&anywhere);
         self.seen_listed.add_all(&self.view.by_listed);
         self.seen_agreed.add_all(&self.view.agreed_by_listed);
     }
@@ -361,8 +369,7 @@ impl Roster {
     }
 
     fn undecided(&self, place: usize) -> bool {
-        let open = self.view.might.contains(place) || self.view.contesting.contains(place);
-        self.graph.nodes[place].what.settles().is_some() && open && self.view.standing[place] != Standing::Counts
+        self.graph.nodes[place].what.settles().is_some() && self.view.might.contains(place) && self.view.standing[place] != Standing::Counts
     }
 
     /// What a settlement about `person` by `by` follows, for the changes the person's devices
@@ -380,25 +387,6 @@ impl Roster {
         gone: impl Fn(&Key) -> bool,
         lost: impl Fn(&Key) -> bool,
         choices: &Choices,
-    ) -> Result<Settling, Refusal> {
-        // Following a rival settlement can mean naming all that it left out. If there is no room
-        // for that, the dispute stays reported, but nobody can stop the settling.
-        match self.settlement_with(by, person, &present, &gone, &lost, choices, true) {
-            Err(Refusal::TooMuchToFollow) => self.settlement_with(by, person, &present, &gone, &lost, choices, false),
-            settling => settling,
-        }
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the same as `settlement`, tried twice")]
-    fn settlement_with(
-        &self,
-        by: &Author,
-        person: &PersonId,
-        present: &impl Fn(&Key) -> bool,
-        gone: &impl Fn(&Key) -> bool,
-        lost: &impl Fn(&Key) -> bool,
-        choices: &Choices,
-        follow_rivals: bool,
     ) -> Result<Settling, Refusal> {
         let graph = &self.graph;
         let place_of = |id: &ChangeId| graph.place(id).ok_or(Refusal::NotThere);
@@ -457,7 +445,6 @@ impl Roster {
             let in_the_way = || {
                 node.what.settles().is_some_and(|(about, _)| about == person)
                     && counts(place)
-                    && !self.view.contesting.contains(place)
                     && settling.with.iter().any(|with| !graph.follows(place, with))
             };
             // Of someone set aside with whoever added them, that they were added has to be kept.
@@ -473,7 +460,6 @@ impl Roster {
         }
         let known = (0..graph.nodes.len())
             .filter(|place| counts(*place) || self.view.standing[*place] == Standing::NotUnderstood)
-            .filter(|place| follow_rivals || !self.view.contesting.contains(*place))
             .filter(|place| !settling.without.contains(*place) && follows_first(*place).next().is_none());
         settling.after = graph.heads(needed, known).ok_or(Refusal::TooMuchToFollow)?;
         let past = graph.up_to(&settling.after).expect("changes in the graph");
@@ -552,6 +538,8 @@ struct Rules<'a> {
     settlements: Vec<Settlement<'a>>,
     brings_in: BTreeMap<&'a PersonId, Vec<usize>>,
     removes: BTreeMap<&'a PersonId, Vec<usize>>,
+    /// Whether to go by what this keeper had first, where only that can say.
+    by_arrival: bool,
     /// Settlements that count although only they themselves say their author may speak.
     granted: Places,
     /// Settlements by someone removed at the same time, where the removal stands without them. They
@@ -617,11 +605,17 @@ impl<'a> Rules<'a> {
                 removes.entry(person).or_default().push(place);
             }
         }
-        let mut rules =
-            Self { roster, people, settlements, brings_in, removes, granted: Places::default(), barred: Places::default(), doubted: None };
-        rules.bar();
-        rules.grant();
-        rules
+        Self {
+            roster,
+            people,
+            settlements,
+            brings_in,
+            removes,
+            by_arrival: false,
+            granted: Places::default(),
+            barred: Places::default(),
+            doubted: None,
+        }
     }
 
     /// A removed member can settle the list of whoever removed them as if the removal had never been
@@ -815,7 +809,7 @@ impl<'a> Rules<'a> {
         // A settlement overrides those it follows, and then its own word goes.
         let overridden = |settled: usize| self.overridden(settled, &about, counts);
         let made_before = || {
-            (seen.contains(place) || about.iter().any(|settled| counts.contains(*settled) && keeping.contains(*settled)))
+            (self.by_arrival && seen.contains(place) || about.iter().any(|settled| counts.contains(*settled) && keeping.contains(*settled)))
                 && against.iter().all(|settled| overridden(*settled))
         };
         // On the list again after a time off it, it speaks for what it does once a settlement shows
@@ -923,7 +917,7 @@ impl<'a> Rules<'a> {
         path.starts.iter().filter(|start| start.rivals.len() > 1).all(|start| {
             let picks: Vec<_> = self.picks(person, start).collect();
             let about: Vec<_> = picks.iter().map(|(place, _)| *place).collect();
-            (start.came_first || picks.iter().any(|(place, picked)| *picked == start.place && counts.contains(*place)))
+            (self.by_arrival && start.came_first || picks.iter().any(|(place, picked)| *picked == start.place && counts.contains(*place)))
                 && picks
                     .iter()
                     .filter(|(place, picked)| *picked != start.place && might.contains(*place))
@@ -939,74 +933,16 @@ impl<'a> Rules<'a> {
             .filter_map(|settlement| DeviceList::picked(&start.rivals, &settlement.as_of.upto).map(|picked| (settlement.place, picked)))
     }
 
-    /// Changes by those whose place here, however far back, rests on none of `recoveries`, some of
-    /// the person's.
-    fn grounded(&self, person: &PersonId, of: &ListOf, recoveries: &[usize]) -> Places {
-        let graph = &self.roster.graph;
-        let mut grounded = Places::default();
-        grounded.insert(0);
-        for place in 1..graph.nodes.len() {
-            let author = graph.nodes[place].what.author();
-            let doubtful = || author.person == *person && of.list.came_only_by(recoveries, &author.device);
-            let brought_in = || {
-                let mut adds = self.brings_in.get(&author.person).into_iter().flatten();
-                adds.any(|add| grounded.contains(*add) && graph.follows(place, *add))
-            };
-            if brought_in() && !doubtful() {
-                grounded.insert(place);
-            }
-        }
-        grounded
-    }
-
-    /// The disputes met on `path` that nobody has settled for this keeper: all but those where
-    /// someone whose place here doesn't rest on that dispute, or on one still open before it, chose
-    /// the recovery it went by.
-    fn open_disputes(&self, person: &PersonId, of: &ListOf, path: &Path, counts: &Places) -> Vec<Vec<usize>> {
-        let mut open: Vec<Vec<usize>> = Vec::new();
-        for start in path.starts.iter().filter(|start| start.rivals.len() > 1) {
-            let mut chose =
-                self.picks(person, start).filter(|(place, picked)| *picked == start.place && counts.contains(*place)).peekable();
-            let settled = chose.peek().is_some() && {
-                let doubtful: Vec<_> = open.iter().flatten().chain(&start.rivals).copied().collect();
-                let grounded = self.grounded(person, of, &doubtful);
-                chose.any(|(place, _)| grounded.contains(place))
-            };
-            if !settled {
-                open.push(start.rivals.clone());
-            }
-        }
-        open
-    }
-
-    /// Settlements that pick another recovery than `start`, and don't count here, where no later
-    /// one that does count comes after them. Each of two can show whoever made the other out of the
-    /// fleet, and a keeper then goes by the one it can believe. Another keeper can go by the other,
-    /// so this one has to say so.
-    ///
-    /// Someone who was only ever here by the word of a disputed recovery's devices contests nothing.
-    fn contesting(&self, person: &PersonId, of: &ListOf, start: &Start, counts: &Places) -> Vec<(usize, Vec<usize>)> {
-        let picks: Vec<_> = self.picks(person, start).collect();
-        let about: Vec<_> = picks.iter().map(|(place, _)| *place).collect();
-        let against: Vec<_> = picks
-            .iter()
-            .filter(|(place, picked)| *picked != start.place && !counts.contains(*place) && !self.overridden(*place, &about, counts))
-            .collect();
-        if against.is_empty() {
-            return Vec::new();
-        }
-        let grounded = self.grounded(person, of, &of.disputes.concat());
-        against.into_iter().filter(|(place, _)| grounded.contains(*place)).map(|(place, _)| (*place, start.rivals.clone())).collect()
-    }
-
-    fn view(&self) -> View {
+    /// The view, and in `unsettled` whatever isn't so `anywhere`, for a keeper that goes by nothing
+    /// that came first.
+    fn view(&self, anywhere: &Self) -> View {
         let roster = self.roster;
         let graph = &roster.graph;
         let (counts, might) = self.decide();
+        let (counts_anywhere, might_anywhere) = anywhere.decide();
         let mut view = View { might: might.clone(), ..View::default() };
 
         let mut disputes = Vec::new();
-        let mut contested = BTreeSet::new();
         for (person, of) in &self.people {
             let mut paths = of.paths.iter().filter(|path| self.on_path(person, path, &counts, &might));
             let path = paths.next();
@@ -1014,18 +950,18 @@ impl<'a> Rules<'a> {
                 let start = path.starts.last().expect("a first change").place;
                 view.starts.insert((*person).clone(), (start, path.present.clone()));
             }
-            let contesting: Vec<_> = path
-                .map(|path| path.starts.iter().flat_map(|start| self.contesting(person, of, start, &counts)).collect())
-                .unwrap_or_default();
-            contesting.iter().for_each(|(place, _)| _ = view.contesting.insert(*place));
-            // The disputes met on the way: all of them if there is no way through.
-            let mut met = path.map_or_else(|| of.disputes.clone(), |path| self.open_disputes(person, of, path, &counts));
-            for (_, rivals) in contesting {
-                contested.insert((*person).clone());
-                if !met.contains(&rivals) {
-                    met.push(rivals);
-                }
-            }
+            // Those that no settlement decides, here or anywhere: all of them if there is no way through.
+            let elsewhere = of.paths.iter().find(|path| anywhere.on_path(person, path, &counts_anywhere, &might_anywhere));
+            let settled = |start: &Start| {
+                self.picks(person, start).any(|(place, picked)| picked == start.place && counts.contains(place))
+                    && elsewhere.is_some_and(|path| path.starts.iter().any(|other| other.place == start.place))
+            };
+            let met = path.map_or_else(
+                || of.disputes.clone(),
+                |path| {
+                    path.starts.iter().filter(|start| start.rivals.len() > 1 && !settled(start)).map(|start| start.rivals.clone()).collect()
+                },
+            );
             for rivals in met {
                 let recoveries = rivals.iter().map(|rival| of.list.graph.nodes[*rival].id.clone()).collect::<BTreeSet<_>>();
                 disputes.push(Unsettled::Recovery { person: (*person).clone(), recoveries: recoveries.into_iter().collect() });
@@ -1035,10 +971,11 @@ impl<'a> Rules<'a> {
         let mut by_arrival: BTreeMap<Author, Vec<ChangeId>> = BTreeMap::new();
         for (place, node) in graph.nodes.iter().enumerate() {
             let mut set_aside = false;
-            let mut speaker = |who: &Author, seen: &Places, vouched: bool| {
-                if !vouched && place != 0 && !self.about_gone(who).any(|settled| counts.contains(settled)) {
+            let mut speaker = |who: &Author, seen: &Places, vouched: bool, same_anywhere: bool| {
+                let settled = || self.about_gone(who).any(|settled| counts.contains(settled));
+                if place != 0 && !(vouched || settled()) || !same_anywhere {
                     by_arrival.entry(who.clone()).or_default().push(node.id.clone());
-                    set_aside |= !seen.contains(place);
+                    set_aside |= !(vouched || settled() || seen.contains(place));
                 }
             };
             let author = node.what.author();
@@ -1046,8 +983,10 @@ impl<'a> Rules<'a> {
             if listed {
                 view.by_listed.insert(place);
             }
-            speaker(author, &roster.seen_listed, listed);
-            if place != 0 && !self.speaks(place, author, &roster.seen_listed, &counts, &might) {
+            let heard = place == 0 || self.speaks(place, author, &roster.seen_listed, &counts, &might);
+            let anywhere_heard = place == 0 || anywhere.speaks(place, author, &roster.seen_listed, &counts_anywhere, &might_anywhere);
+            speaker(author, &roster.seen_listed, listed, heard == anywhere_heard);
+            if !heard {
                 view.unheard.insert((place, author.clone()));
             }
             if let Some(who) = node.what.agreed() {
@@ -1055,8 +994,9 @@ impl<'a> Rules<'a> {
                 if agreed {
                     view.agreed_by_listed.insert(place);
                 }
-                speaker(&who, &roster.seen_agreed, agreed);
-                if !self.agrees(place, &who, &counts, &might) {
+                let heard = self.agrees(place, &who, &counts, &might);
+                speaker(&who, &roster.seen_agreed, agreed, heard == anywhere.agrees(place, &who, &counts_anywhere, &might_anywhere));
+                if !heard {
                     view.unheard.insert((place, who));
                 }
             }
@@ -1095,9 +1035,7 @@ impl<'a> Rules<'a> {
         }
         // Someone gone from the fleet, all of whose changes are settled, can keep their dispute.
         view.unsettled.extend(disputes.into_iter().filter(|dispute| match dispute {
-            Unsettled::Recovery { person, .. } => {
-                view.people.contains_key(person) || rests_on_arrival.contains(person) || contested.contains(person)
-            }
+            Unsettled::Recovery { person, .. } => view.people.contains_key(person) || rests_on_arrival.contains(person),
             Unsettled::GoneDevice { .. } => true,
         }));
         let mut names: BTreeMap<ShortName, usize> = BTreeMap::new();
