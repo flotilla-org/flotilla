@@ -1,0 +1,31 @@
+# Keep windowing and input independent of the engine workspace.
+[workspace]
+
+[package]
+name = "miscount"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = ["live"]
+live = ["dep:prism-native-surface", "dep:winit", "dep:sdl2"]
+
+[dependencies]
+prism-shot-viewer = { path = "../shot-viewer" }
+prism-world = { path = "../../crates/world" }
+prism-capture = { path = "../../crates/capture" }
+prism-native-surface = { path = "../native-surface", optional = true }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"], optional = true }
+sdl2 = { version = "0.38", optional = true }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+glam = { version = "0.33", features = ["bytemuck"] }
+image-webp = "0.2"
+bytemuck = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+
+# The herd is 2,400 pigs at 120 ticks a second. Keep test runs brisk.
+[profile.dev]
+opt-level = 2
