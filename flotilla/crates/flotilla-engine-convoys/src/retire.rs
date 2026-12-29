@@ -243,7 +243,7 @@ const PROVISIONED: [KindCode; 5] =
 
 /// The convoys provisioned dependent `identity`, of a kind that names at most one, names; `None` where
 /// it is not held.
-fn provisioned_names(read: &impl EngineRead, identity: &Identity, home: &str) -> Result<Option<Vec<String>>, ReadError> {
+pub fn provisioned_names(read: &impl EngineRead, identity: &Identity, home: &str) -> Result<Option<Vec<String>>, ReadError> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     let named = if kind == CheckoutRequest::RECORDED {
         let Some(checkout) = read.get::<CheckoutRequest>(name, at)? else { return Ok(None) };
