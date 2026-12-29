@@ -168,7 +168,7 @@ fn live_roots(read: &ViewRead, name: Option<&str>) -> Result<Vec<Root>, String> 
     // Each root's newest bound generation, the only one read whole.
     let mut chosen = BTreeMap::<(&str, String), String>::new();
     for home in read.homes() {
-        for root in state.every::<RootSpec>(home).map_err(|error| error.to_string())? {
+        for root in state.every_at::<RootSpec>(home).map_err(|error| error.to_string())? {
             let root = root.map_err(|error| error.to_string())?;
             if name.is_some_and(|name| base(root.name()) != name) {
                 continue;
