@@ -1,4 +1,3 @@
-use rigging_alloc::held::HeapBytes;
 use std::{cmp, fmt, hash, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -35,7 +34,7 @@ impl<'a> Segment<'a> {
 /// The plain constructors, [`FromStr`] and serde check the format alone. Those taking a
 /// [`Grammar`] check its rules too; a publisher with one wraps `Address` in a type of its own, so
 /// that its addresses are only built that way.
-#[derive(Clone, HeapBytes)]
+#[derive(Clone)]
 pub struct Address {
     text: String,
     /// The segments' decoded values. Their kinds are read from the text.
@@ -174,6 +173,12 @@ impl Address {
     /// The canonical text.
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// The bytes it has on the heap, spare room included.
+    pub fn heap_bytes(&self) -> usize {
+        let values = self.values.capacity() * size_of::<String>() + self.values.iter().map(String::capacity).sum::<usize>();
+        self.text.capacity() + values + self.about.as_ref().map_or(0, String::capacity)
     }
 
     /// The address one segment up, or `None` at a root. A qualifier goes with the segment it

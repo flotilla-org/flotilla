@@ -9502,7 +9502,6 @@ name = "rigging-address"
 version = "0.1.0"
 dependencies = [
  "hegeltest 0.49.2",
- "rigging-alloc",
  "serde",
  "serde_json",
 ]

@@ -1455,7 +1455,6 @@ rust_library(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//rigging:rigging-alloc",
         "//third-party:serde",
     ],
     named_deps = {},
@@ -1495,7 +1494,6 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//rigging:rigging-alloc",
         "//third-party:hegeltest",
         "//third-party:serde",
         "//third-party:serde_json",
@@ -1544,7 +1542,6 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//rigging:rigging-alloc",
         "//third-party:hegeltest",
         "//third-party:serde",
         "//third-party:serde_json",
