@@ -351,7 +351,8 @@ pub struct DockerEngine {
     /// states none, and only an update of the container would change it.
     sizes: Mutex<BTreeMap<String, Size>>,
 }
-/// What the engine last said of itself.
+/// What the engine last said of itself. An engine that stops answering keeps
+/// its facts and loses its readiness; one that answers replaces all three.
 struct Stated {
     readiness: Readiness,
     platform: Option<Platform>,
@@ -559,6 +560,13 @@ impl DockerEngine {
             }
         }
     }
+    /// What the engine says of itself now: ready once it has answered both its
+    /// version and its info.
+    async fn state(&self, c: &Credentials) -> Result<Stated> {
+        let version: Version = self.api.get(self.url(&["version"])?, c).await?;
+        let info: Info = self.api.get(self.url(&["info"])?, c).await?;
+        Ok(Stated { readiness: Readiness::Ready, platform: stated_platform(version.os, version.arch), users: users(info) })
+    }
     fn users(&self) -> Option<Users> {
         self.stated.lock().unwrap_or_else(PoisonError::into_inner).users
     }
@@ -721,23 +729,13 @@ impl Provider for DockerEngine {
     fn readiness(&self, _: &Credentials) -> Readiness {
         self.stated.lock().unwrap_or_else(PoisonError::into_inner).readiness.clone()
     }
-    /// The engine's own version answer: whether it answers, and the platform
-    /// it runs; then its info, for whether it remaps users.
     async fn refresh_readiness(&self, c: &Credentials) {
-        let Ok(url) = self.url(&["version"]) else { return };
-        // A failed info keeps what the engine said before.
-        let known = self.users();
-        let stated = match self.api.get::<Version>(url, c).await {
-            Ok(v) => {
-                let info = match self.url(&["info"]) {
-                    Ok(url) => self.api.get::<Info>(url, c).await.ok(),
-                    Err(_) => None,
-                };
-                Stated { readiness: Readiness::Ready, platform: stated_platform(v.os, v.arch), users: info.map_or(known, users) }
-            }
-            Err(error) => Stated { readiness: Readiness::Unknown { reason: error.to_string() }, platform: self.platform(), users: known },
-        };
-        *self.stated.lock().unwrap_or_else(PoisonError::into_inner) = stated;
+        let answer = self.state(c).await;
+        let mut stated = self.stated.lock().unwrap_or_else(PoisonError::into_inner);
+        match answer {
+            Ok(now) => *stated = now,
+            Err(error) => stated.readiness = Readiness::Unknown { reason: error.to_string() },
+        }
     }
     /// The pull, read to the end of its progress stream, then the image the
     /// engine holds. The prepared form is the engine's image id.

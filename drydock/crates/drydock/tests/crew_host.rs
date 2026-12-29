@@ -118,6 +118,69 @@ async fn a_remapping_engine_says_who_owns_a_mount() {
     }
 }
 
+// #5802: drydockd says of an engine only what the engine says now. One that
+// starts after drydockd, or takes another's place, is ready together with its
+// platform and its user mapping, and never before it has stated both. Until
+// then a prepare is refused as one to try again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_that_starts_after_drydockd_is_declared_as_it_is() {
+    let dir = private_dir();
+    let socket = dir.path().join("engine.sock");
+    let config = format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n", socket.display());
+    let drydock = Drydock::start(&config, None).await;
+    let client = drydock.local();
+    let pinned = |name: &str| format!("{name}@sha256:{}", "0".repeat(64));
+    let request: PrepareRequest = serde_json::from_value(json!({"image_digest": pinned("i"), "tools_digest": pinned("t"),
+        "size": {"cpus": 1.0, "memory_bytes": GIB}}))
+    .unwrap();
+    let options = |option: &str| json!({"SecurityOptions": [option], "CgroupDriver": "systemd"});
+    let mut before = None;
+    for (arch, option, remaps) in [("arm64", "name=rootless", true), ("amd64", "name=seccomp", false)] {
+        // The engine's socket answers before the engine can say everything.
+        let starting = Engine { arch, info: Value::Null, ..Default::default() }.serve(&socket);
+        eventually("the provider is not ready", || async {
+            (client.provider("engine").await.unwrap().readiness != Readiness::Ready).then_some(())
+        })
+        .await;
+        let refused = ProviderApi::prepare(&client, "engine", &request).await;
+        assert!(matches!(refused, Err(Error::Protocol(ProtocolError::Unavailable { .. }))), "{refused:?}");
+        starting.abort();
+        std::fs::remove_file(&socket).unwrap();
+        let refused = ProviderApi::prepare(&client, "engine", &request).await;
+        assert!(matches!(refused, Err(Error::Protocol(ProtocolError::Unavailable { .. }))), "{refused:?}");
+
+        let serving = Engine { arch, info: options(option), ..Default::default() }.serve(&socket);
+        // At once, whatever drydockd last knew.
+        let platform = Platform::new("linux", arch);
+        assert_eq!(ProviderApi::prepare(&client, "engine", &request).await.unwrap().platform, platform);
+        let now = (vec![platform], Some(remaps));
+        eventually("the provider is ready", || async {
+            let declared = client.provider("engine").await.unwrap();
+            let stated = (declared.capabilities.platforms, declared.capabilities.remaps_users);
+            (declared.readiness == Readiness::Ready).then(|| assert_eq!(stated, now))
+        })
+        .await;
+        assert_ne!(before.replace(now.clone()), Some(now));
+        serving.abort();
+        std::fs::remove_file(&socket).unwrap();
+    }
+
+    // One engine for another between two looks: ready throughout.
+    let first = Engine::default().serve(&socket);
+    eventually("the first engine is ready", || async {
+        (client.provider("engine").await.unwrap().readiness == Readiness::Ready).then_some(())
+    })
+    .await;
+    first.abort();
+    std::fs::remove_file(&socket).unwrap();
+    let _second = Engine { arch: "arm64", info: options("name=userns"), ..Default::default() }.serve(&socket);
+    eventually("the second engine is declared", || async {
+        let c = client.provider("engine").await.unwrap().capabilities;
+        (c.platforms == [Platform::new("linux", "arm64")] && c.remaps_users == Some(true)).then_some(())
+    })
+    .await;
+}
+
 /// The next event `wanted` picks, and those before it.
 async fn until(records: &mut ObservationStream, wanted: impl Fn(&Event) -> bool) -> (Event, Vec<Event>) {
     let mut before = vec![];

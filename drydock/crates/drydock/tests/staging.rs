@@ -307,6 +307,13 @@ struct PullingProvider {
     mints: Arc<std::sync::atomic::AtomicUsize>,
     settings: Value,
 }
+impl PullingProvider {
+    /// Whether its engine has yet to start: until the file its `started`
+    /// setting names exists.
+    fn starting(&self) -> bool {
+        self.settings["started"].as_str().is_some_and(|file| !Path::new(file).exists())
+    }
+}
 #[async_trait]
 impl drydock_host::module::PushAccessOperation for PullingProvider {
     async fn push_access(&self, _: &Credentials) -> ModuleResult<PushAccess> {
@@ -333,7 +340,7 @@ impl Provider for PullingProvider {
             fallback_runner: false,
             bootstrap: BootstrapRoute::Bake,
             agent: false,
-            platforms: vec![Platform::new("linux", "amd64")],
+            platforms: if self.starting() { vec![] } else { vec![Platform::new("linux", "amd64")] },
             image_routes: vec![match self.settings["route"].as_str() {
                 Some("push") => ImageRoute::ProviderPush {
                     protocol: PushProtocol::OciDistribution,
@@ -374,7 +381,7 @@ impl Provider for PullingProvider {
         }
     }
     fn readiness(&self, _: &Credentials) -> Readiness {
-        Readiness::Ready
+        if self.starting() { Readiness::Unknown { reason: "starting".into() } } else { Readiness::Ready }
     }
     async fn prepare(&self, r: PrepareRequest, _: &Credentials) -> ModuleResult<Prepared> {
         self.seen.lock().unwrap().push((self.name.clone(), r.clone()));
@@ -464,7 +471,12 @@ settings = {{ route = "push", max_image_bytes = 1000 }}
 [providers.brief]
 module = "pulling"
 settings = {{ route = "push", lifetime_seconds = 10 }}
+[providers.late]
+module = "pulling"
+pull_from = ["ghcr"]
+settings = {{ started = "{started}" }}
 "#,
+        started = dir.join("started").display(),
         push = dir.join("push").display(),
         pull = dir.join("pull").display(),
     );
@@ -527,6 +539,26 @@ async fn staged_once_and_reused_by_another_provider() {
         assert_eq!(request.tools_digest, tools());
     }
     assert_eq!(registries.violations(), Vec::<String>::new());
+}
+
+// #5802: an engine that starts after drydockd states its platform late. The
+// first prepare it can take is staged all the same, and one before that is
+// refused as unavailable, the image not handed on unstaged.
+#[tokio::test]
+async fn an_engine_that_has_just_started_is_handed_the_staged_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let registries = Registries::default();
+    let module = Pulling::default();
+    let (image, amd64) = registries.seed(LAB, "crew/base");
+    let daemon = start(dir.path(), &registries, &module).await;
+    let request = request(&image, Some(credential("lab-user", "lab-secret")));
+
+    let refused = ProviderApi::prepare(&*daemon, "late", &request).await;
+    assert!(matches!(refused, Err(drydock::client::Error::NotReady(Readiness::Unknown { .. }))), "{refused:?}");
+    std::fs::write(dir.path().join("started"), "").unwrap();
+    ProviderApi::prepare(&*daemon, "late", &request).await.unwrap();
+    let seen = module.0.lock().unwrap().clone();
+    assert_eq!(seen.iter().map(|(_, r)| r.image_digest.clone()).collect::<Vec<_>>(), [format!("{STAGED}@{amd64}")]);
 }
 
 // An image already under any registry the provider pulls from (here, a path

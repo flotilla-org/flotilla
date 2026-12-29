@@ -186,7 +186,9 @@ egress, so its routes lack `None`.
   first preferred. A vendor that states its own platform is read rather
   than given a fixed list: Docker Engine asks the engine's version call in
   `refresh_readiness` (drydock-host calls it before every declaration) and
-  declares no platform until the engine has answered. An environment's
+  declares no platform until the engine has answered. drydockd reads the
+  capabilities again after each such call, so one that finds the provider ready
+  must also replace every fact the engine states. An environment's
   platform is the one the vendor states for it: Docker Engine reads its
   container's image, never the engine's own. `image_routes` says how an
   image gets in. Docker takes a public image by digest: `RegistryPull`
