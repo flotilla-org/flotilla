@@ -355,9 +355,10 @@ keeper.
 
 The library drafts a `Settle` only if it does what was asked. The first to leave a change out can't
 follow it at all, so if something to be kept can't stand without that change, the draft is refused,
-naming both, and whoever signs keeps both or ends both. They can also end changes that count so far, such as what a stolen
-phone did before anyone knew. An adding by one person's lost device, agreed to by another's, needs a
-`Settle` about each.
+naming both, and whoever signs keeps both or ends both. Nothing the person said that
+counts ends unasked either: the draft is refused, naming what would end. They can also end changes
+that count so far, such as what a stolen phone did before anyone knew. An adding by one person's lost
+device, agreed to by another's, needs a `Settle` about each.
 
 **What is unsettled is whatever rests on what came first.** A keeper works its answer out twice, once
 without going by what came first, and reports what differs. So keepers that have the same changes and
