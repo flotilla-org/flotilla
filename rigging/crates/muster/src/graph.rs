@@ -30,6 +30,10 @@ impl Places {
         }
     }
 
+    pub fn includes(&self, other: &Self) -> bool {
+        other.iter().all(|place| self.contains(place))
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.0.len() * 64).filter(|place| self.contains(*place))
     }

@@ -13,22 +13,6 @@ use muster::{
     begin_person,
 };
 
-/// An envelope signed by these, whatever it says. A keeper has to judge it: nothing here does.
-fn forged<T: serde::Serialize>(payload_type: &str, payload: &T, by: &[&str]) -> Signed {
-    signed(payload_type, to_vec(payload, &DEFAULT_LIMITS).expect("cbor"), by)
-}
-
-fn signed(payload_type: &str, payload: Vec<u8>, by: &[&str]) -> Signed {
-    use ed25519_dalek::{Signer, SigningKey};
-    let message = [format!("DSSEv1 {} {payload_type} {} ", payload_type.len(), payload.len()).as_bytes(), &payload].concat();
-    let sign = |name: &&str| Signature { key: key(name), sig: Bytes(SigningKey::from_bytes(&seed(name)).sign(&message).to_vec()) };
-    Signed { payload_type: payload_type.into(), payload: Bytes(payload), signatures: by.iter().map(sign).collect() }
-}
-
-const DEVICE: &str = "application/vnd.muster.device-change.v1+cbor";
-const ROSTER: &str = "application/vnd.muster.roster-change.v1+cbor";
-const OFFER: &str = "application/vnd.muster.offer.v1+cbor";
-
 fn raw_device(list: &PersonId, after: &[&ChangeId], by: &str, action: DeviceAction) -> Signed {
     let after = after.iter().map(|id| (*id).clone()).collect();
     forged(DEVICE, &DeviceChange { list: Some(list.clone()), after, by: key(by), at: AT.into(), action }, &[by])
@@ -78,6 +62,11 @@ fn copy(keeper: &Memory) -> Memory {
         other.receive(vec![change]).expect("memory");
     }
     other
+}
+
+/// The same keeper, with what it has already counted.
+fn copy_as_is(keeper: &Memory) -> Memory {
+    muster::Keeper::open(keeper.store().clone()).expect("what it kept")
 }
 
 fn everything(keeper: &Memory) -> Vec<Signed> {
@@ -463,6 +452,23 @@ mod flows {
         let remove = roster_change(&keeper, &lab, &james, "desk", RosterAction::RemovePerson { person: sam.clone() });
         keep(&mut keeper, remove.expect("a draft"));
 
+        // Even where a side has put robert out too.
+        for robert_out in [true, false] {
+            let [mut one, mut two] = [&keeper, &late].map(copy_as_is);
+            if robert_out {
+                for (keeper, by) in [(&mut one, (&james, "desk")), (&mut two, (&sam, "sam"))] {
+                    let remove = RosterAction::RemovePerson { person: robert.clone() };
+                    let remove = roster_change(keeper, &lab, by.0, by.1, remove).expect("a draft");
+                    keep(keeper, remove);
+                }
+            }
+            sync(&one, &mut two, &lab);
+            sync(&two, &mut one, &lab);
+            for keeper in [&one, &two] {
+                let recovery = |unsettled: &Unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if *person == robert);
+                assert!(keeper.unsettled(&lab).any(recovery), "robert out: {robert_out}");
+            }
+        }
         sync(&keeper, &mut late, &lab);
         sync(&late, &mut keeper, &lab);
         let open = |keeper: &Memory| {
@@ -524,6 +530,174 @@ mod flows {
         settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
         assert_eq!(standing(&keeper, &lab, &last), Standing::Counts);
         assert_eq!(keeper.unsettled(&lab).count(), 0);
+    }
+
+    /// Each says robert's list ends without the device that removed them.
+    #[test]
+    fn nobody_removed_can_settle_away_their_removal() {
+        for two in [false, true] {
+            let Lab { mut keeper, robert, james, lab, .. } = lab();
+            let [sam, kim] = ["sam", "kim"].map(|new| person(&mut keeper, new));
+            let sam_in = add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+            let kim_in = add_person(&mut keeper, &lab, (&robert, "kiwi"), (&kim, "kim"), "kim");
+            let max = person(&mut keeper, "max");
+            add_person(&mut keeper, &lab, (&robert, "kiwi"), (&max, "max"), "max");
+            for out in [&sam, &kim] {
+                let remove = roster_change(&keeper, &lab, &robert, "kiwi", RosterAction::RemovePerson { person: out.clone() });
+                keep(&mut keeper, remove.expect("a draft"));
+            }
+            add_device(&mut keeper, &robert, "kiwi", "laptop");
+            let gone = remove_device(&mut keeper, &robert, "laptop", "kiwi");
+            settle(&mut keeper, &lab, (&robert, "laptop"), &robert, None);
+            let before = keeper.people(&lab).cloned();
+            let about = || RosterAction::Settle { person: robert.clone(), heads: [gone.clone()].into() };
+            keep(&mut keeper, raw_roster(&lab, &[&sam_in], &sam, "sam", about()));
+            if two {
+                keep(&mut keeper, raw_roster(&lab, &[&kim_in], &kim, "kim", about()));
+            }
+            let mut late = common::keeper();
+            late.receive(everything(&keeper)).expect("memory");
+            for mut keeper in [keeper, late] {
+                assert_eq!(keeper.people(&lab).cloned(), before);
+                assert_eq!(keeper.unsettled(&lab).count(), 0);
+                settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
+                assert_eq!(keeper.people(&lab).cloned(), before);
+            }
+        }
+    }
+
+    /// Nor by siding with a thief who has robert's old words.
+    #[test]
+    fn nobody_removed_can_settle_a_dispute() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        let sam = person(&mut keeper, "sam");
+        let sam_in = add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+        let remove = roster_change(&keeper, &lab, &robert, "kiwi", RosterAction::RemovePerson { person: sam.clone() });
+        keep(&mut keeper, remove.expect("a draft"));
+        let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        let real = keep(&mut keeper, real);
+        let about = RosterAction::Settle { person: robert.clone(), heads: [stolen.id()].into() };
+        let sams = raw_roster(&lab, &[&sam_in], &sam, "sam", about);
+        keeper.receive(vec![stolen, sams]).expect("memory");
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+        assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+        assert!(fleet_labels(&late, &lab, &robert).is_empty());
+        for keeper in [&mut keeper, &mut late] {
+            assert_eq!(keeper.member(&lab, &sam), None);
+            assert!(keeper.unsettled(&lab).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. })));
+        }
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&real));
+        assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+        assert_eq!(keeper.member(&lab, &sam), None);
+    }
+
+    /// robert settles his own list; what his stolen phone said of james's is still out.
+    #[test]
+    fn a_settlement_doesnt_vouch_for_what_a_lost_device_said_of_someone_else() {
+        for settled in [false, true] {
+            let Lab { mut keeper, robert, james, lab, joined } = lab();
+            let sam = person(&mut keeper, "sam");
+            add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+            add_device(&mut keeper, &robert, "kiwi", "phone");
+            let stolen = recover(&keeper, &james, "studio code", "stolen", &["thief"]).expect("a draft");
+            let real = recover(&keeper, &james, "studio code", "second", &["desk"]).expect("a draft");
+            let real = keep(&mut keeper, real);
+            let stolen = keep(&mut keeper, stolen);
+            remove_device(&mut keeper, &robert, "kiwi", "phone");
+            if settled {
+                settle(&mut keeper, &lab, (&sam, "sam"), &james, Some(&real));
+            }
+            let about = RosterAction::Settle { person: james.clone(), heads: [stolen].into() };
+            let phones = keep(&mut keeper, raw_roster(&lab, &[&joined], &robert, "phone", about));
+            settle(&mut keeper, &lab, (&robert, "kiwi"), &robert, None);
+            assert_eq!(standing(&keeper, &lab, &phones), Standing::Ended);
+            assert_eq!(fleet_labels(&keeper, &lab, &james), ["desk"]);
+        }
+    }
+
+    /// kiwi did more than one change can name, and a rival settlement leaves it all out.
+    #[test]
+    fn a_rival_settlement_stops_nobody_settling() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        add_device(&mut keeper, &james, "studio", "desk");
+        let mut last = joined.clone();
+        let mut history = Vec::new();
+        for n in 0..300 {
+            let rename = RosterAction::RenamePerson { person: james.clone(), name: name(&format!("j{n}")) };
+            history.push(raw_roster(&lab, &[&last], &robert, "kiwi", rename));
+            last = history[n].id();
+        }
+        keeper.receive(history).expect("memory");
+        let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        let real = keep(&mut keeper, real);
+        let stolen = keep(&mut keeper, stolen);
+        settle(&mut keeper, &lab, (&james, "desk"), &robert, Some(&real));
+        remove_device(&mut keeper, &james, "desk", "studio");
+        settle(&mut keeper, &lab, (&james, "desk"), &james, None);
+        let about = RosterAction::Settle { person: robert.clone(), heads: [stolen].into() };
+        keep(&mut keeper, raw_roster(&lab, &[&joined], &james, "studio", about));
+        for recovery in [None, Some(&real)] {
+            settle(&mut keeper, &lab, (&james, "desk"), &robert, recovery);
+            assert_eq!(standing(&keeper, &lab, &last), Standing::Counts);
+            assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+        }
+    }
+
+    /// Whom each of robert's recoveries added has settled on it, so neither keeper has anyone's
+    /// word but one side's.
+    #[test]
+    fn whoever_a_recovery_added_doesnt_close_its_dispute() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        let mut there = copy(&keeper);
+        let mut sides = Vec::new();
+        for (keeper, new, friend) in [(&mut keeper, "laptop", "sam"), (&mut there, "thief", "friend")] {
+            let recovery = recover(keeper, &robert, "kiwi code", new, &[new]).expect("a draft");
+            sides.push(keep(keeper, recovery));
+            let added = person(keeper, friend);
+            add_person(keeper, &lab, (&robert, new), (&added, friend), friend);
+            settle(keeper, &lab, (&added, friend), &robert, sides.last());
+        }
+        sync(&there, &mut keeper, &lab);
+        sync(&keeper, &mut there, &lab);
+        for keeper in [&keeper, &there] {
+            assert!(keeper.unsettled(&lab).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. })));
+        }
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&sides[0]));
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
+        sync(&keeper, &mut there, &lab);
+        assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+        assert!(there.unsettled(&lab).count() > 0 || there.people(&lab) == keeper.people(&lab));
+    }
+
+    /// What a thief signed with it after everyone knew stays out when the phone turns up again.
+    #[test]
+    fn a_device_approved_again_doesnt_bring_what_it_did_while_gone() {
+        for again in ["phone", "code"] {
+            let Lab { mut keeper, robert, james, lab, .. } = lab();
+            add_device(&mut keeper, &robert, "kiwi", "phone");
+            remove_device(&mut keeper, &robert, "kiwi", "phone");
+            let settled = settle(&mut keeper, &lab, (&james, "studio"), &robert, None);
+            let mallory = person(&mut keeper, "mallory");
+            let add = RosterAction::AddPerson { offer: person_offer(&lab, &mallory, "mal", "mallory") };
+            let thiefs = keep(&mut keeper, raw_roster(&lab, &[&settled], &robert, "phone", add));
+            if again == "phone" {
+                add_device(&mut keeper, &robert, "kiwi", "phone");
+            } else {
+                let change = recover(&keeper, &robert, "kiwi code", "second", &["phone"]).expect("a draft");
+                keep(&mut keeper, change);
+            }
+            assert_eq!(standing(&keeper, &lab, &thiefs), Standing::Ended);
+            settle(&mut keeper, &lab, (&robert, "phone"), &robert, None);
+            assert_eq!(standing(&keeper, &lab, &thiefs), Standing::Ended);
+            let rename = RosterAction::RenamePerson { person: robert.clone(), name: name("rob") };
+            let rename = roster_change(&keeper, &lab, &robert, "phone", rename).expect("a draft");
+            let rename = keep(&mut keeper, rename);
+            assert_eq!(standing(&keeper, &lab, &rename), Standing::Counts);
+            assert_eq!(keeper.member(&lab, &mallory), None);
+        }
     }
 
     /// Whoever settles james's list doesn't have to keep his joining for him: he has said so.
@@ -660,8 +834,10 @@ mod flows {
         sync(&there, &mut keeper, &lab);
         assert!([one, other].iter().all(|settled| standing(&keeper, &lab, settled) != Standing::Counts));
         let rename = RosterAction::RenamePerson { person: robert.clone(), name: name("rob") };
-        assert!(roster_change(&keeper, &lab, &robert, "kiwi", rename).is_ok());
+        // kiwi is back on the list, but nothing in the fleet shows it yet.
+        assert_eq!(roster_change(&keeper, &lab, &robert, "kiwi", rename.clone()).unwrap_err(), Refusal::WouldNotCount);
         let last = settle(&mut keeper, &lab, (&robert, "kiwi"), &robert, None);
+        assert!(roster_change(&keeper, &lab, &robert, "kiwi", rename).is_ok());
         assert_eq!(standing(&keeper, &lab, &last), Standing::Counts);
         assert_eq!(keeper.unsettled(&lab).count(), 0);
         let mut late = common::keeper();

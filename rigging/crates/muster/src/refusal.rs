@@ -88,7 +88,7 @@ pub enum Refusal {
     NotAllHeld,
     #[error("this keeper holds more that it has to follow than one change can name")]
     TooMuchToFollow,
-    #[error("it would not count, as when it shows that whoever signs it was removed")]
+    #[error("it would not count, as when it shows that whoever signs it was removed, or before a settlement shows a device approved again")]
     WouldNotCount,
     #[error("what it keeps follows changes it was to leave out: keep those too, or end what follows them")]
     KeepsAlso(Vec<ChangeId>),

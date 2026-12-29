@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Memory, code, device_change, keeper, name, person_offer, project, roster_change, secret, settlement, worker_offer};
 use hegel::{TestCase, generators as gs};
 use muster::{
-    ChangeId, Device, DeviceAction, FleetId, Keeper, Membership, Offer, PersonId, Refusal, RosterAction, Signed, Standing, Unsettled,
-    begin_fleet, begin_person,
+    ChangeId, Device, DeviceAction, FleetId, Keeper, Membership, Offer, PersonId, Refusal, RosterAction, RosterChange, Signed, Standing,
+    Unsettled, begin_fleet, begin_person,
 };
 
 const PEOPLE: usize = 3;
@@ -95,7 +95,7 @@ impl World {
         let by = self.devices[who][pick(tc, self.devices[who].len())].clone();
         let person = self.people[who].clone();
         let on = |world: &Self, action| roster_change(&world.keepers[at], &world.fleet, &person, &by, action);
-        let change = match pick(tc, 12) {
+        let change = match pick(tc, 14) {
             0 | 1 => {
                 let to = pick(tc, self.keepers.len());
                 let changes = self.keepers[at].lacking(&self.keepers[to].have(&self.fleet));
@@ -140,6 +140,7 @@ impl World {
                 }
                 on(self, RosterAction::RemoveWorker { worker: workers[pick(tc, workers.len())].clone() })
             }
+            11 | 12 => return self.sign_by_hand(tc, at, (&person, &by), other),
             _ => {
                 let keeper = &self.keepers[at];
                 let person_other = &self.people[other];
@@ -168,6 +169,32 @@ impl World {
         }
         let ended = |standing: Standing| matches!(standing, Standing::Ended | Standing::SetAside);
         assert!(!self.keepers[at].roster_changes(&self.fleet).any(|(had, _, standing)| *had == id && ended(standing)), "and counts it");
+    }
+
+    /// What the library wouldn't draft: any device, gone or not, follows whatever it likes.
+    fn sign_by_hand(&mut self, tc: &TestCase, at: usize, by: (&PersonId, &str), other: usize) {
+        let keeper = &self.keepers[at];
+        let ids: Vec<_> = keeper.roster_changes(&self.fleet).map(|(id, ..)| id.clone()).collect();
+        let person = self.people[other].clone();
+        let action = match pick(tc, 4) {
+            0 => RosterAction::RemovePerson { person },
+            1 => {
+                let theirs = &self.devices[other][pick(tc, self.devices[other].len())];
+                RosterAction::AddPerson { offer: person_offer(&self.fleet, &person, "sam", theirs) }
+            }
+            _ => {
+                let held: Vec<_> = keeper.device_changes(&person).map(|(id, _)| id.clone()).collect();
+                RosterAction::Settle { person, heads: (0..=pick(tc, 2)).map(|_| held[pick(tc, held.len())].clone()).collect() }
+            }
+        };
+        let after = (0..=pick(tc, 2)).map(|_| ids[pick(tc, ids.len())].clone()).collect();
+        let change =
+            RosterChange { roster: Some(self.fleet.clone()), after, by: common::author(by.0, by.1), at: common::AT.into(), action };
+        let change = common::forged(common::ROSTER, &change, &[by.1]);
+        let receipts = self.keepers[at].receive(vec![change.clone()]).expect("memory");
+        if receipts.iter().all(|receipt| receipt.outcome.is_held()) && self.all.iter().all(|had| had.id() != change.id()) {
+            self.all.push(change);
+        }
     }
 
     /// Everything a keeper can be asked of the fleet. It has no say in a dispute of someone who

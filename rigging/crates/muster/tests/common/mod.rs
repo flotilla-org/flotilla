@@ -3,9 +3,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use flotilla_cbor::{Bytes, DEFAULT_LIMITS, to_vec};
 use muster::{
     Author, ChangeId, Choices, Device, DeviceAction, FleetId, Keeper, Key, Membership, MemoryStore, Offer, Outcome, PersonId, RecoveryCode,
-    Refusal, RosterAction, SecretKey, ShortName, Signed, Worker, WorkerKind, begin_fleet, begin_person,
+    Refusal, RosterAction, SecretKey, ShortName, Signature, Signed, Worker, WorkerKind, begin_fleet, begin_person,
 };
 use rigging_address::{Address, Kind};
 
@@ -199,3 +200,19 @@ pub fn fleet_labels(keeper: &Memory, fleet: &FleetId, person: &PersonId) -> Vec<
 pub fn key(name: &str) -> Key {
     secret(name).key()
 }
+
+/// An envelope signed by these, whatever it says. A keeper has to judge it: nothing here does.
+pub fn forged<T: serde::Serialize>(payload_type: &str, payload: &T, by: &[&str]) -> Signed {
+    signed(payload_type, to_vec(payload, &DEFAULT_LIMITS).expect("cbor"), by)
+}
+
+pub fn signed(payload_type: &str, payload: Vec<u8>, by: &[&str]) -> Signed {
+    use ed25519_dalek::{Signer, SigningKey};
+    let message = [format!("DSSEv1 {} {payload_type} {} ", payload_type.len(), payload.len()).as_bytes(), &payload].concat();
+    let sign = |name: &&str| Signature { key: key(name), sig: Bytes(SigningKey::from_bytes(&seed(name)).sign(&message).to_vec()) };
+    Signed { payload_type: payload_type.into(), payload: Bytes(payload), signatures: by.iter().map(sign).collect() }
+}
+
+pub const DEVICE: &str = "application/vnd.muster.device-change.v1+cbor";
+pub const ROSTER: &str = "application/vnd.muster.roster-change.v1+cbor";
+pub const OFFER: &str = "application/vnd.muster.offer.v1+cbor";
