@@ -1069,3 +1069,47 @@ async fn receiver_snapshot_decode_measurement() {
     assert_eq!(rows(&targeted), 2, "one convoy: {:?}", targeted.snapshot());
     assert!(rows(&full) > rows(&targeted));
 }
+
+/// What a daemon holds once it has started over a filled store and settled: each stack whose
+/// blocks are still held, with its bytes and blocks. Fill `FLOTILLA_LOAD_DIR` with `load_baseline`
+/// first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement: run over a store load_baseline has filled"]
+async fn held_at_rest() {
+    let nanos = || Utc::now().timestamp_nanos_opt().expect("now");
+    let before = memory(Duration::ZERO);
+    assert!(flotilla_tracing::pprof::start(env_or("FLOTILLA_LOAD_EVERY", 4096), nanos()), "the only recording");
+    let traces = flotilla_tracing::SdkTracerProvider::builder().build();
+    tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber("info".into(), &traces, std::io::sink)).expect("subscriber");
+    let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
+    let fleet = InProcessFleet::start(homes, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
+    let settle = env_or("FLOTILLA_LOAD_HELD_SECS", 90);
+    let began = tokio::time::Instant::now();
+    for _ in 0..settle / 15 {
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        println!("{}", memory(began.elapsed()));
+    }
+    let live = rigging_alloc::process().sum();
+    println!("before the fleet: {before}\ncounted: {live:?}");
+    let mut profile = flotilla_tracing::pprof::stop(nanos()).expect("the recording");
+    flotilla_cli::frontend::allocations::name_calls(&mut profile, None).expect("this program's symbols");
+    let functions: HashMap<u64, &str> = profile.function.iter().map(|function| (function.id, profile.string(function.name))).collect();
+    let locations: HashMap<u64, String> = profile
+        .location
+        .iter()
+        .map(|location| {
+            let calls = location.line.iter().map(|line| format!("{}:{}", functions[&line.function_id], line.line));
+            (location.id, calls.collect::<Vec<_>>().join("|"))
+        })
+        .collect();
+    let mut lines = String::new();
+    for sample in profile.sample.iter().filter(|sample| sample.value[3] > 0) {
+        let calls = sample.location_id.iter().map(|id| locations[id].as_str()).collect::<Vec<_>>().join("|");
+        lines.push_str(&format!("{}\t{}\t{calls}\n", sample.value[3], sample.value[2]));
+    }
+    let report: String = env_or("FLOTILLA_LOAD_REPORT", "held.tsv".to_owned());
+    std::fs::write(&report, lines).expect("the report");
+    println!("held {} MB in {report}", profile.totals().1 / 1_000_000);
+    drop(fleet);
+}

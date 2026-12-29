@@ -3,13 +3,10 @@
 //! frame's allocations don't grow with the frame count. Counted by this test
 //! binary's global allocator, on the measuring thread only, so tests running
 //! beside it don't count.
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    sync::Arc,
-};
+use std::{cell::Cell, sync::Arc};
 
 use axum::http::StatusCode;
+use rigging_alloc::{set_inside, thread};
 use tokio::sync::oneshot::Receiver;
 
 use super::capture::{Asked, Readback, Shot, Taken};
@@ -28,50 +25,15 @@ use wheelhouse_core::{
     Sidebar,
 };
 
-struct Counting;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static COUNT: Cell<u64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
-        System.alloc(layout)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count();
-        System.alloc_zeroed(layout)
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count();
-        System.realloc(ptr, layout, size)
-    }
-}
-
-fn count() {
-    // At a thread's teardown the counters may be gone: nothing to count.
-    let _ = COUNTING.try_with(|on| {
-        if on.get() {
-            let _ = COUNT.try_with(|n| n.set(n.get() + 1));
-        }
-    });
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
-/// How many allocations `f` makes on this thread.
+/// How often `f` allocated on this thread, less what it did while [`set_inside`] was on.
 fn allocations(f: impl FnOnce()) -> u64 {
-    COUNT.with(|n| n.set(0));
-    COUNTING.with(|on| on.set(true));
+    let outside = || thread().expect("this thread's counters").outside;
+    let before = outside();
     f();
-    COUNTING.with(|on| on.set(false));
-    COUNT.with(Cell::get)
+    outside().since(&before).allocations
 }
 
 fn text(s: &str) -> Text {
@@ -86,7 +48,7 @@ fn walk(out: &mut Build, windows: u8, panels: usize, x: f32) {
     let none = || text("");
     for w in 0..windows {
         // The records stand in for the UI's frame arena: not counted.
-        let counting = COUNTING.with(|on| on.replace(false));
+        set_inside(true);
         let keys: Vec<String> = (0..20).map(|i| format!("command/command_{i}")).collect();
         let mut records = Vec::with_capacity(panels + 2);
         let items: Vec<Text> = keys.iter().map(|k| text(k)).collect();
@@ -142,13 +104,13 @@ fn walk(out: &mut Build, windows: u8, panels: usize, x: f32) {
             record(PLACEMENT_OVERLAY, AutomationIdParts { view: View { key: text("query"), ..parts(0, 0).view }, ..parts(0, 0) }, 0, x);
         query.props = &overlay;
         records.push(query);
-        COUNTING.with(|on| on.set(counting));
+        set_inside(false);
         unsafe { wheelhouse_ingress_automation_placement(out, records.as_ptr(), records.len(), 1) };
-        COUNTING.with(|on| on.set(false));
+        set_inside(true);
         drop(records);
         drop(items);
         drop(keys);
-        COUNTING.with(|on| on.set(counting));
+        set_inside(false);
     }
 }
 

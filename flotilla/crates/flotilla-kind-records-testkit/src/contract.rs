@@ -5,7 +5,7 @@
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use flotilla_resources::{
-    engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
+    engine_records::{settled, Change, Happened, IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
     Resource,
 };
 use futures::StreamExt;
@@ -68,11 +68,16 @@ async fn ticked(feed: &mut futures::stream::BoxStream<'static, ()>, what: &str) 
     tokio::time::timeout(TICK, feed.next()).await.unwrap_or_else(|_| panic!("{what} ticks the change feed")).expect("the feed stays open");
 }
 
-async fn changed_since<R: Resource>(port: &dyn KindRecords<R>, position: &LogPosition) -> (BTreeSet<String>, LogPosition) {
+async fn changed_since<R: Resource>(port: &dyn KindRecords<R>, position: &LogPosition) -> (Vec<Change>, LogPosition) {
     match port.changed_since(position).await.expect("changed since") {
-        Since::Changed { names, through } => (names, through),
+        Since::Changed { changes, through } => (settled(changes), through),
         Since::Expired(reason) => panic!("a position the port handed out expired: {reason}"),
     }
+}
+
+/// What `changes` say happened to `home`'s record `name`.
+fn happened(changes: &[Change], home: &str, name: &str) -> Option<Happened> {
+    changes.iter().find(|change| change.name == name && change.home == home).map(|change| change.what)
 }
 
 /// Runs the whole contract against `subject`, whose port starts empty.
@@ -125,12 +130,13 @@ async fn names_changes_since_a_position<R: Resource, S: Subject<R>>(subject: &S)
     ticked(&mut feed, "a new record").await;
     let (name, _) = subject.samples().sample(1);
     let (changed, through) = changed_since(&*port, &through).await;
-    assert!(changed.contains(&name), "the new record {name} is named since the position before it: {changed:?}");
+    assert_eq!(happened(&changed, &port.home(), &name), Some(Happened::Created), "the new record {name} is created since: {changed:?}");
     let (later, _) = changed_since(&*port, &through).await;
     assert!(later.is_empty(), "nothing is named again after the position read through: {later:?}");
     // A position decoded from its resource version resumes as the position itself.
     let decoded = LogPosition::decode(&before.encode()).expect("a position decodes");
-    assert!(changed_since(&*port, &decoded).await.0.contains(&name), "a decoded position resumes where it was read");
+    let (resumed, _) = changed_since(&*port, &decoded).await;
+    assert_eq!(happened(&resumed, &port.home(), &name), Some(Happened::Created), "a decoded position resumes where it was read");
 }
 
 /// A selection through the port's own index finds exactly the records holding the key; a port
@@ -263,9 +269,20 @@ async fn deletes<R: Resource, S: Subject<R>>(subject: &S) {
     assert!(port.get(&name).await.expect("get").is_none(), "a deleted record is gone");
     assert!(!names(&port.list().await.expect("list")).contains(&name), "the listing drops it");
     assert!(!names(&port.sources().await.expect("sources")).contains(&name), "the sources drop it");
-    assert!(changed_since(&*port, &before).await.0.contains(&name), "a delete is named since the position before it");
+    let (deleted, _) = changed_since(&*port, &before).await;
+    assert_eq!(happened(&deleted, &port.home(), &name), Some(Happened::Deleted), "a delete is told since the position before it");
     port.delete(&name).await.expect("deleting again is done");
     port.delete("held-by-no-home").await.expect("deleting a name never held is done");
+    // Held again, and it is there before and after: changed since before the delete, created since it.
+    let gone = port.position().await.expect("position");
+    subject.hold(1).await;
+    let (since_before, _) = changed_since(&*port, &before).await;
+    assert_eq!(happened(&since_before, &port.home(), &name), Some(Happened::Changed), "deleted and created again");
+    let (since_gone, _) = changed_since(&*port, &gone).await;
+    assert_eq!(happened(&since_gone, &port.home(), &name), Some(Happened::Created), "created since it was gone");
+    port.delete(&name).await.expect("delete");
+    let (never_seen, _) = changed_since(&*port, &gone).await;
+    assert_eq!(happened(&never_seen, &port.home(), &name), None, "a record created and deleted between two reads");
 }
 
 /// A name several homes hold reads as this home's copy; once this home's goes, the other home's
@@ -275,9 +292,12 @@ async fn resolves_this_homes_copy_first<R: Resource, S: Subject<R>>(subject: &S)
     const ELSEWHERE: &str = "0-elsewhere";
     let port = subject.port();
     let (name, spec) = subject.samples().sample(2);
+    let before = port.position().await.expect("position");
     if subject.hold_elsewhere(ELSEWHERE, 2).await.is_none() {
         return;
     }
+    let (elsewhere, _) = changed_since(&*port, &before).await;
+    assert_eq!(happened(&elsewhere, ELSEWHERE, &name), Some(Happened::Created), "another home's record is told as that home's");
     let theirs = port.get(&name).await.expect("get").expect("another home's record reads");
     assert_eq!(theirs.home, ELSEWHERE, "a name held only elsewhere reads as that home's");
     subject.hold(2).await;
@@ -324,5 +344,7 @@ async fn engine_changes_reach_readers<R: Resource, S: Subject<R>>(subject: &S) {
     ticked(&mut feed, "an engine change").await;
     let read = port.get(&name).await.expect("get").expect("held");
     assert!(read.version != held.version || json(&read.status) != json(&held.status), "the change reads back: {held:?} then {read:?}");
-    assert!(changed_since(&*port, &before).await.0.contains(&name), "the change is named since the position before it");
+    let (changed, _) = changed_since(&*port, &before).await;
+    let what = happened(&changed, &port.home(), &name);
+    assert!(matches!(what, Some(Happened::Changed | Happened::Joined)), "the change is told since the position before it: {what:?}");
 }

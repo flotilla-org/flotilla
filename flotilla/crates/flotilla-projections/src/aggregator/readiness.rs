@@ -171,10 +171,7 @@ pub(super) fn apply_readiness_event<T: Resource>(
             resources
                 .insert(repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance), source);
         }
-        ReadWatchEvent::Deleted(source) => {
-            resources.remove(&repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance));
-        }
-        ReadWatchEvent::DeletedByName { tombstone, provenance } => {
+        ReadWatchEvent::Deleted { tombstone, provenance } => {
             resources.remove(&repository_source_key(&tombstone.namespace, &tombstone.name, &provenance));
         }
     }

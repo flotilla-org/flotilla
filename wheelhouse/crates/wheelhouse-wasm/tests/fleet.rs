@@ -1,8 +1,6 @@
 //! A page's reading of a flotillad the tests hold: its bytes and its clock,
 //! with no socket, sleep or browser. What each table's messages mean is
 //! wheelhouse-tables' to test, and how a watch resumes binnacle-surface's.
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -10,6 +8,7 @@ use binnacle_core::{AxisConfig, Grid};
 use binnacle_described::{deterministic_cbor, DescribedSource, Scope, Wire};
 use binnacle_format::Timestamp;
 use binnacle_surface::{Call, Socket};
+use rigging_alloc::allocations;
 use serde_json::{json, Value as Json};
 use wheelhouse_core::{stream::StreamView, Sidebar};
 use wheelhouse_tables::Subject;
@@ -21,34 +20,8 @@ use wheelhouse_wasm::types::{State, View};
 const CONFIG: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
 const MINUTE: Duration = Duration::from_secs(60);
 
-struct Counting;
-
-thread_local! {
-    static ALLOCATIONS: Cell<Option<u64>> = const { Cell::new(None) };
-}
-
-fn count() {
-    ALLOCATIONS.with(|n| n.set(n.get().map(|n| n + 1)));
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count();
-        System.alloc(layout)
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count();
-        System.realloc(ptr, layout, size)
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 fn wire(json: &Json) -> Wire {
     let mut bytes = Vec::new();
@@ -445,16 +418,16 @@ fn a_turn_in_which_nothing_came_allocates_nothing() {
     let mut page = Page::conversing();
     page.settle();
     let turn = |page: &mut Page| {
-        ALLOCATIONS.with(|n| n.set(Some(0)));
-        page.now += Duration::from_millis(1);
-        page.fleet.pump(&mut page.sidebar, page.now).unwrap();
-        let date = Timestamp::from_unix_nanos(page.now.as_nanos() as i128);
-        assert!(page.fleet.inbox(page.now, date).is_none(), "the inbox reads as it did");
-        assert!(page.fleet.conversation(page.now).is_none(), "the conversation reads as it did");
-        page.fleet.restanding();
-        page.fleet.tables();
-        assert!(page.fleet.hub.surface.poll_socket().is_none() && page.fleet.hub.calls.poll_call().is_none());
-        ALLOCATIONS.with(|n| n.replace(None)).unwrap()
+        allocations(|| {
+            page.now += Duration::from_millis(1);
+            page.fleet.pump(&mut page.sidebar, page.now).unwrap();
+            let date = Timestamp::from_unix_nanos(page.now.as_nanos() as i128);
+            assert!(page.fleet.inbox(page.now, date).is_none(), "the inbox reads as it did");
+            assert!(page.fleet.conversation(page.now).is_none(), "the conversation reads as it did");
+            page.fleet.restanding();
+            page.fleet.tables();
+            assert!(page.fleet.hub.surface.poll_socket().is_none() && page.fleet.hub.calls.poll_call().is_none());
+        })
     };
     turn(&mut page);
     let idle = turn(&mut page);
