@@ -214,19 +214,22 @@ impl World {
         let mut settlements = Vec::new();
         let unsettled: BTreeSet<_> = keeper.unsettled(&self.fleet).cloned().collect();
         for unsettled in unsettled {
-            let (about, recovery) = match &unsettled {
-                Unsettled::Recovery { person, recoveries } => (person, recoveries.first()),
-                Unsettled::GoneDevice { person, .. } => (person, None),
+            let (about, recoveries): (_, Vec<_>) = match &unsettled {
+                Unsettled::Recovery { person, recoveries } => (person, recoveries.iter().map(Some).collect()),
+                Unsettled::GoneDevice { person, .. } => (person, vec![None]),
             };
-            let signed = self.people.iter().zip(&self.devices).filter(|(person, _)| recovery.is_none() || *person != about).find_map(
+            let signed = self.people.iter().zip(&self.devices).filter(|(person, _)| recoveries[0].is_none() || *person != about).find_map(
                 |(person, devices)| {
-                    devices.iter().find_map(|device| {
-                        let settle = |keep: &[ChangeId]| settlement(keeper, &self.fleet, (person, device), about, recovery, keep);
-                        match settle(&[]) {
-                            Err(Refusal::KeepsAlso(also)) => settle(&also).ok(),
-                            settled => settled.ok(),
-                        }
-                    })
+                    // On one of the recoveries, whoever settles may turn out to have been removed.
+                    devices.iter().flat_map(|device| recoveries.iter().map(move |recovery| (device, *recovery))).find_map(
+                        |(device, recovery)| {
+                            let settle = |keep: &[ChangeId]| settlement(keeper, &self.fleet, (person, device), about, recovery, keep);
+                            match settle(&[]) {
+                                Err(Refusal::KeepsAlso(also)) => settle(&also).ok(),
+                                settled => settled.ok(),
+                            }
+                        },
+                    )
                 },
             );
             settlements.extend(signed);
@@ -269,11 +272,20 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         }
     }
     // The first person's place in the fleet rests on nobody's word, so while every keeper has them
-    // there, with a device and no dispute of their own, they can settle anything.
+    // there, with a device and no dispute of their own, they can settle anything. But whoever's
+    // recovery they would settle may have removed them, and then that can be for nobody to settle.
     let founder = &world.people[0];
     let can_settle = |keeper: &Memory| {
         let theirs = |unsettled: &Unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if person == founder);
-        !keeper.unsettled(&world.fleet).any(theirs) && keeper.member(&world.fleet, founder).is_some_and(|member| !member.devices.is_empty())
+        let disputed = |whose: &PersonId| {
+            keeper.unsettled(&world.fleet).any(|unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if person == whose))
+        };
+        let removed = keeper.roster_changes(&world.fleet).any(|(_, change, _)| {
+            matches!(&change.action, RosterAction::RemovePerson { person } if person == founder) && disputed(&change.by.person)
+        });
+        !removed
+            && !keeper.unsettled(&world.fleet).any(theirs)
+            && keeper.member(&world.fleet, founder).is_some_and(|member| !member.devices.is_empty())
     };
     let answers: Vec<_> = keepers.iter().map(|keeper| world.answers(keeper)).collect();
     if keepers.iter().all(settled) {
