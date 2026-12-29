@@ -9,6 +9,7 @@ mod creation_time;
 mod earlier_thread;
 mod home_order;
 mod in_place;
+mod inbox_table;
 mod person_inboxes;
 mod placeholder_identity;
 mod primitives_awaiting;

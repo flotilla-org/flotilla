@@ -8,7 +8,7 @@ use flotilla_engine_messages::{
     awaiting::{any_open, deadline_after, deadlines, dropped_from, open_about, open_names},
     crews::{live_parents, pending_for, sessions_holding, sessions_in, sessions_of, threads_of_launches},
     delivered_last,
-    inbox_view::{last_session, newest_launch, said},
+    inbox_view::{last_session, newest_launch},
     last_guidance, last_pending, newest_aboard, replies_at,
     session_inbox::{asked, outside_at},
     sweep::{ended_convoy, ended_seat, replies_to, withdrawn},
@@ -225,7 +225,7 @@ fn a_session_that_does_not_read_is_not_taken_as_ended() {
     });
 }
 
-// Behaviour: an inbox tells what waits in it, what was delivered last and what each message says;
+// Behaviour: an inbox tells what waits in it and what was delivered last;
 // a message this build cannot read waits, and those after it are given.
 #[test]
 fn an_inbox_is_told_from_its_messages() {
@@ -258,13 +258,10 @@ fn an_inbox_is_told_from_its_messages() {
         assert_eq!(delivered_last(read, &inbox), Ok(Some(("m3".into(), HERE.into()))), "{backend}");
         assert_eq!(last_pending(read, &inbox), Ok(Some(Timestamp(20))), "{backend}");
         assert_eq!(last_pending(read, &address("project:empty")), Ok(None), "{backend}");
-        assert_eq!(said(read, "m5", THERE), Ok(Some("five".to_owned())), "{backend}");
-        assert_eq!(said(read, "m5", HERE), Ok(None), "{backend}");
         assert_eq!(dropped_from(read, &MessageRef::new("m4", HERE)), Ok(Some(address("project:sender"))), "{backend}");
         assert_eq!(dropped_from(read, &MessageRef::new("m1", HERE)), Ok(None), "{backend}");
     });
     on_both_states!(&mut messages().held().later("message", "m3", "state", Cell::Text("zz")).states(), |backend, read| {
-        assert_eq!(said(read, "m3", HERE), Ok(Some("three".to_owned())), "what it says reads, though its state does not: {backend}");
         refused(dropped_from(read, &MessageRef::new("m3", HERE)), "state");
     });
 }
