@@ -180,13 +180,14 @@ def targets():
         )
     native.test_suite(name = "fleet-install", tests = fleet_install_tests)
 
-    # The staging lane's scenario and every host's setup, against stand-in
+    # What the staging lane's build removes, its scenario and every host's setup, against stand-in
     # daemons, engines and boxes, and the lane driver's stacks, against a stand-in GitHub.
     script_test(
         name = "staging-lane",
-        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_setup_fleet_host", "scripts.tests.test_staging_stacks"],
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_build", "scripts.tests.test_staging_scenario", "scripts.tests.test_setup_fleet_host", "scripts.tests.test_staging_stacks"],
         srcs = native.glob(["scripts/staging-lane/**"]) + [
             "scripts/tests/github_stand_in.py",
+            "scripts/tests/test_staging_build.py",
             "scripts/tests/test_staging_scenario.py",
             "scripts/tests/test_setup_fleet_host.py",
             "scripts/tests/test_staging_stacks.py",

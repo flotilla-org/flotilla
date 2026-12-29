@@ -40,8 +40,8 @@ Each build's log ends with the critical path and slowest actions of its Buck com
 `buck2/README.md`, "Timing and the action cache".
 
 ```sh
-# on the build host (feta), with Docker: a work directory under /srv/scratch, kept between builds
-scripts/staging-lane/build-generation --commit "$(git rev-parse origin/staging)" --work /srv/scratch/<dir>/w
+# on the build host (udder), with Docker: a work directory, kept between builds
+scripts/staging-lane/build-generation --commit "$(git rev-parse origin/staging)" --work ~/staging-lane-udder/w
 # from a machine with ssh to the build host, the lane hosts and the uploader
 scripts/staging-lane/publish --config ~/.config/flotilla/staging-lane-publish.json --generation <name>
 ```
@@ -82,10 +82,30 @@ follower: the lane's install the new generation through `fleet-install`
 is left running), then run the scenario; fleet hosts read their own channel again
 and find nothing new.
 
+### What a build removes
+
+The work directory shares the build host's disk with other services, so `build-generation` limits
+the two things in it that grow (#5745):
+
+- **`cand/sources/tree/buck-out`**, before a build, when the disk has less free space than
+  `--min-free` (40 GiB). The action cache stays, with its own limit of 40 GB, so the build that
+  follows takes from it what it holds. MEASURED
+- **`packages/<generation>`**, after a build, except the newest `--keep-packages` (5) and those
+  named in `packages/published`. `publish` writes that file: the generation the channel names, and
+  while a move of the channel is not known to be done, the ones it may still name. Until the first
+  publish has written it, every package stays.
+
+The driver's configuration sets the two limits as `min_free_gib` and `keep_packages`. The driver's
+log says what each build removed and how much that was.
+
+One build uses a work directory at a time. A second one, such as a build by hand during a pass,
+waits for the first before it removes or changes anything, and so does a build whose predecessor
+was killed and left its container running. It gives up after two hours.
+
 ## The driver
 
 Nobody needs to run the lane by hand: `drive` does one pass, and a timer on the
-build host (feta) runs a pass ten minutes after the last one ends. A pass:
+build host (udder) runs a pass ten minutes after the last one ends. A pass:
 
 1. tests `staging` if its tip is a commit the lane has not tested yet (a push by
    hand, or a batch whose test did not finish);
@@ -350,13 +370,13 @@ designation of another fleet than its own, so the files move first, on both host
 record after. Between the two restarts the hosts refuse each other ("hosts of different fleets do
 not federate"); they link again once both are `staging`.
 
-Run it from a checkout of `main` on a machine with ssh to feta, b3 and b5. Stop at a step that
+Run it from a checkout of `main` on a machine with ssh to udder, b3 and b5. Stop at a step that
 does not show what it should.
 
 **1. Pause the lane.** The timer first, then wait for a pass that is already running:
 
 ```sh
-ssh feta 'systemctl --user stop staging-lane-driver.timer
+ssh udder 'systemctl --user stop staging-lane-driver.timer
   while [ "$(systemctl --user show -p ActiveState --value staging-lane-driver.service)" = activating ]; do sleep 10; done
   systemctl --user is-active staging-lane-driver.timer'       # inactive
 ```
@@ -434,7 +454,7 @@ Then run this checkout's scenario on both. It fails while the stored name differ
 for h in b3 b5; do ssh $h '~/move-5278/scripts/staging-lane/scenario'; done      # seed: ... fleet staging; PASSED
 ```
 
-**6. Update the driver, which starts the timer again.** Only now, on feta, from the same checkout:
+**6. Update the driver, which starts the timer again.** Only now, on udder, from the same checkout:
 
 ```sh
 scripts/staging-lane/setup-driver --config ~/.config/flotilla/staging-lane-driver.json
@@ -444,7 +464,7 @@ Its next batch refreshes `~/staging-lane/bin` on both hosts. When it has passed,
 `~/move-5278` from both.
 
 **To go back** before step 6, on both hosts, then on b3 apply the designation again with `lab` for
-`staging`, and start the timer on feta (`systemctl --user start staging-lane-driver.timer`):
+`staging`, and start the timer on udder (`systemctl --user start staging-lane-driver.timer`):
 
 ```sh
 cd ~ && rm -f .config/systemd/user/fleet-follow.service.d/setup-fleet-host.conf .config/flotilla/setup-fleet-host.json
