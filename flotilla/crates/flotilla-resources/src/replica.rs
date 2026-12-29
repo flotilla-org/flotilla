@@ -75,7 +75,10 @@ pub enum ReadWatchEvent<T: Resource> {
     Added(ReadResourceObject<T>),
     Modified(ReadResourceObject<T>),
     /// Its contents are not kept: a watch holds no record.
-    Deleted { tombstone: ResourceTombstone, provenance: ResourceProvenance },
+    Deleted {
+        tombstone: ResourceTombstone,
+        provenance: ResourceProvenance,
+    },
 }
 
 impl<T: Resource> ReadWatchEvent<T> {

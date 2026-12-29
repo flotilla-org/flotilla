@@ -142,9 +142,7 @@ pub(crate) fn object_event_value<R: Resource>(event: &ReadWatchEvent<R>) -> Resu
     let (event_type, read) = match event {
         ReadWatchEvent::Added(read) => ("ADDED", read),
         ReadWatchEvent::Modified(read) => ("MODIFIED", read),
-        ReadWatchEvent::Deleted { tombstone, .. } => {
-            return Ok(json!({"type": "DELETED", "object": tombstone_value::<R>(tombstone)}))
-        }
+        ReadWatchEvent::Deleted { tombstone, .. } => return Ok(json!({"type": "DELETED", "object": tombstone_value::<R>(tombstone)})),
     };
     Ok(json!({"type": event_type, "object": object_value(&read.object)?}))
 }

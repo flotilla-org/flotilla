@@ -9,10 +9,7 @@
 //! `seeding`'s; admission's placement snapshot is `admission`'s, with the Convoy it was frozen for
 //! as the change's item.
 
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
@@ -256,7 +253,9 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
 
     /// A root's change names every kind of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.joined_since(&[CODE, ROOT], position, |read, home, _| joined(home, names_at::<FulfilmentKindDefinition>(read, home)))
+        self.reads
+            .joined_since(&[CODE, ROOT], position, |read, home, _| joined(home, names_at::<FulfilmentKindDefinition>(read, home)))
+            .await
     }
 
     /// Every home's record `name`.

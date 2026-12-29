@@ -19,8 +19,8 @@ use std::{
 
 use flotilla_schema::{
     engine::{What, Written},
-    reads::ReadShape, AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, Tokens,
-    Value,
+    reads::ReadShape,
+    AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, Tokens, Value,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},

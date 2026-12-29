@@ -11,8 +11,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::{Message, Row, ValueCount};
-use flotilla_read_surface::ResourceReads;
-use flotilla_resources::engine_records::Change;
+use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
+use flotilla_resources::WatchStart;
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
 use flotilla_store::{keyed_table::KeyedTable, replica::ORIGIN_ROOT_ANNOTATION, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
@@ -845,6 +845,11 @@ pub(crate) enum Held {
     Nowhere,
 }
 
+/// A watch of every home's copies from now, with no members listed first.
+fn now_including_replicas() -> DynamicWatchRequest {
+    DynamicWatchRequest { start: Some(WatchStart::Now), include_replicas: true, bookmarks: false }
+}
+
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Resume {
@@ -1222,22 +1227,26 @@ impl TableSource {
     async fn watched(&self, table: &Table, query: &Query) -> Result<(Snapshot, BoxStream<'static, Result<(), String>>), Failure> {
         if let Self::Resource { reads, name, .. } = self {
             let watch = reads
-                .record_changes(&reads.in_namespace(query.namespace.as_deref()), name)
+                .watch(&reads.in_namespace(query.namespace.as_deref()), name, now_including_replicas())
                 .await
                 .map_err(source_failure)?;
             let snapshot = self.snapshot(table, query).await?;
-            return Ok((snapshot, self.resource_events(query, watch)));
+            return Ok((snapshot, self.resource_events(query, watch.stream)));
         }
         let snapshot = self.snapshot(table, query).await?;
         Ok((snapshot, self.events()))
     }
-    fn resource_events(&self, query: &Query, opened: RecordChanges) -> BoxStream<'static, Result<(), String>> {
+    fn resource_events(
+        &self,
+        query: &Query,
+        opened: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
+    ) -> BoxStream<'static, Result<(), String>> {
         let Self::Resource { reads, name, .. } = self else { unreachable!("a resource table's events") };
         let (reads, name) = (reads.clone(), name.clone());
         let namespace = reads.in_namespace(query.namespace.as_deref());
         let opener: Opener = Box::new(move || {
             let (reads, name, namespace) = (reads.clone(), name.clone(), namespace.clone());
-            Box::pin(async move { reads.record_changes(&namespace, &name).await })
+            Box::pin(async move { reads.watch(&namespace, &name, now_including_replicas()).await })
         });
         resource_events(opener, opened).boxed()
     }
@@ -1521,12 +1530,14 @@ fn diff(previous: &Snapshot, next: &Snapshot, query: &Query) -> Result<Vec<Messa
     }
     Ok(messages)
 }
-/// What happened to each record of a kind: a table wakes on it and reads its rows itself.
-type RecordChanges = BoxStream<'static, Result<Change, flotilla_resources::ResourceError>>;
-type Opener = Box<dyn FnMut() -> futures::future::BoxFuture<'static, Result<RecordChanges, flotilla_resources::ResourceError>> + Send>;
+type WatchReply = Result<flotilla_read_surface::DynamicResourceWatch, flotilla_resources::ResourceError>;
+type Opener = Box<dyn FnMut() -> futures::future::BoxFuture<'static, WatchReply> + Send>;
 /// A resource kind's change events, from the already `opened` watch. A failed watch reopens from
 /// now and wakes a read, which covers whatever the gap held.
-fn resource_events(opener: Opener, opened: RecordChanges) -> impl futures::Stream<Item = Result<(), String>> + Send {
+fn resource_events(
+    opener: Opener,
+    opened: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
+) -> impl futures::Stream<Item = Result<(), String>> + Send {
     futures::stream::unfold((opener, Some(opened), 0u8, false), move |(mut opener, mut stream, mut failures, mut done)| async move {
         if done {
             return None;
@@ -1534,7 +1545,7 @@ fn resource_events(opener: Opener, opened: RecordChanges) -> impl futures::Strea
         loop {
             if stream.is_none() {
                 match opener().await {
-                    Ok(watch) => stream = Some(watch),
+                    Ok(watch) => stream = Some(watch.stream),
                     Err(error) => return Some((Err(error.to_string()), (opener, stream, failures, true))),
                 }
                 return Some((Ok(()), (opener, stream, failures, false)));
@@ -1564,7 +1575,6 @@ pub(crate) fn test_ordering() {
 #[cfg(test)]
 mod properties {
     use super::*;
-    use flotilla_resources::engine_records::Happened;
     use std::sync::atomic::Ordering as AtomicOrdering;
     #[test]
     fn timestamp_keysets_compare_instants_across_precision_and_offsets() {
@@ -1599,8 +1609,18 @@ mod properties {
         }
     }
 
-    fn changed() -> Change {
-        Change { name: "a".into(), home: "here".into(), what: Happened::Changed }
+    fn watch_of(
+        stream: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
+    ) -> flotilla_read_surface::DynamicResourceWatch {
+        flotilla_read_surface::DynamicResourceWatch {
+            kind: "Project".into(),
+            plural: "projects".into(),
+            namespace: "test".into(),
+            resource_version: "0".into(),
+            generation: None,
+            initial: vec![],
+            stream,
+        }
     }
 
     // A lost feed cannot resume, so the reopened watch's first item is a wake: the read it
@@ -1612,9 +1632,11 @@ mod properties {
         let observed = opens.clone();
         let opener: Opener = Box::new(move || {
             observed.fetch_add(1, AtomicOrdering::SeqCst);
-            Box::pin(async { Ok(futures::stream::once(async { Ok(changed()) }).chain(futures::stream::pending()).boxed()) })
+            Box::pin(async {
+                Ok(watch_of(futures::stream::once(async { Ok(json!({"type":"MODIFIED"})) }).chain(futures::stream::pending()).boxed()))
+            })
         });
-        let opened = futures::stream::iter(vec![Ok(changed()), Err(flotilla_resources::ResourceError::other("lost feed"))]);
+        let opened = futures::stream::iter(vec![Ok(json!({"type":"ADDED"})), Err(flotilla_resources::ResourceError::other("lost feed"))]);
         let events = resource_events(opener, opened.boxed());
         futures::pin_mut!(events);
         for _ in 0..3 {
@@ -1633,7 +1655,7 @@ mod properties {
         let broken = || futures::stream::once(async { Err(flotilla_resources::ResourceError::other("broken watch")) }).boxed();
         let opener: Opener = Box::new(move || {
             observed.fetch_add(1, AtomicOrdering::SeqCst);
-            Box::pin(async move { Ok(broken()) })
+            Box::pin(async move { Ok(watch_of(broken())) })
         });
         let stream = resource_events(opener, broken());
         let started = tokio::time::Instant::now();

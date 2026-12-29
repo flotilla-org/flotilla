@@ -12,10 +12,7 @@
 //! change. One reason is one change: a root's pass at one revision joins the change its first write
 //! opened, and a record declared again for a new reason, unchanged, is written again under it.
 
-use std::{
-    collections::BTreeMap,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
@@ -376,7 +373,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
 
     /// A root's change names every record of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.joined_since(&[R::Stored::CODE, ROOT], position, |read, home, _| joined(home, names_at::<R::Stored>(read, home)))
+        self.reads.joined_since(&[R::Stored::CODE, ROOT], position, |read, home, _| joined(home, names_at::<R::Stored>(read, home))).await
     }
 
     /// Every home's record `name`.

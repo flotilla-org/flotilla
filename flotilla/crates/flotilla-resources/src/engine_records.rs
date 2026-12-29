@@ -8,8 +8,8 @@
 
 use std::collections::BTreeMap;
 
-pub use flotilla_schema::KindCode;
 use flotilla_schema::engine::What;
+pub use flotilla_schema::KindCode;
 use futures::stream::BoxStream;
 
 /// One record of resource kind `R` as a port reads it.

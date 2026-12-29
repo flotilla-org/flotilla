@@ -249,7 +249,7 @@ impl KindRecords<Repository> for EngineRepositories {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.logged_since(CODE, position)
+        self.reads.logged_since(CODE, position).await
     }
 
     /// Every home's record `name`.

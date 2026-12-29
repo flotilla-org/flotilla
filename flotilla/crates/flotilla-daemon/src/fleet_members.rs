@@ -13,8 +13,8 @@ use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_resources::{
-    definition_provenance::MANIFEST_SOURCE_ANNOTATION, engine_records::Change, FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceError, ResourceObject,
-    FLEET_DESIGNATION_NAME,
+    definition_provenance::MANIFEST_SOURCE_ANNOTATION, engine_records::Change, FleetDesignation, FleetDesignationSpec, FleetPerson,
+    ResourceError, ResourceObject, FLEET_DESIGNATION_NAME,
 };
 use futures::{stream::BoxStream, StreamExt};
 use tender_types::Fingerprint;

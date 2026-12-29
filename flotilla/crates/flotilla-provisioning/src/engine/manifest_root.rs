@@ -615,7 +615,7 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     /// opening creates the record; a generation's end takes the record away and is an edge of it, and
     /// what happens to it after its end is not the record's.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let Written { read, entries, through } = match self.reads.written_since(&[ROOT], position)? {
+        let Written { read, entries, through } = match self.reads.written_since(&[ROOT], position).await? {
             Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
@@ -626,9 +626,8 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
             .collect();
         let changed: BTreeSet<(String, String)> = changes.iter().map(|change| (change.name.clone(), change.home.clone())).collect();
         // One with an unreadable generation may still be live.
-        let ended = |(name, home): &(String, String)| {
-            live_roots(&read, Some(name)).is_ok_and(|live| live.iter().all(|root| *root.home != **home))
-        };
+        let ended =
+            |(name, home): &(String, String)| live_roots(&read, Some(name)).is_ok_and(|live| live.iter().all(|root| *root.home != **home));
         changes.extend(changed.into_iter().filter(ended).map(|(name, home)| Change { name, home, what: Happened::Deleted }));
         let unlogged = locked(&self.unlogged);
         match unlogged.since(position.unlogged.as_ref()) {

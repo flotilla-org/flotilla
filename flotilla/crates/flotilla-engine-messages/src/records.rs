@@ -9,6 +9,7 @@ use std::{
 };
 
 use flotilla_engine_store::{
+    store::StoreError,
     views::{ViewRead, Views},
     watch::EngineWatch,
 };
@@ -18,7 +19,7 @@ use flotilla_resources::{
     unreadable::UnreadableRecord,
     Message as OldMessage, MessageSpec, MessageStatus, ReadResourceObject, ResourceProvenance,
 };
-use flotilla_schema::Kind as _;
+use flotilla_schema::{reads::carry, Kind as _};
 use flotilla_state_machines::{machines::message::Message, Resource};
 use futures::stream::BoxStream;
 
@@ -153,16 +154,20 @@ impl KindRecords<OldMessage> for MessageRecords {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let views = self.views()?;
-        let read = views.read().map_err(|error| error.to_string())?;
-        let mut changes = Vec::new();
-        let reached = views.written_since(&read, &[Resource::<Message>::CODE], &position.homes, |home, entry| {
-            changes.extend(record_name(&entry.name).map(|name| Change { name, home: home.to_owned(), what: entry.what.into() }));
+        let (views, homes) = (self.views()?, position.homes.clone());
+        let work = carry(move || {
+            let read = views.read()?;
+            let mut changes = Vec::new();
+            let reached = views.written_since(&read, &[Resource::<Message>::CODE], &homes, |home, entry| {
+                changes.extend(record_name(&entry.name).map(|name| Change { name, home: home.to_owned(), what: entry.what.into() }));
+            })?;
+            Ok::<_, StoreError>(match reached {
+                Ok(()) => Since::Changed { changes, through: LogPosition::logged(read.watermarks()) },
+                Err(reason) => Since::Expired(reason),
+            })
         });
-        Ok(match reached.map_err(|error| error.to_string())? {
-            Ok(()) => Since::Changed { changes, through: LogPosition::logged(read.watermarks()) },
-            Err(reason) => Since::Expired(reason),
-        })
+        let since = tokio::task::spawn_blocking(work).await.map_err(|error| format!("read what was written: {error}"))?;
+        since.map_err(|error| error.to_string())
     }
 
     /// The one record `name` names, its receiver's home's.

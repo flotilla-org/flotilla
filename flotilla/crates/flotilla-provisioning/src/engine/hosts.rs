@@ -555,7 +555,7 @@ impl KindRecords<Host> for EngineHosts {
         if let Err(reason) = self.unlogged.since(position.unlogged.as_ref()) {
             return Ok(Since::Expired(reason));
         }
-        let since = self.reads.joined_since(&[HOST, OBSERVATION], position, |_, home, entry| joined(home, [entry.name.clone()]))?;
+        let since = self.reads.joined_since(&[HOST, OBSERVATION], position, |_, home, entry| joined(home, [entry.name.clone()])).await?;
         Ok(match since {
             Since::Changed { changes, through } => Since::Changed { changes, through: self.positioned_at(through.homes) },
             expired => expired,

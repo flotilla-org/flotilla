@@ -112,7 +112,9 @@ async fn watched(records: usize) -> (isize, isize, usize) {
 async fn a_watch_holds_no_record_and_allocates_by_the_change() {
     let (_, _, few) = watched(10).await;
     let (opened, after, many) = watched(10_000).await;
-    println!("a watch of 10,000 records holds {opened} bytes opened and {after} after a change; a change allocates {many} bytes, {few} of 10");
+    println!(
+        "a watch of 10,000 records holds {opened} bytes opened and {after} after a change; a change allocates {many} bytes, {few} of 10"
+    );
     assert!(opened < 1024, "an opened watch holds {opened} bytes");
     assert!(after < 1024, "a watch holds {after} bytes after a change");
     assert!(many < 2 * few, "a change allocates {many} bytes among 10,000 records and {few} among 10");

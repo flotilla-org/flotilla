@@ -15,7 +15,8 @@ use flotilla_provisioning_testkit::{
 use flotilla_read_surface::{DynamicWatchRequest, Fed, FedStream, KindReads, ResourceReads};
 use flotilla_resources::{
     engine_records::{Happened, KindRecords},
-    Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, ReadWatchEvent, Resource, ResourceError, ResourceProvenance, WatchStart,
+    Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, ReadWatchEvent, Resource, ResourceError, ResourceProvenance,
+    WatchStart,
 };
 use flotilla_schema::{Kind, NewChange, Timestamp};
 use flotilla_schema_sqlite::Stamp;
@@ -278,11 +279,10 @@ async fn a_record_that_does_not_read_is_told_only_as_deleted() {
     assert_eq!(events(&mut watch).await, [said("deleted", "later", "beta")]);
     assert_eq!(fed(&mut resumed).await, [said("deleted", "later", "beta")]);
     let told: Vec<_> = drain(&mut changes).await.into_iter().map(|change| change.expect("change")).collect();
-    assert_eq!(told.iter().map(|change| (change.name.as_str(), change.what)).collect::<Vec<_>>(), [
-        ("later", Happened::Changed),
-        ("app", Happened::Created),
-        ("later", Happened::Deleted)
-    ]);
+    assert_eq!(
+        told.iter().map(|change| (change.name.as_str(), change.what)).collect::<Vec<_>>(),
+        [("app", Happened::Created), ("later", Happened::Deleted)]
+    );
 }
 
 // Behaviour (#5728): the resource API's watch keeps its events: ADDED and MODIFIED with the record as

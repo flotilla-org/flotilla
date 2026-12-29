@@ -5,7 +5,11 @@ use crate::{
     ResourceKind, SerializedResource, StoreQuery,
 };
 use flotilla_protocol::NodeId;
-use flotilla_resources::{engine_records::{Change, PatchStatus}, unreadable::UnreadableRecord, *};
+use flotilla_resources::{
+    engine_records::{Change, PatchStatus},
+    unreadable::UnreadableRecord,
+    *,
+};
 use futures::stream::BoxStream;
 use std::{
     collections::{BTreeMap, BTreeSet},

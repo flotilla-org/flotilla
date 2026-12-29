@@ -19,7 +19,7 @@ use flotilla_resources::{
     engine_records::{Change, Happened, LogPosition, Since},
     unreadable::UnreadableRecord,
 };
-use flotilla_schema::{engine, Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
+use flotilla_schema::{engine, reads::carry, Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleState, VanishCause},
@@ -586,38 +586,46 @@ pub(crate) struct Written {
 impl StoreReads {
     /// What each home's log says of the resources of `kinds` since `position`; the inner `Err` holds
     /// why it no longer says.
-    pub(crate) fn written_since(&self, kinds: &[KindCode], position: &LogPosition) -> Result<Result<Written, String>, String> {
+    pub(crate) async fn written_since(&self, kinds: &[KindCode], position: &LogPosition) -> Result<Result<Written, String>, String> {
         let views = self.views().map_err(|error| error.to_string())?;
-        let read = views.read().map_err(|error| error.to_string())?;
-        let mut entries = Vec::new();
-        let reached = views.written_since(&read, kinds, &position.homes, |home, entry| entries.push((home.to_owned(), entry)));
-        Ok(reached.map_err(|error| error.to_string())?.map(|()| Written { entries, through: read.watermarks(), read }))
+        let (kinds, homes) = (kinds.to_vec(), position.homes.clone());
+        let work = carry(move || {
+            let read = views.read()?;
+            let mut entries = Vec::new();
+            let reached = views.written_since(&read, &kinds, &homes, |home, entry| entries.push((home.to_owned(), entry)))?;
+            Ok::<_, StoreError>(reached.map(|()| Written { entries, through: read.watermarks(), read }))
+        });
+        let written = tokio::task::spawn_blocking(work).await.map_err(|error| format!("read what was written: {error}"))?;
+        written.map_err(|error| error.to_string())
     }
 
     /// What changed since `position` for a port whose records are its kind's resources, each named
     /// as its resource.
-    pub(crate) fn logged_since(&self, kind: KindCode, position: &LogPosition) -> Result<Since, String> {
-        self.joined_since(&[kind], position, |_, _, _| Vec::new())
+    pub(crate) async fn logged_since(&self, kind: KindCode, position: &LogPosition) -> Result<Since, String> {
+        self.joined_since(&[kind], position, |_, _, _| Vec::new()).await
     }
 
     /// What changed since `position` for a port whose records are `kinds`' first's resources, each
-    /// named as its resource, read with the others': `joins` names the records a home's entry about
+    /// named as its resource, read with the others': `joins` names the records a home's resource of
     /// one of those others is read into.
-    pub(crate) fn joined_since(
+    pub(crate) async fn joined_since(
         &self,
         kinds: &[KindCode],
         position: &LogPosition,
-        joins: impl Fn(&ViewRead, &str, &engine::Written) -> Vec<Change>,
+        joins: impl Fn(&ViewRead, &str, &engine::Written) -> Vec<Change> + Send,
     ) -> Result<Since, String> {
-        let Written { read, entries, through } = match self.written_since(kinds, position)? {
+        let Written { read, entries, through } = match self.written_since(kinds, position).await? {
             Ok(written) => written,
             Err(reason) => return Ok(Since::Expired(reason)),
         };
         let mut changes = Vec::with_capacity(entries.len());
+        // Each other resource's records are named once, however often it was written.
+        let mut read_with = BTreeSet::new();
         for (home, entry) in entries {
-            match Some(&entry.kind) == kinds.first() {
-                true => changes.push(Change { name: entry.name, home, what: entry.what.into() }),
-                false => changes.extend(joins(&read, &home, &entry)),
+            if Some(&entry.kind) == kinds.first() {
+                changes.push(Change { name: entry.name, home, what: entry.what.into() });
+            } else if read_with.insert((home.clone(), entry.kind, entry.name.clone())) {
+                changes.extend(joins(&read, &home, &entry));
             }
         }
         Ok(Since::Changed { changes, through: LogPosition::logged(through) })

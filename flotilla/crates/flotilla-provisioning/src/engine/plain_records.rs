@@ -179,7 +179,7 @@ impl<K: PlainKind> KindRecords<K::Resource> for PlainRecords<K> {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.logged_since(K::CODE, position)
+        self.reads.logged_since(K::CODE, position).await
     }
 
     /// Every home's record `name`.

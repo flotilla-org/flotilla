@@ -917,7 +917,7 @@ impl KindRecords<BindingResource> for EngineAccounts {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.logged_since(BINDING, position)
+        self.reads.logged_since(BINDING, position).await
     }
 
     async fn list(&self) -> Result<Vec<Record<BindingResource>>, String> {
@@ -993,11 +993,13 @@ impl KindRecords<ProvisionResource> for EngineAccounts {
 
     /// A binding's change names the provisions it labels with its convoy.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.joined_since(&[PROVISION, BINDING], position, |read, home, entry| {
-            let binding = Ref::new(entry.name.clone(), home);
-            let of_binding = read.select::<_, ProvisionSpec>(&ProvisionSpec::by_binding(&binding)).map(|selected| selected.found);
-            of_binding.unwrap_or_default().into_iter().flat_map(|found| joined(&found.home, [found.name])).collect()
-        })
+        self.reads
+            .joined_since(&[PROVISION, BINDING], position, |read, home, entry| {
+                let binding = Ref::new(entry.name.clone(), home);
+                let of_binding = read.select::<_, ProvisionSpec>(&ProvisionSpec::by_binding(&binding)).map(|selected| selected.found);
+                of_binding.unwrap_or_default().into_iter().flat_map(|found| joined(&found.home, [found.name])).collect()
+            })
+            .await
     }
 
     async fn list(&self) -> Result<Vec<Record<ProvisionResource>>, String> {

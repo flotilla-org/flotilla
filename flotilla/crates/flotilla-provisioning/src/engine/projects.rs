@@ -341,10 +341,12 @@ impl KindRecords<Project> for EngineProjects {
 
     /// A root's change names every Project of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.joined_since(&[PROJECT, OPS, ROOT], position, |read, home, entry| match entry.kind == ROOT {
-            true => joined(home, names_at::<ProjectDefinition>(read, home)),
-            false => joined(home, [entry.name.clone()]),
-        })
+        self.reads
+            .joined_since(&[PROJECT, OPS, ROOT], position, |read, home, entry| match entry.kind == ROOT {
+                true => joined(home, names_at::<ProjectDefinition>(read, home)),
+                false => joined(home, [entry.name.clone()]),
+            })
+            .await
     }
 
     /// Every home's record `name`.

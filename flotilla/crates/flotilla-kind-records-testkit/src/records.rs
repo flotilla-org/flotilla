@@ -51,7 +51,13 @@ impl<R: Resource> MemoryRecords<R> {
         Self {
             home: home.to_owned(),
             profile,
-            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeMap::new(), log: BTreeMap::new(), compacted: BTreeMap::new(), subscribers: Vec::new() }),
+            state: Mutex::new(State {
+                records: BTreeMap::new(),
+                unread: BTreeMap::new(),
+                log: BTreeMap::new(),
+                compacted: BTreeMap::new(),
+                subscribers: Vec::new(),
+            }),
         }
     }
 

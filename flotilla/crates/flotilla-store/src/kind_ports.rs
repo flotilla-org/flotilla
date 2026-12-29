@@ -5,7 +5,10 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_resources::{engine_records::{Change, PatchStatus}, unreadable::UnreadableRecord};
+use flotilla_resources::{
+    engine_records::{Change, PatchStatus},
+    unreadable::UnreadableRecord,
+};
 use futures::stream::BoxStream;
 
 use flotilla_resources::{InputMeta, ObjectMeta, ReadResourceObject, ReadWatchEvent, Resource, ResourceError, ResourceObject};

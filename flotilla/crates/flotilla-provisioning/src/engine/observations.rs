@@ -573,7 +573,7 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
     }
 
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        self.reads.logged_since(R::Record::CODE, position)
+        self.reads.logged_since(R::Record::CODE, position).await
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String> {

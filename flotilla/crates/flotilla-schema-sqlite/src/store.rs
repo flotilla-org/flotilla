@@ -17,7 +17,8 @@ use flotilla_schema::{
     engine::DocumentSource,
     engine::{
         snapshot::{SnapshotDeleted, SnapshotDocument, SnapshotRecord, SnapshotTable},
-        Batch, Entry, EntryLog, FullCopy, History, LogError, LogStep, LogWrite, Logged, PageLimit, Saved, SnapshotPart, Started, What, Why, Written,
+        Batch, Entry, EntryLog, FullCopy, History, LogError, LogStep, LogWrite, Logged, PageLimit, Saved, SnapshotPart, Started, What, Why,
+        Written,
     },
     reads::{self, ReadShape},
     whole_log_topic, Cause, Cell, Change, ChangeHeader, Code, CreatedAt, DecodeError, Decoder, Edge, Effect, Encoder, Event, Hash,
