@@ -1540,10 +1540,11 @@ mod held_tests {
         };
         let key = || ("one".to_owned(), "store".to_owned());
         let mut streams = Tree::default();
-        streams.insert(key(), listed(Ok(progress.clone())));
+        streams.insert(key(), listed(Ok(progress)));
         let held = streams.heap_bytes();
         told.send_modify(|progress| progress.error = Some("the store refused the chunk".repeat(20)));
-        streams.insert(key(), listed(Ok(progress)));
+        let (_told_again, reopened) = watch::channel(Progress::default());
+        streams.insert(key(), listed(Ok(reopened)));
         assert_eq!(streams.heap_bytes(), held);
     }
 }
