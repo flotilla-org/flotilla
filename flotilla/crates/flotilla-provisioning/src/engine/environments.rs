@@ -430,7 +430,7 @@ impl EnvironmentRecords for EngineEnvironments {
         let homes = (self.homes)();
         let builder_home = |build: &str| {
             self.reads
-                .read(|read| super::image_builds::builder_home(read, &homes, build))
+                .read(|read| Ok(super::image_builds::builder_home(&read.in_place(), &homes, build)?))
                 .map_err(|error| format!("find the builder of {build}: {error}"))?
                 .ok_or_else(|| format!("image build {build} is demanded at no home this one follows"))
         };
