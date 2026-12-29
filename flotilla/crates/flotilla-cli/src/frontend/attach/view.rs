@@ -14,7 +14,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_client::DaemonEndpoint;
 use flotilla_protocol::{commands::AttachMode, result_set::front_door};
-use futures::{stream::FuturesUnordered, Stream, StreamExt, TryStreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use tender_types::{
     api::{BindingEntry, Event, EVENTS},
     paths::control_socket,
@@ -375,8 +375,8 @@ async fn binding_of(
 }
 
 /// `endpoint` once it `answers`, looked at again once its socket is bound and after the backoff;
-/// never without one. A look that is taken and never answered holds up none after it. `silence`
-/// keeps why the last look found nothing.
+/// never without one. A look that is taken and never answered is given up after a [`LOOK`].
+/// `silence` keeps why the last look found nothing.
 async fn answered(
     endpoint: Option<&PathBuf>,
     answers: &impl AsyncFn(PathBuf) -> Result<(), String>,
@@ -385,32 +385,23 @@ async fn answered(
     let Some(endpoint) = endpoint else { return std::future::pending().await };
     silence.take();
     let mut socket = SocketWatch::new();
-    let mut looks = FuturesUnordered::new();
-    for drops in 1u32.. {
+    let mut looks = 0;
+    loop {
         socket.arm(endpoint);
-        looks.push(tokio::time::timeout(LOOK, answers(endpoint.clone())));
-        let mut again = std::pin::pin!(tokio::time::sleep(backoff(drops)));
-        loop {
-            tokio::select! {
-                Some(look) = looks.next() => match look {
-                    Ok(Ok(())) => return endpoint.clone(),
-                    Ok(Err(why)) => silence.replace(Some(why)),
-                    Err(_) => silence.replace(Some(format!("no answer within {LOOK:?}"))),
-                },
-                () = socket.bound(), if looks.len() < LOOKS => break,
-                () = &mut again => break,
-            };
+        let look = tokio::time::timeout(LOOK, answers(endpoint.clone())).await;
+        let Err(why) = look.unwrap_or_else(|_| Err(format!("no answer within {LOOK:?}"))) else { return endpoint.clone() };
+        silence.replace(Some(why));
+        looks += 1;
+        tokio::select! {
+            () = socket.bound() => {}
+            () = tokio::time::sleep(backoff(looks)) => {}
         }
     }
-    unreachable!("the looks go on until one is answered")
 }
 
-/// How long one look at an endpoint may take: long for the slowest route, as others go on beside it.
+/// How long one look at an endpoint may take: long for the slowest route, as only a look that is
+/// taken and never answered lasts it.
 const LOOK: Duration = Duration::from_secs(30);
-
-/// How many looks may be unanswered before a change to the socket's directory starts no more, which
-/// is more than the backoff alone leaves within a [`LOOK`].
-const LOOKS: usize = 16;
 
 /// How long a terminal may be without a Binding before the viewer says so: what publishing it, or
 /// Tender starting again, ordinarily takes is waited for in silence.
@@ -760,14 +751,28 @@ mod tests {
         assert!(why.contains("nothing answers") && why.contains("(refused)"), "{why}");
     }
 
-    // A look that is taken and never answered, as at a session daemon that hangs, is said too, and
-    // holds up none after it: the first is still waiting as a later one is answered.
+    // A look that is taken and never answered, as at a session daemon that hangs, is said too, and is
+    // given up for another, which is answered.
     #[tokio::test(start_paused = true)]
-    async fn a_look_never_answered_is_said_and_holds_up_no_later_one() {
-        let started = tokio::time::Instant::now();
+    async fn a_look_never_answered_is_said_and_followed_by_another() {
         let said = said_as_looks_go(vec![(0, available()), (0, Event::Current)], 12, futures::future::pending()).await;
         assert!(matches!(&said[..], [(5, why)] if why.contains("nothing answers")), "{said:?}");
-        assert!(started.elapsed() < LOOK, "{:?}", started.elapsed());
+    }
+
+    // A flotillad that takes the connection and never answers is said as an attach starts.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_daemon_that_never_answers_is_said() {
+        let dir = tempfile::tempdir_in("/tmp").expect("a directory");
+        let socket = dir.path().join("s");
+        let _listening = tokio::net::UnixListener::bind(&socket).expect("the daemon's socket");
+        let mut said = Vec::new();
+        let mut note = |note: Note<'_>| said.push(format!("{note:?}"));
+        let notes = Notes(RefCell::new(&mut note));
+        let daemon = DaemonEndpoint::Local(socket);
+        let opening = tokio::time::timeout(Duration::from_secs(60), opened(&daemon, &notes)).await;
+        assert!(opening.is_err(), "nothing answered");
+        assert!(matches!(&said[..], [why] if why.contains("has not answered yet")), "{said:?}");
     }
 
     // A Tender that takes the connection and tells nothing is said as well.
