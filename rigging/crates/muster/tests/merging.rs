@@ -196,7 +196,9 @@ impl World {
         let kept = trial.receive(vec![change.clone()]).expect("memory").iter().all(|receipt| receipt.outcome == Outcome::Kept);
         if kept {
             self.keepers[at].receive(vec![change.clone()]).expect("memory");
-            self.all.push(change);
+            if self.all.iter().all(|had| had.id() != change.id()) {
+                self.all.push(change);
+            }
         }
     }
 

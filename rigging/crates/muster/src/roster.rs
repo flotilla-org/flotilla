@@ -439,6 +439,10 @@ impl Roster {
 
         let counts = |place: usize| self.view.standing[place] == Standing::Counts || self.undecided(place);
         let outside = !self.view.people.contains_key(&by.person);
+        let brings_author = |place: usize| {
+            graph.nodes[place].what.brings_in().is_some_and(|membership| membership.person == by.person)
+                && (outside || counts(place) && self.follows_removals(place, &by.person, &self.view.might))
+        };
         let mut needed: BTreeSet<_> = settling.with.iter().collect();
         needed.extend(before.iter().filter_map(|place| left_out_by(*place).rfind(|by| follows_first(*by).next().is_none())));
         for (place, node) in graph.nodes.iter().enumerate() {
@@ -447,13 +451,17 @@ impl Roster {
                     && counts(place)
                     && settling.with.iter().any(|with| !graph.follows(place, with))
             };
-            // Of someone set aside with whoever added them, that they were added has to be kept.
-            let brings_author =
-                || node.what.brings_in().is_some_and(|membership| membership.person == by.person) && (outside || counts(place));
-            if in_the_way() || brings_author() {
+            if in_the_way() {
                 needed.insert(place);
             }
         }
+        // Of someone set aside with whoever added them, that they were added has to be kept. Of
+        // anyone else one adding will do, so none that follows what is to be left out.
+        let mut adds: Vec<_> = (0..graph.nodes.len()).filter(|place| brings_author(*place)).collect();
+        if !outside && adds.iter().any(|place| follows_first(*place).next().is_none()) {
+            adds.retain(|place| follows_first(*place).next().is_none());
+        }
+        needed.extend(adds);
         let also: BTreeSet<_> = needed.iter().flat_map(|place| follows_first(*place)).collect();
         if !also.is_empty() {
             return Err(Refusal::KeepsAlso(also.into_iter().map(|place| graph.nodes[place].id.clone()).collect()));
@@ -625,15 +633,21 @@ impl<'a> Rules<'a> {
         let removals: BTreeMap<_, Vec<_>> =
             self.settlements.iter().map(|settlement| (settlement.place, self.removals_at_once(settlement.place).collect())).collect();
         let suspects = removals.iter().filter(|(_, removals)| !removals.is_empty());
-        let mut without = self.clone();
-        suspects.for_each(|(place, _)| _ = without.barred.insert(*place));
-        if without.barred.iter().next().is_none() {
-            return;
+        suspects.for_each(|(place, _)| _ = self.barred.insert(*place));
+        // Hearing one of them can end the removal of another, so it goes on until everyone still
+        // barred is removed by what then counts. Fewer are barred each time.
+        while self.barred.iter().next().is_some() {
+            let mut without = self.clone();
+            without.grant();
+            let (counts, _) = without.decide();
+            let removed = |place: &usize| removals[place].iter().any(|removal| counts.contains(*removal));
+            let (still, heard): (Vec<_>, Vec<_>) = self.barred.iter().partition(removed);
+            if heard.is_empty() {
+                return;
+            }
+            self.barred = Places::default();
+            still.into_iter().for_each(|place| _ = self.barred.insert(place));
         }
-        without.grant();
-        let (counts, _) = without.decide();
-        let barred = removals.iter().filter(|(_, removals)| removals.iter().any(|removal| counts.contains(*removal)));
-        barred.for_each(|(place, _)| _ = self.barred.insert(*place));
     }
 
     /// The removals of the author of the change at `place` that neither follow it nor come before it.
@@ -704,10 +718,9 @@ impl<'a> Rules<'a> {
                     if picks.iter().any(|(place, _)| counts.contains(*place)) {
                         continue;
                     }
-                    let holding = picks
-                        .into_iter()
-                        .map(|(place, _)| place)
-                        .filter(|place| !dropped.contains(*place) && self.holds_up(*place, person, &doubtful));
+                    let holding = picks.into_iter().map(|(place, _)| place).filter(|place| {
+                        !dropped.contains(*place) && !self.barred.contains(*place) && self.holds_up(*place, person, &doubtful)
+                    });
                     holding.for_each(|place| _ = granted.insert(place));
                 }
             }
@@ -1038,6 +1051,14 @@ impl<'a> Rules<'a> {
             Unsettled::Recovery { person, .. } => view.people.contains_key(person) || rests_on_arrival.contains(person),
             Unsettled::GoneDevice { .. } => true,
         }));
+        // Nothing that differs goes unreported, even if only its own standing does.
+        if view.unsettled.is_empty() {
+            let differs = |place: &usize| counts.contains(*place) != counts_anywhere.contains(*place);
+            view.unsettled.extend((0..graph.nodes.len()).filter(differs).map(|place| {
+                let Author { person, device } = graph.nodes[place].what.author().clone();
+                Unsettled::GoneDevice { person, device, changes: vec![graph.nodes[place].id.clone()] }
+            }));
+        }
         let mut names: BTreeMap<ShortName, usize> = BTreeMap::new();
         for member in view.people.values() {
             *names.entry(member.name.clone()).or_default() += 1;

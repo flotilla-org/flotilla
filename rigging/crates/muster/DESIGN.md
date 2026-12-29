@@ -359,13 +359,16 @@ signs keeps both or ends both. They can also end changes that count so far, such
 phone did before anyone knew. An adding by one person's lost device, agreed to by another's, needs a
 `Settle` about each.
 
-**Two sides can each put the other out.** If one code is used twice, a member settles on each
-`Recover`, and each side then removes the other's member, nothing in the record shows which is right.
-A keeper goes by the side it can believe, and reports the dispute until a `Settle` that counts there
-follows the rival one. The word of someone whom one of the `Recover`s added doesn't close it either.
-People have to agree which it is, or start a new roster. Anyone who was ever a member can have a
-settled dispute reported again this way, removed or not. It changes no answer, and stops nobody
-settling.
+**What is unsettled is whatever rests on what came first.** A keeper works its answer out twice, once
+without going by what came first, and reports what differs. So keepers that have the same changes and
+report nothing agree. Two things follow:
+
+- A `Settle` closes a question only if a newcomer could believe whoever made it. If the lost device is
+  what added James, his `Settle` about it counts where he was already in, but stays reported until
+  Robert, or someone else whose place doesn't rest on that device, settles too.
+- If one code is used twice, and a member settles on each `Recover` and puts the other's member out,
+  nothing in the record shows which is right. Each keeper goes by its side and keeps reporting it.
+  People have to agree which it is, or start a new roster.
 
 **A device approved again** speaks in a fleet once a `Settle` there shows it back on the list, and only
 for what it does after that. The device can write that `Settle` itself: it names the new approval, so
