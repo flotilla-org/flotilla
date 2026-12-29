@@ -266,11 +266,13 @@ BUILDSCRIPT_ENV = {
     "flotilla": BUILD_ID_ENV,
     # The vessel CLI, `flotilla-cli`'s binary, hands off to the same siblings (#5116).
     "flotilla-cli": BUILD_ID_ENV,
-    "flotillad": BUILD_ID_ENV,
+    "flotillad": BUILD_ID_ENV | {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
-    "flotilla-resources": {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
+    # The same for every commit, as most of flotilla is above this crate: `flotillad` puts the
+    # commit in its place (`flotilla_resources::stdlib::initialize_tree_commit`).
+    "flotilla-resources": {"FLOTILLA_TREE_COMMIT": '"' + "0" * 40 + '"'},
 }
 # Variables a crate's build script gets only when a setting names them. `-c drydock.tools_image=<ref>`
 # stamps the tools image of a release; without it the script reads the checked-in address.
