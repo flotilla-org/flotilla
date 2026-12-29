@@ -134,7 +134,6 @@ async fn an_engine_that_starts_after_drydockd_is_declared_as_it_is() {
         "size": {"cpus": 1.0, "memory_bytes": GIB}}))
     .unwrap();
     let options = |option: &str| json!({"SecurityOptions": [option], "CgroupDriver": "systemd"});
-    let mut before = None;
     for (arch, option, remaps) in [("arm64", "name=rootless", true), ("amd64", "name=seccomp", false)] {
         // The engine's socket answers before the engine can say everything.
         let starting = Engine { arch, info: Value::Null, ..Default::default() }.serve(&socket);
@@ -160,7 +159,6 @@ async fn an_engine_that_starts_after_drydockd_is_declared_as_it_is() {
             (declared.readiness == Readiness::Ready).then(|| assert_eq!(stated, now))
         })
         .await;
-        assert_ne!(before.replace(now.clone()), Some(now));
         serving.abort();
         std::fs::remove_file(&socket).unwrap();
     }

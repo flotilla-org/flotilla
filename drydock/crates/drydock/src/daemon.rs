@@ -775,7 +775,8 @@ impl Daemon {
         // and an image prepared by it would go unstaged.
         let declaration = runtime.provider(provider).await?;
         let capabilities = &declaration.capabilities;
-        if capabilities.platforms.is_empty() && declaration.readiness != Readiness::Ready {
+        // A missing credential is the call's to judge: the request may carry its own.
+        if !matches!(declaration.readiness, Readiness::Ready | Readiness::MissingCredential { .. }) {
             return Err(Error::NotReady(declaration.readiness));
         }
         let route = crate::runtime::module::resolve_route(request.route, &capabilities.image_routes);
