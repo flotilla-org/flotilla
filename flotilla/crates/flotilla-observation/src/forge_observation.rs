@@ -3,7 +3,7 @@ use std::{
     any::{Any, TypeId},
     collections::{btree_map::Entry, BTreeMap},
     future::Future,
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use async_trait::async_trait;
@@ -22,6 +22,7 @@ use flotilla_resources::{
     Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
+use rigging_alloc::held::{Claim, Figure, HeapBytes};
 use tokio::sync::Mutex;
 
 pub const OWNER_LOCAL_INCREMENTAL_READ_ERROR: &str = "incremental forge reads are owner-local";
@@ -34,7 +35,7 @@ const READ_FRESHNESS: Duration = Duration::seconds(60);
 const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// One forge read, keyed with its source.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub enum ForgeReadRequest {
     Query { params: IssueQuery, page: u32, count: usize },
     Issue { id: String },
@@ -46,12 +47,13 @@ pub enum ForgeReadRequest {
 }
 
 /// What one held answer is the answer to.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 struct ReadKey {
     credential: Option<String>,
     source: IssueSource,
     request: ForgeReadRequest,
     /// The type the caller asked for, which the held answer has.
+    #[heap(skip)]
     answer: TypeId,
 }
 
@@ -59,10 +61,20 @@ struct ReadKey {
 /// others of the same request wait for its answer.
 type ReadSlot = Arc<Mutex<Option<HeldRead>>>;
 
+fn answer_bytes<T: HeapBytes>(answer: &Result<Arc<T>, ObservationError>) -> usize {
+    match answer {
+        Ok(answer) => answer.heap_bytes(),
+        Err(ObservationError::Failed(detail) | ObservationError::NotFound(detail)) => detail.heap_bytes(),
+        Err(ObservationError::RateLimited { budget, detail, .. }) => budget.heap_bytes() + detail.heap_bytes(),
+    }
+}
+
 /// This host's latest completed read of one request.
 struct HeldRead {
     usable_until: DateTime<Utc>,
     result: Result<Arc<dyn Any + Send + Sync>, ObservationError>,
+    /// What the answer and its key hold.
+    _held: Claim,
 }
 
 fn canonical_source(source: &IssueSource) -> IssueSource {
@@ -323,7 +335,7 @@ impl ForgeReads {
     }
     pub async fn read<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, String>
     where
-        T: Send + Sync + 'static,
+        T: HeapBytes + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, String>> + Send,
     {
@@ -332,7 +344,7 @@ impl ForgeReads {
     /// The answer to `request`, shared with every other read it is given to.
     pub async fn read_typed<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, ObservationError>
     where
-        T: Send + Sync + 'static,
+        T: HeapBytes + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, ObservationError>> + Send,
     {
@@ -349,7 +361,9 @@ impl ForgeReads {
             }
             return result.map(Arc::new);
         }
-        let slot = self.slot(ReadKey { credential: self.credential.clone(), source, request, answer: TypeId::of::<T>() }).await;
+        let key = ReadKey { credential: self.credential.clone(), source, request, answer: TypeId::of::<T>() };
+        let key_bytes = key.heap_bytes();
+        let slot = self.slot(key).await;
         let mut held = slot.lock().await;
         if let Some(read) = held.as_ref().filter(|read| read.usable_until > self.clock.now()) {
             return read.result.clone().map(|answer| answer.downcast().expect("a slot holds the type its key names"));
@@ -363,8 +377,11 @@ impl ForgeReads {
             Ok(_) => Some(self.clock.now() + READ_FRESHNESS),
             Err(error) => error.retry_at(),
         };
-        *held = usable_until
-            .map(|usable_until| HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>) });
+        *held = usable_until.map(|usable_until| {
+            static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("forge answers"));
+            let _held = FIGURE.claim(key_bytes + answer_bytes(&result), 1);
+            HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>), _held }
+        });
         result
     }
     /// The slot of `key`, once every slot whose answer can no longer be used is dropped.

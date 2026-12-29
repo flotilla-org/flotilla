@@ -111,6 +111,7 @@ pub fn report() -> Report {
 }
 
 /// A part's figure, kept beside its data and moved with it, so that asking reads two numbers.
+#[derive(Debug)]
 pub struct Figure {
     part: Cow<'static, str>,
     bytes: AtomicI64,
@@ -164,10 +165,28 @@ impl Holds for Figure {
 }
 
 /// See [`Figure::claim`].
+#[derive(Debug)]
 pub struct Claim {
     figure: Arc<Figure>,
     bytes: i64,
     items: i64,
+}
+
+impl Claim {
+    /// Claims `bytes` in place of what it claimed.
+    pub fn set(&mut self, bytes: usize) {
+        self.add(signed(bytes) - self.bytes);
+    }
+
+    /// Claims `bytes` less.
+    pub fn less(&mut self, bytes: usize) {
+        self.add(-signed(bytes));
+    }
+
+    fn add(&mut self, bytes: i64) {
+        self.bytes += bytes;
+        self.figure.add(bytes, 0);
+    }
 }
 
 impl Drop for Claim {
@@ -184,6 +203,12 @@ pub fn grown<T>(work: impl FnOnce() -> T) -> (T, i64) {
     let before = live();
     let out = work();
     (out, live().wrapping_sub(before))
+}
+
+/// `work`'s value, and a claim of `part` on the bytes making it left allocated.
+pub fn made<T>(part: impl Into<Cow<'static, str>>, work: impl FnOnce() -> T) -> (T, Claim) {
+    let (made, bytes) = grown(work);
+    (made, Figure::new(part).claim(usize::try_from(bytes).unwrap_or(0), 0))
 }
 
 /// A value built once and not changed after, and the bytes building it left allocated.
@@ -320,6 +345,12 @@ pub fn contents<'a, T: HeapBytes + 'a>(items: impl IntoIterator<Item = &'a T>) -
     items.into_iter().map(HeapBytes::heap_bytes).sum()
 }
 
+impl<T: HeapBytes, const N: usize> HeapBytes for [T; N] {
+    fn heap_bytes(&self) -> usize {
+        contents(self)
+    }
+}
+
 impl<T: HeapBytes> HeapBytes for Vec<T> {
     fn heap_bytes(&self) -> usize {
         self.capacity() * size_of::<T>() + contents(self)
@@ -402,6 +433,7 @@ impl<T: HeapBytes> HeapBytes for BTreeSet<T> {
 
 /// A map or set that keeps what it holds as it changes, its nodes and spare capacity counted by the
 /// allocator as they come and go.
+#[derive(Debug)]
 pub struct Counted<C> {
     entries: C,
     bytes: i64,
@@ -463,6 +495,20 @@ macro_rules! counted_map {
                 self.bytes += signed(value.heap_bytes()) - before;
                 Some(out)
             }
+
+            /// Changes the value at `key`, a new one where there is none.
+            pub fn change_or_new<T>(&mut self, key: K, change: impl FnOnce(&mut V) -> T) -> T
+            where
+                V: Default,
+            {
+                if !self.entries.contains_key(&key) {
+                    let mut value = V::default();
+                    let out = change(&mut value);
+                    self.insert(key, value);
+                    return out;
+                }
+                self.change(&key, change).expect("held")
+            }
         }
     };
 }
@@ -493,5 +539,25 @@ impl<T: Ord + HeapBytes> TreeSet<T> {
 impl<C> HeapBytes for Counted<C> {
     fn heap_bytes(&self) -> usize {
         usize::try_from(self.bytes).unwrap_or(0)
+    }
+}
+
+#[cfg(feature = "serde_json")]
+impl HeapBytes for serde_json::Value {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::String(text) => text.heap_bytes(),
+            Self::Array(values) => values.heap_bytes(),
+            Self::Object(fields) => fields.heap_bytes(),
+            Self::Null | Self::Bool(_) | Self::Number(_) => 0,
+        }
+    }
+}
+
+/// A tree, as `serde_json` is built without `preserve_order`.
+#[cfg(feature = "serde_json")]
+impl HeapBytes for serde_json::Map<String, serde_json::Value> {
+    fn heap_bytes(&self) -> usize {
+        nodes::<String, serde_json::Value>(self.len()) + contents(self.keys()) + contents(self.values())
     }
 }

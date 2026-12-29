@@ -6,6 +6,7 @@
 //! kind's stored records onto the resource (an origin read from a definition's stamps, a
 //! repository's ops data from its annotations).
 
+use rigging_alloc::held::{HeapBytes, Tree, TreeSet};
 use std::collections::BTreeMap;
 
 use flotilla_schema::engine::What;
@@ -86,7 +87,7 @@ impl<R: crate::Resource> Clone for Record<R> {
 /// and, for a port whose records change in memory as well, the run that holds them and how many of
 /// its changes it had read. A reader hands it back to resume from it; its encoding is opaque to
 /// readers.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, HeapBytes)]
 pub struct LogPosition {
     #[serde(rename = "h")]
     pub homes: BTreeMap<String, u64>,
@@ -95,7 +96,7 @@ pub struct LogPosition {
 }
 
 /// How many of a port's changes in memory had been read, in the run that holds them.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, HeapBytes)]
 pub struct UnloggedRead {
     pub run: String,
     pub read: u64,
@@ -135,16 +136,16 @@ pub const JOURNAL: usize = 1024;
 pub struct UnloggedJournal {
     run: String,
     count: u64,
-    latest: BTreeMap<String, u64>,
+    latest: Tree<String, u64>,
     /// [`Self::latest`] by count.
-    by_count: BTreeMap<u64, std::collections::BTreeSet<String>>,
+    by_count: Tree<u64, TreeSet<String>>,
     /// The latest change of the names forgotten: a read before it can no longer name them.
     forgotten: u64,
 }
 
 impl Default for UnloggedJournal {
     fn default() -> Self {
-        Self { run: uuid::Uuid::new_v4().to_string(), count: 0, latest: BTreeMap::new(), by_count: BTreeMap::new(), forgotten: 0 }
+        Self { run: uuid::Uuid::new_v4().to_string(), count: 0, latest: Tree::default(), by_count: Tree::default(), forgotten: 0 }
     }
 }
 
@@ -154,31 +155,43 @@ impl UnloggedJournal {
         self.count += 1;
         for name in names {
             if let Some(before) = self.latest.insert(name.clone(), self.count) {
-                if let Some(at) = self.by_count.get_mut(&before) {
-                    at.remove(&name);
-                    if at.is_empty() {
-                        self.by_count.remove(&before);
-                    }
-                }
+                self.forget(before, &name);
             }
-            self.by_count.entry(self.count).or_default().insert(name);
+            self.by_count.change_or_new(self.count, |names| names.insert(name));
         }
         while self.latest.len() > JOURNAL {
-            let Some(mut oldest) = self.by_count.first_entry() else { break };
-            let count = *oldest.key();
-            let name = oldest.get_mut().pop_first().expect("a count holds a name");
-            if oldest.get().is_empty() {
-                oldest.remove();
-            }
+            let Some((count, names)) = self.by_count.first_key_value() else { break };
+            let (count, name) = (*count, names.first().expect("a count holds a name").clone());
+            self.forget(count, &name);
             self.latest.remove(&name);
             self.forgotten = count;
         }
         self.count
     }
 
+    /// Takes `name` from what changed at `count`.
+    fn forget(&mut self, count: u64, name: &str) {
+        let left = self.by_count.change(&count, |names| {
+            names.remove(name);
+            names.len()
+        });
+        if left == Some(0) {
+            self.by_count.remove(&count);
+        }
+    }
+
     /// How many changes this run has counted.
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// How many names it can say the latest change of.
+    pub fn len(&self) -> usize {
+        self.latest.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.latest.is_empty()
     }
 
     /// Where a reader stands that has read every change counted so far.
@@ -203,6 +216,12 @@ impl UnloggedJournal {
             ));
         }
         Ok(self.by_count.range(read.read + 1..).flat_map(|(_, names)| names.iter().cloned()).collect())
+    }
+}
+
+impl HeapBytes for UnloggedJournal {
+    fn heap_bytes(&self) -> usize {
+        self.run.heap_bytes() + self.latest.heap_bytes() + self.by_count.heap_bytes()
     }
 }
 

@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::{fmt, path::PathBuf, sync::OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -5,7 +6,7 @@ use tracing::warn;
 
 #[derive(Clone, Debug, Hash, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
-#[derive(flotilla_schema::Describe)]
+#[derive(flotilla_schema::Describe, HeapBytes)]
 pub struct HostName(String);
 
 impl HostName {

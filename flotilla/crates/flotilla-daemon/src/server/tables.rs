@@ -13,6 +13,7 @@ mod row;
 pub(crate) mod summary_tests;
 #[cfg(test)]
 mod watch_tests;
+use rigging_alloc::held::{Claim, HeapBytes};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 pub(crate) use encode::{Carrier, Sent};
 use flotilla_address::Address;
@@ -520,7 +521,7 @@ impl Weigh {
 }
 
 /// A [`Summary`] as its rows are counted, one at a time.
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 struct Tally {
     count: u64,
     total: u64,
@@ -599,6 +600,8 @@ impl Distinct {
 pub(crate) struct DerivedSet {
     pub set: TableSet,
     pub rows: Vec<Vec<Row>>,
+    /// What both hold.
+    pub held: Claim,
 }
 
 impl DerivedSet {

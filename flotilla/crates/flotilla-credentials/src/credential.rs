@@ -31,6 +31,7 @@ use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use futures::future::BoxFuture;
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::{Deserialize, Serialize};
+use rigging_alloc::held::{HeapBytes, Holds, Parts};
 use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
@@ -126,16 +127,24 @@ struct GithubAppToken {
 
 /// Who signs for a GitHub App token: this host's App key, or flotilla.work for this host's relay
 /// install (`[relay]` in `daemon.toml`), whose consumer token file is read on every request.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 enum GithubAppSigner {
     LocalKey { app_id_path: String, private_key_path: String },
-    FlotillaWork(RelayConfig),
+    FlotillaWork(#[heap(with = relay_bytes)] RelayConfig),
 }
 
 /// How long a request to flotilla.work may take before it counts as a failed refresh.
 const FLOTILLA_WORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-#[derive(Clone, Debug)]
+fn relay_bytes(relay: &RelayConfig) -> usize {
+    relay.endpoint.heap_bytes() + relay.install_id.heap_bytes() + relay.consumer_token_file.heap_bytes()
+}
+
+fn capability_bytes(capability: &flotilla_capability_contract::CredentialCapability) -> usize {
+    capability.name.heap_bytes() + capability.repositories.heap_bytes() + capability.permissions.heap_bytes()
+}
+
+#[derive(Clone, Debug, HeapBytes)]
 struct GithubAppMintRequest {
     installation_id: u64,
     signer: GithubAppSigner,
@@ -143,7 +152,7 @@ struct GithubAppMintRequest {
     permissions: Option<BTreeMap<String, String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 struct GithubAppInstallationRequest {
     repository: String,
     signer: GithubAppSigner,
@@ -477,10 +486,44 @@ pub struct CredentialStore {
     flotilla_work: std::sync::OnceLock<RelayConfig>,
     /// The tokens this daemon's own GitHub reads are made with, by what each reads.
     read_tokens: github_reads::ReadTokens,
+    /// What the maps above held, and for how many environments, when last asked.
+    held: std::sync::Mutex<Option<(usize, usize)>>,
 }
 
-#[derive(Clone)]
+/// The maps hold a few entries for each environment delivered to, so they are walked. One being
+/// written cannot be read here: what all of them held before stands meanwhile.
+impl Holds for CredentialStore {
+    fn held(&self, parts: &mut Parts) {
+        fn bytes<T: HeapBytes>(map: &Mutex<T>) -> Option<usize> {
+            map.try_lock().ok().map(|map| map.heap_bytes())
+        }
+        let read = || {
+            let delivered = self.delivered_capabilities.try_lock().ok()?;
+            let bytes = delivered.heap_bytes()
+                + bytes(&self.prepared)?
+                + bytes(&self.work_deliveries)?
+                + bytes(&self.capability_scopes)?
+                + bytes(&self.capability_endpoints)?
+                + bytes(&self.ledger_delivery_environment)?
+                + bytes(&self.materials)?
+                + bytes(&self.git_config_fragments)?
+                + bytes(&self.github_app_deliveries)?
+                + bytes(&self.github_app_adoption_failures)?
+                + bytes(&self.github_app_installations)?;
+            let environments: BTreeSet<&str> = delivered.keys().map(|(environment, _)| environment.as_str()).collect();
+            Some((bytes, environments.len()))
+        };
+        let mut held = self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = read().or(*held);
+        if let Some((bytes, environments)) = *held {
+            parts.add("credential delivery", bytes, environments);
+        }
+    }
+}
+
+#[derive(Clone, HeapBytes)]
 struct DeliveredCapability {
+    #[heap(with = capability_bytes)]
     capability: flotilla_capability_contract::CredentialCapability,
     expires_at: Option<DateTime<Utc>>,
 }
@@ -600,11 +643,13 @@ exec {gh} "$@"
     )
 }
 
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 struct GithubAppDelivery {
+    #[heap(skip)]
     generation: uuid::Uuid,
     request: GithubAppMintRequest,
     effective_permissions: Option<BTreeMap<String, String>>,
+    #[heap(skip)]
     runner: Arc<dyn CommandRunner>,
     token_file: PathBuf,
     issued_at: DateTime<Utc>,
@@ -668,7 +713,7 @@ type GithubAppKey = (String, String);
 /// The registered GitHub App deliveries, keyed by environment and credential, with the
 /// indexes a refresh pass reads instead of walking every delivery: when each falls due, which
 /// scopes changed, which are failing, and which projects scope which.
-#[derive(Default)]
+#[derive(Default, HeapBytes)]
 struct GithubAppDeliveries {
     deliveries: BTreeMap<GithubAppKey, GithubAppDelivery>,
     due: BTreeSet<(DateTime<Utc>, GithubAppKey)>,
@@ -813,7 +858,7 @@ pub struct GithubAppRefresh {
     pub environments: BTreeSet<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, HeapBytes)]
 pub struct GithubAppScope {
     pub fixed_repositories: BTreeSet<RepositoryKey>,
     pub projects: BTreeSet<String>,
@@ -1045,6 +1090,7 @@ impl CredentialStore {
             captured_egress: std::sync::OnceLock::new(),
             flotilla_work: std::sync::OnceLock::new(),
             read_tokens: Default::default(),
+            held: Default::default(),
         }
     }
 

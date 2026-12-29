@@ -1,6 +1,7 @@
 //! A read's first answer, sent a message at a time: one pass over the rows counts them and finds the
 //! page, and each message then reads the rows it carries. What a page in the table's own order keeps
 //! is where it starts; one in another order keeps the sort values and places of about two pages.
+use rigging_alloc::held::HeapBytes;
 use super::{
     decided::{From, Logged, State, Unread},
     encode::{Batch, Carrier, Sent},
@@ -114,7 +115,7 @@ pub(super) fn whole(shape: &Shape, row: &dyn Cells) -> Result<Row, String> {
 }
 
 /// What a query makes of one row.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, HeapBytes)]
 pub(super) struct Judged {
     /// Whether the read serves it.
     pub kept: bool,

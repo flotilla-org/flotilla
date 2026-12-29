@@ -23,7 +23,6 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Hash, HeapBytes)]
 pub struct Code {
     len: u8,
-    #[heap(skip)]
     bytes: [u8; Code::MAX],
 }
 

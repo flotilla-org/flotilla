@@ -34,7 +34,7 @@ impl fmt::Display for KindCode {
 /// SHA-256 of an object's canonical bytes; the key of the `objects` table. Serde writes it as
 /// a 32-byte byte string.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, HeapBytes)]
-pub struct Hash(#[heap(skip)] pub [u8; 32]);
+pub struct Hash(pub [u8; 32]);
 
 impl Serialize for Hash {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

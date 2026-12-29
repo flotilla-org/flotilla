@@ -11,6 +11,7 @@
 //!
 //! A table whose changes name no record is computed again at each change by its owner, and its watch
 //! holds each row's key and digest to say what differs ([`Held::Digests`]).
+use rigging_alloc::held::{Claim, Figure, HeapBytes, Tree};
 use super::{
     decided::{off_runtime, Changed, From, Since, State},
     encode::{Carrier, Sent, BATCH},
@@ -26,6 +27,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{btree_set, BTreeMap, BTreeSet, VecDeque},
     mem,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 use tokio::time::Instant;
@@ -34,18 +36,19 @@ use tokio::time::Instant;
 const STEP: usize = 256;
 
 /// What a watch keeps to tell what changed.
+#[derive(HeapBytes)]
 enum Held {
     /// Its position in each home's log.
     Positions(BTreeMap<String, u64>),
     /// A resource kind's position in the logs, which name its changed records and not what they were:
     /// where the query asks for a summary, what each row in its scope adds to it, by its key.
-    Named(LogPosition, BTreeMap<Box<[u8]>, Contribution>),
+    Named(LogPosition, Tree<Box<[u8]>, Contribution>),
     /// Each row by its key as written, for a table whose changes name no record.
     Digests(BTreeMap<Box<[u8]>, Digested>),
 }
 
 /// A row a client may hold, without the row.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, HeapBytes)]
 struct Digested {
     row: [u8; 16],
     judged: Judged,
@@ -69,6 +72,8 @@ pub(super) struct Live {
     tally: Option<Tally>,
     wakes: BoxStream<'static, Result<(), String>>,
     pending: VecDeque<Vec<u8>>,
+    /// What `held`, `tally` and `pending` hold.
+    claim: Claim,
     catching: Option<Box<Catching>>,
     failures: u8,
     done: bool,
@@ -155,7 +160,7 @@ pub(super) async fn woken_by(
     };
     let opened = off_runtime(move || -> Result<(Opening, Option<Box<Live>>), Failure> {
         let mut digests = BTreeMap::new();
-        let mut counted = BTreeMap::new();
+        let mut counted = Tree::default();
         let positions = match &reading.rows {
             Rows::Held(state) => Some(state.positions()),
             _ => None,
@@ -195,6 +200,7 @@ pub(super) async fn woken_by(
                 tally,
                 wakes,
                 pending: VecDeque::new(),
+                claim: open_table(),
                 catching: None,
                 failures: 0,
                 done: false,
@@ -243,10 +249,12 @@ impl Flow {
             }
             let live = self.live.as_mut()?;
             if let Some(bytes) = live.pending.pop_front() {
+                live.claim.less(bytes.capacity());
                 live.quiet = Instant::now() + PROGRESS;
                 return Some((Ok(Sent { bytes, opening: false }), Some(self)));
             }
             live.pending.shrink_to_fit();
+            live.reckon();
             if live.done {
                 return None;
             }
@@ -267,7 +275,11 @@ impl Flow {
                 Err(error) => Err(error.into()),
             };
             match told {
-                Ok(()) => self.live.as_mut().expect("the watch").failures = 0,
+                Ok(()) => {
+                    let live = self.live.as_mut().expect("the watch");
+                    live.failures = 0;
+                    live.reckon();
+                }
                 // Boxed: a watch that reads again is the exception, and its future is long.
                 Err(lost) => Box::pin(self.again(lost)).await,
             }
@@ -310,7 +322,18 @@ impl Flow {
     }
 }
 
+/// A claim for one table being watched, of nothing yet.
+pub(super) fn open_table() -> Claim {
+    static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("open tables"));
+    FIGURE.claim(0, 1)
+}
+
 impl Live {
+    fn reckon(&mut self) {
+        let tally = self.tally.as_ref().map_or(0, HeapBytes::heap_bytes);
+        self.claim.set(size_of::<Self>() + self.held.heap_bytes() + tally + self.pending.heap_bytes());
+    }
+
     fn say(&mut self, message: &Message) {
         match self.carrier.plain(message) {
             Ok(bytes) => self.pending.push_back(bytes),

@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::{cmp, fmt, hash, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -34,7 +35,7 @@ impl<'a> Segment<'a> {
 /// The plain constructors, [`FromStr`] and serde check the format alone. Those taking a
 /// [`Grammar`] check its rules too; a publisher with one wraps `Address` in a type of its own, so
 /// that its addresses are only built that way.
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 pub struct Address {
     text: String,
     /// The segments' decoded values. Their kinds are read from the text.

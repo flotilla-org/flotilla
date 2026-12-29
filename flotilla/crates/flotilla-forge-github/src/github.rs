@@ -11,6 +11,7 @@ use flotilla_provider_runtime::run_output;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
+use rigging_alloc::held::{Figure, HeapBytes, Table};
 
 use crate::cache_directory::CacheDirectory;
 use crate::forge_budget::HOST_IDENTITY;
@@ -402,7 +403,7 @@ pub trait GhApi: Send + Sync {
 }
 
 /// Cache entry: ETag + the JSON response body from last 200.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, HeapBytes)]
 struct CacheEntry {
     etag: String,
     body: String,
@@ -417,7 +418,8 @@ enum RestErrorMode {
 /// Client that wraps `gh api` with ETag-based conditional request caching. Replies are kept in
 /// the persistent directory where there is one, and otherwise in memory.
 pub struct GhApiClient {
-    cache: Mutex<HashMap<String, Arc<CacheEntry>>>,
+    cache: Mutex<Table<String, Arc<CacheEntry>>>,
+    cache_held: Arc<Figure>,
     runner: Arc<dyn CommandRunner>,
     persistence: Option<CacheDirectory>,
     /// Whose calls `runner` makes, as rate-limit errors name it.
@@ -448,14 +450,16 @@ impl GhApiClient {
         match &self.persistence {
             Some(directory) => directory.write(endpoint, &entry),
             None => {
-                self.cache.lock().unwrap_or_else(|p| p.into_inner()).insert(endpoint.to_owned(), Arc::new(entry));
+                let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+                cache.insert(endpoint.to_owned(), Arc::new(entry));
+                self.cache_held.set(cache.heap_bytes(), cache.len());
                 Ok(())
             }
         }
     }
 
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
-        Self { cache: Mutex::new(HashMap::new()), runner, persistence: None, identity: HOST_IDENTITY.into() }
+        Self { cache: Mutex::default(), cache_held: Figure::new("GitHub REST replies"), runner, persistence: None, identity: HOST_IDENTITY.into() }
     }
 }
 

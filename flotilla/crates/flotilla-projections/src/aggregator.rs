@@ -52,6 +52,7 @@ use tokio::{
     sync::broadcast,
     time::{Duration, Instant},
 };
+use rigging_alloc::held::{Figure, HeapBytes, Table};
 use tracing::debug;
 
 use crate::issue_materializer::{IssueMaterializationResolver, IssueMaterializer, IssuePollingHealth};
@@ -185,7 +186,9 @@ pub struct Aggregator {
     #[builder(skip = Arc::new(crate::ports::NoAgentSessions))]
     agent_session_port: Arc<dyn crate::ports::AgentSessions>,
     #[builder(skip)]
-    agent_sessions: HashMap<AgentSessionKey, flotilla_protocol::AgentSessionReading>,
+    agent_sessions: Table<AgentSessionKey, flotilla_protocol::AgentSessionReading>,
+    #[builder(skip = Figure::new("aggregator agent sessions"))]
+    agent_sessions_held: Arc<Figure>,
     /// The home this daemon's own sessions carry, once following has begun.
     #[builder(skip)]
     agent_session_home: Option<flotilla_protocol::NodeId>,
@@ -257,7 +260,8 @@ impl Aggregator {
             lifecycle_reads,
             issue_materializer: None,
             agent_session_port: Arc::new(crate::ports::NoAgentSessions),
-            agent_sessions: HashMap::new(),
+            agent_sessions: Table::default(),
+            agent_sessions_held: Figure::new("aggregator agent sessions"),
             agent_session_home: None,
             agent_session_heard: HashMap::new(),
             clock: Arc::new(flotilla_resources::SystemClock),
@@ -419,7 +423,9 @@ impl Aggregator {
         let mut agent_session_updates = match self.agent_session_port.follow().await {
             Ok(follow) => {
                 self.agent_session_home = Some(follow.home);
-                self.agent_sessions = follow.held.into_iter().collect();
+                self.agent_sessions = Table::default();
+                follow.held.into_iter().for_each(|(key, reading)| drop(self.agent_sessions.insert(key, reading)));
+                self.reckon_agent_sessions();
                 self.agent_session_heard = follow.heard.into_iter().collect();
                 Some(follow.updates)
             }
@@ -1111,6 +1117,11 @@ impl Aggregator {
         }
     }
 
+    /// Says what `agent_sessions` holds now.
+    fn reckon_agent_sessions(&self) {
+        self.agent_sessions_held.set(self.agent_sessions.heap_bytes(), self.agent_sessions.len());
+    }
+
     /// AgentSessions changed in the decided store: the convoys whose crew run in them are
     /// projected again; a home reread projects every convoy.
     async fn agent_sessions_changed(&mut self, update: AgentSessionUpdate) {
@@ -1126,6 +1137,7 @@ impl Aggregator {
                         changed.push(key);
                     }
                 }
+                self.reckon_agent_sessions();
                 let keys: Vec<ConvoyKey> = changed.iter().flat_map(|key| self.convoys_running_in(key)).collect();
                 if !keys.is_empty() {
                     self.projection_keys.extend(keys);
@@ -1144,9 +1156,15 @@ impl Aggregator {
             AgentSessionUpdate::Home { home, sessions } => {
                 let held: HashMap<_, _> =
                     sessions.into_iter().map(|(name, reading)| (AgentSessionKey { home: home.clone(), name }, reading)).collect();
-                let previous: HashMap<_, _> = self.agent_sessions.extract_if(|key, _| key.home == home).collect();
-                let changed = previous != held;
-                self.agent_sessions.extend(held);
+                let gone: Vec<_> =
+                    self.agent_sessions.keys().filter(|key| key.home == home && !held.contains_key(key)).cloned().collect();
+                let mut changed = !gone.is_empty();
+                gone.iter().for_each(|key| drop(self.agent_sessions.remove(key)));
+                for (key, reading) in held {
+                    changed |= self.agent_sessions.get(&key) != Some(&reading);
+                    self.agent_sessions.insert(key, reading);
+                }
+                self.reckon_agent_sessions();
                 if changed {
                     self.rebuild_local_projection().await;
                 }

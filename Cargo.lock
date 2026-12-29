@@ -2635,6 +2635,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rigging-address",
+ "rigging-alloc",
  "serde",
  "serde_core",
  "serde_json",
@@ -3505,6 +3506,7 @@ dependencies = [
  "jsonwebtoken",
  "notify",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rigging-relay-protocol",
  "rigging-tls",
  "serde",
@@ -4316,6 +4318,7 @@ dependencies = [
  "flotilla-replay-testkit",
  "flotilla-resources",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde",
  "serde_json",
  "sha2",
@@ -5270,6 +5273,7 @@ dependencies = [
  "flotilla-verbs",
  "futures",
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde",
  "serde_ignored",
  "serde_json",
@@ -9496,6 +9500,7 @@ name = "rigging-address"
 version = "0.1.0"
 dependencies = [
  "hegeltest 0.49.2",
+ "rigging-alloc",
  "serde",
  "serde_json",
 ]
@@ -9507,6 +9512,7 @@ dependencies = [
  "chrono",
  "libc",
  "rigging-alloc-derive",
+ "serde_json",
 ]
 
 [[package]]

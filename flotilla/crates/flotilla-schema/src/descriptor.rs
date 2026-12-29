@@ -374,28 +374,7 @@ pub struct ColumnDef {
     /// Storage is unchanged: the column type still says how the text is held.
     pub address: bool,
     /// Open semantic properties. Structural roles live in `roles` as an array of strings.
-    #[heap(with = properties_bytes)]
     pub properties: std::collections::BTreeMap<String, serde_json::Value>,
-}
-
-fn properties_bytes(properties: &std::collections::BTreeMap<String, serde_json::Value>) -> usize {
-    properties.iter().map(|(name, value)| name.heap_bytes() + json_bytes(value)).sum::<usize>()
-        + held::nodes::<String, serde_json::Value>(properties.len())
-}
-
-/// What a JSON value holds; its objects are trees.
-fn json_bytes(value: &serde_json::Value) -> usize {
-    match value {
-        serde_json::Value::String(text) => text.capacity(),
-        serde_json::Value::Array(values) => {
-            values.capacity() * size_of::<serde_json::Value>() + values.iter().map(json_bytes).sum::<usize>()
-        }
-        serde_json::Value::Object(fields) => {
-            let held = fields.iter().map(|(name, value)| name.capacity() + json_bytes(value)).sum::<usize>();
-            held::nodes::<String, serde_json::Value>(fields.len()) + held
-        }
-        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
-    }
 }
 
 impl ColumnDef {

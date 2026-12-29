@@ -1,5 +1,6 @@
 //! One table row, read in place: each column's value borrowed from what holds it, and what a read
 //! does with a row before anything is written — filter it, count it, order it.
+use rigging_alloc::held::HeapBytes;
 use super::{compare_numbers, filter, Weigh};
 use flotilla_protocol::table::Row;
 use flotilla_schema::{ColumnType, Filterable, Table, Timestamp};
@@ -248,7 +249,7 @@ pub(super) fn sort_value(shape: &Shape, row: &dyn Cells, at: usize) -> Result<So
 }
 
 /// What one row adds to a read's summary: taken out again when the row goes.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, HeapBytes)]
 pub(super) struct Contribution {
     /// Whether it matches the scope and every `where`.
     pub all: bool,

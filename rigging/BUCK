@@ -1455,6 +1455,7 @@ rust_library(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:serde",
     ],
     named_deps = {},
@@ -1494,6 +1495,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:hegeltest",
         "//third-party:serde",
         "//third-party:serde_json",
@@ -1542,6 +1544,7 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
+        "//rigging:rigging-alloc",
         "//third-party:hegeltest",
         "//third-party:serde",
         "//third-party:serde_json",
@@ -1584,6 +1587,7 @@ rust_library(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "rigging_alloc",
@@ -1604,11 +1608,12 @@ rust_library(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
     ] + select({
         "prelude//os:macos": [
             "//third-party:libc",
@@ -1634,6 +1639,7 @@ rust_test(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "rigging_alloc",
@@ -1654,11 +1660,12 @@ rust_test(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
     ] + select({
         "prelude//os:macos": [
             "//third-party:libc",
@@ -1690,6 +1697,7 @@ rust_test(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "counting",
@@ -1711,11 +1719,12 @@ rust_test(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
         ":rigging-alloc",
     ] + select({
         "prelude//os:macos": [
@@ -1748,6 +1757,7 @@ rust_test(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "held",
@@ -1769,11 +1779,12 @@ rust_test(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
         ":rigging-alloc",
     ] + select({
         "prelude//os:macos": [
@@ -1806,6 +1817,7 @@ rust_test(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "peak",
@@ -1827,11 +1839,12 @@ rust_test(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
         ":rigging-alloc",
     ] + select({
         "prelude//os:macos": [
@@ -1864,6 +1877,7 @@ rust_test(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "recording",
@@ -1885,11 +1899,12 @@ rust_test(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
         ":rigging-alloc",
     ] + select({
         "prelude//os:macos": [
@@ -1922,6 +1937,7 @@ rust_binary(
     edition = "2024",
     features = [
         "chrono",
+        "serde_json",
     ],
     env = {
         "CARGO_CRATE_NAME": "cost",
@@ -1942,11 +1958,12 @@ rust_binary(
     rustc_flags = [
         "-Wclippy::absolute_paths",
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"chrono\"))",
+        "--check-cfg=cfg(feature,values(\"chrono\",\"serde_json\"))",
     ],
     deps = [
         "//rigging:rigging-alloc-derive",
         "//third-party:chrono",
+        "//third-party:serde_json",
         ":rigging-alloc",
     ] + select({
         "prelude//os:macos": [

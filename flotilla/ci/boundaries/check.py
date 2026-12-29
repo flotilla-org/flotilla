@@ -86,9 +86,9 @@ NOT_DIRECT_BY_TESTS = [({"flotilla-credentials"}, {"flotilla-core"})]
 
 # The storage derive stack and the engine over it reach these of the tree's
 # crates and no others (#3320, #3392 G1, #4108, rigging#93; ADR 0064), build-feature anchors aside.
-SCHEMA_LEAVES = {"flotilla-address", "flotilla-cbor", "rigging-address", "rigging-condition"}
-# What a kind's description and a store's state hold in memory is said through rigging-alloc.
-SCHEMA = SCHEMA_LEAVES | {"flotilla-schema-derive", "rigging-alloc", "rigging-alloc-derive"}
+# What an address, a kind's description and a store's state hold in memory is said through rigging-alloc.
+SCHEMA_LEAVES = {"flotilla-address", "flotilla-cbor", "rigging-address", "rigging-condition", "rigging-alloc", "rigging-alloc-derive"}
+SCHEMA = SCHEMA_LEAVES | {"flotilla-schema-derive"}
 ONLY_REACHES = {
     "flotilla-schema-derive": SCHEMA_LEAVES,
     "flotilla-schema": SCHEMA,

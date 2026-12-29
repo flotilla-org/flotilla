@@ -10,12 +10,13 @@
 //! snapshot to measure one phase (`since`); peaks are high-water marks over
 //! the whole run. Read-retry snapshots also expose explicitly current gauges.
 
+use rigging_alloc::held::{Claim, Figure, HeapBytes};
 use std::{
     collections::BTreeMap,
     marker::PhantomData,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
     },
     time::Duration,
 };
@@ -145,13 +146,18 @@ pub struct LatencyHistogram<B: ExportBounds = NotExported> {
     sum_micros: AtomicU64,
     max_micros: AtomicU64,
     bounds: PhantomData<fn() -> B>,
+    _held: Claim,
 }
 
 impl<B: ExportBounds> Default for LatencyHistogram<B> {
     fn default() -> Self {
+        static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("latency histograms"));
+        let counts = |count| (0..count).map(|_| AtomicU64::new(0)).collect::<Box<[AtomicU64]>>();
+        let (buckets, exported) = (counts(BUCKETS), counts(B::MICROS.len() + 1));
         Self {
-            buckets: (0..BUCKETS).map(|_| AtomicU64::new(0)).collect(),
-            exported: (0..=B::MICROS.len()).map(|_| AtomicU64::new(0)).collect(),
+            _held: FIGURE.claim(buckets.heap_bytes() + exported.heap_bytes(), 1),
+            buckets,
+            exported,
             sum_micros: AtomicU64::new(0),
             max_micros: AtomicU64::new(0),
             bounds: PhantomData,

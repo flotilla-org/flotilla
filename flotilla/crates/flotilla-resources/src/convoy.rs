@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use crate::convoy_reads::ConvoyRead;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -794,7 +795,7 @@ pub enum InputValue {
     String(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum LeafMaker {
     Observed {
@@ -821,7 +822,7 @@ pub enum LeafMaker {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallEvidenceSource {
     Screen,
@@ -834,27 +835,27 @@ pub enum StallEvidenceSource {
 
 /// Machine-readable cause for controller-owned waits. Previous-generation
 /// stored conditions omit it and remain decodable (ADR 0047).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallCause {
     Capacity,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct StallSupervisor {
     pub convoy: String,
     pub vessel: String,
     pub role: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct StallNudge {
     pub at: DateTime<Utc>,
     pub row: Leaf,
 }
 
 /// Durable supervision accounting for one actor row and its unmet leaves.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct NudgeObligation {
     pub maker: LeafMaker,
     pub leaves: Vec<Leaf>,
@@ -869,7 +870,7 @@ pub struct NudgeObligation {
     pub delivered_message_id: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 pub struct StalledCondition {
     pub leaves: Vec<Leaf>,
     pub maker: Option<LeafMaker>,
@@ -926,7 +927,7 @@ pub fn leaves_seat(leaves: &[Leaf]) -> Option<(&str, &str)> {
 /// A launch's open stalls: at most one about each seat, and one about no seat (a cause no crew
 /// owns, such as capacity or an unable observer). Each climbs its own supervision ladder, so one
 /// seat's stall never replaces another's.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct Stalls(Vec<StalledCondition>);
 
@@ -993,7 +994,7 @@ impl<'a> IntoIterator for &'a Stalls {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct TargetMismatch {
     pub repo_ref: RepositoryKey,
     pub change_request_id: String,
@@ -1017,7 +1018,7 @@ pub struct WorkflowSnapshot {
     pub vessels: Vec<VesselRequirement>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, HeapBytes)]
 pub struct TurnDeliveryStatus {
     /// State-only automatic delivery hold. Remove the decoder default one roll after #2758.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1052,7 +1053,7 @@ impl TurnDeliveryStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "kebab-case")]
 pub enum TurnDeliveryFailureKind {
     Permanent,
@@ -1060,7 +1061,7 @@ pub enum TurnDeliveryFailureKind {
 }
 
 /// A parked permanent failure or a transient retry with a durable deadline.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct TurnDeliveryFailure {
     pub reason: String,
     pub failed_at: DateTime<Utc>,
@@ -1069,7 +1070,7 @@ pub struct TurnDeliveryFailure {
     pub retry_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct TurnDeliveryEpisode {
     pub subject_revision: String,
     pub evidence_at: DateTime<Utc>,
@@ -1088,7 +1089,7 @@ fn asked_to_act() -> bool {
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum TurnDeliveryOutcome {
     /// Producer admission evidence only. The referenced receiver-homed Message
@@ -1130,7 +1131,7 @@ pub struct QueuedTurnObservation {
     pub blocking_reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, HeapBytes)]
 pub struct ConvoyAttention {
     pub source: String,
     pub reason: String,

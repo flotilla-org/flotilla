@@ -20,6 +20,7 @@ pub(crate) mod when;
 use std::sync::Arc;
 
 use flotilla_verbs::VerbRegistry;
+use rigging_alloc::held;
 
 use crate::server::tables::DerivedSet;
 use catalog::{Catalog, Subjects};
@@ -74,8 +75,11 @@ impl Verbs {
 
     /// The `verbs` and `verbs_params` tables, derived from the catalog.
     pub(crate) fn tables(&self) -> DerivedSet {
-        let (verbs, params) = self.catalog.rows();
-        DerivedSet { set: Catalog::description(), rows: vec![verbs, params] }
+        let ((set, rows), held) = held::made("verb catalogue", || {
+            let (verbs, params) = self.catalog.rows();
+            (Catalog::description(), vec![verbs, params])
+        });
+        DerivedSet { set, rows, held }
     }
 }
 

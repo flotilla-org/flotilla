@@ -4,10 +4,11 @@ use std::{
     collections::{BTreeMap, HashMap},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
 
+use rigging_alloc::held::{contents, nodes, Claim, Figure, HeapBytes};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{sync::OwnedMutexGuard, time::Instant};
@@ -20,14 +21,19 @@ const FORGOTTEN_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// The followed pull requests, by number. Every write goes through a method that notes whether it
 /// changed anything.
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, HeapBytes)]
 pub struct Collection {
     revisions: BTreeMap<String, String>,
     details: BTreeMap<String, Value>,
     #[serde(skip)]
+    #[heap(with = asked_bytes)]
     asked_for: BTreeMap<String, Instant>,
     #[serde(skip)]
     changed: bool,
+}
+
+fn asked_bytes(asked: &BTreeMap<String, Instant>) -> usize {
+    nodes::<String, Instant>(asked.len()) + contents(asked.keys())
 }
 
 fn put<T: PartialEq>(map: &mut BTreeMap<String, T>, id: &str, value: T) -> bool {
@@ -90,7 +96,7 @@ impl Collection {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize, HeapBytes)]
 pub struct PollState {
     /// Shim `poll-file-issues`: always empty. An older build refuses a file without it, and would
     /// observe no pull request after a rollback.
@@ -108,9 +114,15 @@ impl PollState {
     }
 }
 
+/// A state held, and a claim on what it holds.
+struct Loaded {
+    state: PollState,
+    claim: Claim,
+}
+
 struct Slot {
     /// None until its first poll has loaded it.
-    state: Arc<tokio::sync::Mutex<Option<PollState>>>,
+    state: Arc<tokio::sync::Mutex<Option<Loaded>>>,
     opened: Instant,
 }
 
@@ -149,7 +161,8 @@ impl PollCache {
                 None => PollState::default(),
             };
             upgrade(&mut loaded);
-            *state = Some(loaded);
+            static FIGURE: LazyLock<Arc<Figure>> = LazyLock::new(|| Figure::new("GitHub poll states"));
+            *state = Some(Loaded { state: loaded, claim: FIGURE.claim(0, 1) });
         }
         Ok(OpenPoll { directory: self.directory.clone(), key: key.to_owned(), state })
     }
@@ -159,7 +172,15 @@ impl PollCache {
 pub struct OpenPoll {
     directory: Option<CacheDirectory>,
     key: String,
-    state: OwnedMutexGuard<Option<PollState>>,
+    state: OwnedMutexGuard<Option<Loaded>>,
+}
+
+impl Drop for OpenPoll {
+    fn drop(&mut self) {
+        if let Some(Loaded { state, claim }) = &mut *self.state {
+            claim.set(self.key.heap_bytes() + state.heap_bytes());
+        }
+    }
 }
 
 impl OpenPoll {
@@ -180,13 +201,13 @@ impl OpenPoll {
 impl Deref for OpenPoll {
     type Target = PollState;
     fn deref(&self) -> &PollState {
-        self.state.as_ref().expect("an open poll is loaded")
+        &self.state.as_ref().expect("an open poll is loaded").state
     }
 }
 
 impl DerefMut for OpenPoll {
     fn deref_mut(&mut self) -> &mut PollState {
-        self.state.as_mut().expect("an open poll is loaded")
+        &mut self.state.as_mut().expect("an open poll is loaded").state
     }
 }
 

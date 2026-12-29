@@ -3,6 +3,7 @@
 //! returns, `total` the rows a read of the `scope` alone returns, and a field's values those of a
 //! read with the `scope` and the `where` clauses that do not mention only that field. Generated
 //! clauses know which fields they mention, apart from the server's walk of the parsed condition.
+use rigging_alloc::held::Figure;
 use super::{compare, Message, Row, DISTINCT};
 use flotilla_protocol::table::ValueCount;
 use hegel::generators as gs;
@@ -366,7 +367,7 @@ mod sources {
         layout.column("phase", ColumnType::Text, false);
         layout.column("group", ColumnType::Text, true);
         layout.column("number", ColumnType::Integer, true);
-        let derived = DerivedSet { set: layout.finish(), rows: vec![rows] };
+        let derived = DerivedSet { set: layout.finish(), rows: vec![rows], held: Figure::new("a test's table").claim(0, 0) };
         TableSource::Derived { derived: Arc::new(derived), name: "summary".into(), incarnation: "test".into() }
     }
 
