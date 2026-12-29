@@ -2,16 +2,12 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
-    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
 use flotilla_environment::environment::EnvironmentHandle;
-use flotilla_environment::rust_build_limits::RUSTC_WRAPPER;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
-use flotilla_provider_runtime::ChannelLabel;
-use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::controller::Backing;
 use flotilla_resources::{environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};
@@ -19,31 +15,6 @@ use tracing::{debug, info, warn};
 use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
 use super::suspension::{is_suspended, recorded_power};
-
-pub(super) async fn stage_remote_rustc_wrapper(runner: &dyn CommandRunner, base: &Path) -> Result<PathBuf, String> {
-    let directory = base.join("environment-tools");
-    let directory_text = directory.to_str().ok_or("remote wrapper directory is not UTF-8")?;
-    runner.run("mkdir", &["-p", directory_text], Path::new("/"), &ChannelLabel::Default).await?;
-    runner.run("chmod", &["700", directory_text], Path::new("/"), &ChannelLabel::Default).await?;
-
-    let path = directory.join("rustc-linker-cap");
-    let path_text = path.to_str().ok_or("remote wrapper path is not UTF-8")?;
-    let current = runner.run("cat", &[path_text], Path::new("/"), &ChannelLabel::Default).await.ok();
-    if current.as_deref() == Some(RUSTC_WRAPPER)
-        && runner.run("test", &["-x", path_text], Path::new("/"), &ChannelLabel::Default).await.is_ok()
-    {
-        return Ok(path);
-    }
-
-    // The runner's write_file is atomic, and the final rename publishes only
-    // a complete executable. Concurrent launches may race safely.
-    let staged = directory.join(format!(".rustc-linker-cap-{}", uuid::Uuid::new_v4()));
-    let staged_text = staged.to_str().ok_or("staged remote wrapper path is not UTF-8")?;
-    runner.write_file(&staged, RUSTC_WRAPPER).await?;
-    runner.run("chmod", &["700", staged_text], Path::new("/"), &ChannelLabel::Default).await?;
-    runner.run("mv", &["-f", staged_text, path_text], Path::new("/"), &ChannelLabel::Default).await?;
-    Ok(path)
-}
 
 pub(super) struct ActiveProvisionedEnvironment {
     pub(super) handle: EnvironmentHandle,
@@ -363,7 +334,7 @@ pub(super) async fn reconcile_provisioned_environment(
         }
     };
     if let Some(agent) = agent.as_ref().filter(|_| receives_host_tools) {
-        let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
+        let context = super::docker::DockerToolContext;
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
         // Preparing published this release's tools where a container made since #5626 mounts them.
         // Shim `container-without-tools-mount`: one made before has no such mount and is sent them.

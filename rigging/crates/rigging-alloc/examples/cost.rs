@@ -1,5 +1,5 @@
 //! What counting adds to an allocation and its free, and what a recording adds to that while it is
-//! made: `cargo run --release -p rigging-alloc --example cost`.
+//! made: `buck2 run -c flotilla.release=true //rigging:rigging-alloc-example-cost`.
 //!
 //! Each round times the system allocator and the counting one in turn; the figure is the lowest of
 //! the rounds, the one least disturbed by whatever else the machine did.

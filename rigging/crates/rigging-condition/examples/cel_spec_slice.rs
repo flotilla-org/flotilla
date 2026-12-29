@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! git clone https://github.com/google/cel-spec && git -C cel-spec checkout 21ec6f4e52e8d694687ff9ed7408d3eccbb955d7
-//! cargo run -p rigging-condition --example cel_spec_slice -- cel-spec
+//! buck2 run //rigging:rigging-condition-example-cel_spec_slice -- cel-spec
 //! ```
 //!
 //! It reads `tests/simple/testdata/{logic,comparisons,fields,lists,timestamps}.textproto`

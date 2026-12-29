@@ -832,26 +832,11 @@ if lab tools change. The script never installs or changes the active
 generation.
 
 The gate also refuses a generation whose manifest (`generation.json`) pins a
-Cleat its Flotilla does not pair with. The rule follows the layout of the
-generation source checkout the gate runs from
-(`ci/fleet-candidates/source_layout.py`); that checkout is the generation's own
-source revision, so its layout is the generation's. A tree checkout (#4791) is
-`flotilla/` beside `cleat/` in one root Cargo workspace, with no `.git` of its
-own in `flotilla/`:
-
-- From flotilla's own repository, the pinned Cleat must be the checkout's
-  `CLEAT_NEW_REVISION` (`ci/cleat-environment/revisions.sh`) or a descendant of
-  it, naming both revisions. The `fleet-candidates` build applies the same rule
-  to `cleat_sha`, which defaults to `CLEAT_NEW_REVISION` when empty.
-- From a tree checkout, one tree commit builds every program, Cleat included,
-  so `sources.cleat` must equal `sources.flotilla` (the tree commit), naming
-  both otherwise. A tree build refuses a `cleat_sha` other than its tree
-  commit, and promotion of a run without a `cleat_sha` input records the tree
-  commit as its Cleat source.
-
-The manifest itself carries no layout field: generation manifests keep their
-four-source shape in both layouts, so older readers and the Darwin
-finalization, which rewrites `generation.json`, need no change.
+Cleat other than the one built with its Flotilla: one tree commit builds every
+program, so `sources.cleat` must equal `sources.flotilla`. Promotion of a run
+without a `cleat_sha` input records the tree commit as its Cleat source, and
+generation manifests keep their four-source shape for older readers and the
+Darwin finalization, which rewrites `generation.json`.
 
 The release tools no longer depend on hand-installed copies (#4862). Raclette
 and comte keep only `lab-release-bootstrap`, which runs promote, finalize and
@@ -968,7 +953,7 @@ upgrade in place. The delivered library uses the Linux SONAME
 A native macOS dylib is not a Linux Docker vessel runtime asset.
 
 Local Docker binds the provider-owned `environment-tools/fleet` directories
-`tools`, `rust-build-limits`, `bin`, `lib`, and `share/terminfo` to matching `/opt/flotilla` children,
+`tools`, `bin`, `lib`, and `share/terminfo` to matching `/opt/flotilla` children,
 read-only to the vessel. This preserves the image's sibling harness paths. The
 provider publishes immutable `tools/<version>/` trees containing
 `bin`, `lib` and `share/terminfo`. A version is named by the
@@ -1004,7 +989,7 @@ shared volume from an init container; sandboxes can upload the complete tree
 before replacing its link. Those adapters are outside this change.
 
 The candidate-build host gate runs
-`ci/fleet-candidates/test-tools-handover.sh <pinned-cleat-checkout>` before
+`ci/fleet-candidates/test-tools-handover.sh <tree>` before
 packaging. Cleat's real three-session handover scenario transfers PTY descriptors
 and redirects an attached watcher, verifies unchanged child PIDs, and sends input
 before and after the roll. It also proves the old daemon continues reaping those

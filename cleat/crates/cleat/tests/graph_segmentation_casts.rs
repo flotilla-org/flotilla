@@ -1,6 +1,6 @@
 #![cfg(feature = "ghostty-vt")]
 //! SPIKE (#319): graph segmentation over the #312 recordings. Ignored; run
-//! `GRAPH_OUT=dir cargo test -p cleat --test graph_segmentation_casts -- --ignored --nocapture`.
+//! `GRAPH_OUT=dir buck2 run //cleat:cleat-test-graph_segmentation_casts -- --ignored --nocapture`.
 
 use std::fmt::Write as _;
 

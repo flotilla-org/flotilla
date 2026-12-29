@@ -51,6 +51,8 @@ system_cxx_toolchain(
         "prelude//os:macos": "/usr/bin/ar",
         "prelude//os:windows": None,
     }),
+    # Ubuntu's gcc hardens by default with glibc's functions, which a link with musl does not find.
+    c_flags = select({"DEFAULT": [], "prelude//abi:musl": ["-U_FORTIFY_SOURCE", "-fno-stack-protector"]}),
     # The prelude asks gcc for lld on Linux. rustc brings its own lld for the
     # links it drives; C and C++ binaries link with the system's linker.
     link_flags = select({
@@ -101,6 +103,16 @@ system_rust_toolchain(
             "-Coverflow-checks=on",
         ],
         "prelude//os:iphoneos": ["-L$(location toolchains//ios:rust-std)/lib/rustlib/aarch64-apple-ios-sim/lib"],
+    }) + select({
+        "DEFAULT": [],
+        "prelude//abi:musl": select({
+            "prelude//cpu:" + cpu: [
+                "-Ctarget-feature=+crt-static",
+                "-L$(location toolchains//musl:rust-std-{})".format(cpu),
+                "-L$(location toolchains//musl:rust-std-{})/self-contained".format(cpu),
+            ]
+            for cpu in ["arm64", "x86_64"]
+        }),
     }) + RELEASE_RUSTC_FLAGS,
     # The prelude's default triple has no wasm32 case (rust_triple.bzl).
     rustc_target_triple = RUSTC_TARGET_TRIPLE,

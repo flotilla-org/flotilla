@@ -3,7 +3,7 @@
 //! direction, carrying the agent's one HTTP/2 connection like a provider
 //! relay. HTTP/2 flow-control windows were sized from these numbers.
 //!
-//! `cargo run --release -p drydock-agent --example link_throughput -- RTT_MS MBIT MIB`
+//! `buck2 run -c flotilla.release=true //drydock:drydock-agent-example-link_throughput -- RTT_MS MBIT MIB`
 use drydock_agent::{Agent, Client, FileOptions};
 use drydock_transport::{ByteStream, Listener};
 use std::time::{Duration, Instant};

@@ -39,25 +39,20 @@ care to match.
 
 ## Gates
 
-Run these from `wheelhouse/`, as CI does. The tree has one Cargo workspace at
-its root, so `--workspace` would cover every project in it; scope each command
-to wheelhouse's packages:
+From the tree's root (`buck2/README.md`), with Buck2 on `PATH`:
 
 ```bash
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project wheelhouse))
-cargo fmt "${pkgs[@]}" --check
-cargo clippy "${pkgs[@]}" --all-targets --locked
-cargo test "${pkgs[@]}" --locked
+export PATH="$PWD/.tools/bin:$PATH"   # after buck2/fetch-tools.sh
+buck2/lint.py fmt //wheelhouse:
+buck2/lint.py clippy //wheelhouse:
+buck2 test //wheelhouse:
 ```
 
-The wasm build, the C header, the dependency and C ABI checks and the
-tools/ and ci/ unit tests are Buck targets (`checks.bzl`), from the tree's root:
+That is the whole project; name the crates you changed for a quicker check
+(`buck2 test //wheelhouse:wheelhouse-core-unittest`). The wasm build is
+`//wheelhouse:core-wasm32`, and the C header, the dependency and C ABI checks and the
+tools/ and ci/ unit tests are `script_test`s in `checks.bzl`.
 
-```bash
-buck2 build //wheelhouse:core-wasm32
-buck2 test //wheelhouse:header //wheelhouse:independent //wheelhouse:ffi-smoke
-```
-
-CI's Clippy does not deny warnings. The shader check is
+Clippy's warnings fail CI. The shader check is
 `//wheelhouse:shaders-match`; the native builds and their harnesses and the web
 sidebar are in `targets.bzl` and the root's `.github/workflows/wheelhouse-*.yml`.

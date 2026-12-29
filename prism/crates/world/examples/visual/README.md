@@ -6,7 +6,7 @@ reference set. It needs a Metal or Vulkan adapter, and no window or display.
 From the repository root:
 
 ```sh
-cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-visual
+buck2 run -c flotilla.release=true //prism:prism-world--performance-example-visual -- /tmp/prism-visual
 ```
 
 The directory must not already hold a run. It receives
@@ -32,7 +32,7 @@ Run the command on both, copy `reduced/` from the first to the second, and
 name it there:
 
 ```sh
-cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-card --reference /tmp/from-the-mac/reduced
+buck2 run -c flotilla.release=true //prism:prism-world--performance-example-visual -- /tmp/prism-card --reference /tmp/from-the-mac/reduced
 ```
 
 To replace the reference set in `reference/`, copy `reduced/` over it after

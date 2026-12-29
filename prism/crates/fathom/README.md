@@ -15,10 +15,10 @@ The film example requires FFmpeg on PATH or an explicit FFMPEG path.
 The score example synthesizes its own sound without samples.
 
 ```sh
-cargo run --release --locked -p prism-fathom --example fathom-film -- fathom.mp4 size=2560x1440
-cargo run --release --locked -p prism-fathom --example fathom-film -- stills at=5,21,46,95
-cargo run --release --locked -p prism-fathom --example score -- score.wav
-cargo run --release --locked -p prism-fathom --example bench
+buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- fathom.mp4 size=2560x1440
+buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- stills at=5,21,46,95
+buck2 run -c flotilla.release=true //prism:prism-fathom-example-score -- score.wav
+buck2 run -c flotilla.release=true //prism:prism-fathom-example-bench
 ```
 
 The benchmark accepts `-- samples=alpha budget=60` on adapters with
@@ -33,10 +33,10 @@ and above the glowing colony, run these commands from the repository root.
 ```sh
 out=$(mktemp -d)
 for depth in forward reverse; do
-  cargo run --release --locked -p prism-fathom --example fathom-film -- \
+  buck2 run -c flotilla.release=true //prism:prism-fathom-example-fathom-film -- \
     "$out/$depth" at=5,21,46,95 size=1280x720 depth="$depth"
 done
-cargo test --release --locked -p prism-fathom --test metal \
+buck2 run -c flotilla.release=true //prism:prism-fathom-test-metal \
   -- --ignored --nocapture --test-threads=1 dive_switches_lens_depth submerged_crest
 ```
 
@@ -90,7 +90,7 @@ rewinding and rebuilding a school use the same fixed step.
 For a rotating comparison, run from the root.
 
 ```sh
-cargo build --release --locked -p prism-fathom --example bench
+buck2 build -c flotilla.release=true //prism:prism-fathom-example-bench
 python3 prism/tools/compare-school.py target/release/examples/bench > runs.csv
 ```
 
@@ -110,8 +110,8 @@ Keep rendered movies out of Git. The sheet above is from the 2560x1440,
 60 fps render, which took 5 min 21 s on the machine below, encoding included.
 
 ```sh
-cargo test --release --locked -p prism-fathom
-cargo test --release --locked -p prism-fathom --test metal -- --ignored --test-threads=1
+buck2 test -c flotilla.release=true //prism:prism-fathom-unittest
+buck2 run -c flotilla.release=true //prism:prism-fathom-test-metal -- --ignored --test-threads=1
 SLANGC=/path/to/slangc prism/crates/fathom/compile.sh
 ```
 

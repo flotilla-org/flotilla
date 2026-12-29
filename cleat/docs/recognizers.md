@@ -212,7 +212,7 @@ terminal replies or clipboard effects.
 Run the explicit release budget on #316's adversarial 200×50 plus screen:
 
 ```
-cargo test --release -p cleat recognizer_adversarial_plus_budget -- --ignored --nocapture
+buck2 run -c flotilla.release=true //cleat:cleat-unittest -- recognizer_adversarial_plus_budget --ignored --nocapture
 ```
 
 It reports recognition time including frame cloning and checks the 5 ms budget.

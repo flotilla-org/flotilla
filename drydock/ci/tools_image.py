@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
 """Build the tools image from an exact revision; optionally publish by digest.
 
-Requires Python 3.11+ and Docker Buildx. CI builds each platform on a runner of
-that architecture (--platform), then combines the published platform images into
-one index (--assemble). A local build of both platforms needs native workers or
-binfmt emulation. The output reference is build metadata for DRYDOCK_TOOLS_IMAGE,
+Buck2 builds the programs on this host, for this host's architecture, and the
+image holds copies of them. So CI builds each platform on a runner of that
+architecture (--platform), then combines the published platform images into one
+index (--assemble). Requires Python 3.11+ and Docker Buildx. The output reference is build metadata for DRYDOCK_TOOLS_IMAGE,
 never user launch config.
 """
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
+import platform as host
 import re
+import shutil
 import subprocess
 import tempfile
-import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REGISTRY = "ghcr.io/flotilla-org"
 PLATFORMS = ["linux/amd64", "linux/arm64"]
+HOST_PLATFORM = "linux/" + {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(host.machine(), host.machine())
+# The static programs (drydock/targets.bzl).
+PROGRAMS = ["drydock-agent", "drydock-init"]
 
 
 def image_name(registry):
@@ -53,8 +56,7 @@ def git_layout(root=ROOT):
     """The Git work tree root, and drydock's directory relative to it.
 
     The prefix is "" in drydock's own repository and "drydock/" in the merged
-    tree. The work tree root is the Cargo workspace root in both layouts, so its
-    archive is the build context.
+    tree.
     """
     top = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], cwd=root, text=True).strip()
     prefix = subprocess.check_output(["git", "rev-parse", "--show-prefix"], cwd=root, text=True).strip()
@@ -80,31 +82,33 @@ def export(revision, context, root=ROOT):
     return prefix
 
 
-def target_dir():
-    """Cargo's target directory: this script's outputs sit beside cargo's.
-
-    CARGO_TARGET_DIR is relative to the working directory, as cargo reads it
-    (CI sets target under drydock/); otherwise cargo metadata says where the
-    workspace builds (the tree's root target/, or drydock's own).
-    """
-    if configured := os.environ.get("CARGO_TARGET_DIR"):
-        return Path(configured).resolve()
-    metadata = subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps"], cwd=ROOT)
-    return Path(json.loads(metadata)["target_directory"])
+# This script's outputs, beside the programs scripts/build-binaries.sh builds.
+OUTPUT = ROOT / "target/tools-image"
 
 
-def toolchain_version(context):
-    version = tomllib.loads((context / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        raise ValueError("tools image requires an exact Rust version in rust-toolchain.toml")
-    return version
+def build_program(tree, name, out):
+    """Buck2's static release build of one of drydock's programs, from `tree`, at `out`."""
+    subprocess.run(["buck2/fetch-tools.sh"], cwd=tree, check=True)
+    subprocess.run([".tools/bin/buck2", "build", "--materializations", "all", "-c", "flotilla.release=true", "-c", "flotilla.incremental=false",
+                    f"//drydock:{name}-static", "--out", str(out)], cwd=tree, check=True)
 
 
-def build_command(context, name, metadata, archive, publish, version, platforms=PLATFORMS, prefix=""):
+def build_programs(tree, context):
+    context.mkdir()
+    try:
+        for name in PROGRAMS:
+            build_program(tree, name, context / name)
+            (context / name).chmod(0o755)
+    finally:
+        # The tree is temporary: its daemon would outlive it.
+        if (tree / ".tools/bin/buck2").exists():
+            subprocess.run([".tools/bin/buck2", "kill"], cwd=tree, check=False)
+
+
+def build_command(context, name, metadata, archive, publish, platform):
     output = (f"type=image,name={name},push=true,push-by-digest=true,name-canonical=true"
               if publish else f"type=oci,dest={archive}")
-    return ["docker", "buildx", "build", "--platform", ",".join(platforms),
-            "--provenance=false", "--build-arg", f"RUST_VERSION={version}", "--file", str(context / prefix / "ci/tools-image/Dockerfile"),
+    return ["docker", "buildx", "build", "--platform", platform, "--provenance=false",
             "--metadata-file", str(metadata), "--output", output, str(context)]
 
 
@@ -147,9 +151,9 @@ def main():
     parser.add_argument("--revision", required=True, help="exact Git revision to archive, never the working tree")
     parser.add_argument("--registry", default=DEFAULT_REGISTRY)
     parser.add_argument("--publish", action="store_true", help="only revisions reachable from origin/main may publish")
-    parser.add_argument("--output", type=Path, help="default: tools-image/ in cargo's target directory")
+    parser.add_argument("--output", type=Path, default=OUTPUT, help="default: drydock/target/tools-image")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--platform", choices=PLATFORMS, help="build one platform image; CI runs one per native runner")
+    mode.add_argument("--platform", choices=PLATFORMS, help="the platform image to build, which must be this host's (the default)")
     mode.add_argument("--assemble", nargs="+", metavar="IMAGE", help="combine published platform images (name@sha256) into the tools index")
     mode.add_argument("--name-inputs", nargs=2, metavar=("KEY", "IMAGE"), help="tag the published index inputs-KEY, for releases to find")
     args = parser.parse_args()
@@ -167,7 +171,7 @@ def main():
     if args.name_inputs:
         name_inputs(name, *args.name_inputs)
         return
-    output = (args.output or target_dir() / "tools-image").resolve()
+    output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     for stale in ["metadata.json", "tools-image.txt", "revision.txt", *map(platform_file, PLATFORMS)]:
         (output / stale).unlink(missing_ok=True)
@@ -177,22 +181,20 @@ def main():
         (output / "revision.txt").write_text(revision + "\n")
         print(reference)
         return
-    platforms = [args.platform] if args.platform else PLATFORMS
+    platform = args.platform or HOST_PLATFORM
+    if platform != HOST_PLATFORM:
+        parser.error(f"{platform} is built on a host of that architecture; this one is {HOST_PLATFORM}")
     with tempfile.TemporaryDirectory(prefix="drydock-tools-") as tmp:
-        context = Path(tmp)
-        prefix = export(revision, context)
+        tree, context = Path(tmp) / "tree", Path(tmp) / "image"
+        tree.mkdir()
+        prefix = export(revision, tree)
+        build_programs(tree, context)
+        shutil.copy(tree / prefix / "ci/tools-image/Dockerfile", context)
         metadata = output / "metadata.json"
-        # Never consume stale metadata after an unsuccessful builder invocation.
-        metadata.unlink(missing_ok=True)
-        subprocess.run(build_command(context, name, metadata, output / "tools.oci.tar", args.publish, toolchain_version(context), platforms, prefix), check=True)
+        subprocess.run(build_command(context, name, metadata, output / "tools.oci.tar", args.publish, platform), check=True)
         reference = digest_reference(name, json.loads(metadata.read_text()))
-        if args.platform:
-            # One platform image is an input to --assemble, never a tools pin.
-            (output / platform_file(args.platform)).write_text(reference + "\n")
-        else:
-            if args.publish:
-                retain(name, revision, reference)
-            (output / "tools-image.txt").write_text(reference + "\n")
+        # One platform image is an input to --assemble, never a tools pin.
+        (output / platform_file(platform)).write_text(reference + "\n")
         (output / "revision.txt").write_text(revision + "\n")
         print(reference)
 

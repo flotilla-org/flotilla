@@ -2,17 +2,24 @@
 
 The prelude's default (toolchains/rust.bzl's _DEFAULT_TRIPLE) selects on the
 OS only and has no case for wasm32-unknown-unknown, whose platform is
-toolchains//wasm32:wasm32, or for the iOS simulator (toolchains//ios:ios).
-This is the same select with those cases. rust-toolchain.toml installs the
-wasm32 standard library; toolchains/ios/BUCK fetches the iOS one.
+toolchains//wasm32:wasm32, for the iOS simulator (toolchains//ios:ios) or for
+musl (toolchains//musl). This is the same select with those cases.
+rust-toolchain.toml installs the wasm32 standard library; toolchains/ios/BUCK
+and toolchains/musl/BUCK fetch theirs.
 """
 
 RUSTC_TARGET_TRIPLE = select({
     "prelude//cpu:wasm32": "wasm32-unknown-unknown",
     "prelude//os:iphoneos": "aarch64-apple-ios-sim",
     "prelude//os:linux": select({
-        "prelude//cpu:arm64": "aarch64-unknown-linux-gnu",
-        "prelude//cpu:x86_64": "x86_64-unknown-linux-gnu",
+        "prelude//cpu:arm64": select({
+            "DEFAULT": "aarch64-unknown-linux-gnu",
+            "prelude//abi:musl": "aarch64-unknown-linux-musl",
+        }),
+        "prelude//cpu:x86_64": select({
+            "DEFAULT": "x86_64-unknown-linux-gnu",
+            "prelude//abi:musl": "x86_64-unknown-linux-musl",
+        }),
     }),
     "prelude//os:macos": select({
         "prelude//cpu:arm64": "aarch64-apple-darwin",

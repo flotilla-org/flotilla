@@ -3,7 +3,7 @@
 //! What a home's store holds, reads and writes, and how it follows other homes, named without
 //! saying what keeps it. Only the store crates below this one know that it is SQLite: no crate above
 //! names `flotilla-schema-sqlite` or `rusqlite` in its production dependencies
-//! (`ci/build-graph/check.py`).
+//! (`ci/boundaries/check.py`).
 
 use std::{io, path::Path};
 

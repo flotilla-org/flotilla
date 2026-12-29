@@ -29,6 +29,7 @@ class ToolsInputs(unittest.TestCase):
             return {"workspace_root": str(workspace), "packages": [{"name": "drydock-agent", "manifest_path": "/repo/drydock/crates/drydock-agent/Cargo.toml", "dependencies": []}]}
         tree = inputs.agent_inputs(metadata(top), top, "drydock/")
         for path in ["drydock/crates/drydock-agent/", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/",
+                     "third-party/", "reindeer.toml", "drydock/BUCK",
                      "drydock/ci/tools-image/", "drydock/ci/tools_inputs.py", ".github/workflows/drydock-tools-image.yml"]:
             with self.subTest(layout="tree", path=path):
                 self.assertIn(path, tree)

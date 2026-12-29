@@ -2,7 +2,7 @@
 //! same people and devices for its examples.
 //!
 //! To write the file again after a change that is meant to alter it:
-//! `cargo test -p muster --test vectors -- --ignored`, then read the difference.
+//! `buck2 run //rigging:muster-test-vectors -- --ignored`, then read the difference.
 
 mod common;
 

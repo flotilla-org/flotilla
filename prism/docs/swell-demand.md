@@ -91,7 +91,7 @@ case checks that layers requiring axial depth share the same field and
 move sampled depth from transient to stored. Run both checks with
 
 ```sh
-cargo test --release --locked -p prism-world --features boats --lib cache_test -- --ignored --test-threads=1
+buck2 run -c flotilla.release=true //prism:prism-world-unittest -- cache_test --ignored --test-threads=1
 ```
 
 These snapshots cannot establish physical residency or allocation churn.

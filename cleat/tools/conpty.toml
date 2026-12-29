@@ -7,7 +7,7 @@
 # fetches it from nuget.org and verifies the SHA-256; build.rs stages it beside
 # the Windows executables with tools/conpty-LICENSE.txt. Updates are deliberate
 # version bumps: change both values, re-run the prepare script, and re-run the
-# pass-through regression (`cargo test -p cleat --locked --lib conpty`) with
+# pass-through regression (`buck2 run //cleat:cleat-unittest -- conpty`) with
 # the bundle and with CLEAT_CONPTY=inbox (which must fail).
 [conpty]
 package = "Microsoft.Windows.Console.ConPTY"
