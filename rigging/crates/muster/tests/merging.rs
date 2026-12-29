@@ -288,11 +288,17 @@ impl World {
         keeper
     }
 
-    /// Whoever can settles what `keeper` finds unsettled.
+    /// Whoever can settles what `keeper` finds unsettled, one thing after another: two settlements
+    /// made without one another can disagree.
     fn settle(&self, keeper: &Memory) -> Vec<Signed> {
         let mut settlements = Vec::new();
+        let mut trying = Keeper::open(keeper.store().clone()).expect("what it kept");
         let unsettled: BTreeSet<_> = keeper.unsettled(&self.fleet).cloned().collect();
         for unsettled in unsettled {
+            if !trying.unsettled(&self.fleet).any(|still| *still == unsettled) {
+                continue;
+            }
+            let keeper = &trying;
             let (about, recoveries): (_, Vec<_>) = match &unsettled {
                 Unsettled::Recovery { person, recoveries } => (person, recoveries.iter().map(Some).collect()),
                 Unsettled::GoneDevice { person, .. } => (person, vec![None]),
@@ -325,7 +331,10 @@ impl World {
                     )
                 },
             );
-            settlements.extend(signed);
+            if let Some(signed) = signed {
+                trying.receive(vec![signed.clone()]).expect("memory");
+                settlements.push(signed);
+            }
         }
         settlements
     }
