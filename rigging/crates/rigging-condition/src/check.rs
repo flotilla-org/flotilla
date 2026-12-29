@@ -311,8 +311,7 @@ impl Checked<Condition> {
     pub fn new(mut condition: Condition, schema: &Schema) -> Result<Self, CheckError> {
         condition.check_limits().map_err(CheckError::Limit)?;
         condition.check_shape()?;
-        check(&condition, schema)?;
-        spell_addresses(&mut condition, schema);
+        check(&mut condition, schema)?;
         Ok(Checked { value: condition, schema: schema.clone() })
     }
 
@@ -398,34 +397,6 @@ fn substitute(condition: &mut Condition, literals: &BTreeMap<Variable, Literal>)
     }
 }
 
-/// Puts the canonical text of each address literal of `condition`, which has
-/// checked against `schema`, in its place.
-fn spell_addresses(condition: &mut Condition, schema: &Schema) {
-    let is_address = |field: &Field| matches!(field_type(schema, field), Ok(Type::Address));
-    let spell = |text: &mut String| {
-        if let Ok(canonical) = schema.read_address(text) {
-            *text = canonical;
-        }
-    };
-    let spell_operand = |operand: &mut Operand| {
-        if let Operand::Literal(Literal::String(text)) = operand {
-            spell(text);
-        }
-    };
-    match condition {
-        Condition::And(terms) | Condition::Or(terms) => terms.iter_mut().for_each(|term| spell_addresses(term, schema)),
-        Condition::Not(inner) => spell_addresses(inner, schema),
-        Condition::Compare { field, operand, .. } | Condition::Under { field, prefix: operand } if is_address(field) => {
-            spell_operand(operand);
-        }
-        Condition::In { field, list } if is_address(field) => list.iter_mut().for_each(spell_operand),
-        Condition::Member { key, field } if matches!(field_type(schema, field), Ok(Type::List(element)) if **element == Type::Address) => {
-            spell(key);
-        }
-        _ => {}
-    }
-}
-
 fn visit_operands(condition: &Condition, visit: &mut impl FnMut(&Operand)) {
     match condition {
         Condition::And(terms) | Condition::Or(terms) => terms.iter().for_each(|term| visit_operands(term, visit)),
@@ -436,39 +407,50 @@ fn visit_operands(condition: &Condition, visit: &mut impl FnMut(&Operand)) {
     }
 }
 
-fn check(condition: &Condition, schema: &Schema) -> Result<(), CheckError> {
-    let at = || condition.to_string();
+/// Checks `condition`, putting the text each address literal is read as in its place.
+fn check(condition: &mut Condition, schema: &Schema) -> Result<(), CheckError> {
     match condition {
-        Condition::And(terms) | Condition::Or(terms) => terms.iter().try_for_each(|term| check(term, schema)),
-        Condition::Not(inner) => check(inner, schema),
-        Condition::Bool(_) => Ok(()),
+        Condition::And(terms) | Condition::Or(terms) => return terms.iter_mut().try_for_each(|term| check(term, schema)),
+        Condition::Not(inner) => return check(inner, schema),
+        _ => {}
+    }
+    let at = condition.to_string();
+    match condition {
+        Condition::And(_) | Condition::Or(_) | Condition::Not(_) | Condition::Bool(_) => Ok(()),
         Condition::Has(path) => declared(schema, path).map(|_| ()),
         Condition::Field(field) => match field_type(schema, field)? {
             Type::Bool => Ok(()),
-            other => Err(CheckError::TypeMismatch { at: at(), expected: "a bool field".into(), found: other.to_string() }),
+            other => Err(CheckError::TypeMismatch { at, expected: "a bool field".into(), found: other.to_string() }),
         },
         Condition::Compare { field, op, operand } => {
-            let ty = scalar_type(schema, field, condition)?;
+            let ty = scalar_type(schema, field, &at)?;
             if op.is_ordering() && !ty.is_ordered() {
-                return Err(CheckError::OrderingNotAllowed { at: at(), ty: ty.clone() });
+                return Err(CheckError::OrderingNotAllowed { at, ty: ty.clone() });
             }
-            check_operand(schema, ty, operand, condition)
+            check_operand(schema, ty, operand, &at)
         }
         Condition::In { field, list } => {
-            let ty = scalar_type(schema, field, condition)?;
+            let ty = scalar_type(schema, field, &at)?;
             if list.is_empty() {
-                return Err(CheckError::EmptyList { at: at() });
+                return Err(CheckError::EmptyList { at });
             }
-            list.iter().try_for_each(|operand| check_operand(schema, ty, operand, condition))
+            list.iter_mut().try_for_each(|operand| check_operand(schema, ty, operand, &at))
         }
         Condition::Member { key, field } => match field_type(schema, field)? {
             Type::Map(_) => Ok(()),
-            Type::List(element) => check_literal(schema, element, &Literal::String(key.clone()), condition),
-            other => Err(CheckError::TypeMismatch { at: at(), expected: "a map or list field".into(), found: other.to_string() }),
+            Type::List(element) => {
+                let mut literal = Literal::String(std::mem::take(key));
+                check_literal(schema, element, &mut literal, &at)?;
+                if let Literal::String(read) = literal {
+                    *key = read;
+                }
+                Ok(())
+            }
+            other => Err(CheckError::TypeMismatch { at, expected: "a map or list field".into(), found: other.to_string() }),
         },
-        Condition::Under { field, prefix } => match scalar_type(schema, field, condition)? {
-            Type::Address => check_operand(schema, &Type::Address, prefix, condition),
-            other => Err(CheckError::TypeMismatch { at: at(), expected: "an address field".into(), found: other.to_string() }),
+        Condition::Under { field, prefix } => match scalar_type(schema, field, &at)? {
+            Type::Address => check_operand(schema, &Type::Address, prefix, &at),
+            other => Err(CheckError::TypeMismatch { at, expected: "an address field".into(), found: other.to_string() }),
         },
     }
 }
@@ -496,30 +478,30 @@ fn field_type<'s>(schema: &'s Schema, field: &Field) -> Result<&'s Type, CheckEr
     }
 }
 
-fn scalar_type<'s>(schema: &'s Schema, field: &Field, condition: &Condition) -> Result<&'s Type, CheckError> {
+fn scalar_type<'s>(schema: &'s Schema, field: &Field, at: &str) -> Result<&'s Type, CheckError> {
     let ty = field_type(schema, field)?;
     if !ty.is_scalar() {
-        return Err(CheckError::TypeMismatch { at: condition.to_string(), expected: "a scalar field".into(), found: ty.to_string() });
+        return Err(CheckError::TypeMismatch { at: at.to_owned(), expected: "a scalar field".into(), found: ty.to_string() });
     }
     Ok(ty)
 }
 
-fn check_operand(schema: &Schema, ty: &Type, operand: &Operand, condition: &Condition) -> Result<(), CheckError> {
+fn check_operand(schema: &Schema, ty: &Type, operand: &mut Operand, at: &str) -> Result<(), CheckError> {
     match operand {
-        Operand::Literal(literal) => check_literal(schema, ty, literal, condition),
+        Operand::Literal(literal) => check_literal(schema, ty, literal, at),
         Operand::Variable(variable) => {
             let declared = schema.variable(variable).ok_or_else(|| CheckError::UnknownVariable(variable.clone()))?;
             let fits = declared == ty || (*ty == Type::Number && *declared == Type::Int);
             if !fits {
-                return Err(CheckError::TypeMismatch { at: condition.to_string(), expected: ty.to_string(), found: declared.to_string() });
+                return Err(CheckError::TypeMismatch { at: at.to_owned(), expected: ty.to_string(), found: declared.to_string() });
             }
             Ok(())
         }
     }
 }
 
-fn check_literal(schema: &Schema, ty: &Type, literal: &Literal, condition: &Condition) -> Result<(), CheckError> {
-    let invalid = |reason: String| CheckError::InvalidLiteral { at: condition.to_string(), reason };
+fn check_literal(schema: &Schema, ty: &Type, literal: &mut Literal, at: &str) -> Result<(), CheckError> {
+    let invalid = |reason: String| CheckError::InvalidLiteral { at: at.to_owned(), reason };
     match (ty, literal) {
         (Type::Bool, Literal::Bool(_))
         | (Type::Int, Literal::Int(_))
@@ -531,10 +513,11 @@ fn check_literal(schema: &Schema, ty: &Type, literal: &Literal, condition: &Cond
         (Type::Number, Literal::Float(_)) => Err(invalid("a number literal must be finite".into())),
         (Type::Enum(values), Literal::String(s)) if values.contains(s) => Ok(()),
         (Type::Enum(_), Literal::String(s)) => Err(invalid(format!("{s:?} is not one of the enum's values"))),
-        (Type::Address, Literal::String(s)) => schema.read_address(s).map(drop).map_err(invalid),
-        (ty, literal) => {
-            Err(CheckError::TypeMismatch { at: condition.to_string(), expected: ty.to_string(), found: literal_kind(literal).into() })
+        (Type::Address, Literal::String(s)) => {
+            *s = schema.read_address(s).map_err(invalid)?;
+            Ok(())
         }
+        (ty, literal) => Err(CheckError::TypeMismatch { at: at.to_owned(), expected: ty.to_string(), found: literal_kind(literal).into() }),
     }
 }
 
