@@ -289,7 +289,8 @@ case "$help" in *--control-socket*) ;; *) echo "$path" ;; esac"#;
 
     /// Starts the server detached in its directory, recording its process id, and returns once it
     /// listens on both its sockets, or fails if it exits first or does not within 10s. The wait runs
-    /// in the script, so the runtime waits on it as on any child.
+    /// in the script, so the runtime waits on it as on any child. The script's shell is the server's
+    /// parent and collects it on each turn, so there `kill -0` alone tells that it has exited.
     ///
     /// The server carries its directory in its environment, as everything it starts inherits it,
     /// so a server that was lost is reaped whole before another starts: a harness left running
@@ -317,9 +318,19 @@ done"#
         self.sh(r#"tail -n 20 "$1/log""#).await.unwrap_or_else(|error| format!("its log is unreadable: {error}"))
     }
 
-    /// Whether its recorded process still runs, as its place answers.
+    /// Whether its recorded process still runs, as its place answers. One that has exited is gone,
+    /// though it keeps its id, and takes signals, until its parent collects it: the first process
+    /// of a vessel may collect nothing.
     async fn running(&self) -> Result<bool, String> {
-        let answer = self.sh(r#"if kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; else echo gone; fi"#).await?;
+        let script = r#"pid=$(cat "$1/pid")
+if ! kill -0 "$pid" 2>/dev/null; then echo gone; exit; fi
+if [ -r "/proc/$pid/status" ]; then
+    state=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null)
+else
+    state=$(ps -o stat= -p "$pid" 2>/dev/null)
+fi
+case "$state" in [ZX]*) echo gone ;; *) echo running ;; esac"#;
+        let answer = self.sh(script).await?;
         match answer.trim() {
             "running" => Ok(true),
             "gone" => Ok(false),
@@ -1226,6 +1237,31 @@ mod tests {
     use hegel::generators;
 
     use super::*;
+
+    // Behaviour: a server that has exited reads as gone whether or not its parent has collected it,
+    // and one that runs reads as running. The server is this test's child, so nothing else can
+    // collect it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_has_exited_is_gone_before_it_is_collected() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let runner = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let place = Place { at: At::Host { runner, binary: Some(FEARNOUGHT.into()) }, dir: dir.path().to_owned() };
+        let mut server = std::process::Command::new("sleep").arg("600").spawn().expect("a process");
+        std::fs::write(dir.path().join("pid"), server.id().to_string()).expect("its id");
+        assert_eq!(place.running().await, Ok(true));
+
+        server.kill().expect("end it");
+        // SAFETY: `ended` is a valid place for what `waitid` reports.
+        let waited = unsafe {
+            let mut ended = std::mem::zeroed::<libc::siginfo_t>();
+            libc::waitid(libc::P_PID, server.id() as libc::id_t, &mut ended, libc::WEXITED | libc::WNOWAIT)
+        };
+        assert_eq!(waited, 0, "it has exited, and is left uncollected");
+        assert_eq!(place.running().await, Ok(false), "not collected");
+        server.wait().expect("collect it");
+        assert_eq!(place.running().await, Ok(false), "collected");
+    }
 
     // Behaviour (#5410): a feeder's agent did something only where its thread shows work after its
     // own launch's brief: what a resumed thread replays from before it, and a turn that failed or
