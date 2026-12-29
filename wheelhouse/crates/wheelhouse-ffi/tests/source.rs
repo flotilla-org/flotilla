@@ -1,10 +1,30 @@
 //! A View's source across the C ABI: what is written, how long it was, and
 //! what a frame's reads cost the Rust heap (AGENTS.md, "Allocation").
-use rigging_alloc::allocations;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+};
+
 use wheelhouse_ffi::*;
 
+struct Counting;
+
+thread_local! {
+    static COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNT.try_with(|n| n.set(n.get() + 1));
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+}
+
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+static ALLOCATOR: Counting = Counting;
 
 fn text(text: &str) -> Text {
     Text { data: text.as_ptr(), len: text.len() }
@@ -33,11 +53,10 @@ fn a_source_is_written_to_the_callers_buffer_and_never_past_it() {
     assert_eq!(read("query:output", &mut whole), (WHEELHOUSE_SOURCE_QUERY, 6, b"output".as_slice()));
     assert_eq!(read("1 + 1", &mut whole), (WHEELHOUSE_SOURCE_NONE, 0, b"".as_slice()));
 
-    let reads = allocations(|| {
-        for _ in 0..1000 {
-            read(expression, &mut whole);
-            read("query:output", &mut whole);
-        }
-    });
-    assert_eq!(reads, 0);
+    let before = COUNT.get();
+    for _ in 0..1000 {
+        read(expression, &mut whole);
+        read("query:output", &mut whole);
+    }
+    assert_eq!(COUNT.get() - before, 0);
 }

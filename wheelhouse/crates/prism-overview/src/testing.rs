@@ -1,6 +1,8 @@
-//! Stands in for a window; the test binary counts what each thread allocates.
+//! Counts each thread's allocations, and stands in for a window.
 use crate::host::{texture, Host};
 use crate::layer::Layer;
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::error::Error;
 use std::fmt::Debug;
 use std::mem::swap;
@@ -8,8 +10,19 @@ use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 use wgpu::{Device, Queue, Texture, TextureView};
 
+struct Counter;
+thread_local! {pub(crate) static ALLOCS:Cell<usize>=const{Cell::new(0)};}
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+static ALLOC: Counter = Counter;
+unsafe impl GlobalAlloc for Counter {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.with(|n| n.set(n.get() + 1));
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
+        System.dealloc(p, layout)
+    }
+}
 
 /// Draws on wgpu's noop device, which runs no GPU work: the worker, the pool
 /// and the leases behave as they do on a card, and the images stay empty.

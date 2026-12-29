@@ -24,7 +24,6 @@ tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
 
 [dev-dependencies]
-rigging-alloc = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
 flotilla-messaging = {workspace = true}

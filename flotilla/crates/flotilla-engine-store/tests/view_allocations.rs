@@ -1,7 +1,13 @@
 //! What a follower's view allocates as another home's log moves (#5689). An isolated target: it
 //! counts through the process's allocator, so its one test owns it.
 
-use std::sync::Arc;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
 use flotilla_engine_store::{
     follow::{self, Resumed},
@@ -17,25 +23,40 @@ use flotilla_state_machines::{
     Home, Resource,
 };
 
+struct Counting;
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        BYTES.fetch_add(size, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+}
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+static ALLOCATOR: Counting = Counting;
 
 const RECORDS: usize = 500;
 
 /// Applies a round of `home`'s log after `after` at `replica`, as a follower of it receives it,
 /// and waits until `views` hold it; the bytes allocated meanwhile.
-async fn receive(home: &Service, replica: &Service, views: &Views, after: Option<u64>) -> u64 {
+async fn receive(home: &Service, replica: &Service, views: &Views, after: Option<u64>) -> usize {
     let mut frames = Vec::new();
     home.serve(after, Timestamp(1), |frame| {
         frames.push(frame.to_vec());
         Ok(())
     })
     .expect("serve");
-    let before = rigging_alloc::process().sum().allocated_bytes;
+    let before = BYTES.load(Ordering::Relaxed);
     let deliver = |sink: &mut dyn FnMut(&[u8]) -> _| frames.iter().try_for_each(|frame| sink(frame));
     replica.with_store(|store| Follower::new(store).receive(home.home(), deliver)).expect("follow");
     views.at_least(&Tokens::from_iter([Token::new(home.home(), home.store().position(home.home()))])).await;
-    rigging_alloc::process().sum().allocated_bytes - before
+    BYTES.load(Ordering::Relaxed) - before
 }
 
 // Behaviour (#5689): a change that wrote no entry moves another home's log and nothing it holds, so

@@ -26,5 +26,4 @@ accesskit_windows = {workspace = true}
 [dev-dependencies]
 accesskit_consumer = {workspace = true}
 hegeltest = {workspace = true}
-rigging-alloc = {workspace = true}
 wheelhouse-ingress = {workspace = true}

@@ -1,9 +1,28 @@
 //! Release probe for the contact-only path. Run in a separate process to
 //! keep allocator counts independent of the test runner and GPU workers.
 use prism_world::{swell, Ground, Input, World, RACE};
-use std::time::Instant;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    time::Instant,
+};
+struct Count;
+static N: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+// SAFETY: Only the system allocator owns memory. Accounting uses atomics
+// without allocating or touching the returned pointer.
+unsafe impl GlobalAlloc for Count {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        N.fetch_add(1, Relaxed);
+        BYTES.fetch_add(l.size(), Relaxed);
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe { System.dealloc(p, l) }
+    }
+}
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+static COUNT: Count = Count;
 fn main() {
     for (name, r) in [
         ("hulls", &swell::COURSE),
@@ -27,7 +46,6 @@ fn main() {
             }
             let mut times = [0u64; 300];
             let mut tick = 0;
-            let mut before = rigging_alloc::Counts::default();
             for i in 0..500 {
                 tick += if i < 200 { 1 } else { step };
                 let input = Input {
@@ -40,7 +58,8 @@ fn main() {
                     },
                 };
                 if i == 200 {
-                    before = rigging_alloc::process().sum();
+                    N.store(0, Relaxed);
+                    BYTES.store(0, Relaxed);
                 }
                 let t = Instant::now();
                 world.advance_hidden(r, &input, &[], &[], false);
@@ -48,11 +67,15 @@ fn main() {
                     times[i - 200] = t.elapsed().as_nanos() as u64;
                 }
             }
-            let made = rigging_alloc::process().sum().since(&before);
             times.sort_unstable();
             println!(
                 "{} {} allocations={} bytes={} p50={}ns p95={}ns",
-                name, mode, made.allocations, made.allocated_bytes, times[150], times[285]
+                name,
+                mode,
+                N.load(Relaxed),
+                BYTES.load(Relaxed),
+                times[150],
+                times[285]
             );
         }
     }

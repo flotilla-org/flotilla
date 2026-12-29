@@ -60,7 +60,7 @@ pub(super) fn frame(camera: &mut Camera, focus: f32) {
 #[ignore = "run separately with WH_CONTROL_STUDY=1"]
 fn control_study_refresh_matches_a_fresh_scatter() {
     use super::{view, Branch, LensState, Scene, Stage};
-    use rigging_alloc::allocations;
+    use crate::testing::ALLOCS;
     use std::sync::Arc;
 
     assert!(enabled(1));
@@ -81,13 +81,13 @@ fn control_study_refresh_matches_a_fresh_scatter() {
     }
     drop(frame);
     let initial = mesh.vertices[first..].to_vec();
-    let idle = allocations(|| {
-        assert!(!stage.draw(&mut mesh, &scene).1);
-    });
+    ALLOCS.set(0);
+    assert!(!stage.draw(&mut mesh, &scene).1);
+    let idle = ALLOCS.get();
     scene.spatial_mut()[0].status = 1;
-    let busy = allocations(|| {
-        assert!(stage.draw(&mut mesh, &scene).1);
-    });
+    ALLOCS.set(0);
+    assert!(stage.draw(&mut mesh, &scene).1);
+    let busy = ALLOCS.get();
     eprintln!("Control deck allocations idle={idle} status={busy}");
     assert_eq!(idle, 0);
     assert!(initial != mesh.vertices[first..]);

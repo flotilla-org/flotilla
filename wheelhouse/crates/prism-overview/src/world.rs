@@ -526,9 +526,8 @@ fn marker(m: &mut Mesh, p: Vec3, placed: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{on_each_host, Headless, TestHost, PATIENCE};
+    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
     use crate::{scene::MotionProvider, tiles::Batch, Layer};
-    use rigging_alloc::allocations;
     use wheelhouse_core::overview::spatial::SpatialInputs;
     fn cargo() -> (wheelhouse_core::overview::OverviewWindow, SpatialInputs) {
         use crate::{OverviewEntry, Presented, WorkspaceId};
@@ -605,16 +604,16 @@ mod tests {
             assert_eq!(layer.submit_to(&source, [256, 160], window, (pose, None), revision), Step::Waiting);
         };
         request(&mut layer, 0., None);
-        let idle = allocations(|| {
-            for _ in 0..1000 {
-                request(&mut layer, 0., None);
-            }
-        });
-        let busy = allocations(|| {
-            for i in 1..=1000 {
-                request(&mut layer, i as f32 / 1000., None);
-            }
-        });
+        ALLOCS.set(0);
+        for _ in 0..1000 {
+            request(&mut layer, 0., None);
+        }
+        let idle = ALLOCS.get();
+        ALLOCS.set(0);
+        for i in 1..=1000 {
+            request(&mut layer, i as f32 / 1000., None);
+        }
+        let busy = ALLOCS.get();
         eprintln!("1000 calls without a drawable: idle {idle} busy {busy}");
         assert_eq!((idle, busy), (0, 0));
         assert!(worker.try_recv().is_err());
@@ -952,14 +951,13 @@ mod tests {
         assert_eq!(rebuilt.draw(&mut full, &scene).0.boxes, edited.boxes);
         assert!(full == mesh);
         drop(deep);
-        let drawn = allocations(|| {
-            for i in 0..100 {
-                scene.pose.blend = (i % 10) as f32 * 0.1;
-                let (frame, _) = stage.draw(&mut mesh, &scene);
-                assert_eq!(find(&frame, 2, 0), parent);
-            }
-        });
-        assert_eq!(drawn, 0);
+        ALLOCS.set(0);
+        for i in 0..100 {
+            scene.pose.blend = (i % 10) as f32 * 0.1;
+            let (frame, _) = stage.draw(&mut mesh, &scene);
+            assert_eq!(find(&frame, 2, 0), parent);
+        }
+        assert_eq!(ALLOCS.get(), 0);
         scene.pose.previous = 0;
         scene.pose.branch = 0;
         let restored = stage.draw(&mut mesh, &scene).0;
@@ -1059,17 +1057,17 @@ mod tests {
         }
         assert_eq!(stage.beacons.len(), 2);
         assert_eq!((stage.builds, stage.terrain_builds), (1, 1));
-        let idle = allocations(|| {
-            for _ in 0..100 {
-                assert!(!pose.draw(&mut stage, &mut mesh, &scene).1);
-            }
-        });
-        let busy = allocations(|| {
-            for i in 0..100 {
-                scene.spatial_mut()[0].attention = (i + 1) % 2;
-                assert!(pose.draw(&mut stage, &mut mesh, &scene).1);
-            }
-        });
+        ALLOCS.set(0);
+        for _ in 0..100 {
+            assert!(!pose.draw(&mut stage, &mut mesh, &scene).1);
+        }
+        let idle = ALLOCS.get();
+        ALLOCS.set(0);
+        for i in 0..100 {
+            scene.spatial_mut()[0].attention = (i + 1) % 2;
+            assert!(pose.draw(&mut stage, &mut mesh, &scene).1);
+        }
+        let busy = ALLOCS.get();
         assert_eq!((idle, busy), (0, 0));
         assert_eq!(colors(&mesh), after);
         stage.scratch.accent = None;
@@ -1112,22 +1110,20 @@ mod tests {
         assert!(mesh == full);
         assert_eq!((stage.builds, stage.terrain_builds, stage.refreshed), (1, 1, 2));
         drop(updated);
-        let drawn = allocations(|| {
-            for i in 0..100 {
-                scene.spatial_mut()[0].status = i % 3;
-                stage.draw(&mut mesh, &scene);
-            }
-        });
-        assert_eq!(drawn, 0);
+        ALLOCS.set(0);
+        for i in 0..100 {
+            scene.spatial_mut()[0].status = i % 3;
+            stage.draw(&mut mesh, &scene);
+        }
+        assert_eq!(ALLOCS.get(), 0);
         assert_eq!((stage.terrain_builds, stage.refreshed), (1, 102));
         let snapshot = stage.draw(&mut mesh, &scene).0;
-        let drawn = allocations(|| {
-            for _ in 0..101 {
-                scene.spatial_mut().swap(0, 1);
-                assert!(!stage.draw(&mut mesh, &scene).1);
-            }
-        });
-        assert_eq!(drawn, 0);
+        ALLOCS.set(0);
+        for _ in 0..101 {
+            scene.spatial_mut().swap(0, 1);
+            assert!(!stage.draw(&mut mesh, &scene).1);
+        }
+        assert_eq!(ALLOCS.get(), 0);
         assert_eq!((stage.builds, stage.refreshed), (1, 102));
         // Update the other occurrence after the permutation.
         scene.spatial_mut()[0].status = 1;
@@ -1217,16 +1213,15 @@ mod tests {
         assert_eq!(chart.boxes.len(), 7);
         assert!(chart.boxes.iter().map(|b| (b.group, b.cluster, b.item)).eq(land.boxes.iter().map(|b| (b.group, b.cluster, b.item))));
         assert_ne!(chart.boxes[0].min, land.boxes[0].min);
-        let drawn = allocations(|| {
-            for step in 0..100 {
-                scene.pose.yaw = step as f32 / 100.;
-                scene.pose.focus = scene.pose.yaw;
-                let (new, changed) = stage.draw(&mut mesh, &scene);
-                assert!(!changed);
-                assert!(Arc::ptr_eq(&land.boxes, &new.boxes));
-            }
-        });
-        assert_eq!(drawn, 0);
+        ALLOCS.set(0);
+        for step in 0..100 {
+            scene.pose.yaw = step as f32 / 100.;
+            scene.pose.focus = scene.pose.yaw;
+            let (new, changed) = stage.draw(&mut mesh, &scene);
+            assert!(!changed);
+            assert!(Arc::ptr_eq(&land.boxes, &new.boxes));
+        }
+        assert_eq!(ALLOCS.get(), 0);
         let before = land.boxes.to_vec();
         for (i, status) in [(0, 2), (1, 1), (2, 3), (1, 0)] {
             scene.spatial_mut()[i].status = status;

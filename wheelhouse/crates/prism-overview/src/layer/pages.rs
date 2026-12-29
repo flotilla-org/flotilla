@@ -693,7 +693,7 @@ mod tests {
 
     #[test]
     fn pick_maps_keep_in_flight_poses_and_reuse_slots() {
-        use rigging_alloc::allocations;
+        use crate::testing::ALLOCS;
         let globe = Globe { center: Vec3::Y * 2., radius: 1. };
         let mut maps = PickMaps::default();
         let view = View { revision: 1, content: 1, group: 0, mode: 1, extent: [800, 600], anchor: Anchor::default() };
@@ -709,20 +709,19 @@ mod tests {
         assert!((at[0] - 50.).abs() < 0.01);
         assert_ne!(second.pick([0., 0.]), first.pick([0., 0.]));
         drop(first);
-        let allocated = allocations(|| {
-            for revision in 4..104 {
-                let map = get(revision, 0.).unwrap();
-                assert_eq!(map.pick([0., 0.]), Some((0, at)));
-            }
-        });
-        assert_eq!(allocated, 0);
+        let start = ALLOCS.get();
+        for revision in 4..104 {
+            let map = get(revision, 0.).unwrap();
+            assert_eq!(map.pick([0., 0.]), Some((0, at)));
+        }
+        assert_eq!(ALLOCS.get() - start, 0);
         drop((second, third));
     }
 
     #[test]
     #[ignore = "requires local Metal"]
     fn host_and_command_leases_survive_replacement_resize_and_close() {
-        use rigging_alloc::allocations;
+        use crate::testing::ALLOCS;
         let adapter = pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default())).unwrap();
         let (device, _) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let view = View { revision: 3, content: 71, group: 0, mode: 1, extent: [8, 8], anchor: Anchor::default() };
@@ -742,8 +741,8 @@ mod tests {
         for frame in 1..=1001 {
             let image = pool.take(view.extent, make).unwrap();
             output.try_send(Delivered { frame, view, image, map: map.clone(), blockers: None }).unwrap();
-            let mut wrapper = ptr::null();
-            let busy = allocations(|| unsafe {
+            let start = ALLOCS.get();
+            unsafe {
                 assert!(!wh_pages_poll(&mut trial, frame + 1, &view, &mut source).is_null());
                 assert_eq!(frame, source);
                 let mut at = [0.; 2];
@@ -755,23 +754,21 @@ mod tests {
                 {
                     assert_eq!(wh_pages_pick(&trial, source, &changed, 0., 0., &mut at, &mut 0), usize::MAX);
                 }
-                wrapper = wh_pages_acquire_image(&trial);
+                let wrapper = wh_pages_acquire_image(&trial);
                 assert!(!wrapper.is_null() && previous != wrapper);
                 wh_pages_hold_image(wrapper);
                 wh_pages_release_image(wrapper);
                 if frame > 1 {
                     assert!(pool.take(view.extent, make).is_none());
                     wh_pages_release_image(previous);
+                    counts[1] += ALLOCS.get() - start;
                 }
-            });
-            previous = wrapper;
-            let idle = allocations(|| unsafe {
+                previous = wrapper;
+                let start = ALLOCS.get();
                 assert!(!wh_pages_poll(&mut trial, frame + 1, &view, &mut source).is_null());
-            });
-            // The first frame grows what the rest use.
-            if frame > 1 {
-                counts[0] += idle;
-                counts[1] += busy;
+                if frame > 1 {
+                    counts[0] += ALLOCS.get() - start;
+                }
             }
         }
         eprintln!("1000 page polls, idle and busy allocations {counts:?}");

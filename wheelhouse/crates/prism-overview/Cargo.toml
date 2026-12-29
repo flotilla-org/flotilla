@@ -23,6 +23,5 @@ pollster = "0.4"
 
 [dev-dependencies]
 pollster = "0.4"
-rigging-alloc = {workspace = true}
 # A device that runs no GPU work, for the tests that need no pixels.
 wgpu = {version="=31.0.1",default-features=false,features=["noop"]}

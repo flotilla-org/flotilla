@@ -2,15 +2,32 @@
 //! the C ABI, and a frame with none ended allocates nothing (AGENTS.md,
 //! "Allocation"). Counted by this test binary's global allocator, on the
 //! measuring thread.
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::ffi::CStr;
 use std::ptr;
 
-use rigging_alloc::allocations;
 use wheelhouse_ffi::tables_provider::*;
 use wheelhouse_ffi::*;
 
+struct Counting;
+
+thread_local! {
+    static COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _ = COUNT.try_with(|n| n.set(n.get() + 1));
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+}
+
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+static ALLOCATOR: Counting = Counting;
 
 fn text(s: &str) -> Text {
     Text { data: s.as_ptr(), len: s.len() }
@@ -43,9 +60,12 @@ fn a_verb_ends_once_for_who_asked_and_an_idle_frame_allocates_nothing() {
             assert_eq!((window, asked, done), (7, request, false));
             assert!(why.starts_with("the fleet can't be reached (waiting: "), "{why}");
         }
+        let before = COUNT.with(Cell::get);
         let mut out = VerbAnswerView { window: 0, request: 0, done: 0, why: text("") };
-        let idle = allocations(|| (0..100).for_each(|_| assert_eq!(wheelhouse_tables_provider_answer(provider, 0, &mut out), 0)));
-        assert_eq!(idle, 0);
+        for _ in 0..100 {
+            assert_eq!(wheelhouse_tables_provider_answer(provider, 0, &mut out), 0);
+        }
+        assert_eq!(COUNT.with(Cell::get) - before, 0);
         assert_eq!(next(provider, 1), None);
         wheelhouse_tables_provider_stop(provider);
 

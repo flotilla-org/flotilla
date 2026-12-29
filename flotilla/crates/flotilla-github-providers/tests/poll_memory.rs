@@ -1,8 +1,12 @@
 //! What a quiet GitHub poll allocates, and what it leaves held on the threads it ran on (#5149).
 //! Its own target, because it installs a process-wide counting allocator.
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, OnceLock,
+    },
 };
 
 use async_trait::async_trait;
@@ -18,8 +22,33 @@ use serde_json::{json, Value};
 mod testing;
 use testing::TestConfig;
 
+struct Counting;
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+static ALLOCATED: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(size: usize) {
+    ALLOCATED.fetch_add(size, Ordering::Relaxed);
+    PEAK.fetch_max(LIVE.fetch_add(size, Ordering::Relaxed) + size, Ordering::Relaxed);
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        grew(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        grew(size);
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+}
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::PeakAllocator = rigging_alloc::PeakAllocator;
+static ALLOCATOR: Counting = Counting;
 
 const MB: usize = 1_000_000;
 const PULLS: usize = 771;
@@ -170,11 +199,11 @@ fn measure(host: &Host, directory: &Path) -> Measured {
         scope.spawn(|| (0..2).for_each(|_| host.pass())).join().unwrap();
     });
     let file = directory_bytes(directory);
-    let before_pass = rigging_alloc::process().sum();
-    rigging_alloc::reset_peak();
+    let (allocated, live) = (ALLOCATED.load(Ordering::Relaxed), LIVE.load(Ordering::Relaxed));
+    PEAK.store(live, Ordering::Relaxed);
     host.pass();
-    let allocated = rigging_alloc::process().sum().since(&before_pass).allocated_bytes as usize;
-    let peak = (rigging_alloc::peak_bytes() - before_pass.live_bytes()) as usize;
+    let allocated = ALLOCATED.load(Ordering::Relaxed) - allocated;
+    let peak = PEAK.load(Ordering::Relaxed) - live;
     // One pass on each thread in turn, all still alive when the memory is read, as a daemon's are.
     let before = held();
     let done = std::sync::Barrier::new(THREADS + 1);

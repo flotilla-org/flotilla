@@ -17,7 +17,6 @@ futures = {workspace = true}
 flotilla-engine-store = {workspace = true}
 
 [dev-dependencies]
-rigging-alloc = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 flotilla-inbox-testkit = {workspace = true}
 hegeltest = {workspace = true}

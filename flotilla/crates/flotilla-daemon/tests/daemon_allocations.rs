@@ -5,15 +5,50 @@ use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_testkit::fake_discovery;
 use flotilla_protocol::{HostName, QueryCursor, QueryId};
 use flotilla_resources::{convoy_reads, ConvoySpec};
-use std::sync::Arc;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
+struct CountingAllocator;
+static LIVE_COUNT: AtomicUsize = AtomicUsize::new(0);
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+static BYTES: AtomicUsize = AtomicUsize::new(0);
+unsafe impl GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            LIVE.fetch_add(layout.size(), Ordering::Relaxed);
+            LIVE_COUNT.fetch_add(1, Ordering::Relaxed);
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            BYTES.fetch_add(layout.size(), Ordering::Relaxed);
+        }
+        ptr
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        LIVE_COUNT.fetch_sub(1, Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let next = unsafe { System.realloc(ptr, layout, size) };
+        if !next.is_null() {
+            LIVE.fetch_add(size, Ordering::Relaxed);
+            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+            CALLS.fetch_add(1, Ordering::Relaxed);
+            BYTES.fetch_add(size, Ordering::Relaxed);
+        }
+        next
+    }
+}
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
-
-/// Bytes held, allocations made, and bytes allocated.
+static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn counters() -> (usize, usize, usize) {
-    let counts = rigging_alloc::process().sum();
-    (counts.live_bytes() as usize, counts.allocations as usize, counts.allocated_bytes as usize)
+    (LIVE.load(Ordering::Relaxed), CALLS.load(Ordering::Relaxed), BYTES.load(Ordering::Relaxed))
 }
 
 // Real daemon, store, leaf/stall engine and query subscription registry. Vary N,
@@ -146,7 +181,7 @@ async fn memory_scenario(n: usize) -> Vec<(usize, usize, usize, usize)> {
             }
             tokio::task::yield_now().await;
             let end = counters();
-            eprintln!("N={n} M={m} K={k} live_allocations={}", rigging_alloc::process().sum().live_allocations());
+            eprintln!("N={n} M={m} K={k} live_allocations={}", LIVE_COUNT.load(Ordering::Relaxed));
             eprintln!(
                 "N={n} M={m} K={k} live={} live_delta={} calls={} requested={}",
                 end.0,

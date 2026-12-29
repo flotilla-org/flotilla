@@ -8,7 +8,12 @@
 //! A target of its own, since it counts the whole process's allocations. SQLite allocates through C
 //! and is not counted. The records are fixed, so every run and every build of them holds the same.
 
-use std::{collections::BTreeMap, time::Instant};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    collections::BTreeMap,
+    sync::atomic::{AtomicIsize, AtomicU64, Ordering},
+    time::Instant,
+};
 
 use flotilla_schema::{Address, ChangeItem, Identity, Kind, NewChange, Ref, State, Timestamp};
 use flotilla_schema_sqlite::{Stamp, Store, StoreOptions};
@@ -24,13 +29,34 @@ use flotilla_state_machines::{
     Resource,
 };
 
-#[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+/// Counts what is live and every allocation made; each call goes on to [`System`].
+struct Counting;
+static BYTES: AtomicIsize = AtomicIsize::new(0);
+static LIVE: AtomicIsize = AtomicIsize::new(0);
+static MADE: AtomicU64 = AtomicU64::new(0);
 
-/// What the whole process has counted.
-fn counts() -> rigging_alloc::Counts {
-    rigging_alloc::process().sum()
+// SAFETY: every operation is `System`'s, with the arguments it was given.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        BYTES.fetch_add(layout.size() as isize, Ordering::Relaxed);
+        LIVE.fetch_add(1, Ordering::Relaxed);
+        MADE.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        BYTES.fetch_sub(layout.size() as isize, Ordering::Relaxed);
+        LIVE.fetch_sub(1, Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        BYTES.fetch_add(size as isize - layout.size() as isize, Ordering::Relaxed);
+        MADE.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
 }
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 const CONVOYS: usize = 1_000;
 const MESSAGES: usize = 7_000;
@@ -102,13 +128,13 @@ fn seed(store: &mut Store) {
 
 /// The mean allocations of `count` writes, each committed alone.
 fn per_write(store: &mut Store, count: usize, mut each: impl FnMut(&mut flotilla_schema_sqlite::Write<'_>, usize)) -> f64 {
-    let before = counts();
+    let made = MADE.load(Ordering::Relaxed);
     for n in 0..count {
         let mut write = store.write().expect("write");
         each(&mut write, n);
         write.commit().expect("commit");
     }
-    counts().since(&before).allocations as f64 / count as f64
+    (MADE.load(Ordering::Relaxed) - made) as f64 / count as f64
 }
 
 /// Each record of `K`'s stamp, up to `count`.
@@ -123,7 +149,7 @@ fn stamps<K: Kind>(store: &mut Store, count: u32) -> Vec<Stamp> {
 #[test]
 #[ignore = "measurement: run in release with --ignored --nocapture"]
 fn state_memory() {
-    let empty = counts();
+    let (bytes, live) = (BYTES.load(Ordering::Relaxed), LIVE.load(Ordering::Relaxed));
     let mut store = store();
     seed(&mut store);
     let restart = |store: Store| store.restarted(LOCAL, registry(), StoreOptions::default()).expect("restart");
@@ -133,13 +159,12 @@ fn state_memory() {
         let mut taken = Vec::new();
         let mut row = String::new();
         for _ in 0..5 {
-            let before = counts();
+            let made = MADE.load(Ordering::Relaxed);
             let began = Instant::now();
             store = restart(store);
             taken.push(began.elapsed().as_secs_f64() * 1e3);
-            let now = counts();
-            let mib = (now.live_bytes() - empty.live_bytes()) as f64 / (1024.0 * 1024.0);
-            row = format!("{mib:.2} | {} | {}", now.live_allocations() - empty.live_allocations(), now.since(&before).allocations);
+            let mib = (BYTES.load(Ordering::Relaxed) - bytes) as f64 / (1024.0 * 1024.0);
+            row = format!("{mib:.2} | {} | {}", LIVE.load(Ordering::Relaxed) - live, MADE.load(Ordering::Relaxed) - made);
         }
         taken.sort_by(f64::total_cmp);
         eprintln!("| {from} | {:.0} | {row} |", taken[2]);

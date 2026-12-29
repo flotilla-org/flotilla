@@ -1,13 +1,50 @@
 //! What a frame's setting reads cost the Rust heap (AGENTS.md,
 //! "Allocation"): nothing, whether values are saved, defaulted or changing.
 //! Only the first sight of a value that can't be read allocates, to say so.
-use std::ptr;
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    ptr,
+};
 
-use rigging_alloc::allocations;
 use wheelhouse_ffi::*;
 
+struct Counting;
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+fn count() {
+    // At a thread's teardown the counters may be gone: nothing to count.
+    let _ = COUNTING.try_with(|on| on.get().then(|| COUNT.try_with(|n| n.set(n.get() + 1))));
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count();
+        System.alloc(layout)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        count();
+        System.realloc(ptr, layout, size)
+    }
+}
+
 #[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+static ALLOCATOR: Counting = Counting;
+
+fn allocations(f: impl FnOnce()) -> u64 {
+    COUNT.set(0);
+    COUNTING.set(true);
+    f();
+    COUNTING.set(false);
+    COUNT.get()
+}
 
 fn text(text: &str) -> Text {
     Text { data: text.as_ptr(), len: text.len() }

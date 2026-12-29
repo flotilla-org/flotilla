@@ -27,6 +27,5 @@ wheelhouse-tables.workspace = true
 
 [dev-dependencies]
 ciborium.workspace = true
-rigging-alloc = {workspace = true}
 wheelhouse-testkit.workspace = true
 hegeltest = {workspace = true}

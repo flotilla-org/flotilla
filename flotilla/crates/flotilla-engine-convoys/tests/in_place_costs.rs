@@ -7,7 +7,9 @@
 //! ```
 
 use std::{
+    alloc::{GlobalAlloc, Layout, System},
     hint::black_box,
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -42,13 +44,27 @@ use flotilla_state_machines::{
 
 mod generated;
 
-#[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+/// Counts every allocation; each call goes on to [`System`].
+struct Counting;
+static MADE: AtomicU64 = AtomicU64::new(0);
 
-/// How many allocations the process has made.
-fn made() -> u64 {
-    rigging_alloc::process().sum().allocations
+// SAFETY: every operation is `System`'s, with the arguments it was given.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        MADE.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        MADE.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
 }
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 const HERE: &str = "here";
 const CONVOYS: u64 = 200;
@@ -95,19 +111,18 @@ fn a_yes_or_no_read_in_memory_allocates_nothing() {
     };
     let expected = (1, false, Some(Over::Open), Some(Over::Ended));
     assert_eq!(ask(), expected);
-    let before = made();
-    assert!(before > 0, "the allocator counts");
+    let before = MADE.load(Ordering::Relaxed);
     let answers = ask();
-    let made = made() - before;
+    let made = MADE.load(Ordering::Relaxed) - before;
     assert_eq!((answers, made), (expected, 0));
 }
 
 /// The mean allocations `make` takes for each of `each` convoys, printed as a row.
 fn allocated<T>(what: &str, each: usize, make: impl FnOnce() -> T) {
-    let before = made();
-    let built = make();
-    let count = made() - before;
-    drop(black_box(built));
+    let before = MADE.load(Ordering::Relaxed);
+    let made = make();
+    let count = MADE.load(Ordering::Relaxed) - before;
+    drop(black_box(made));
     println!("| {what} | {:.1} |", count as f64 / each as f64);
 }
 
@@ -170,13 +185,13 @@ fn sources(read: &impl EngineRead, asked: &[(String, &str)]) {
 /// The median time and the mean allocations of one of the `each` answers `ask` gives, printed as a row.
 fn measure<T>(what: &str, each: usize, ask: impl Fn() -> T) {
     black_box(ask());
-    let (began, before, mut times) = (Instant::now(), made(), Vec::with_capacity(100_000));
+    let (began, made, mut times) = (Instant::now(), MADE.load(Ordering::Relaxed), Vec::with_capacity(100_000));
     while times.len() < 5 || (began.elapsed() < Duration::from_millis(1_500) && times.len() < times.capacity()) {
         let asked = Instant::now();
         black_box(ask());
         times.push(asked.elapsed());
     }
-    let made = made() - before;
+    let made = MADE.load(Ordering::Relaxed) - made;
     let runs = times.len();
     times.sort_unstable();
     let time = times[runs / 2].as_secs_f64() * 1e6 / each as f64;

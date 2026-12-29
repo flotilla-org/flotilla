@@ -4,13 +4,32 @@
 //!
 //! `WHEELHOUSE_CATALOG_FIXTURE=snapshot.json WHEELHOUSE_CATALOG_TEMPLATE=sidebar.kdl
 //! cargo test -p wheelhouse-core --test memory -- --ignored --nocapture`
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use wheelhouse_core::{MetadataPatch, Sidebar};
 
-#[global_allocator]
-static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+struct Counting;
 
-fn live() -> i64 {
-    rigging_alloc::process().sum().live_bytes()
+static LIVE: AtomicIsize = AtomicIsize::new(0);
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        LIVE.fetch_add(layout.size() as isize, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as isize, Ordering::Relaxed);
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn live() -> isize {
+    LIVE.load(Ordering::Relaxed)
 }
 
 fn patches(json: &str) -> Vec<MetadataPatch> {
@@ -37,7 +56,7 @@ fn what_a_sidebar_holds() {
         let _ = sidebar.snapshot_shared();
     }
     let after_deltas = live() - base;
-    let mb = |bytes: i64| bytes as f64 / 1e6;
+    let mb = |bytes: isize| bytes as f64 / 1e6;
     println!(
         "a sidebar holds {:.2} MB empty, {:.2} MB after the snapshot, {:.2} MB after {} deltas",
         mb(empty),
