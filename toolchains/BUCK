@@ -89,6 +89,10 @@ RELEASE_RUSTC_FLAGS = [
     "-Cdebuginfo=" + ("line-tables-only" if read_config("flotilla", "line_tables", "") == "true" else "0"),
 ] if read_config("flotilla", "release", "") == "true" else []
 
+# The static programs go into vessels, which keep a copy or two of them each, so a release links them
+# without debug information, as Cargo's did. "debuginfo=0" is not enough: the standard library brings its own.
+RELEASE_MUSL_RUSTC_FLAGS = ["-Cstrip=debuginfo"] if RELEASE_RUSTC_FLAGS else []
+
 system_rust_toolchain(
     name = "rust",
     default_edition = "2021",
@@ -110,7 +114,7 @@ system_rust_toolchain(
                 "-Ctarget-feature=+crt-static",
                 "-L$(location toolchains//musl:rust-std-{})".format(cpu),
                 "-L$(location toolchains//musl:rust-std-{})/self-contained".format(cpu),
-            ]
+            ] + RELEASE_MUSL_RUSTC_FLAGS
             for cpu in ["arm64", "x86_64"]
         }),
     }) + RELEASE_RUSTC_FLAGS,
