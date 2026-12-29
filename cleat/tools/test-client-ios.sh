@@ -19,8 +19,9 @@ cleanup() {
 trap cleanup EXIT
 
 ../buck2/fetch-tools.sh
-# One at a time: --show-full-simple-output names no target.
-build() { (cd .. && .tools/bin/buck2 build --show-full-simple-output "$@"); }
+# One at a time: --show-full-simple-output names no target. The file is read here, so Buck must
+# fetch it even where the shared cache's config leaves outputs on the server (buck2/cache.sh remote).
+build() { (cd .. && .tools/bin/buck2 build --materializations all --show-full-simple-output "$@"); }
 cleat=$(build //cleat:cleat-bin-cleat)
 # As //cleat:client-ios, but with everything it needs in the one archive.
 client=$(build --target-platforms toolchains//ios:ios '//cleat:cleat-client--no-local-images[staticlib]')
