@@ -1,4 +1,4 @@
-//! The writer's own checkpoints of a store in WAL mode.
+//! A shared writer's own checkpoints ([`super::Shared`]).
 //!
 //! SQLite's automatic checkpoint is replaced by one the writer runs after a commit leaves the
 //! write-ahead log at [`WalPolicy::checkpoint_pages`] or more, in PASSIVE mode so it never waits
@@ -14,12 +14,12 @@ use std::{
     cell::Cell,
     ffi::c_int,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicU64, Ordering},
     },
 };
 
-use rusqlite::{hooks::Wal, Connection};
+use rusqlite::{Connection, hooks::Wal};
 
 /// When the writer checkpoints and how large the log file may stay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ fn note_frames(_: &Wal, frames: c_int) -> rusqlite::Result<()> {
 }
 
 /// The writer's checkpointing of one connection.
-pub(crate) struct Checkpointer {
+pub(super) struct Checkpointer {
     policy: WalPolicy,
     checkpoints: Arc<WalCheckpoints>,
     starved_run: u64,
@@ -97,25 +97,25 @@ pub(crate) struct Checkpointer {
 impl Checkpointer {
     /// Takes over `conn`'s checkpoints: sets its size limit and replaces its automatic
     /// checkpoint with the commit hook [`Checkpointer::committed`] reads.
-    pub(crate) fn own(conn: &Connection, policy: WalPolicy) -> rusqlite::Result<Self> {
+    pub(super) fn own(conn: &Connection, policy: WalPolicy) -> rusqlite::Result<Self> {
         conn.pragma_update(None, "journal_size_limit", i64::try_from(policy.size_limit).unwrap_or(i64::MAX))?;
         // Replaces the automatic checkpoint's hook: SQLite keeps one per connection.
         conn.wal_hook(Some(note_frames));
         Ok(Self { policy, checkpoints: Arc::default(), starved_run: 0 })
     }
 
-    pub(crate) fn checkpoints(&self) -> Arc<WalCheckpoints> {
+    pub(super) fn checkpoints(&self) -> Arc<WalCheckpoints> {
         Arc::clone(&self.checkpoints)
     }
 
     /// Called just before a commit, so the frames read after it are that commit's.
-    pub(crate) fn committing(&self) {
+    pub(super) fn committing(&self) {
         LOG_FRAMES.with(|cell| cell.set(0));
     }
 
     /// Called after a commit: checkpoints once the log has reached the policy's frames. A failed
     /// checkpoint is logged; the commit stands.
-    pub(crate) fn committed(&mut self, conn: &Connection) {
+    pub(super) fn committed(&mut self, conn: &Connection) {
         let frames = LOG_FRAMES.with(|cell| cell.replace(0));
         if u32::try_from(frames).unwrap_or(0) < self.policy.checkpoint_pages {
             return;

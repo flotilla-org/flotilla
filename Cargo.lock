@@ -5109,6 +5109,7 @@ dependencies = [
  "rand_core 0.9.5",
  "rigging-alloc",
  "rigging-condition",
+ "rigging-sqlite",
  "rusqlite",
  "serde",
  "serde_json",
