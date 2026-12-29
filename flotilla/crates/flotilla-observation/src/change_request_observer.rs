@@ -1729,7 +1729,11 @@ mod tests {
         assert_eq!(reads.0.reads(), 2);
 
         reads.0.set("co#1", &launch, LifecycleReading::Released);
-        assert_eq!(refresher.recheck_holding(&mut demands, &changed("co#1")).await, [launch.clone()], "its last checkout was released");
+        assert_eq!(
+            refresher.recheck_holding(&mut demands, &changed("co#1")).await,
+            std::slice::from_ref(&launch),
+            "its last checkout was released"
+        );
         refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert!(demanded(&demands).is_empty(), "the release ended the demand: {demands:?}");
         assert_eq!(refresher.active_demands().await, 0);

@@ -724,14 +724,15 @@ impl Aggregator {
     /// The adopted checkouts among the launches held: each name's latest launch at its home that
     /// has not ended.
     fn derive_engine_checkouts(&mut self) {
-        let mut by_home = BTreeMap::<String, Vec<_>>::new();
+        let mut by_home = BTreeMap::<&str, Vec<_>>::new();
         for launch in self.held_launches.launches() {
-            by_home.entry(launch.home.clone()).or_default().push(launch.clone());
+            by_home.entry(&launch.home).or_default().push(launch);
         }
         self.engine_checkouts = by_home
             .into_values()
             .flat_map(|records| latest_launches(records).into_values())
             .filter(|record| matches!(record.spec, CheckoutSpec::Observed(_)) && !record.reading.ended())
+            .cloned()
             .collect();
     }
 

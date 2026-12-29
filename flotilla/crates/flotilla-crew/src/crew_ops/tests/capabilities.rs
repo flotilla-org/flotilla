@@ -4,7 +4,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_protocol::CrewCommandContext;
 use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
+use flotilla_resources::terminal_records::TerminalLaunchRequest;
 use flotilla_resources::{
     crew_sessions::{self, CrewState},
     CrewWorkPhase,

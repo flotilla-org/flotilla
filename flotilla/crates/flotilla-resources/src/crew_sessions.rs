@@ -36,7 +36,7 @@ use crate::{
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads, RecordChange, TerminalsOnly, Told},
     terminal_records::{launched, AgentLaunch, TerminalObservation, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     vessel_records::VesselRecord,
-    DeliveryRefusals, ScreenObstruction, TerminalAttentionState, TerminalBrief,
+    DeliveryRefusals, ScreenObstruction, TerminalAttentionState,
 };
 
 /// What a session's launch is doing.
@@ -892,7 +892,7 @@ pub(crate) fn fed_sample(reading: LifecycleReading) -> CrewSession {
         harness: "claude".into(),
         model: None,
         shape: "feeder".into(),
-        brief: TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
+        brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
         requested_at: crate::clock::fixed(),
         since: crate::clock::fixed(),
         reading,
