@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{ChangeId, Signed};
 
-/// The most changes a new one names as those it follows. Two such lists fit in one payload.
-const MOST_HEADS: usize = 256;
+/// The most changes a new one names as those it follows. Three such lists fit in one payload.
+pub(crate) const MOST_HEADS: usize = 256;
 
 /// A set of changes in one record, by their places in its graph.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

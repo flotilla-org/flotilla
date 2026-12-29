@@ -178,7 +178,8 @@ Two rules on top:
 
 The CBOR is `flotilla-cbor`, a rigging crate despite its name. Each content has one encoding, the
 [deterministic](https://www.rfc-editor.org/rfc/rfc8949#section-4.2.1) one with every field as in the
-vectors, and any other is refused. So no two programs can read the same bytes differently.
+vectors, and any other is refused. So no two programs can read the same bytes differently. Only a kind
+of change this build doesn't know goes unchecked for that, as it can't write one to compare.
 
 **The recovery code** is 12 words from the [BIP 39](https://github.com/bitcoin/bips/blob/master/bip-0039.mediawiki)
 list: 128 random bits and a checksum that catches most mistyped words. An Ed25519 key is made from
@@ -346,11 +347,15 @@ here for a while. A `Settle` ends that: every keeper then counts only what the s
 include. A current member signs it, and for a disputed recovery it must be someone else. If two
 `Settle`s disagree, only what both include counts, until a later one follows both.
 
-**A `Settle` vouches for everything it follows** and ends the rest of what the gone devices signed. So
-the library drafts one only if it does what was asked. It never follows a change that was left out,
-even through an honest one made after it. If something to be kept rests on something left out, it
-says so, and whoever signs keeps both or ends both. They can also end changes that count so far,
-such as what a stolen phone did before anyone knew.
+**A `Settle` vouches for what it follows** and ends the rest of what the gone devices signed. What one
+left out stays out: a later `Settle` that merely follows it, through honest changes made after it,
+doesn't bring it back. Only one that names it in its own `after` does.
+
+The library drafts a `Settle` only if it does what was asked. The first to leave a change out can't
+follow it at all, so if something to be kept rests on that change, the draft is refused, and whoever
+signs keeps both or ends both. They can also end changes that count so far, such as what a stolen
+phone did before anyone knew. An adding by one person's lost device, agreed to by another's, needs a
+`Settle` about each.
 
 **A device approved again** speaks for what it does from then on. What a `Settle` left out while it
 was gone stays out.
@@ -358,7 +363,8 @@ was gone stays out.
 **A newcomer has no "first".** A keeper that gets everything at once needs the `Settle` for either
 case. One knot remains: if the lost devices are also what added the person settling it, their
 standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, but never
-one by someone whom only a disputed `Recover` could have added. If two hold up and pick different
+one by someone whom only a disputed `Recover` could have added, nor one by someone it then finds
+removed. If two hold up and pick different
 `Recover`s, it shows no devices for that person, and the fleet starts a new roster. A thief who has
 both the old words and a lost device can still mislead a newcomer until an honest `Settle` reaches
 it.
@@ -380,8 +386,9 @@ it.
 its copy is, and asks other keepers when it connects. Changes are never deleted, so labels and names
 once written stay. Muster doesn't limit how many valid changes someone who was once listed can add, or how
 many wait, so whatever carries them between keepers should. A flood can't stop anyone removing whoever
-made it, recovering, or settling: a new change names at most 256 it follows, those it needs first. If
-those are too many, it is refused, and not drafted to mean something else.
+made it, or recovering: a new change names at most 256 it follows, those it needs first. If those are
+too many, it is refused, and not drafted to mean something else. A member who makes hundreds of
+`Settle`s about someone at once can hold up settling that person's list until they are removed.
 
 ## What a keeper needs from storage
 

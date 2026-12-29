@@ -522,7 +522,7 @@ impl<S: Store> Keeper<S> {
             Placing::Refuse(refusal) => refusal,
             _ => Refusal::NotAllHeld,
         })?;
-        roster.check_draft(&node, &past)?;
+        roster.check_draft(&node)?;
         roster.try_out(ChangeId::of(&draft.message()), node, settling, &self.lists)?;
         Ok(draft)
     }
