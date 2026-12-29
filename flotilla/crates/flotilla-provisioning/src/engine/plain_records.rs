@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeMap, marker::PhantomData, sync::Arc};
 
-use super::reads::{by_name, resolvable, resolved, StoreReads};
+use super::reads::{by_name, resolvable, StoreReads};
 use super::watch::SharedChanges;
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::stream::Service;
@@ -158,7 +158,7 @@ impl<K: PlainKind> KindRecords<K::Resource> for PlainRecords<K> {
 
     async fn list(&self) -> Result<Vec<Record<K::Resource>>, String> {
         let held = resolvable::<K>(&self.reads.viewed()?, &self.home).map_err(|error| error.to_string())?;
-        Ok(resolved(&held, &self.home).into_iter().filter_map(|(_, _, held)| encoded::<K>(found(held))).collect())
+        Ok(held.iter().filter_map(|held| encoded::<K>(found(held))).collect())
     }
 
     async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {

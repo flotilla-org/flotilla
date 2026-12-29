@@ -35,7 +35,7 @@ use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, 
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel, ConvoySpec},
-        lifecycle::{Lifecycle, LifecycleState},
+        lifecycle::{Lifecycle, LifecycleLabel, LifecycleState},
         vessel::{VesselKind, VesselSpec},
     },
     Cause, CauseCategory, Resource,
@@ -47,9 +47,9 @@ use super::{
     checkouts::spec_of,
     clone_actuator::{classify, environment_host_name, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
-    environment_actuator::{live, state_of},
+    environment_actuator::live,
     launch_log::StagedFacts,
-    reads::{ReadError, Reading, StoreReads},
+    reads::{failures_of, keyed, label_of, newest_found, ReadError, Reading, StoreReads, View},
 };
 use crate::{
     checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
@@ -230,7 +230,6 @@ const MESSAGE: KindCode = <Resource<flotilla_state_machines::machines::message::
 const CHECKOUT: KindCode = <Resource<Lifecycle<CheckoutKind>> as Kind>::CODE;
 const CONVOY: KindCode = <Resource<EngineConvoy> as Kind>::CODE;
 const TERMINAL_SESSION: KindCode = <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE;
-const VESSEL: KindCode = <Resource<Lifecycle<VesselKind>> as Kind>::CODE;
 
 /// How many log entries of a holder are read at a time.
 const PAGE: u32 = 64;
@@ -260,10 +259,9 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
 fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let mut sessions = Vec::new();
-    for vessel in live::<VesselKind, _>(read, &VesselSpec::of_convoy(&of), VESSEL)? {
+    for vessel in live::<VesselKind>(read, VesselSpec::of_convoy(&of))? {
         let holder = Holder::vessel(&vessel.name);
-        let held = TerminalSessionRequest::by_holder(&holder);
-        sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
+        sessions.extend(live::<TerminalSessionKind>(read, TerminalSessionRequest::by_holder(&holder))?);
     }
     Ok(sessions)
 }
@@ -353,7 +351,7 @@ fn clone_launch(read: &Reading, name: &str, home: &str) -> Result<Option<(String
     let found = if launched(name) != name {
         read.get::<Resource<Lifecycle<CloneKind>>>(name, home)?
     } else {
-        read.query_at::<_, Resource<Lifecycle<CloneKind>>>(&CloneKind::by_launch(name), home)?.pop()
+        newest_found::<Resource<Lifecycle<CloneKind>>, _>(read, &CloneKind::by_launch(name), home)?
     };
     Ok(found.map(|found| (found.name, found.value.state().clone(), found.value.spec().clone())))
 }
@@ -388,13 +386,26 @@ fn supersedes(
     Ok((created_at(read, other, other_home)?, other) < (created_at(read, name, home)?, name))
 }
 
+/// The checkouts of `repository`'s `branch` that have not ended, at every home: the others of the
+/// repository are passed over unread.
+fn on_branch(read: &Reading, repository: &str, branch: &str) -> Result<Vec<View<CheckoutKind>>, ReadError> {
+    let state = read.views().in_place();
+    let mut views = Vec::new();
+    for held in state.walk(CheckoutRequest::by_repository(repository))? {
+        let held = held?;
+        if held.get(CheckoutRequest::BRANCH)? == branch && held.get(CheckoutRequest::STATE)?.live() {
+            views.extend(keyed(read, held.name(), held.home())?);
+        }
+    }
+    Ok(views)
+}
+
 /// The live checkout that supersedes checkout `name` at `home`, requested as `request`, if one does.
 fn superseded_by(read: &Reading, name: &str, home: &str, request: &CheckoutRequest) -> Result<Option<Identity>, ReadError> {
     if request.holder.is_none() {
         return Ok(None);
     }
-    let others = super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))?;
-    for other in others {
+    for other in on_branch(read, &request.repository, &request.branch)? {
         if !matches!(other.state, LifecycleState::Requested { .. } | LifecycleState::Realised { .. }) {
             continue;
         }
@@ -533,18 +544,22 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         if request.clone.is_none() {
             return Ok(false);
         }
-        let others = self
-            .reads
-            .read(|read| super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_holder(holder)))
-            .map_err(|error| transient(format!("read the checkouts held for {}: {error}", holder.0)))?;
-        Ok(others.iter().any(|other| {
-            other.name != name
-                && matches!(other.state, LifecycleState::Realised { .. })
-                && other.request.repository == request.repository
-                && other.request.branch == request.branch
-                && matches!(other.request.source, Source::FreshClone { .. })
-                && other.request.clone.is_some()
-        }))
+        let shares = |read: &Reading| {
+            for other in read.views().in_place().walk(CheckoutRequest::by_holder(holder))? {
+                let other = other?;
+                if other.name() != name
+                    && other.get(CheckoutRequest::STATE)? == LifecycleLabel::Realised
+                    && other.get(CheckoutRequest::REPOSITORY)? == &*request.repository
+                    && other.get(CheckoutRequest::BRANCH)? == &*request.branch
+                    && other.get(CheckoutRequest::SOURCE)? == Source::FRESHCLONE
+                    && other.get(CheckoutRequest::CLONE)?.is_some()
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        self.reads.read(shares).map_err(|error| transient(format!("read the checkouts held for {}: {error}", holder.0)))
     }
 
     /// The checkout that already holds this launch's branch, if one does: another live launch of
@@ -558,11 +573,10 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let home = self.home.clone();
         self.reads
             .read(|read| {
-                let others = super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))?;
+                let others = on_branch(read, &request.repository, &request.branch)?;
                 let own = created_at(read, name, &home)?;
                 for other in others {
                     if launched(&other.name) == launched(name)
-                        || other.request.branch != request.branch
                         || !(continuing || other.request.environment == request.environment)
                         || (local(request) && local(&other.request) && other.request.holder == request.holder)
                     {
@@ -669,14 +683,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
 
     /// The counted failures of launch `name`, homed here, so far.
     fn failures(&self, name: &str) -> Result<u32, ProviderFailure> {
-        let (home, owned) = (self.home.clone(), name.to_owned());
         self.reads
-            .read(move |read| Ok(super::reads::keyed::<CheckoutKind>(read, &owned, &home)?.map(|view| view.state)))
+            .read(|read| failures_of::<CheckoutKind>(read, name, &self.home))
             .map_err(|error| transient(format!("read checkout {name}: {error}")))
-            .map(|state| match state {
-                Some(LifecycleState::Requested { failures, .. }) => failures,
-                _ => 0,
-            })
     }
 
     /// Restores a present worktree's registration protection, as the old reconciler did on every
@@ -951,8 +960,8 @@ where
             return Ok(Vec::new());
         }
         let mut superseded = Vec::new();
-        for other in super::reads::indexed::<CheckoutKind, _>(read, &CheckoutRequest::by_repository(&request.repository))? {
-            if other.state.live() && supersedes(read, &changed.name, &changed.home, request, &other.name, &other.home, &other.request)? {
+        for other in on_branch(read, &request.repository, &request.branch)? {
+            if supersedes(read, &changed.name, &changed.home, request, &other.name, &other.home, &other.request)? {
                 superseded.push(other.name);
             }
         }
@@ -977,8 +986,7 @@ where
 
     fn usability(&self, read: &Reading, request: &CheckoutRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
+        let realised = label_of::<EnvironmentKind>(read, &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,
