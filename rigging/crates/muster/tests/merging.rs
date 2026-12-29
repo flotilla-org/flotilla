@@ -1,0 +1,277 @@
+//! Two keepers with the same changes give the same answer, however those arrived.
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::{
+    Memory, code, device_change, device_offer, keeper, name, person_offer, project, recover, roster_change, secret, worker_offer,
+};
+use hegel::{TestCase, generators as gs};
+use muster::{DeviceAction, FleetId, Keeper, Membership, PersonId, Refusal, RosterAction, Signed, Unsettled, begin_fleet, begin_person};
+
+const PEOPLE: usize = 3;
+
+struct World {
+    people: Vec<PersonId>,
+    /// Each person's device names and codes, spent ones included.
+    devices: Vec<Vec<String>>,
+    codes: Vec<Vec<String>>,
+    fleet: FleetId,
+    keepers: Vec<Memory>,
+    all: Vec<Signed>,
+}
+
+fn pick(tc: &TestCase, below: usize) -> usize {
+    tc.draw(gs::integers::<usize>().max_value(below - 1))
+}
+
+impl World {
+    /// Three people with a device each, one of them with a fleet, and the others in it or not.
+    fn new(all_in: bool) -> Self {
+        let mut all = Vec::new();
+        let mut people = Vec::new();
+        for person in 0..PEOPLE {
+            let first = format!("p{person} d0");
+            let begin = begin_person(common::device(&first), &code(&format!("p{person} c0")).key(), common::AT).expect("a first change");
+            let begin = begin.sign(&[&secret(&first)]).expect("signed");
+            people.push(PersonId(begin.id()));
+            all.push(begin);
+        }
+        let first = Membership { person: people[0].clone(), name: name("p0") };
+        let begin = begin_fleet("lab", &common::nonce(), first, &secret("p0 d0").key(), common::AT).expect("a first change");
+        let begin = begin.sign(&[&secret("p0 d0")]).expect("signed");
+        let fleet = FleetId(begin.id());
+        all.push(begin);
+        if all_in {
+            let mut keeper = keeper();
+            keeper.receive(all.clone()).expect("memory");
+            for person in 1..PEOPLE {
+                let offer = person_offer(&fleet, &people[person], &format!("p{person}"), &format!("p{person} d0"));
+                let change = roster_change(&keeper, &fleet, &people[0], "p0 d0", RosterAction::AddPerson { offer }).expect("a draft");
+                keeper.receive(vec![change.clone()]).expect("memory");
+                all.push(change);
+            }
+        }
+        let keepers = (0..3)
+            .map(|_| {
+                let mut keeper = keeper();
+                keeper.receive(all.clone()).expect("memory");
+                keeper
+            })
+            .collect();
+        Self {
+            devices: (0..PEOPLE).map(|person| vec![format!("p{person} d0")]).collect(),
+            codes: (0..PEOPLE).map(|person| vec![format!("p{person} c0")]).collect(),
+            people,
+            fleet,
+            keepers,
+            all,
+        }
+    }
+
+    /// One person does something on one keeper, as far as that keeper knows. Keepers that haven't
+    /// heard of a removal or a recovery are how a change is made too late, or dated back.
+    fn act(&mut self, tc: &TestCase) {
+        let at = pick(tc, self.keepers.len());
+        let who = pick(tc, PEOPLE);
+        let other = pick(tc, PEOPLE);
+        let by = self.devices[who][pick(tc, self.devices[who].len())].clone();
+        let person = self.people[who].clone();
+        let on = |world: &Self, action| roster_change(&world.keepers[at], &world.fleet, &person, &by, action);
+        let change = match pick(tc, 12) {
+            0 | 1 => {
+                let to = pick(tc, self.keepers.len());
+                let changes = self.keepers[at].lacking(&self.keepers[to].have(&self.fleet));
+                self.keepers[to].receive(changes).expect("memory");
+                return;
+            }
+            2 => {
+                let new = format!("p{who} d{}", self.devices[who].len());
+                let offer = device_offer(&person, &new);
+                self.devices[who].push(new);
+                device_change(&self.keepers[at], &person, &secret(&by), DeviceAction::AddDevice { offer })
+            }
+            3 => {
+                let old = &self.devices[who][pick(tc, self.devices[who].len())];
+                device_change(&self.keepers[at], &person, &secret(&by), DeviceAction::RemoveDevice { device: secret(old).key() })
+            }
+            4 => {
+                let old = self.codes[who][pick(tc, self.codes[who].len())].clone();
+                let new = format!("p{who} c{}", self.codes[who].len());
+                let device = format!("p{who} d{}", self.devices[who].len());
+                let change = recover(&self.keepers[at], &person, &old, &new, &[&device]);
+                self.devices[who].push(device);
+                self.codes[who].push(new);
+                change
+            }
+            5 | 6 => {
+                let theirs = &self.devices[other][pick(tc, self.devices[other].len())];
+                let offer = person_offer(&self.fleet, &self.people[other], ["sam", "kim"][pick(tc, 2)], theirs);
+                on(self, RosterAction::AddPerson { offer })
+            }
+            7 => {
+                on(self, RosterAction::RenamePerson { person: self.people[other].clone(), name: name(["sam", "kim", "lee"][pick(tc, 3)]) })
+            }
+            8 => on(self, RosterAction::RemovePerson { person: self.people[other].clone() }),
+            9 => {
+                let boss = if pick(tc, 2) == 0 { project("flotilla") } else { person.address() };
+                let worker = common::agent(&format!("agent {}", pick(tc, 4)), boss);
+                on(self, RosterAction::AddWorker { offer: worker_offer(&self.fleet, worker) })
+            }
+            10 => {
+                let workers: Vec<_> = self.keepers[at].workers(&self.fleet).map(|entry| entry.id.clone()).collect();
+                if workers.is_empty() {
+                    return;
+                }
+                on(self, RosterAction::RemoveWorker { worker: workers[pick(tc, workers.len())].clone() })
+            }
+            _ => match self.keepers[at].settlement(&self.fleet, &self.people[other], None) {
+                Ok(action) => on(self, action),
+                Err(_) => return,
+            },
+        };
+        let Ok(change) = change else { return };
+        // Two keepers can lead one device to exactly the same change.
+        if self.all.iter().all(|had| had.id() != change.id()) {
+            self.all.push(change.clone());
+        }
+        for receipt in self.keepers[at].receive(vec![change]).expect("memory") {
+            assert!(receipt.outcome.is_held(), "a keeper takes what it drafted: {receipt:?}");
+        }
+    }
+
+    /// Everything a keeper can be asked of the fleet. It has no say in a dispute of someone who
+    /// isn't in it.
+    fn answers(&self, keeper: &Memory) -> impl PartialEq + std::fmt::Debug + use<> {
+        let have = keeper.have(&self.fleet);
+        let here = self.people.iter().zip(&self.devices).filter(|(person, _)| keeper.member(&self.fleet, person).is_some());
+        let keys = here.flat_map(|(_, devices)| devices.clone()).chain((0..4).map(|agent| format!("agent {agent}")));
+        let who: BTreeMap<_, _> = keys.map(|key| (key.clone(), keeper.who(&self.fleet, &secret(&key).key().fingerprint()))).collect();
+        let changes: BTreeMap<_, _> = keeper.roster_changes(&self.fleet).map(|(id, _, standing)| (id.clone(), standing)).collect();
+        let named: Vec<_> = ["p0", "sam", "kim", "lee"].map(|called| keeper.named(&self.fleet, &name(called)).cloned()).into();
+        let workers: Vec<_> = keeper.workers(&self.fleet).cloned().collect();
+        (keeper.people(&self.fleet).cloned(), workers, who, named, changes, have.rosters)
+    }
+
+    /// A fresh keeper given everything in a drawn order and in drawn pieces.
+    fn delivered(&self, tc: &TestCase) -> Memory {
+        let mut order: Vec<_> = self.all.clone();
+        for last in (1..order.len()).rev() {
+            order.swap(last, pick(tc, last + 1));
+        }
+        let mut keeper = keeper();
+        while !order.is_empty() {
+            let rest = order.split_off(1 + pick(tc, order.len()));
+            // Some of it comes twice.
+            let piece = order.iter().chain(order.first()).cloned().collect();
+            keeper.receive(piece).expect("memory");
+            order = rest;
+        }
+        let held = keeper.roster_changes(&self.fleet).count()
+            + self.people.iter().map(|person| keeper.device_changes(person).count()).sum::<usize>();
+        assert_eq!(held, self.all.len(), "nothing a keeper drafted is refused or left waiting");
+        keeper
+    }
+
+    /// Whoever can settles what `keeper` finds unsettled.
+    fn settle(&self, keeper: &Memory) -> Vec<Signed> {
+        let mut settlements = Vec::new();
+        let unsettled: BTreeSet<_> = keeper.unsettled(&self.fleet).cloned().collect();
+        for unsettled in unsettled {
+            let (about, recovery) = match &unsettled {
+                Unsettled::Recovery { person, recoveries } => (person, recoveries.first()),
+                Unsettled::GoneDevice { person, .. } => (person, None),
+            };
+            let Ok(action) = keeper.settlement(&self.fleet, about, recovery) else { continue };
+            let signed = self.people.iter().zip(&self.devices).filter(|(person, _)| recovery.is_none() || *person != about).find_map(
+                |(person, devices)| {
+                    devices.iter().find_map(|device| roster_change(keeper, &self.fleet, person, device, action.clone()).ok())
+                },
+            );
+            settlements.extend(signed);
+        }
+        settlements
+    }
+}
+
+#[hegel::test(test_cases = 300)]
+fn the_same_changes_give_the_same_answer(tc: TestCase) {
+    let mut world = World::new(tc.draw(gs::booleans()));
+    for _ in 0..pick(&tc, 40) {
+        world.act(&tc);
+    }
+    let mut keepers: Vec<_> = (0..3).map(|_| world.delivered(&tc)).collect();
+
+    // A person's own list never differs, but for a code used twice.
+    for person in &world.people {
+        let disputed = keepers.iter().any(|keeper| {
+            keeper
+                .unsettled(&world.fleet)
+                .any(|unsettled| matches!(unsettled, Unsettled::Recovery { person: whose, .. } if whose == person))
+        }) || twice(&world, person);
+        if !disputed {
+            assert_eq!(keepers[0].devices(person), keepers[1].devices(person));
+            assert_eq!(keepers[0].devices(person), keepers[2].devices(person));
+        }
+    }
+
+    // Where nothing is left to settle, nothing differs at all.
+    let settled = |keeper: &Memory| keeper.unsettled(&world.fleet).next().is_none();
+    let mut rounds = 0;
+    while !keepers.iter().all(settled) && rounds < 6 {
+        rounds += 1;
+        for at in 0..keepers.len() {
+            let settlements = world.settle(&keepers[at]);
+            for keeper in &mut keepers {
+                keeper.receive(settlements.clone()).expect("memory");
+            }
+        }
+    }
+    // The first person's place in the fleet rests on nobody's word, so while every keeper has them
+    // there, with a device and no dispute of their own, they can settle anything.
+    let founder = &world.people[0];
+    let can_settle = |keeper: &Memory| {
+        let theirs = |unsettled: &Unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if person == founder);
+        !keeper.unsettled(&world.fleet).any(theirs) && keeper.member(&world.fleet, founder).is_some_and(|member| !member.devices.is_empty())
+    };
+    let answers: Vec<_> = keepers.iter().map(|keeper| world.answers(keeper)).collect();
+    if keepers.iter().all(settled) {
+        assert!(answers.windows(2).all(|pair| pair[0] == pair[1]), "{answers:#?}");
+    }
+    if keepers.iter().all(can_settle) {
+        assert!(
+            keepers.iter().all(settled),
+            "{:#?}",
+            keepers.iter().map(|keeper| keeper.unsettled(&world.fleet).collect::<Vec<_>>()).collect::<Vec<_>>()
+        );
+    }
+    // A restart changes nothing.
+    for keeper in keepers {
+        let before = world.answers(&keeper);
+        let unsettled: Vec<_> = keeper.unsettled(&world.fleet).cloned().collect();
+        let again = Keeper::open(keeper.into_store()).expect("what it kept");
+        assert_eq!(world.answers(&again), before);
+        assert_eq!(again.unsettled(&world.fleet).cloned().collect::<Vec<_>>(), unsettled);
+    }
+}
+
+/// Whether some code of the person's was used more than once.
+fn twice(world: &World, person: &PersonId) -> bool {
+    let mut keeper = keeper();
+    keeper.receive(world.all.clone()).expect("memory");
+    let mut codes = BTreeSet::new();
+    keeper
+        .device_changes(person)
+        .filter(|(_, change)| matches!(change.action, DeviceAction::Recover { .. }))
+        .any(|(_, change)| !codes.insert(change.by.clone()))
+}
+
+#[test]
+fn a_draft_no_keeper_would_count_is_refused() {
+    let mut world = World::new(false);
+    let keeper = &mut world.keepers[0];
+    let stranger =
+        roster_change(keeper, &world.fleet, &world.people[1], "p1 d0", RosterAction::RemovePerson { person: world.people[0].clone() });
+    assert_eq!(stranger.unwrap_err(), Refusal::NotInTheFleet(world.people[1].clone()));
+}
