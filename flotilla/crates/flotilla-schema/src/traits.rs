@@ -310,7 +310,7 @@ scalar!(String, ColumnType::Text, |this| Ok(Value::Text(this.clone())), |value| 
 });
 
 scalar!(crate::Text, ColumnType::Text, |this| Ok(Value::Text(this.to_string())), |value| match value {
-    Value::Text(text) => Ok(crate::Text::interned(text)),
+    Value::Text(text) => Ok(crate::Text::from(text)),
     other => Err(DecodeError::unexpected("text", &other)),
 });
 
@@ -320,7 +320,7 @@ impl Intern for crate::Text {
     }
 
     fn from_string(value: String) -> Self {
-        crate::Text::interned(value)
+        crate::Text::from(value)
     }
 }
 

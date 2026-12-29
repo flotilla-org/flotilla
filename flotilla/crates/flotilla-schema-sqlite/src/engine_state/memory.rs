@@ -320,6 +320,18 @@ impl MemoryState {
         self.kind(home, kind)?.records.get(name).map(|placed| placed.open(kind, name))
     }
 
+    /// `home`'s records of `kind`, by name.
+    pub(crate) fn records(&self, home: &str, kind: KindCode) -> Option<&OrdMap<Arc<str>, Arc<Placed>>> {
+        self.kind(home, kind).map(|kind| &kind.records)
+    }
+
+    /// The position of the last entry of the record `name`, held or deleted, and its name as held.
+    pub(crate) fn written(&self, home: &str, kind: KindCode, name: &str) -> Option<(&Arc<str>, u64)> {
+        let kind = self.kind(home, kind)?;
+        let held = kind.records.get_key_value(name).map(|(name, placed)| (name, placed.position));
+        held.or_else(|| kind.deleted.get_key_value(name).map(|(name, gone)| (name, gone.position)))
+    }
+
     pub(crate) fn gone(&self, home: &str, kind: KindCode, name: &str) -> Option<u64> {
         self.kind(home, kind)?.deleted.get(name).map(|gone| gone.position)
     }

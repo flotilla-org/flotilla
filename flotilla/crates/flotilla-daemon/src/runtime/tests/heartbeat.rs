@@ -911,7 +911,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
 
 /// What `tick` cost: its output, its reads of Hosts by kind, and the entries this home's log
 /// gained while it ran. The port's reads are its calls; a stored kind's are the records decoded
-/// from the store, which the views read only for this home's new entries.
+/// from the store: one for each a read of the port returns.
 async fn host_tick_cost<F: std::future::Future>(daemon: &InProcessDaemon, tick: F) -> (F::Output, HostReads, u64) {
     let store = daemon.decided_store();
     let logged = || store.last_sequence(store.home()).expect("this home's sequence");
@@ -936,6 +936,11 @@ async fn host_tick_cost<F: std::future::Future>(daemon: &InProcessDaemon, tick: 
 struct HostReads(BTreeMap<String, u64>);
 
 impl HostReads {
+    /// Whether nothing was read more than once: a read of the port decodes each record it returns.
+    fn once(&self) -> bool {
+        self.0.values().all(|reads| *reads <= 1)
+    }
+
     fn total(&self) -> u64 {
         self.0.values().sum()
     }
@@ -956,7 +961,7 @@ async fn an_idle_heartbeat_reads_the_hosts_once_and_writes_nothing() {
     assert!(written > 0, "the first heartbeat registers the Host and writes its observation");
 
     let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("idle heartbeat") }).await;
-    assert!(reads.total() <= 1, "an idle heartbeat read the Hosts more than once: {reads:?}");
+    assert!(reads.once(), "an idle heartbeat read the Hosts more than once: {reads:?}");
     assert_eq!(written, 0, "an idle heartbeat wrote");
 }
 
@@ -1074,7 +1079,7 @@ async fn a_floor_crossing_publishes_once() {
     // unchanged tick reads nothing.
     let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("heartbeat below the floor") }).await;
     assert_eq!(written, 0, "a tick still below the floor published again");
-    assert!(reads.total() <= 1, "{reads:?}");
+    assert!(reads.once(), "{reads:?}");
     let ((), reads, written) = host_tick_cost(&daemon, async { heartbeat().await.expect("idle heartbeat") }).await;
     assert_eq!((reads.total(), written), (0, 0), "an unchanged tick read or wrote: {reads:?}");
 }
@@ -1178,7 +1183,7 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
     assert!(status.fulfilment_facts.contains_key("host-direct-idle-probe"), "{:?}", status.fulfilment_facts);
 
     let ((), reads, written) = host_tick_cost(&daemon, probe.tick()).await;
-    assert!(reads.total() <= 1, "an idle probe read the Hosts more than once: {reads:?}");
+    assert!(reads.once(), "an idle probe read the Hosts more than once: {reads:?}");
     assert_eq!(written, 0, "an idle probe wrote");
 }
 

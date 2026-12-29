@@ -804,7 +804,7 @@ impl State {
                 debug_assert!(after.is_empty(), "a reference holds a whole name");
                 for home in reading.homes() {
                     let eq = EqCells::from([Cell::Ref(RecordName { kind: *target, name, home })]);
-                    for held in reading.indexed(plan.kind, index, eq).map_err(|error| error.to_string())? {
+                    for held in reading.indexed(plan.kind, index, eq, false).map_err(|error| error.to_string())? {
                         add(held.map_err(|error| error.to_string())?);
                     }
                 }
@@ -812,7 +812,7 @@ impl State {
             Finder::Index { index, after, cell } => {
                 let text = format!("{after}{name}");
                 let cell = if *cell == Indexed::Interned { Cell::Str(&text) } else { Cell::Text(&text) };
-                for held in reading.indexed(plan.kind, index, EqCells::from([cell])).map_err(|error| error.to_string())? {
+                for held in reading.indexed(plan.kind, index, EqCells::from([cell]), false).map_err(|error| error.to_string())? {
                     add(held.map_err(|error| error.to_string())?);
                 }
             }

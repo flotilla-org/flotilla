@@ -14,6 +14,6 @@ impl Reached for ViewsReached {
     }
 
     fn holds(&self, home: &str) -> bool {
-        self.0.partition(home).is_some()
+        self.0.watermark(home).is_some()
     }
 }

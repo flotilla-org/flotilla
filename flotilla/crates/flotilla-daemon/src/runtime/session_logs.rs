@@ -1223,7 +1223,7 @@ struct SeatThread {
     harness: String,
     thread: String,
     /// When the views first held the session: a seat's newest is its last.
-    arrival: u64,
+    arrival: i64,
 }
 
 /// Reads the session logs shipped to this host's fleet stores, and a seat's last turns from its
@@ -1233,6 +1233,29 @@ pub(super) struct SessionLogReader {
     /// Weak: the daemon holds its reader, and the runtime's state holds the daemon.
     state: std::sync::Weak<ControllerRuntimeState>,
     stores: Vec<(String, Arc<dyn ObjectStore>)>,
+}
+
+/// The seat of `session` and the thread it ran, where it is a crew's and names both.
+fn seat_thread(
+    session: &flotilla_schema::read::Record<
+        flotilla_state_machines::machines::agent_session::AgentSessionSpec,
+        impl flotilla_schema::read::HeldRecord,
+    >,
+) -> Result<Option<SeatThread>, flotilla_schema::ReadError> {
+    use flotilla_state_machines::machines::agent_session::{AgentSessionSpec, AgentSessionState};
+    let (Some(convoy), Some(role)) = (session.get(AgentSessionSpec::CONVOY)?, session.get(AgentSessionSpec::ROLE)?) else {
+        return Ok(None);
+    };
+    let harness = session.datum(AgentSessionSpec::STATE, AgentSessionState::HARNESS)?;
+    let thread = session.datum(AgentSessionSpec::STATE, AgentSessionState::THREAD_ID)?;
+    Ok(harness.zip(thread).map(|(harness, thread)| SeatThread {
+        session: session.name().to_owned(),
+        convoy: convoy.name.to_owned(),
+        role: role.to_owned(),
+        harness: harness.to_owned(),
+        thread: thread.to_owned(),
+        arrival: 0,
+    }))
 }
 
 impl SessionLogReader {
@@ -1246,24 +1269,28 @@ impl SessionLogReader {
 
     /// Every identified AgentSession at every home this host holds, its seat named.
     async fn seat_threads(&self) -> Result<Vec<SeatThread>, String> {
-        use flotilla_state_machines::{machines::agent_session::AgentSession, Resource};
+        use flotilla_schema::{read::EngineRead, Kind, ReadError};
+        use flotilla_state_machines::{
+            machines::agent_session::{AgentSession, AgentSessionSpec},
+            Resource,
+        };
         let daemon = Arc::clone(&self.state()?.daemon);
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let read = daemon.views().read().map_err(|error| error.to_string())?;
             let mut seats = Vec::new();
+            let in_place = read.in_place();
             for home in read.homes() {
-                for session in read.every::<Resource<AgentSession>>(home).found {
-                    let spec = session.value.spec();
-                    let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { continue };
-                    let Some((harness, thread)) = session.value.state().identity() else { continue };
-                    seats.push(SeatThread {
-                        session: session.name.clone(),
-                        convoy: convoy.name.to_string(),
-                        role: role.to_string(),
-                        harness: harness.to_owned(),
-                        thread: thread.to_owned(),
-                        arrival: session.arrival,
-                    });
+                for session in in_place.every_at::<AgentSessionSpec>(home).map_err(|error| error.to_string())? {
+                    let session = session.map_err(|error| error.to_string())?;
+                    match seat_thread(&session) {
+                        Ok(seat) => {
+                            let arrival = read.arrival(<Resource<AgentSession> as Kind>::CODE, session.name(), home).unwrap_or_default();
+                            seats.extend(seat.map(|seat| SeatThread { arrival, ..seat }));
+                        }
+                        // One that does not read names no seat.
+                        Err(ReadError::Unreadable { .. }) => {}
+                        Err(error) => return Err(error.to_string()),
+                    }
                 }
             }
             Ok::<_, String>(seats)

@@ -341,11 +341,10 @@ fn failed_and_retired(convoys: &Convoys, launch: &str) -> u64 {
     ended
 }
 
-// Behaviour: a launch's admission document is decoded once for every reader while the launch is open.
-// Once it has retired no read of it keeps the document, the search for a role's newest launch, which
-// reads every launch's, among them.
+// Behaviour: a launch's admission document is read when it is asked for and kept by no one, open or
+// retired, by name or through the search for a role's newest launch.
 #[tokio::test]
-async fn no_read_keeps_a_retired_launchs_admission() {
+async fn no_read_keeps_a_launchs_admission() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service_at(&dir, HOME);
     let convoys = Convoys::open(HOME, &service).expect("open");
@@ -355,24 +354,20 @@ async fn no_read_keeps_a_retired_launchs_admission() {
     settled(&service).await;
     let read = || records.get(&launch, None).expect("read").expect("held").admission.expect("started");
     let newest = || records.newest_holding("fixer", Some("fleet")).expect("read").expect("held").admission.expect("started");
-    let open = {
-        let document = read();
-        assert!(Arc::ptr_eq(&document, &newest()));
-        Arc::downgrade(&document)
+    let not_kept = || {
+        for reader in [&read as &dyn Fn() -> Arc<AdmissionDocument>, &newest] {
+            let read = {
+                let read = reader();
+                assert_eq!(*read, document());
+                Arc::downgrade(&read)
+            };
+            assert!(read.upgrade().is_none());
+        }
     };
-    assert!(open.upgrade().is_some(), "kept while it is open");
-
+    not_kept();
     failed_and_retired(&convoys, &launch);
     settled(&service).await;
-    assert!(open.upgrade().is_none(), "let go of once it retired");
-    for reader in [&read as &dyn Fn() -> Arc<AdmissionDocument>, &newest] {
-        let retired = {
-            let read = reader();
-            assert_eq!(*read, document());
-            Arc::downgrade(&read)
-        };
-        assert!(retired.upgrade().is_none(), "a retired launch's is not kept");
-    }
+    not_kept();
 }
 
 // Behaviour (#3108): a replica given a retired launch by a snapshot reads how it ended, and when,

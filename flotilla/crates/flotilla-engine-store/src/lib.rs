@@ -37,7 +37,7 @@ use flotilla_state_machines::{
     EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, ReadMoved, Resource, StoredState, StoredWrite, Version,
 };
 
-use crate::unreadable::{kept, Kept, Unreadable};
+use crate::unreadable::{kept, Kept, Selected};
 
 /// The kinds the engine's first layers moved: Message, and the minimal
 /// AgentSession and the Person its receipts are written on. Codes are the production
@@ -376,6 +376,14 @@ impl StoreLog {
         views::Views::of(&self.store).and_then(|views| views.read()).map_err(refused)
     }
 
+    /// What `ask` reads in place of every home's records, this home's writes in them.
+    pub fn asked<T>(
+        &self,
+        ask: impl FnOnce(&flotilla_schema_sqlite::MemoryReading<'_>) -> Result<T, flotilla_schema::ReadError>,
+    ) -> Result<T, LogError> {
+        self.viewed().and_then(|read| ask(&read.in_place()).map_err(|error| refused(StoreError::from(error))))
+    }
+
     /// Resource `name` of `M` at this home.
     pub fn get<M>(&self, name: &str) -> Result<Option<Arc<Resource<M>>>, LogError>
     where
@@ -386,28 +394,18 @@ impl StoreLog {
     }
 
     /// The newest launch of `of` of `M` at this home, below `before` when given: the launches of
-    /// `of` are the names it prefixes, each numbered as [`Machine::launch`] reads it. Refused while
-    /// a newer one is unreadable: its number is its name's.
+    /// `of` are the names it prefixes, each with its number after it. Refused while that one is
+    /// unreadable.
     pub fn newest_launch<M>(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError>
     where
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
-        let launches = self.viewed()?.prefixed::<Resource<M>>(&format!("{of}#"), &self.home);
-        let numbered = launches.found.into_iter().filter_map(|launch| match M::launch(launch.value.spec()) {
-            Some((launched, n)) if launched == of && before.is_none_or(|before| n < before) => Some((n, launch.value)),
-            _ => None,
-        });
-        let newest = numbered.max_by_key(|(n, _)| *n);
-        for held in &launches.unreadable {
-            let n = held.identity.name[of.len() + 1..].parse::<u64>().ok();
-            let past =
-                n.is_some_and(|n| before.is_some_and(|before| n >= before) || newest.as_ref().is_some_and(|(newest, _)| n < *newest));
-            if !past {
-                return Err(refused(held.error()));
-            }
-        }
-        Ok(newest.map(|(_, launch)| launch))
+        let (read, prefix) = (self.viewed()?, format!("{of}#"));
+        let launches = read.names(Resource::<M>::CODE, &prefix, &self.home);
+        let numbered = launches.filter_map(|name| Some((name[prefix.len()..].parse::<u64>().ok()?, name)));
+        let newest = numbered.filter(|(n, _)| before.is_none_or(|before| *n < before)).max();
+        newest.map_or(Ok(None), |(_, name)| read.get::<Resource<M>>(name, &self.home)).map_err(refused)
     }
 
     /// The resources of `M` at this home whose names begin with `prefix`, in name order.
@@ -419,7 +417,7 @@ impl StoreLog {
         Ok(self
             .viewed()?
             .prefixed::<Resource<M>>(prefix, &self.home)
-            .whole()
+            .and_then(Selected::whole)
             .map_err(refused)?
             .into_iter()
             .map(|found| found.value)
@@ -432,17 +430,7 @@ impl StoreLog {
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
-        self.resources_unless::<M>(|_| true)
-    }
-
-    /// Every resource of `M` at this home that reads; refused while one that does not `concerns`
-    /// the reader.
-    pub fn resources_unless<M>(&self, concerns: impl Fn(&Unreadable) -> bool) -> Result<Vec<Arc<Resource<M>>>, LogError>
-    where
-        M: Machine,
-        Resource<M>: Kind + Send + Sync,
-    {
-        let held = self.viewed()?.every::<Resource<M>>(&self.home).unless(concerns).map_err(refused)?;
+        let held = self.viewed()?.every::<Resource<M>>(&self.home).and_then(Selected::whole).map_err(refused)?;
         Ok(held.into_iter().map(|found| found.value).collect())
     }
 }
