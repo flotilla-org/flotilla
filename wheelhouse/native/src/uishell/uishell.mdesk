@@ -54,7 +54,7 @@ UIShell_VocabTable:
   {output              _                      "Output"                           _                         List}
   {command             _                      "Command"                          _                         Palette}
   {tab_command         _                      "Tab Command"                      _                         Palette}
-  {user_settings       ""                     "User Settings"                    ""                        Gear}
+  {user_settings       ""                     "Settings"                         ""                        Gear}
   {project_settings    ""                     "Project Settings"                 ""                        Gear}
   {keybinding          _                      "Keybinding"                       _                         Null}
 }
