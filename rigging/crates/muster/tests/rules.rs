@@ -826,6 +826,24 @@ mod flows {
         }
     }
 
+    /// robert has since changed something else on top of it, which would bring it back unasked.
+    #[test]
+    fn whoever_settles_a_returned_device_is_told_what_rests_on_its_time_away() {
+        let Lab { mut keeper, robert, lab, joined, .. } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        let mallory = person(&mut keeper, "mallory");
+        let add = RosterAction::AddPerson { offer: person_offer(&lab, &mallory, "mal", "mallory") };
+        let thiefs = keep(&mut keeper, raw_roster(&lab, &[&joined], &robert, "phone", add));
+        let rename = RosterAction::RenamePerson { person: robert.clone(), name: name("rob") };
+        let honest = keep(&mut keeper, raw_roster(&lab, &[&thiefs], &robert, "kiwi", rename));
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        assert_eq!(standing(&keeper, &lab, &honest), Standing::Counts);
+        settle(&mut keeper, &lab, (&robert, "kiwi"), &robert, None);
+        assert_eq!(keeper.member(&lab, &mallory), None);
+        assert_eq!(standing(&keeper, &lab, &thiefs), Standing::Ended);
+    }
+
     /// The thief says the phone is still listed, from when it was, and builds on that.
     #[test]
     fn a_gone_device_cant_say_it_is_back() {
