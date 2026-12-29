@@ -1547,6 +1547,38 @@ flotilla logs --host feta --since 2h --level warn --target flotilla_daemon::peer
 
 Output remains JSONL so it can be piped directly to `jq`.
 
+## What each operation allocates
+
+flotillad counts every allocation, all the time, for the tracing span it was made in:
+
+```bash
+flotilla allocations              # the 40 operations that allocated most since the daemon started
+flotilla allocations --top 200
+flotilla allocations --json       # every operation, with the bytes it freed as well
+```
+
+An operation is a span's name, with its `task` or `kind` where it has one (`periodic image
+inventory`), or the named scope whose engine reads are counted together (`replication follower`).
+Each row counts what the operation allocated itself, less the operations inside it, so the rows
+add up to the last one, the whole process. Two rows belong to no operation:
+
+- **outside any span** is counted directly. If it is large, a span is missing.
+- **in spans running now** is what is allocated and not given to an operation yet: that happens
+  each time a span is entered or left.
+
+`/metrics` has the same figures, to rank operations over a day:
+
+```promql
+topk(20, increase(flotilla_allocated_bytes_total[1d]))
+```
+
+`flotilla_allocations_total`, `flotilla_operation_freed_bytes_total` and
+`flotilla_operation_runs_total` have the same `operation` label.
+
+An exported span carries `alloc.bytes` and `alloc.count`, with the spans under it, and
+`alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,
+so under `warn` most allocations count for the named scope around them.
+
 ## Resource manifests
 
 The fleet charter store binds a repository, branch and path to a home host:
