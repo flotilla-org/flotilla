@@ -133,6 +133,18 @@ impl Served {
         written.expect("change the message");
     }
 
+    /// Writes project `index`, which `projects`, a resource kind's table, serves.
+    async fn project(&self, index: usize, said: &str) {
+        let document = json!({
+            "apiVersion": "flotilla.work/v1",
+            "kind": "Project",
+            "metadata": {"name": format!("p{index:05}")},
+            "spec": {"display_name": said, "repositories": []},
+        });
+        let reads = self.daemon.resource_reads();
+        reads.apply("flotilla", document).await.expect("write the project");
+    }
+
     /// The bytes of the table's first answer, and how much more was held at most while a client read it.
     async fn first_answer(&self, query: &str) -> (usize, isize) {
         let mut client = self.connect().await;
@@ -185,14 +197,14 @@ async fn settled() {
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
 
-/// What each of [`WATCHES`] watches of `served`'s messages holds beyond their one connection, once
+/// What each of [`WATCHES`] watches of `served`'s `table` holds beyond their one connection, once
 /// open and after a change; and what telling them all of one change allocates.
-async fn watched(served: &Served, summary: &Value) -> (isize, isize, usize) {
+async fn watched(served: &Served, table: &str, summary: &Value) -> (isize, isize, usize) {
     let mut socket = served.socket().await;
     let (mut each, mut allocated) = (Vec::new(), 0);
     for changes in [0, 2] {
         for index in 0..WATCHES {
-            let mut subscribe = json!({"type": "subscribe", "id": format!("w{index}"), "table": "message"});
+            let mut subscribe = json!({"type": "subscribe", "id": format!("w{index}"), "table": table});
             subscribe.as_object_mut().expect("an object").extend(summary.as_object().expect("an object").clone());
             send(&mut socket, subscribe).await;
         }
@@ -201,7 +213,11 @@ async fn watched(served: &Served, summary: &Value) -> (isize, isize, usize) {
         // The first change also makes what is made once.
         for change in 0..changes {
             let from = ALLOCATED.load(Ordering::Relaxed);
-            served.change(3, &format!("{summary}{change}"));
+            let said = format!("{summary}{change}");
+            match table {
+                "projects" => served.project(3, &said).await,
+                _ => served.change(3, &said),
+            }
             until(&mut socket, "upsert", WATCHES).await;
             settled().await;
             allocated = ALLOCATED.load(Ordering::Relaxed) - from;
@@ -224,6 +240,13 @@ fn a_table_read_holds_no_copy_of_its_records() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
     runtime.block_on(async {
         let summary = json!({"count": "exact", "values": ["state"]});
+        let resources = served(0).await;
+        for index in 0..200 {
+            resources.project(index, "first").await;
+        }
+        let (opened, after, _) = watched(&resources, "projects", &json!({})).await;
+        println!("a watch of 200 projects holds {opened} bytes opened, {after} after a change");
+        assert!(opened < 4096 && after < 4096, "a resource table's watch holds {opened} bytes, {after} after a change");
         let (few, many) = (served(1_000).await, served(10_000).await);
         for query in ["", "&count=exact&values=state", "&sort=-admitted_seq"] {
             let _ = few.first_answer(query).await;
@@ -235,8 +258,8 @@ fn a_table_read_holds_no_copy_of_its_records() {
             assert!(peak < few_peak + (1 << 20) + kept, "{query}: {peak} bytes held of an answer of {bytes}, {few_peak} of {few_bytes}");
         }
         for asked in [json!({}), summary] {
-            let (_, _, of_few) = watched(&few, &asked).await;
-            let (opened, after, of_many) = watched(&many, &asked).await;
+            let (_, _, of_few) = watched(&few, "message", &asked).await;
+            let (opened, after, of_many) = watched(&many, "message", &asked).await;
             println!("a watch{asked} of 10,000 messages holds {opened} bytes opened, {after} after a change");
             println!("telling {WATCHES} watches of one change allocates {of_many} bytes among 10,000 messages, {of_few} among 1,000");
             assert!(opened < 4096, "{asked}: an opened watch holds {opened} bytes");

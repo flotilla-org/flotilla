@@ -191,25 +191,18 @@ impl Watching {
         }
     }
 
-    /// Applies what the watch sends until it is where `fresh`, a read just made, is; then checks that
-    /// its client holds the same.
+    /// Applies what the watch sends until its client holds what `fresh`, a read just made, returned. A
+    /// watch says nothing of a write its rows are not read from.
     async fn settle(&mut self, fresh: &[Message]) {
-        let at = fresh.iter().find_map(|message| if let Message::Synced { sequence } = message { Some(*sequence) } else { None });
-        let at = at.expect("a whole read");
-        let mut synced = true;
-        while self.seen < at || !synced {
+        let expected: BTreeMap<String, Row> = rows(fresh).into_iter().map(|row| (json!(key(&row, &self.keys)).to_string(), row)).collect();
+        let summary = Mirror::of(fresh);
+        while self.rows != expected || self.summary != summary {
             let message = next_past(&mut self.stream, self.seen).await;
-            synced = match &message {
-                Message::Resync { .. } => false,
-                Message::Synced { .. } => true,
-                _ => synced,
-            };
             self.apply(message);
         }
         while let Some(Some(message)) = self.stream.next().now_or_never() {
             self.apply(message);
         }
-        let expected: BTreeMap<String, Row> = rows(fresh).into_iter().map(|row| (json!(key(&row, &self.keys)).to_string(), row)).collect();
         assert_eq!(self.rows, expected, "the watch's rows are a fresh read's");
         check_mirror(&self.summary, fresh);
     }
@@ -272,16 +265,6 @@ fn item(name: &str, owner: &str, group: &str) -> Write {
 
 fn owner(name: &str, label: &str) -> Write {
     Write::Owner { name: name.into(), label: label.into() }
-}
-
-// A home first written while a watch is open, with nothing the watch's rows are read from, moves the
-// watch's position: one that stayed behind would start again once the log dropped what it is past.
-#[test]
-fn a_home_that_writes_nothing_of_the_table_moves_the_watchs_position() {
-    for away in [false, true] {
-        let before = if away { vec![item("i0", "o0", "a")] } else { Vec::new() };
-        follows("watched_item_tags", &before, &[(away, vec![owner("o0", "L")]), (away, vec![item("i1", "o0", "a")])], &[]);
-    }
 }
 
 // A record deleted and made again under one name between two wakes is one change to a client: the

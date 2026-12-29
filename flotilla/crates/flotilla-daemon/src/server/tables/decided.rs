@@ -829,30 +829,6 @@ impl State {
         }
         Ok(())
     }
-
-    /// Whether nothing the views name of `shape`'s kinds was written since the positions `at`, and the
-    /// positions they are read through.
-    pub(super) fn unmoved(service: &Service, shape: &Shape, at: &BTreeMap<String, u64>) -> Result<Option<BTreeMap<String, u64>>, String> {
-        let plan = shape.plan.as_ref().expect("a table of the store's records");
-        let read = views(service)?.read().map_err(|error| error.to_string())?;
-        let kinds: Vec<KindCode> = plan.kinds().into_iter().collect();
-        let mut at = at.clone();
-        let fresh: Vec<&str> = read.homes().filter(|home| !at.contains_key(*home)).collect();
-        if !fresh.is_empty() {
-            // A home first written or followed since, whose log may not reach back to its start: what
-            // it holds says whether it has anything to tell. Read after the views, so it holds as much.
-            let state = Self::now(service)?;
-            let reading = state.kept.in_place();
-            for home in fresh {
-                let holds = |kind: &KindCode| reading.every(*kind, Some((home, ""))).next().is_some_and(|held| held.named().home == home);
-                if kinds.iter().any(holds) {
-                    return Ok(None);
-                }
-                at.insert(home.to_owned(), read.watermarks().get(home).copied().unwrap_or(0));
-            }
-        }
-        Ok(read.changed_since(&kinds, &at).ok().filter(|since| since.changed.is_empty()).map(|since| since.through))
-    }
 }
 
 /// Where a visit starts.

@@ -6,10 +6,13 @@
 //! difference is sent. A record a row joins is a write that concerns the row. Where the log, or what the
 //! store keeps of replaced records, does not reach back, the client gets `resync` and the rows again.
 //!
+//! A resource kind's table is followed by position too: each record its logs name is read, and sent as
+//! it is now or as gone, whether or not that differs from what the client holds.
+//!
 //! A table whose changes name no record is computed again at each change by its owner, and its watch
 //! holds each row's key and digest to say what differs ([`Held::Digests`]).
 use super::{
-    decided::{off_runtime, Changed, Since, State},
+    decided::{off_runtime, Changed, From, Since, State},
     encode::{Carrier, Sent, BATCH},
     read::{Found, Judged, Opening, Reading, Rows, Said, Told},
     row::{Cells, Contribution},
@@ -34,9 +37,11 @@ const STEP: usize = 256;
 enum Held {
     /// Its position in each home's log.
     Positions(BTreeMap<String, u64>),
-    /// Each row by its key as written, for a table whose changes name no record; and, for a resource
-    /// kind's, whose changes do, its position in the logs.
-    Digests(BTreeMap<Box<[u8]>, Digested>, Option<LogPosition>),
+    /// A resource kind's position in the logs, which name its changed records and not what they were:
+    /// where the query asks for a summary, what each row in its scope adds to it, by its key.
+    Named(LogPosition, BTreeMap<Box<[u8]>, Contribution>),
+    /// Each row by its key as written, for a table whose changes name no record.
+    Digests(BTreeMap<Box<[u8]>, Digested>),
 }
 
 /// A row a client may hold, without the row.
@@ -91,7 +96,7 @@ enum Lost {
     Failed(Failure),
 }
 
-impl<E: Into<Failure>> From<E> for Lost {
+impl<E: Into<Failure>> std::convert::From<E> for Lost {
     fn from(error: E) -> Self {
         Self::Failed(error.into())
     }
@@ -150,6 +155,7 @@ pub(super) async fn woken_by(
     };
     let opened = off_runtime(move || -> Result<(Opening, Option<Box<Live>>), Failure> {
         let mut digests = BTreeMap::new();
+        let mut counted = BTreeMap::new();
         let positions = match &reading.rows {
             Rows::Held(state) => Some(state.positions()),
             _ => None,
@@ -160,9 +166,16 @@ pub(super) async fn woken_by(
             }
             Ok(())
         };
-        let each: Option<Told<'_>> = match query.watch && positions.is_none() {
-            true => Some(&mut digest),
-            false => None,
+        let mut count = |row: &dyn Cells, judged: Judged| {
+            if let Some(counts) = judged.counts {
+                counted.insert(carrier.key(&query.shape, row)?.into(), counts);
+            }
+            Ok(())
+        };
+        let each: Option<Told<'_>> = match (query.watch && positions.is_none(), &log) {
+            (true, None) => Some(&mut digest),
+            (true, Some(_)) if query.summarised() => Some(&mut count),
+            _ => None,
         };
         let mut found = Found::of(&reading, &query, after, each)?;
         let tally = found.tally.take();
@@ -174,7 +187,11 @@ pub(super) async fn woken_by(
                 carrier: carrier.clone(),
                 incarnation: incarnation.clone(),
                 sequence,
-                held: positions.map_or_else(|| Held::Digests(digests, log), Held::Positions),
+                held: match (positions, log) {
+                    (Some(positions), _) => Held::Positions(positions),
+                    (None, Some(at)) => Held::Named(at, counted),
+                    (None, None) => Held::Digests(digests),
+                },
                 tally,
                 wakes,
                 pending: VecDeque::new(),
@@ -309,21 +326,9 @@ impl Live {
                 Some(woken.unwrap_or_else(|| Err("table change feed ended".into())).map_err(Failure::from))
             }
             () = tokio::time::sleep_until(self.quiet) => {
-                self.pass_over().await;
                 self.say(&Message::Progress { sequence: self.sequence });
                 None
             }
-        }
-    }
-
-    /// Moves the position past what other kinds wrote, so the log can drop it without this watch
-    /// starting again. A failure leaves it where it was.
-    async fn pass_over(&mut self) {
-        let (Some(service), Held::Positions(at)) = (self.source.service(), &mut self.held) else { return };
-        let (shape, from) = (self.query.shape.clone(), at.clone());
-        if let Ok(Ok(Some(moved))) = off_runtime(move || State::unmoved(&service, &shape, &from)).await {
-            *at = moved;
-            self.sequence = at.values().sum();
         }
     }
 
@@ -338,8 +343,11 @@ impl Live {
             // A step holds the watch: one that panicked takes this task with it, as it would in place.
             return stepped.await.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
         }
-        // Boxed, as only a table whose changes name no record compares.
-        let told = Box::pin(live.compare()).await;
+        // Boxed: most watches read the store in place, and these futures are long.
+        let told = match live.held {
+            Held::Named(..) => Box::pin(live.named()).await,
+            _ => Box::pin(live.compare()).await,
+        };
         (live, told)
     }
 
@@ -457,49 +465,78 @@ impl Live {
         Ok(())
     }
 
-    /// Tells how the table differs from the rows' digests: of a resource kind, those of the records its
-    /// logs name; of any other, all of them.
-    async fn compare(&mut self) -> Result<(), Lost> {
-        let named = match &self.held {
-            Held::Digests(_, Some(at)) => {
-                // Read before what changed, so the position counts nothing the changes leave out.
-                let (sequence, incarnation) = self.source.position().await?;
-                match self.source.changed_since(at).await? {
-                    Logged::Expired(reason) => return Err(Lost::Again(reason)),
-                    Logged::Changed { changes, through } => {
-                        let names: BTreeSet<String> = changes.into_iter().map(|change| change.name).collect();
-                        let documents = match names.is_empty() {
-                            true => Vec::new(),
-                            false => self.source.documents(&self.query, Some(names.iter().cloned().collect())).await?,
-                        };
-                        let rows = Rows::Documents(documents, self.source.subject());
-                        Some((names, through, Reading { rows, sequence, incarnation }))
-                    }
-                }
-            }
-            _ => None,
+    /// Tells what became of the records a resource kind's logs name since the position.
+    async fn named(&mut self) -> Result<(), Lost> {
+        let Held::Named(at, _) = &self.held else { return Ok(()) };
+        // Read before what changed, so the position counts nothing the changes leave out.
+        let (sequence, incarnation) = self.source.position().await?;
+        let (changes, through) = match self.source.changed_since(at).await? {
+            Logged::Expired(reason) => return Err(Lost::Again(reason)),
+            Logged::Changed { changes, through } => (changes, through),
         };
-        let (names, reading) = match named {
-            Some((names, through, reading)) => {
-                let Held::Digests(_, log) = &mut self.held else { return Ok(()) };
-                *log = Some(through);
-                (Some(names), reading)
-            }
-            None => (None, self.source.reading(&self.query).await?),
+        let names: BTreeSet<String> = changes.into_iter().map(|change| change.name).collect();
+        let documents = match names.is_empty() {
+            true => Vec::new(),
+            false => self.source.documents(&self.query, Some(names.iter().cloned().collect())).await?,
         };
-        let incarnation = self.source.incarnation(&reading.incarnation, &self.query)?;
-        if incarnation != self.incarnation {
-            return Err(Lost::Again("source incarnation changed".into()));
-        }
-        if reading.sequence == self.sequence && names.as_ref().is_none_or(BTreeSet::is_empty) {
+        let reading = Reading { rows: Rows::Documents(documents, self.source.subject()), sequence, incarnation };
+        self.same_source(&reading)?;
+        let before = self.tally.as_ref().map(Tally::summary);
+        let (query, carrier) = (&self.query, &self.carrier);
+        let Held::Named(at, held) = &mut self.held else { return Ok(()) };
+        *at = through;
+        if names.is_empty() && sequence == self.sequence {
             return Ok(());
         }
-        let Held::Digests(held, _) = &mut self.held else { return Ok(()) };
+        let mut gone: BTreeSet<Vec<u8>> = names.iter().map(|name| carrier.key_of(&[name])).collect();
+        if let Some(tally) = &mut self.tally {
+            // What a row counted for says whether the client was sent it.
+            gone.retain(|key| {
+                let was = held.remove(key.as_slice());
+                was.is_some_and(|counts| {
+                    tally.count(&counts, Weigh::Out);
+                    counts.all
+                })
+            });
+        }
+        let mut told = false;
+        reading.visit(query, From::Start, &mut |_, row| {
+            let judged = query.judge(row)?;
+            let key = carrier.key(&query.shape, row)?;
+            if judged.kept {
+                told = true;
+                gone.remove(&key);
+                self.pending.push_back(carrier.upsert(&key, &carrier.row(query, row)?, sequence)?);
+            }
+            if let (Some(tally), Some(counts)) = (&mut self.tally, judged.counts) {
+                tally.count(&counts, Weigh::In);
+                held.insert(key.into(), counts);
+            }
+            Ok(true)
+        })?;
+        self.finish(sequence, before.as_ref(), gone.into_iter().collect(), told)
+    }
+
+    fn same_source(&self, reading: &Reading) -> Result<(), Lost> {
+        match self.source.incarnation(&reading.incarnation, &self.query)? == self.incarnation {
+            true => Ok(()),
+            false => Err(Lost::Again("source incarnation changed".into())),
+        }
+    }
+
+    /// Tells how the table, computed again, differs from the rows' digests.
+    async fn compare(&mut self) -> Result<(), Lost> {
+        let reading = self.source.reading(&self.query).await?;
+        self.same_source(&reading)?;
+        if reading.sequence == self.sequence {
+            return Ok(());
+        }
+        let Held::Digests(held) = &mut self.held else { return Ok(()) };
         let before = self.tally.as_ref().map(Tally::summary);
         let (query, carrier, sequence) = (&self.query, &self.carrier, reading.sequence);
         let mut now = BTreeMap::new();
-        let mut changed: BTreeMap<Box<[u8]>, Vec<u8>> = BTreeMap::new();
-        reading.visit(query, super::decided::From::Start, &mut |_, row| {
+        let mut told = false;
+        reading.visit(query, From::Start, &mut |_, row| {
             let judged = query.judge(row)?;
             if judged.kept || judged.counts.is_some() {
                 let key: Box<[u8]> = carrier.key(&query.shape, row)?.into();
@@ -507,34 +544,21 @@ impl Live {
                 let digested = Digested::of(&written, judged);
                 let same = held.get(&key).is_some_and(|before| before.judged.kept && before.row == digested.row);
                 if digested.judged.kept && !same {
-                    changed.insert(key.clone(), written);
+                    told = true;
+                    self.pending.push_back(carrier.upsert(&key, &written, sequence)?);
                 }
                 now.insert(key, digested);
             }
             Ok(true)
         })?;
-        // The rows looked at: of the records named, or all of them.
-        let mut were = BTreeMap::new();
-        match &names {
-            Some(names) => {
-                were.extend(names.iter().map(|name| Box::from(carrier.key_of(&[name]))).filter_map(|key| held.remove_entry(&key)));
-            }
-            None => mem::swap(&mut were, held),
-        }
         if let Some(tally) = &mut self.tally {
-            let counts = |rows: &BTreeMap<Box<[u8]>, Digested>| -> Vec<Contribution> {
-                rows.values().filter_map(|row| row.judged.counts.clone()).collect()
-            };
-            counts(&were).iter().for_each(|counts| tally.count(counts, Weigh::Out));
-            counts(&now).iter().for_each(|counts| tally.count(counts, Weigh::In));
+            held.values().filter_map(|row| row.judged.counts.as_ref()).for_each(|counts| tally.count(counts, Weigh::Out));
+            now.values().filter_map(|row| row.judged.counts.as_ref()).for_each(|counts| tally.count(counts, Weigh::In));
         }
-        let told = !changed.is_empty();
-        for (key, row) in &changed {
-            self.pending.push_back(carrier.upsert(key, row, sequence)?);
-        }
+        let were = mem::take(held);
         let gone = were.into_iter().filter(|(key, row)| row.judged.kept && !now.get(key).is_some_and(|now| now.judged.kept));
         let gone = gone.map(|(key, _)| key.into_vec()).collect();
-        held.append(&mut now);
+        *held = now;
         self.finish(sequence, before.as_ref(), gone, told)
     }
 }
