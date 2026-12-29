@@ -29,13 +29,13 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey, HOST_DIRECT_NAME_PREFIX,
 };
-use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
+use flotilla_schema::{read::EngineRead, ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy as EngineConvoy, ConvoyLabel},
+        convoy::{Convoy as EngineConvoy, ConvoyLabel, ConvoySpec},
         lifecycle::LifecycleState,
     },
-    Resource, StateValue,
+    Resource,
 };
 
 use super::{
@@ -69,9 +69,10 @@ pub fn holder_of(holder: &CheckoutHolder) -> Holder {
 fn open_convoy(read: &Reading, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
     let code = <Resource<EngineConvoy> as Kind>::CODE;
     let mut ended = false;
-    for found in read.views().named::<Resource<EngineConvoy>>(name).whole()? {
-        if found.value.state().label() == ConvoyLabel::Open {
-            return Ok(Ok((Identity { kind: code, name: found.name, home: found.home.to_string() }, found.version)));
+    for convoy in read.views().in_place().named::<ConvoySpec>(name)? {
+        let convoy = convoy?;
+        if convoy.get(ConvoySpec::STATE)? == ConvoyLabel::Open {
+            return Ok(Ok((Identity { kind: code, name: name.to_owned(), home: convoy.home().to_owned() }, convoy.version()?)));
         }
         ended = true;
     }

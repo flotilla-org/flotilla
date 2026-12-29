@@ -12,7 +12,6 @@ flotilla-schema = {workspace = true}
 equivalent = {workspace = true}
 imbl = {workspace = true}
 rigging-condition = {workspace = true}
-rigging-sqlite = {workspace = true}
 rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
 thiserror = {workspace = true}
 tracing = {workspace = true, default-features = true}

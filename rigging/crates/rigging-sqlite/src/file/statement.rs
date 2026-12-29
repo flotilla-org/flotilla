@@ -51,17 +51,6 @@ impl<'c> Open<'c> {
         self.conn.execute_batch("COMMIT").map_err(error)
     }
 
-    /// Begins a part that can be undone alone.
-    pub(super) fn begin_part(&self) -> Result<(), Error> {
-        self.still_open()?;
-        self.conn.execute_batch("SAVEPOINT part").map_err(error)
-    }
-
-    pub(super) fn end_part(&self, keep: bool) -> Result<(), Error> {
-        self.still_open()?;
-        self.conn.execute_batch(if keep { "RELEASE part" } else { "ROLLBACK TO part; RELEASE part" }).map_err(error)
-    }
-
     /// SQLite ends a whole transaction itself on some failures, a full disk's among them. A function
     /// that carried on after one would then write outside any transaction.
     fn still_open(&self) -> Result<(), Error> {

@@ -4,11 +4,9 @@
 //! [`write`](Database::write) that returns is already on disk. Files and the directory they are in
 //! are private to this account.
 
-mod checkpoints;
 mod copy;
 mod look;
 mod private;
-mod shared;
 mod statement;
 
 use std::{
@@ -21,16 +19,14 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags};
 
-pub use self::{
-    checkpoints::{WalCheckpoints, WalPolicy, WalReading},
-    copy::{copy, upgrade_copy},
-    look::{Look, look},
-    shared::{Held, Jobs, Readers, Reading, Shared, SharedOptions},
-};
 use self::{
     copy::UpgradeCopy,
     look::{has_log, keep_log},
     statement::{Open, error},
+};
+pub use self::{
+    copy::{copy, upgrade_copy},
+    look::{Look, look},
 };
 use crate::{
     Database, Error, Read, Store, Write,
@@ -44,14 +40,11 @@ pub struct Options {
     pub wait: Duration,
     /// How long the copy made before an upgrade is kept.
     pub keep_copy: Duration,
-    /// Whether a directory that is already there is made private to this account too. One this
-    /// crate makes always is. Not for a store beside other programs' files.
-    pub private_directory: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { wait: Duration::from_secs(5), keep_copy: Duration::from_secs(7 * 24 * 60 * 60), private_directory: true }
+        Self { wait: Duration::from_secs(5), keep_copy: Duration::from_secs(7 * 24 * 60 * 60) }
     }
 }
 
@@ -68,8 +61,18 @@ impl File {
     /// A file of something else's, or of a later build's, is refused and left as it was. One of an
     /// earlier version is copied beside itself, to [`upgrade_copy`]'s path, then upgraded.
     pub fn open(path: &Path, store: &Store, options: Options) -> Result<Self, Error> {
-        let (conn, copy) = connect(path, store, options)?;
-        Ok(Self { conn: Mutex::new(conn), copy: Mutex::new(copy) })
+        let at = |error: Error| match error {
+            Error::Sql(message) => Error::Sql(format!("{}: {message}", path.display())),
+            error => error,
+        };
+        make(path)?;
+        let conn = accept(path, store, options).map_err(at)?;
+        // Only once the file is known to be this store's.
+        private::directory(parent(path)).map_err(io_error("make private", parent(path)))?;
+        private::file(path).map_err(io_error("make private", path))?;
+        settle(&conn).map_err(at)?;
+        prepare(&conn, store, Some(path)).map_err(at)?;
+        Ok(Self { conn: Mutex::new(conn), copy: Mutex::new(UpgradeCopy::kept(path, options.keep_copy)) })
     }
 
     /// A store in memory, gone when it is dropped: for tests of a store's own logic. Test restarts
@@ -86,6 +89,13 @@ impl File {
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    fn remove_old_copy(&self) {
+        let mut copy = self.copy.lock().unwrap_or_else(PoisonError::into_inner);
+        if copy.as_ref().is_some_and(UpgradeCopy::is_old) {
+            *copy = None;
+        }
+    }
 }
 
 impl Database for File {
@@ -98,7 +108,7 @@ impl Database for File {
 
     /// One that returns is on disk: the commit flushes the write-ahead log.
     fn write<T, E: From<Error>>(&self, write: impl FnOnce(&Write<'_>) -> Result<T, E>) -> Result<T, E> {
-        remove_if_old(&self.copy);
+        self.remove_old_copy();
         let conn = self.conn();
         let open = Open::begin(&conn, true)?;
         let written = write(&Write(Read(&open)))?;
@@ -112,32 +122,6 @@ impl Database for File {
     }
 }
 
-/// A connection that writes the store at `path`, made or upgraded as [`File::open`] says, and the
-/// copy an upgrade left.
-fn connect(path: &Path, store: &Store, options: Options) -> Result<(Connection, Option<UpgradeCopy>), Error> {
-    let at = |error: Error| match error {
-        Error::Sql(message) => Error::Sql(format!("{}: {message}", path.display())),
-        error => error,
-    };
-    let made = make(path)?;
-    let conn = accept(path, store, options).map_err(at)?;
-    // Only once the file is known to be this store's.
-    if options.private_directory && !made {
-        private::directory(parent(path)).map_err(io_error("make private", parent(path)))?;
-    }
-    private::file(path).map_err(io_error("make private", path))?;
-    settle(&conn).map_err(at)?;
-    prepare(&conn, store, Some(path)).map_err(at)?;
-    Ok((conn, UpgradeCopy::kept(path, options.keep_copy)))
-}
-
-fn remove_if_old(copy: &Mutex<Option<UpgradeCopy>>) {
-    let mut copy = copy.lock().unwrap_or_else(PoisonError::into_inner);
-    if copy.as_ref().is_some_and(UpgradeCopy::is_old) {
-        *copy = None;
-    }
-}
-
 fn io_error(what: &str, path: &Path) -> impl FnOnce(io::Error) -> Error {
     let what = format!("{what} {}", path.display());
     move |source| Error::Io { what, source }
@@ -147,12 +131,10 @@ fn parent(path: &Path) -> &Path {
     path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// Makes the file, empty and private from the start, and the directories it needs. Says whether it
-/// made the one it is in.
-fn make(path: &Path) -> Result<bool, Error> {
+/// Makes the file, empty and private from the start, and the directories it needs.
+fn make(path: &Path) -> Result<(), Error> {
     let directory = parent(path);
-    let made = !directory.exists();
-    if made {
+    if !directory.exists() {
         private::create_directory(directory).map_err(io_error("create", directory))?;
     }
     match private::create_file(path) {
@@ -160,7 +142,7 @@ fn make(path: &Path) -> Result<bool, Error> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(io_error("create", path)(error)),
     }
-    Ok(made)
+    Ok(())
 }
 
 /// The path SQLite gives a file it keeps beside `path`.

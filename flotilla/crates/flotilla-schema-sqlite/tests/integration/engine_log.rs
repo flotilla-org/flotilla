@@ -171,7 +171,7 @@ fn writes_waiting_together_share_one_commit_and_each_succeeds_or_fails_alone() {
     };
     let temp = TempLog::new();
     let log = Arc::new(temp.open());
-    let before = log.reading();
+    let before = log.stats().reading();
     let hold = log.hold_writes();
     let start = Arc::new(Barrier::new(18));
     let mut threads = Vec::new();
@@ -190,7 +190,7 @@ fn writes_waiting_together_share_one_commit_and_each_succeeds_or_fails_alone() {
     }
     drop(hold);
     let results: Vec<_> = threads.into_iter().map(|thread| thread.join().expect("thread")).collect();
-    let after = log.reading();
+    let after = log.stats().reading();
     assert_eq!(after.commits - before.commits, 1, "one commit for every waiting write");
     assert_eq!(after.jobs - before.jobs, 17);
     assert_eq!(after.failed - before.failed, 1);
@@ -345,25 +345,4 @@ fn a_slow_follower_does_not_stop_checkpoints() {
     let reading = log.checkpoints().reading();
     assert!(reading.complete > 0, "{reading:?}");
     assert_eq!(reading.starved, 0, "{reading:?}");
-}
-
-/// Builds before `rigging-sqlite` made a file with its format alone. It opens as it is, unmarked, so
-/// such a build can open it again.
-#[test]
-fn a_file_an_earlier_build_made_opens_and_stays_one() {
-    let temp = TempLog::new();
-    let raw = temp.raw();
-    raw.execute_batch(&format!("PRAGMA journal_mode = WAL; {ENGINE_LOG_DDL} PRAGMA user_version = 1;")).expect("the earlier build's file");
-    let header = |raw: &Connection| -> (i64, i64) {
-        let read = |sql| raw.query_row(sql, [], |row| row.get(0)).expect("header");
-        (read("PRAGMA user_version"), read("PRAGMA application_id"))
-    };
-    let log = temp.open();
-    let entries = one_message_log();
-    for batch in batches(LOCAL, &entries, &[1]) {
-        log.append(batch).expect("append");
-    }
-    log.close().expect("close");
-    assert_eq!(header(&raw), (1, 0));
-    assert_eq!(read_all(&temp.open(), LOCAL, PageLimit::default()), entries);
 }

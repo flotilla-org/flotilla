@@ -48,10 +48,8 @@
 //! [`VesselClass`] and [`Priority`]) are defined here once.
 
 use std::{
-    any::Any,
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use flotilla_address::Template;
@@ -343,77 +341,36 @@ pub enum AbandonCause {
 /// wants (#5633). The machine stores them and never reads them: `flotilla_resources` owns their
 /// encodings (`AdmissionDocument` and `StandingConfiguration`), and every writer and reader goes
 /// through those. Serde sees a byte string.
-pub struct AdmissionBytes {
-    bytes: Vec<u8>,
-    /// What [`Resource::admission`] made of them, kept until the convoy retires.
-    decoded: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
-}
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdmissionBytes(Vec<u8>);
 
 impl AdmissionBytes {
     pub fn new(bytes: Vec<u8>) -> AdmissionBytes {
-        AdmissionBytes { bytes, decoded: Mutex::new(None) }
+        AdmissionBytes(bytes)
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    fn kept(&self) -> MutexGuard<'_, Option<Arc<dyn Any + Send + Sync>>> {
-        self.decoded.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Lets go of the kept document. Every copy of these bytes shares it, so none keeps it.
-    fn let_go(&self) {
-        *self.kept() = None;
+        &self.0
     }
 }
 
 impl Resource<Convoy> {
-    /// The admission document as `decode` reads it from its bytes. Until the convoy retires it is
-    /// decoded once and shared by every reader, for a running convoy is read again and again.
-    /// Retired launches far outnumber the others and are seldom read, so none of theirs is kept:
-    /// each read decodes its own. A refusal is not kept. None while its crew has not started.
-    pub fn admission<T: Any + Send + Sync, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Option<Arc<T>>, E> {
-        self.spec().admission.as_ref().map(|admission| self.decoded(admission.value(), decode)).transpose()
-    }
-
-    /// The configuration its standing role wants and it does not run, as `decode` reads it from
-    /// its bytes; kept as [`Self::admission`] keeps its document.
-    pub fn wanted<T: Any + Send + Sync, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Option<Arc<T>>, E> {
-        self.spec().wanted.as_ref().map(|wanted| self.decoded(wanted.value(), decode)).transpose()
-    }
-
-    fn decoded<T: Any + Send + Sync, E>(&self, document: &AdmissionBytes, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Arc<T>, E> {
-        if self.label() == ConvoyLabel::Retired {
-            document.let_go();
-            return decode(document.bytes()).map(Arc::new);
-        }
-        if let Some(kept) = document.kept().clone().and_then(|kept| kept.downcast().ok()) {
-            return Ok(kept);
-        }
-        let decoded = Arc::new(decode(document.bytes())?);
-        *document.kept() = Some(Arc::clone(&decoded) as _);
-        Ok(decoded)
+    /// The admission document as `decode` reads it from its bytes. None while its crew has not
+    /// started.
+    pub fn admission<T, E>(&self, decode: impl FnOnce(&[u8]) -> Result<T, E>) -> Result<Option<T>, E> {
+        self.spec().admission.as_ref().map(|admission| decode(admission.value().bytes())).transpose()
     }
 }
-
-impl PartialEq for AdmissionBytes {
-    fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
-    }
-}
-
-impl Eq for AdmissionBytes {}
 
 impl fmt::Debug for AdmissionBytes {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("AdmissionBytes").field(&self.bytes).finish()
+        f.debug_tuple("AdmissionBytes").field(&self.0).finish()
     }
 }
 
 impl Serialize for AdmissionBytes {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(&self.bytes)
+        serializer.serialize_bytes(&self.0)
     }
 }
 
@@ -1691,13 +1648,7 @@ impl Machine for Convoy {
                     .from([Delivered, Abandoned])
                     .to([Retired])
                     .gate("ended, and nothing holds it", gate_retire)
-                    .effect(|h, _, _| {
-                        // The retired version shares its bytes with this one.
-                        for document in h.spec().admission.iter().chain(&h.spec().wanted) {
-                            document.value().let_go();
-                        }
-                        ConvoyState::Retired
-                    }),
+                    .effect(|_, _, _| ConvoyState::Retired),
             )
             .end(Retired, "the convoy ended and nothing holds it")
     }

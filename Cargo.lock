@@ -4017,6 +4017,7 @@ dependencies = [
  "flotilla-provisioning-testkit",
  "flotilla-resources",
  "flotilla-schema",
+ "flotilla-schema-sqlite-testkit",
  "flotilla-state-machines",
  "flotilla-store",
  "flotilla-store-testkit",
@@ -4851,6 +4852,7 @@ dependencies = [
  "futures",
  "hegeltest 0.49.2",
  "reqwest 0.13.5",
+ "rigging-alloc",
  "rstest",
  "rusqlite",
  "serde",
@@ -5107,7 +5109,6 @@ dependencies = [
  "rand_core 0.9.5",
  "rigging-alloc",
  "rigging-condition",
- "rigging-sqlite",
  "rusqlite",
  "serde",
  "serde_json",
@@ -5136,6 +5137,7 @@ dependencies = [
  "libc",
  "rusqlite",
  "serde",
+ "tempfile",
 ]
 
 [[package]]

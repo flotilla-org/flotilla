@@ -7,22 +7,32 @@
 //! ```
 
 use std::{
+    future::Future,
     hint::black_box,
+    pin::pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 
 use flotilla_address::Kind as AddressKind;
 use flotilla_engine_convoys::{
+    convoy_records::EngineConvoyRecords,
     holds::holds,
     reads::{holds_vessel, over, unretired},
 };
-use flotilla_provisioning::stored::Holder;
+use flotilla_engine_messages::awaiting::OpenAwaiting;
+use flotilla_engine_store::views::{StoreLogSource, Views};
+use flotilla_provisioning::{
+    engine::account::EngineAccounts,
+    stored::{decided_registry, Holder},
+};
 use flotilla_resources::{
     access_delivery::access_key,
-    account_access::requester_address,
+    account_access::{requester_address, AccountRecords},
     convoy::engine::{launch_address, seat_address},
     convoy_reads,
-    convoy_records::Over,
+    convoy_records::{ConvoyRecords, Over},
 };
 use flotilla_schema::{
     read::{EngineRead, Record, RefIn},
@@ -39,6 +49,7 @@ use flotilla_state_machines::{
     placement::{Host, Lease, Request},
     Resource,
 };
+use flotilla_store_testkit::PausedClock;
 
 mod generated;
 
@@ -197,7 +208,6 @@ async fn costs() {
     measure("list the convoys", 1, || records.unretired());
     measure("is a convoy over", n, || asked.iter().filter(|(name, _)| convoy_reads::is_over(reads, name) == Ok(Some(true))).count());
     measure("what holds a convoy", n, || asked.iter().filter(|(name, home)| records.holds(name, Some(home)).is_ok()).count());
-
     if let Ok(path) = std::env::var("ANSWERS") {
         let mut answers = format!(
             "{:?} {:?} {:?}\n",
@@ -241,4 +251,69 @@ async fn costs() {
         });
         sources(read, &asked);
     });
+}
+
+#[tokio::test]
+#[ignore = "measures; run it in release"]
+async fn whole_record_costs() {
+    let [busy, ..] = generated::homes().await;
+    let asked: Vec<(String, &str)> = generated::every_unretired().map(|n| (generated::launch(n), generated::home_of(n))).collect();
+    let n = asked.len();
+    let stalls = OpenAwaiting::open(busy.service()).expect("open records");
+    let records = EngineConvoyRecords::new("busy", Arc::clone(busy.service()), Arc::default(), stalls).expect("records");
+    println!("| read, in memory through the daemon's ports | us | allocations |\n|---|---|---|");
+    measure("read a convoy whole", n, || asked.iter().filter(|(name, home)| records.get(name, Some(home)).is_ok()).count());
+    measure("list every convoy not retired, each whole", 1, || records.every().expect("listed").records.len());
+    measure("list a project's open convoys, each whole", 1, || records.open_in("project-0").expect("listed").records.len());
+    measure("the newest convoy of a role", 1, || records.newest_holding("role-0", None).expect("read").is_some());
+    measure("the convoys that failed", 1, || records.failed_since(chrono::DateTime::UNIX_EPOCH).expect("listed").len());
+    let messages = busy.messages.primitives();
+    let inboxes: Vec<_> = generated::every_unretired().map(|n| generated::inbox(n, "coder")).collect();
+    measure("a seat's pending messages", n, || inboxes.iter().map(|inbox| messages.pending_in(inbox).expect("read").len()).sum::<usize>());
+    measure("a seat's last delivered message", n, || {
+        inboxes.iter().filter(|inbox| messages.newest_delivered(inbox).expect("read").is_some()).count()
+    });
+    let aboard = std::collections::BTreeSet::from([("vessel".to_owned(), "busy".to_owned())]);
+    measure("a crew's newest session", n, || {
+        let of = asked.iter().map(|(name, home)| messages.newest_session(&ConvoyId::new(name.as_str(), *home), "coder", &aboard));
+        of.filter(|session| session.as_ref().expect("read").is_some()).count()
+    });
+}
+
+/// What the readers of the records provisioning writes take, and what the views hold beside the state.
+#[tokio::test]
+#[ignore = "measures; run it in release"]
+async fn provisioned_costs() {
+    let [busy, ..] = generated::homes().await;
+    let live = || rigging_alloc::process().sum().live_bytes();
+    let store = busy.service().store();
+    let (before, kinds) = (live(), decided_registry().expect("registry"));
+    let views = Views::open(Arc::new(StoreLogSource::new(store, &kinds)), kinds).expect("views");
+    println!("the views hold {} bytes", live() - before);
+    drop(views);
+    let asked: Vec<(String, &str)> = generated::every_unretired().map(|n| (generated::launch(n), generated::home_of(n))).collect();
+    let reads = busy.lifecycle();
+    let vessels = reads.vessels().expect("vessels");
+    let every: Vec<(String, String)> = vessels.every().expect("listed").into_iter().map(|vessel| (vessel.name, vessel.home)).collect();
+    println!("| read, in memory through the daemon's ports | us | allocations |\n|---|---|---|");
+    measure("a vessel launch, whole", every.len(), || {
+        every.iter().filter(|(name, home)| vessels.get(name, Some(home)).expect("read").is_some()).count()
+    });
+    measure("a convoy's vessels, of every one held", 1, || vessels.every_of(&[asked[0].0.clone()].into()).expect("listed").len());
+    let checkouts = reads.checkouts().expect("checkouts");
+    measure("the checkouts in an environment, whole", 1, || checkouts.in_environment("env-0-0", None).expect("read").len());
+    measure("every checkout, whole", 1, || checkouts.every().expect("listed").len());
+    let accounts = EngineAccounts::open(Arc::clone(busy.service()), Arc::new(PausedClock::start())).expect("accounts");
+    let answer = |of: &(String, &str)| ready(accounts.convoy_bindings("flotilla", &of.0, false)).expect("read").len();
+    measure("a convoy's bindings, of every one held", 1, || answer(&asked[0]));
+    let credentials = ["credential-1".to_owned()];
+    measure("the convoys a credential is bound to", 1, || ready(accounts.bound_convoys("flotilla", &credentials)).expect("read").0.len());
+}
+
+/// What `asked`, which waits for nothing, answers.
+fn ready<T>(asked: impl Future<Output = T>) -> T {
+    match pin!(asked).poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(answer) => answer,
+        Poll::Pending => panic!("a read of the state in memory waited"),
+    }
 }
