@@ -262,7 +262,7 @@ pub fn provisioned_names(read: &impl EngineRead, identity: &Identity, home: &str
         convoy_of_access(delivery.get(AccessDeliverySpec::ACCESS)?)
     } else {
         let Some(binding) = read.get::<BindingSpec>(name, at)? else { return Ok(None) };
-        let requester = address(binding.get(BindingSpec::REQUESTER)?.as_str(), &binding, "requester")?;
+        let requester = address_in(binding.get(BindingSpec::REQUESTER)?.as_str(), &binding, "requester")?;
         requester_parts(&requester).map(|(convoy, _)| convoy)
     };
     Ok(Some(named.into_iter().collect()))
