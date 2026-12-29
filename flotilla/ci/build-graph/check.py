@@ -60,6 +60,9 @@ TERMINAL_FORBIDDEN = ("flotilla-resources",)
 # build-feature anchors.
 SCHEMA_CRATES = ("flotilla-schema-derive", "flotilla-schema", "flotilla-schema-sqlite")
 SCHEMA_ALLOWED = ("flotilla-address", "flotilla-cbor", "rigging-address", "rigging-condition")
+# rigging#117: the engine log's file is opened and written through rigging-sqlite, which reaches
+# rigging-process on Windows for this account's identity. The crates above it hold no file.
+SCHEMA_SQLITE_ALLOWED = ("rigging-sqlite", "rigging-process")
 # ADR 0064, #3320 ruling 3: the state-machine engine is backend-free. In production it
 # reaches only flotilla-schema (its code enums, records, timestamps and edge events) and
 # what flotilla-schema may reach, and no production crate depends on it unless it is named
@@ -303,6 +306,8 @@ def violations(metadata, members=None):
         if schema not in packages:
             continue
         allowed = {*SCHEMA_ALLOWED, *SCHEMA_CRATES[:position]}
+        if schema == "flotilla-schema-sqlite":
+            allowed.update(SCHEMA_SQLITE_ALLOWED)
         for target in sorted(reached_from(schema)):
             if target not in allowed and not target.startswith("flotilla-build-features"):
                 errors.append(f"{schema}: must not depend on {target}, directly or transitively; schema crates depend only "

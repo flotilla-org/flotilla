@@ -326,6 +326,15 @@ class BuildGraphContract(unittest.TestCase):
                                 package(schema, **{kind: (middle,)}), *through, package(target),
                             )), [self.schema_error(schema, target)])
 
+    def test_only_the_sqlite_schema_crate_reaches_rigging_sqlite(self):
+        # rigging#117: the engine log's file goes through it; the crates below hold no file.
+        file = (package("rigging-sqlite", normal=("rigging-process",)), package("rigging-process"))
+        self.assertEqual(violations(graph(package("flotilla-schema-sqlite", normal=("rigging-sqlite",)), *file)), [])
+        for schema in SCHEMA_CRATES[:2]:
+            with self.subTest(schema=schema):
+                self.assertEqual(violations(graph(package(schema, normal=("rigging-sqlite",)), *file)),
+                                 [self.schema_error(schema, "rigging-process"), self.schema_error(schema, "rigging-sqlite")])
+
     def test_schema_crates_refuse_upward_schema_edges(self):
         # The stack runs derive, then schema, then sqlite; never upward, directly or transitively.
         for low, high in (("flotilla-schema-derive", "flotilla-schema"), ("flotilla-schema-derive", "flotilla-schema-sqlite"),

@@ -38,7 +38,7 @@ use crate::{
     },
     sql::KindSql,
     stream::{self, CommitListener, HeardListener, Watermark},
-    LogOptions, SqliteLog, StoreOptions,
+    SharedOptions, SqliteLog, StoreOptions,
 };
 
 /// The bytes of entries one page of changes holds at most, after its first.
@@ -109,7 +109,7 @@ impl Store {
             &path,
             home,
             kinds,
-            StoreOptions { log: LogOptions { flush: false, ..LogOptions::default() }, ..StoreOptions::default() },
+            StoreOptions { log: SharedOptions { flush: false, ..SharedOptions::default() }, ..StoreOptions::default() },
             Some(Arc::new(Temporary(dir))),
         )?))
     }
@@ -118,7 +118,7 @@ impl Store {
     /// opened again. For tests of an [`in_memory`](Self::in_memory) store.
     pub fn restarted(self, home: &str, kinds: KindRegistry, options: StoreOptions) -> Result<Store, StoreError> {
         let (path, kept) = (self.core.path().to_owned(), self.core.kept.clone());
-        let log = LogOptions { flush: self.core.options.log.flush, ..options.log };
+        let log = SharedOptions { flush: self.core.options.log.flush, ..options.log };
         drop(self);
         Ok(Store::over(Core::open(&path, home, kinds, StoreOptions { log, ..options }, kept)?))
     }
