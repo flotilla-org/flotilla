@@ -187,6 +187,8 @@ to the target). Cooperative mode sends physical keys, committed text and source
 repeat. Unsupported typing modes can be refused by the producer. The low-level
 input socket retains cooperative behavior. Focus
 loss clears held state but retains the controller; reconnecting starts empty.
+Closing the viewer first lets the source finish the input already sent. If it cannot
+within the 3 seconds allowed for closing, the viewer says so and exits with a failure.
 The input connection has its own heartbeat worker, independent of rendering.
 
 The viewer's Buck tests include separate-process
