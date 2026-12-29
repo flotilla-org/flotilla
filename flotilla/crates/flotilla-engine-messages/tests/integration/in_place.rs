@@ -244,7 +244,8 @@ fn an_inbox_is_told_from_its_messages() {
         let mut answers = Vec::new();
         let skipped = skipped.iter().map(|name| (*name).to_owned()).collect();
         on_both_states!(&mut held.states(), |_backend, read| {
-            let dated = pending_for(read, HERE, &BTreeSet::from([inbox.clone()]), &[], &skipped).expect("they read");
+            let (dated, typed) = pending_for(read, HERE, &BTreeSet::from([inbox.clone()]), &[], &skipped).expect("they read");
+            assert_eq!(typed.iter().map(|message| message.name.to_string()).collect::<BTreeSet<_>>(), skipped);
             answers.push(dated.into_iter().map(|(_, message)| message.name.to_string()).collect::<Vec<_>>());
         });
         assert_eq!(answers[0], answers[1], "both states answer alike");

@@ -216,10 +216,10 @@ impl ViewRead {
         })
     }
 
-    /// `held`, a resource of `kind`, laid out as its kind's rows, its documents named and not read:
-    /// how a reader of no one kind reads a record.
+    /// `held`, a resource of `kind`, laid out as its kind's rows with the documents they
+    /// name, which are read from the log: how a reader of no one kind reads a record.
     pub fn rows(&self, _kind: KindCode, held: impl Borrow<Held>) -> Result<Rows, StoreError> {
-        Ok(self.moment().bare_rows(&held.borrow().packed))
+        self.moment().rows(&held.borrow().packed)
     }
 
     /// Each home's watermark as read: the position these reads hold the log through.

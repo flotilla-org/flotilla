@@ -140,11 +140,6 @@ impl Moment {
         Ok(here.filter_map(|record| Some((record, self.packed(kind, record.name, record.home)?))).collect())
     }
 
-    /// The rows of `record`, its documents named and not read.
-    pub fn bare_rows(&self, record: &Packed) -> Rows {
-        record.placed.flat.open()
-    }
-
     /// The rows of `record`, with the documents they name.
     pub fn rows(&self, record: &Packed) -> Result<Rows, StoreError> {
         self.view().rows(&record.placed)

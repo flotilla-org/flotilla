@@ -265,6 +265,15 @@ async fn whole_record_costs() {
     measure("a seat's last delivered message", n, || {
         inboxes.iter().filter(|inbox| messages.newest_delivered(inbox).expect("read").is_some()).count()
     });
+    let views = flotilla_engine_store::views::Views::of(&busy.service().store()).expect("views");
+    for (what, kind) in [("every convoy, as its table lays it out", "Convoy"), ("every message, as its table lays it out", "Message")] {
+        let code = views.kinds().iter().find(|set| set.kind == kind).expect("a kind").code;
+        measure(what, 1, || {
+            let read = views.read().expect("the views");
+            let records = read.every_held(code).map(|(_, _, held)| read.rows(code, held).expect("read").tables.len());
+            records.count()
+        });
+    }
     let aboard = std::collections::BTreeSet::from([("vessel".to_owned(), "busy".to_owned())]);
     measure("a crew's newest session", n, || {
         let of = asked.iter().map(|(name, home)| messages.newest_session(&ConvoyId::new(name.as_str(), *home), "coder", &aboard));

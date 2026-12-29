@@ -144,15 +144,17 @@ pub(crate) fn inboxes_of(read: &impl EngineRead, session: &Record<AgentSessionSp
 /// A message waiting, with when it was sent.
 type Dated = (CreatedAt, MessageRef);
 
-/// The messages pending at every home in `inboxes` for `crew`, which `home` reads, but those `held`:
-/// each with when it was sent, in that order, a home's own in the order it admitted them.
+/// The messages pending at every home in `inboxes` for `crew`, which `own` reads: each with when it
+/// was sent, in that order, a home's own in the order it admitted them. Those `held` are apart, by
+/// name alone.
 pub fn pending_for(
     read: &impl EngineRead,
     own: &str,
     inboxes: &BTreeSet<Address>,
     crew: &[CrewSession],
     held: &BTreeSet<String>,
-) -> Result<Vec<Dated>, ReadError> {
+) -> Result<(Vec<Dated>, Vec<MessageRef>), ReadError> {
+    let mut typed = Vec::new();
     let first = crew.first().map(|session| session.created_at);
     let mut pending = Vec::new();
     for inbox in inboxes {
@@ -162,6 +164,7 @@ pub fn pending_for(
             let message = message?;
             let home = message.home();
             if held.contains(message.name()) {
+                typed.push(MessageRef::new(message.name(), home));
                 continue;
             }
             // One that cannot be read waits for a build that can; those after it are given.
@@ -191,7 +194,7 @@ pub fn pending_for(
         })
         .collect();
     dated.sort_by_key(|(at, _)| *at);
-    Ok(dated)
+    Ok((dated, typed))
 }
 
 /// Those of `pending` that no session has received, each read whole; one that cannot be waits for a
@@ -275,23 +278,13 @@ impl MessagePrimitives {
         if others.iter().any(|session| session.created_at > began) {
             return Ok(due);
         }
-        let pending = pending_for(&read.in_place(), &self.home, inboxes, &crew, held).map_err(unread)?;
+        let (pending, typed) = pending_for(&read.in_place(), &self.home, inboxes, &crew, held).map_err(unread)?;
+        due.held = typed;
         let (service, receipts, views) = (Arc::clone(&self.service), self.receipts.clone(), read.clone());
         // SQLite reads: off the async workers.
         let mut waiting = tokio::task::spawn_blocking(carry(move || unreceived(&views, &service, &receipts, pending)))
             .await
             .map_err(|error| error.to_string())??;
-        if !held.is_empty() {
-            let state = read.in_place();
-            for inbox in inboxes {
-                for message in state.walk(MessageSpec::by_inbox(inbox, &MessageLabel::Pending)).map_err(unread)? {
-                    let message = message.map_err(unread)?;
-                    if held.contains(message.name()) {
-                        due.held.push(MessageRef::new(message.name(), message.home()));
-                    }
-                }
-            }
-        }
         if !others.is_empty() {
             let ready = |at: CreatedAt, home: &str| home == self.home && at > began;
             if self.settling(others.iter().copied()) {
@@ -342,7 +335,7 @@ impl MessagePrimitives {
 
     /// The messages waiting at every home in `inboxes` for `crew`, in the order they were sent.
     fn waiting_at(&self, read: &ViewRead, inboxes: &BTreeSet<Address>, crew: &[CrewSession]) -> Result<Vec<(CreatedAt, Waiting)>, String> {
-        let pending = pending_for(&read.in_place(), &self.home, inboxes, crew, &BTreeSet::new()).map_err(|error| error.to_string())?;
+        let (pending, _) = pending_for(&read.in_place(), &self.home, inboxes, crew, &BTreeSet::new()).map_err(|error| error.to_string())?;
         unreceived(read, &self.service, &self.receipts, pending)
     }
 
