@@ -551,6 +551,8 @@ impl<S: Store> Keeper<S> {
         at: &str,
     ) -> Result<Unsigned, Refusal> {
         let roster = self.rosters.get(fleet).ok_or(Refusal::NotHeld)?;
+        // Before saying what else to choose: no choice helps a device that can't sign.
+        roster.check_listed(by)?;
         let list = self.lists.get(person).ok_or(Refusal::NotHeld)?;
         let paths = list.paths();
         let path = match &choices.recovery {
@@ -573,8 +575,6 @@ impl<S: Store> Keeper<S> {
             });
             disputed.map_or(Refusal::NotThere, Refusal::WhichRecovery)
         })?;
-        // Before saying what else to choose: no choice helps a device that can't sign.
-        roster.check_listed(by)?;
         let start = path.last().expect("a first change").place;
         let present = list.devices(start, None).present;
         let passed_over = DeviceList::passed_over(path);

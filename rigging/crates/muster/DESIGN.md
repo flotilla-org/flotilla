@@ -382,12 +382,14 @@ differ.) Five things follow:
   with the removal and keep reporting it. A fleet that has removed its first person should start a
   new roster before it takes in new keepers.
 - If a lost device of the first person's removes them, and someone it added settles that this
-  stands, those two can't close it between them, even once they agree. A newcomer shows neither in
-  the fleet, and reports it. Whoever closes it has to be someone another device had added before
-  that, and it is best closed by ending the adding too, then adding them again. If the adding is
-  kept, replacing that other device opens the question again for everyone. Then only someone else
-  can close it whom a device still listed had added before the loss, and if there is nobody, the
-  fleet starts a new roster.
+  stands, those two can't close it between them, even once they agree. It is reported throughout,
+  but once the first person has settled, a newcomer shows neither in the fleet. Whoever closes it
+  has to be someone whose place, from before the loss, rests on devices still listed. If there is
+  nobody, the fleet starts a new roster. It is best closed by ending the adding too, then adding
+  them again from a device that stays. Replacing the device that the closer's place rests on opens
+  the question again either way. If the adding was ended, the first person's own `Settle` closes it.
+  If it was kept, theirs doesn't, and a newcomer then shows nobody: it again takes someone else
+  whose place holds from before the loss.
 
 **A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
 shows it back, and only for what it does after that. The device can write that `Settle` itself: it

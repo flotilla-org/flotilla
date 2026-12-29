@@ -375,7 +375,8 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
     while !keepers.iter().all(settled) && rounds < 6 {
         rounds += 1;
         for at in 0..keepers.len() {
-            let settlements = world.settle(&keepers[at], rounds == 3 && at == 0);
+            let first = keepers.iter().position(|keeper| !settled(keeper));
+            let settlements = world.settle(&keepers[at], rounds == 3 && first == Some(at));
             for keeper in &mut keepers {
                 keeper.receive(settlements.clone()).expect("memory");
             }

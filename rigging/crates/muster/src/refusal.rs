@@ -94,10 +94,11 @@ pub enum Refusal {
     /// without that: because it follows some of it, or because an earlier settlement that does was
     /// made without it. Either can be tried, though something else may still be in the way.
     ///
-    /// With `kept` empty, `left_out` stands between it and a settlement for the other side, which
-    /// would leave the dispute open. Naming it to be kept or to be ended does, though the dispute can
-    /// then take a second settlement.
-    #[error("it can't be made without some of what it was to leave out: keep that, or end it and what needs it")]
+    /// With `kept` empty, there are two ways it can be. The settlement can need `left_out` to count,
+    /// or to follow an earlier one, and then only keeping it helps. Or `left_out` stands between it and
+    /// a settlement for the other side, which would leave the dispute open. Then ending it does as
+    /// well, though the dispute can take a second settlement.
+    #[error("it can't be made without some of what it was to leave out: keep that, or end what needs it if that is named")]
     KeepsAlso { left_out: Vec<ChangeId>, kept: Vec<ChangeId> },
     /// These would stand or end otherwise than was asked, or than they do now. They can be named to
     /// be kept or ended.

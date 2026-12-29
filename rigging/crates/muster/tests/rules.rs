@@ -1563,22 +1563,26 @@ mod flows {
         }
     }
 
-    /// tim closed it, by the word of anna's first device. When she replaces that, it is open again. sam
-    /// can close it if the laptop added him before the loss, and anna if james's adding was ended and
-    /// he was added again.
+    /// tim closed it, by the word of anna's first device. When she replaces that, it is open again. Who
+    /// can then close it alone is someone whose place holds from before the loss, or anna if james's
+    /// adding was ended and he was added again.
     #[test]
     fn replacing_the_first_persons_device_can_reopen_what_a_lost_one_did() {
-        for way in ["sam since", "sam before", "added again"] {
+        for way in ["sam since", "sam before", "kim before, by sam", "added again"] {
             let mut keeper = common::keeper();
             let anna = person(&mut keeper, "anna");
             for device in ["tablet", "laptop"] {
                 add_device(&mut keeper, &anna, "anna", device);
             }
             let lab = fleet(&mut keeper, "lab", &anna, "anna", "anna");
-            let (james, tim, sam) = (person(&mut keeper, "studio"), person(&mut keeper, "tim"), person(&mut keeper, "sam"));
+            let (james, tim) = (person(&mut keeper, "studio"), person(&mut keeper, "tim"));
+            let (sam, kim) = (person(&mut keeper, "sam"), person(&mut keeper, "kim"));
             add_person(&mut keeper, &lab, (&anna, "anna"), (&tim, "tim"), "tim");
-            if way == "sam before" {
+            if way.contains("before") {
                 add_person(&mut keeper, &lab, (&anna, "laptop"), (&sam, "sam"), "sam");
+            }
+            if way.starts_with("kim") {
+                add_person(&mut keeper, &lab, (&sam, "sam"), (&kim, "kim"), "kim");
             }
             let added = add_person(&mut keeper, &lab, (&anna, "tablet"), (&james, "studio"), "james");
             let gone = remove_device(&mut keeper, &anna, "anna", "tablet");
@@ -1601,8 +1605,15 @@ mod flows {
             }
             remove_device(&mut keeper, &anna, "laptop", "anna");
             assert!(keeper.unsettled(&lab).next().is_some());
-            for by in [(&anna, "laptop"), (&tim, "tim"), (&james, "studio"), (&sam, "sam"), (&anna, "laptop")] {
-                if let Ok(settled) = settlement(&keeper, &lab, by, &anna, None, &[]) {
+            let everyone = [(&anna, "laptop"), (&tim, "tim"), (&james, "studio"), (&sam, "sam"), (&anna, "laptop")];
+            let settling = match way {
+                "sam before" => &everyone[3..4],
+                "kim before, by sam" => &[(&kim, "kim")],
+                "added again" => &everyone[..1],
+                _ => &everyone,
+            };
+            for by in settling {
+                if let Ok(settled) = settlement(&keeper, &lab, *by, &anna, None, &[]) {
                     keep(&mut keeper, settled);
                 }
             }
