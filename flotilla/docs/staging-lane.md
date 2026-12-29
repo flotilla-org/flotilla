@@ -101,7 +101,7 @@ log says what each build removed and how much that was.
 
 One build uses a work directory at a time. A second one, such as a build by hand during a pass,
 waits for the first before it removes or changes anything, and so does a build whose predecessor
-was killed and left its container running. It gives up after two hours.
+was killed and left its container running.
 
 ## The driver
 

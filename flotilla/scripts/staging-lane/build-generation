@@ -18,7 +18,7 @@
 # --work holds a bare clone (repo.git), the orchestration tree (orch/), the build (cand/, with its
 # toolchains in cand/.fleet-cache), Buck's
 # action cache kept between builds (buck2-cache/) and the staged packages (packages/<generation>/).
-# One build uses a work directory at a time: a second waits, up to two hours, for the first.
+# One build uses a work directory at a time: a second waits for the first.
 # --min-free (default 40): with less than this free on the work directory's disk, the build first
 # removes buck-out, which grows with every build. The action cache stays, so the build takes from it
 # what it holds. --keep-packages (default 5): after the build, only this many of the newest packages
@@ -72,14 +72,14 @@ command -v docker >/dev/null || die "docker is required: the build runs in the l
 exec 9>"$work/lock"
 if ! flock -n 9; then
   echo "build-generation: waiting for another build in $work"
-  flock -w 7200 9 || die "another build has held $work for two hours"
+  flock 9
 fi
 containers=$(docker ps -q --filter "volume=$work") || die "cannot ask Docker for builds in $work"
 if [[ -n $containers ]]; then
   echo "build-generation: waiting for a build container left running in $work"
   # shellcheck disable=SC2086
-  timeout 7200 docker wait $containers >/dev/null || [[ -z $(docker ps -q --filter "volume=$work") ]] \
-    || die "a build container has held $work for two hours: $containers"
+  docker wait $containers >/dev/null || [[ -z $(docker ps -q --filter "volume=$work") ]] \
+    || die "cannot wait for the build container in $work: $containers"
 fi
 
 started=$(date +%s)
