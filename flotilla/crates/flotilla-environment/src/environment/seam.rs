@@ -90,4 +90,11 @@ pub trait EnvironmentDetection: Send + Sync {
         args: &[&str],
         scratch: &std::path::Path,
     ) -> Result<flotilla_provider_runtime::CommandOutput, String>;
+
+    /// Makes this instance's detections from now on those of `owner`, the host whose daemon this
+    /// is, and removes what `owner`'s detections in an earlier run of its daemon left behind. What
+    /// another host's left is untouched. Once it has succeeded, asking again does nothing.
+    async fn clear_earlier_runs(&self, _owner: &str) -> Result<(), String> {
+        Ok(())
+    }
 }

@@ -122,6 +122,9 @@ pub enum Fact {
     /// Crews running on a host have conversations their host is not saving. One fact a host, for
     /// every crew and cause there: the reason names them.
     ConversationsUnsaved { host: String },
+    /// A crew's vessel was lost before the end of its conversation was saved. Nothing brings it
+    /// back, so it stands until a person acknowledges it.
+    ConversationEndLost { convoy: String, role: String },
 }
 
 impl Fact {
@@ -132,7 +135,7 @@ impl Fact {
             Fact::CredentialRefresh { .. } | Fact::AccountLimit { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
             Fact::Stalled { .. } | Fact::VesselFailed { .. } => Sender::StallJudge,
-            Fact::AgentUnreachable { .. } | Fact::ConversationsUnsaved { .. } => Sender::Vessels,
+            Fact::AgentUnreachable { .. } | Fact::ConversationsUnsaved { .. } | Fact::ConversationEndLost { .. } => Sender::Vessels,
         }
     }
 
@@ -153,7 +156,8 @@ impl Fact {
             Fact::Stalled { convoy, role: None, .. } => Subject::convoy(convoy.clone()),
             Fact::DeliveryHeld { convoy, role, .. }
             | Fact::Stalled { convoy, role: Some(role), .. }
-            | Fact::AccountLimit { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
+            | Fact::AccountLimit { convoy, role }
+            | Fact::ConversationEndLost { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
             Fact::ConversationsUnsaved { host } => Subject::Host { host: host.clone() },
         }
     }
@@ -170,6 +174,7 @@ impl Fact {
             | Fact::DeliveryHeld { convoy, .. }
             | Fact::Stalled { convoy, .. }
             | Fact::AccountLimit { convoy, .. }
+            | Fact::ConversationEndLost { convoy, .. }
             | Fact::VesselFailed { convoy, .. }
             | Fact::AgentUnreachable { convoy, .. } => Some(convoy),
             Fact::Refused { .. } | Fact::ConversationsUnsaved { .. } => None,

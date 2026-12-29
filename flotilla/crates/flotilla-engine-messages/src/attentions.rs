@@ -351,6 +351,9 @@ impl MessagePrimitives {
             Fact::AccountLimit { role, .. } => {
                 Cause::AccountLimit { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
+            Fact::ConversationEndLost { role, .. } => {
+                Cause::ConversationEndLost { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+            }
         };
         Ok((cause, inbox))
     }
