@@ -735,6 +735,55 @@ mod flows {
         assert_eq!(keeper.unsettled(&lab).count(), 0);
     }
 
+    /// This keeper had the thief's recovery first, and then james's word that it is the wrong one.
+    #[test]
+    fn a_settled_dispute_isnt_undone_by_the_side_that_lost() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let sam = person(&mut keeper, "sam");
+        let sam_in = add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+        let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        let real = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        keep(&mut keeper, stolen.clone());
+        let real = keep(&mut keeper, real);
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&real));
+        assert_eq!(keeper.unsettled(&lab).count(), 0);
+        for (out, of) in [(&james, &joined), (&sam, &sam_in)] {
+            let remove = RosterAction::RemovePerson { person: out.clone() };
+            keep(&mut keeper, raw_roster(&lab, &[of], &robert, "thief", remove));
+            assert_eq!(fleet_labels(&keeper, &lab, &robert), ["laptop"]);
+            assert!(keeper.member(&lab, &james).is_some() && keeper.member(&lab, &sam).is_some());
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+        }
+    }
+
+    /// Nobody had settled anything yet, so nothing says when the phone signed this.
+    #[test]
+    fn a_device_approved_again_before_anyone_settled_vouches_for_nothing() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let rename = RosterAction::RenamePerson { person: james.clone(), name: name("jim") };
+        let honest = roster_change(&keeper, &lab, &robert, "phone", rename).expect("a draft");
+        let honest = keep(&mut keeper, honest);
+        remove_device(&mut keeper, &robert, "kiwi", "phone");
+        let mallory = person(&mut keeper, "mallory");
+        let add = RosterAction::AddPerson { offer: person_offer(&lab, &mallory, "mal", "mallory") };
+        let thiefs = keep(&mut keeper, raw_roster(&lab, &[&joined], &robert, "phone", add));
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+        for keeper in [&keeper, &late] {
+            assert_eq!(keeper.member(&lab, &mallory), None);
+            assert!(keeper.unsettled(&lab).next().is_some());
+        }
+        settle(&mut keeper, &lab, (&robert, "phone"), &robert, None);
+        sync(&keeper, &mut late, &lab);
+        for keeper in [&keeper, &late] {
+            assert_eq!(standing(keeper, &lab, &thiefs), Standing::Ended);
+            assert_eq!(standing(keeper, &lab, &honest), Standing::Counts);
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+        }
+    }
+
     /// Whoever settles james's list doesn't have to keep his joining for him: he has said so.
     #[test]
     fn someones_own_agreement_is_in_nobodys_way() {

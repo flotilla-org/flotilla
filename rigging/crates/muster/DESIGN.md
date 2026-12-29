@@ -361,7 +361,9 @@ phone did before anyone knew. An adding by one person's lost device, agreed to b
 
 **What is unsettled is whatever rests on what came first.** A keeper works its answer out twice, once
 without going by what came first, and reports what differs. So keepers that have the same changes and
-report nothing agree. Two things follow:
+report nothing agree on the fleet: who is in it, their names and devices, and what counts. (A disputed
+list of someone no longer in the fleet isn't reported, so which of their keys `who` still knows can
+differ.) Two things follow:
 
 - A `Settle` closes a question only if a newcomer could believe whoever made it. If the lost device is
   what added James, his `Settle` about it counts where he was already in, but stays reported until
@@ -370,9 +372,10 @@ report nothing agree. Two things follow:
   nothing in the record shows which is right. Each keeper goes by its side and keeps reporting it.
   People have to agree which it is, or start a new roster.
 
-**A device approved again** speaks in a fleet once a `Settle` there shows it back on the list, and only
-for what it does after that. The device can write that `Settle` itself: it names the new approval, so
-nobody could have written it before. What the device signed while it was gone stays out.
+**A device approved again**, after a time off its person's list, speaks in a fleet once a `Settle` there
+shows it back, and only for what it does after that. The device can write that `Settle` itself: it
+covers the new approval, so nobody could have written it before. What the device signed while it was
+gone stays out.
 
 **Whoever is removed can't settle that away.** A removed member could settle the list of whoever
 removed them as if the removal had come from a lost device. So a keeper first works out which removals
@@ -382,8 +385,10 @@ stand on nothing said by anyone removed at the same time, and then doesn't count
 **A newcomer has no "first".** A keeper that gets everything at once needs the `Settle` for either
 case. One knot remains, in a dispute: if the lost devices are also what added the person settling it,
 their standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, but
-never one by someone whom only a disputed `Recover` could have added, or whom someone else removed at
-the same time. If it can't tell which to believe, it shows no devices for that person, or the ones it
+never one by someone whom only a disputed `Recover` could have added, or whom anyone else removed at
+the same time, even with a lost device whose removal wouldn't count. It can't tell that from a real
+removal. So whoever has a lost device, once its person's code has been used twice, can keep newcomers
+from the answer by removing everyone that device added, and the fleet then starts a new roster. If it can't tell which to believe, it shows no devices for that person, or the ones it
 can believe, and reports the dispute. A thief who has both the old words and a lost device can still
 mislead a newcomer until an honest `Settle` reaches it. Where the lost device was only removed, and
 no code used twice, a newcomer believes nobody whom it added until someone else settles.

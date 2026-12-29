@@ -175,6 +175,50 @@ impl DeviceList {
         seen.iter().any(|add| self.graph.nodes[*add].what.adds(key) && removals.iter().all(|removal| self.graph.follows(*add, *removal)))
     }
 
+    /// Of the devices listed from `start`, those that were gone for a time: each with every approval
+    /// that brought it back.
+    pub fn back_again(&self, start: usize, within: Option<&Places>, devices: &Devices) -> BTreeMap<Key, Places> {
+        let nodes = &self.graph.nodes;
+        // A recovery that lists what was listed until then brings nothing back.
+        let before = (0..start).rev().find(|at| self.graph.follows(start, *at) && nodes[*at].what.code().is_some());
+        let until = &nodes[start].past;
+        let before = before.map(|before| {
+            let devices = self.devices(before, Some(until));
+            let again = self.back_again(before, Some(until), &devices);
+            (devices, again)
+        });
+        let mut back = BTreeMap::new();
+        for key in devices.present.keys() {
+            let adds: Vec<_> = (0..nodes.len()).filter(|add| nodes[*add].what.adds(key)).collect();
+            if adds.len() < 2 {
+                continue;
+            }
+            let removals: Vec<_> = devices.counted.iter().filter(|place| nodes[*place].what.removes() == Some(key)).collect();
+            let within = |place: &usize| within.is_none_or(|within| within.contains(*place));
+            let mut again = Places::default();
+            let from_start = nodes[start].what.adds(key) && removals.is_empty();
+            if from_start
+                && let Some((listed, earlier)) = &before
+                && listed.present.contains_key(key)
+            {
+                again = earlier.get(key).cloned().unwrap_or_default();
+            } else if from_start {
+                if adds.iter().any(|add| self.graph.follows(start, *add)) {
+                    again.insert(start);
+                }
+            } else {
+                let approvals = adds.iter().copied().filter(|add| within(add) && devices.counted.contains(*add));
+                let approved = approvals.filter(|place| removals.iter().all(|removal| self.graph.follows(*place, *removal)));
+                let approved = approved.filter(|place| adds.iter().any(|add| self.graph.follows(*place, *add)));
+                again = approved.collect();
+            }
+            if again.iter().next().is_some() {
+                back.insert(key.clone(), again);
+            }
+        }
+        back
+    }
+
     /// The list from the start at `start`, by the rules for changes made at the same time.
     pub fn devices(&self, start: usize, within: Option<&Places>) -> Devices {
         let places: Vec<_> = self.starting_at(start, within).collect();
