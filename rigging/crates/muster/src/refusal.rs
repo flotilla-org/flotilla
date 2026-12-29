@@ -96,6 +96,8 @@ pub enum Refusal {
     /// still be in the way; `kept` is empty if only `left_out` can.
     #[error("what it keeps can't stand without changes it was to leave out: keep those too, or end what needs them")]
     KeepsAlso { left_out: Vec<ChangeId>, kept: Vec<ChangeId> },
+    /// These would stand or end otherwise than was asked, or than they do now. They can be named to
+    /// be kept or ended.
     #[error("it would not leave the changes it is about as asked")]
     SettlesOtherwise(Vec<ChangeId>),
     #[error("the person's recovery is disputed: say which one to settle on")]

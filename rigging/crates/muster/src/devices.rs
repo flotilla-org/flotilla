@@ -376,9 +376,9 @@ impl DeviceList {
         self.graph.heads(needed, devices.counted.iter())
     }
 
-    /// The recoveries passed over on the way along `path`.
-    pub fn passed_over(path: &[Start]) -> Vec<usize> {
-        path.iter().flat_map(|start| start.rivals.iter().copied().filter(|rival| *rival != start.place)).collect()
+    /// The recoveries passed over at each of `starts`.
+    pub fn passed_over<'a>(starts: impl IntoIterator<Item = &'a Start>) -> Vec<usize> {
+        starts.into_iter().flat_map(|start| start.rivals.iter().copied().filter(|rival| *rival != start.place)).collect()
     }
 
     /// Whether the device with this key was only ever added by one of `recoveries`, or after it.

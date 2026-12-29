@@ -1175,6 +1175,81 @@ mod flows {
         }
     }
 
+    /// james kept what the side that lost had done. Settling something else, or the same again once it
+    /// is in doubt, mustn't end that.
+    #[test]
+    fn what_was_kept_stays_when_a_dispute_is_open_again() {
+        for case in ["another, one side", "another, other side", "another, none chosen", "again", "again, chosen"] {
+            let mut keeper = common::keeper();
+            let robert = person(&mut keeper, "kiwi");
+            let lab = fleet(&mut keeper, "lab", &robert, "robert", "kiwi");
+            let (james, tim, sam) = (person(&mut keeper, "studio"), person(&mut keeper, "tim"), person(&mut keeper, "sam"));
+            let joined = add_person(&mut keeper, &lab, (&robert, "kiwi"), (&james, "studio"), "james");
+            add_person(&mut keeper, &lab, (&james, "studio"), (&tim, "tim"), "tim");
+            let mut other = common::keeper();
+            other.receive(everything(&keeper)).expect("memory");
+            let laptops = recover(&keeper, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+            let tablets = recover(&other, &robert, "kiwi code", "third", &["tablet"]).expect("a draft");
+            keep(&mut other, tablets);
+            let sams = add_person(&mut other, &lab, (&robert, "tablet"), (&sam, "sam"), "sam");
+            let laptops = keep(&mut keeper, laptops);
+            keeper.receive(everything(&other)).expect("memory");
+            settle_keeping(&mut keeper, &lab, (&james, "studio"), &robert, Some(&laptops), &[sams]);
+            assert!(keeper.member(&lab, &sam).is_some());
+            assert_eq!(keeper.unsettled(&lab).count(), 0);
+            if case.starts_with("another") {
+                let one = recover(&keeper, &robert, "second", "fourth", &["desk"]).expect("a draft");
+                let two = recover(&keeper, &robert, "second", "fifth", &["shed"]).expect("a draft");
+                let (one, two) = (keep(&mut keeper, one), keep(&mut keeper, two));
+                assert!(keeper.unsettled(&lab).next().is_some());
+                let recovery = match case {
+                    "another, one side" => Some(&one),
+                    "another, other side" => Some(&two),
+                    _ => None,
+                };
+                settle(&mut keeper, &lab, (&james, "studio"), &robert, recovery);
+            } else {
+                let remove = RosterAction::RemovePerson { person: james.clone() };
+                keep(&mut keeper, raw_roster(&lab, &[&joined], &robert, "kiwi", remove));
+                assert!(keeper.unsettled(&lab).next().is_some());
+                let recovery = (case == "again, chosen").then_some(&laptops);
+                settle(&mut keeper, &lab, (&tim, "tim"), &robert, recovery);
+            }
+            let mut late = common::keeper();
+            late.receive(everything(&keeper)).expect("memory");
+            assert!(keeper.member(&lab, &sam).is_some(), "{case}");
+            assert!(late.member(&lab, &sam).is_some(), "{case}");
+        }
+    }
+
+    /// james's adding and his settlement stand by each other, until anna's makes his needless.
+    #[test]
+    fn a_settlement_that_makes_another_needless_ends_nothing_unasked() {
+        let mut keeper = common::keeper();
+        let anna = person(&mut keeper, "anna");
+        let lab = fleet(&mut keeper, "lab", &anna, "anna", "anna");
+        let (robert, james) = (person(&mut keeper, "kiwi"), person(&mut keeper, "studio"));
+        add_device(&mut keeper, &robert, "kiwi", "phone");
+        add_person(&mut keeper, &lab, (&anna, "anna"), (&robert, "kiwi"), "robert");
+        let mut other = common::keeper();
+        other.receive(everything(&keeper)).expect("memory");
+        add_person(&mut keeper, &lab, (&robert, "phone"), (&james, "studio"), "james");
+        remove_device(&mut other, &robert, "kiwi", "phone");
+        let phones = recover(&other, &robert, "kiwi code", "second", &["phone"]).expect("a draft");
+        let thiefs = recover(&other, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
+        let phones = keep(&mut other, phones);
+        settle(&mut other, &lab, (&robert, "phone"), &robert, None);
+        keep(&mut other, thiefs);
+        keeper.receive(everything(&other)).expect("memory");
+        settle(&mut keeper, &lab, (&james, "studio"), &robert, Some(&phones));
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+        assert!(late.member(&lab, &james).is_some());
+        settle(&mut late, &lab, (&anna, "anna"), &robert, None);
+        assert!(late.member(&lab, &james).is_some());
+        assert_eq!(late.unsettled(&lab).count(), 0);
+    }
+
     /// It was never off the list, so there is nothing to settle.
     #[test]
     fn approving_a_device_twice_changes_nothing() {

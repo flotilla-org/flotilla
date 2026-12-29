@@ -161,6 +161,8 @@ pub(crate) struct View {
     /// Where each person's list starts, as this fleet has it, and their devices from there; none
     /// while neither recovery of a dispute can be chosen. Someone gone from the fleet has them too.
     pub starts: BTreeMap<PersonId, (usize, BTreeMap<Key, Device>)>,
+    /// The recoveries each person's list went by here because someone settled on them.
+    settled_on: BTreeSet<(PersonId, usize)>,
     /// Changes by devices on their person's list.
     by_listed: Places,
     /// People brought in with the word of a device on their list.
@@ -375,6 +377,11 @@ impl Roster {
         self.graph.heads(known().filter(|place| needs(*place)), known()).ok_or(Refusal::TooMuchToFollow)
     }
 
+    /// Whether someone settled on the recovery at `start` in this person's list, and that stands.
+    pub fn settled_on(&self, person: &PersonId, start: usize) -> bool {
+        self.view.settled_on.contains(&(person.clone(), start))
+    }
+
     fn undecided(&self, place: usize) -> bool {
         self.graph.nodes[place].what.settles().is_some() && self.view.might.contains(place) && self.view.standing[place] != Standing::Counts
     }
@@ -407,7 +414,9 @@ impl Roster {
         // Whether it stands only on what came before the device went, or came back.
         let relies = |signers: &[Author], place: usize| {
             let before = |who: &Author| present(&who.device) && self.view.from_before.contains(&(place, who.clone()));
-            signers.iter().any(|who| gone(&who.device) || lost(&who.device, false) || before(who))
+            // What some settlement left out can be back by one that this makes needless.
+            let left_out = !signers.is_empty() && ever_left_out_by(place).next().is_some();
+            left_out || signers.iter().any(|who| gone(&who.device) || lost(&who.device, false) || before(who))
         };
         for (place, node) in graph.nodes.iter().enumerate().skip(1) {
             let signers = [Some(node.what.author().clone()), node.what.agreed()].into_iter().flatten().filter(|who| who.person == *person);
@@ -527,7 +536,16 @@ impl Roster {
         let otherwise: Vec<_> = settling
             .into_iter()
             .flat_map(|settling| {
-                let ended = settling.with.iter().filter(|place| counts(self, *place) && !counts(&after, *place));
+                // Nothing the person said that counted ends without whoever settles asking for it.
+                let about = after.graph.nodes.last().expect("the draft").what.settles().map(|(person, _)| person);
+                let theirs = |place: &usize| {
+                    let what = &self.graph.nodes[*place].what;
+                    settling.with.contains(*place)
+                        || !settling.without.contains(*place)
+                            && [Some(what.author().clone()), what.agreed()].into_iter().flatten().any(|who| Some(&who.person) == about)
+                };
+                let ended = (0..self.graph.nodes.len()).filter(theirs).filter(|place| counts(self, *place) && !counts(&after, *place));
+                let ended = ended.collect::<Vec<_>>().into_iter();
                 ended.chain(settling.without.iter().filter(|place| !settling.may_count.contains(*place) && counts(&after, *place)))
             })
             .map(|place| self.graph.nodes[place].id.clone())
@@ -1089,6 +1107,11 @@ impl<'a> Rules<'a> {
             if let Some(path) = path {
                 let start = path.starts.last().expect("a first change").place;
                 view.starts.insert((*person).clone(), (start, path.present.clone()));
+                for start in path.starts.iter().filter(|start| start.rivals.len() > 1) {
+                    if self.picks(person, start).any(|(place, picked)| picked == start.place && counts.contains(place)) {
+                        view.settled_on.insert(((*person).clone(), start.place));
+                    }
+                }
             }
             // Those that no settlement decides, here or anywhere: all of them if there is no way through.
             let elsewhere = of.paths.iter().find(|path| anywhere.on_path(person, path, &counts_anywhere, &might_anywhere));
