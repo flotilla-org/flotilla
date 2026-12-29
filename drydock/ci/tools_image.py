@@ -91,6 +91,9 @@ def build_program(tree, name, out):
     subprocess.run(["buck2/fetch-tools.sh"], cwd=tree, check=True)
     subprocess.run([".tools/bin/buck2", "build", "--materializations", "all", "-c", "flotilla.release=true", "-c", "flotilla.incremental=false",
                     f"//drydock:{name}-static", "--out", str(out)], cwd=tree, check=True)
+    # Every vessel holds these: debug information adds 4 MB to each copy of the agent (#5791).
+    if ".debug_" in subprocess.check_output(["readelf", "--section-headers", "--wide", str(out)], text=True):
+        raise RuntimeError(f"{name} carries debug information")
 
 
 def build_programs(tree, context):
