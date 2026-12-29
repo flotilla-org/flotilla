@@ -151,6 +151,8 @@ members = [
 ]
 exclude = [
     "flotilla/crates/flotilla-manifest/fixtures/generator",
+    # Only its DESIGN.md so far (flotilla-org/rigging#115); remove this line with its first Cargo.toml.
+    "rigging/crates/muster",
 ]
 
 [workspace.dependencies]
