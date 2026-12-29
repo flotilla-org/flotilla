@@ -9,9 +9,13 @@ use flotilla_engine_store::{
     store::StoreError,
     stream::{CommitListener, Committed, Frame, Service},
 };
-use flotilla_schema::Timestamp;
+use flotilla_schema::{
+    reads::{carry, operation},
+    Timestamp,
+};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, Semaphore};
+use tracing::Instrument;
 
 pub(super) struct Rounds {
     workers: Arc<Semaphore>,
@@ -41,7 +45,7 @@ impl Rounds {
     pub(super) fn open(&self, service: Arc<Service>, after: Option<u64>, now: Now) -> Result<mpsc::Receiver<Vec<u8>>, String> {
         let permit = Arc::clone(&self.workers).try_acquire_owned().map_err(|_| "change-stream workers busy")?;
         let (tx, rx) = mpsc::channel(2);
-        tokio::spawn(async move {
+        let serving = async move {
             let failed = |message: String| Frame::Failure { message }.encode().map_err(|error| error.to_string());
             // A request that leaves while the round is held ends it.
             let held = tokio::select! {
@@ -55,12 +59,12 @@ impl Rounds {
                 return;
             }
             let (frames, mut incoming) = mpsc::channel(2);
-            let worker = tokio::task::spawn_blocking(move || {
+            let worker = tokio::task::spawn_blocking(carry(move || {
                 let _permit = permit;
                 service.serve(after, now(), |bytes| {
                     frames.blocking_send(bytes.to_vec()).map_err(|_| StoreError::Stream("change-stream request closed".into()))
                 })
-            });
+            }));
             while let Some(frame) = incoming.recv().await {
                 if !matches!(tokio::time::timeout(DEADLINE, tx.send(frame)).await, Ok(Ok(()))) {
                     return;
@@ -71,7 +75,8 @@ impl Rounds {
                     let _ = tokio::time::timeout(DEADLINE, tx.send(frame)).await;
                 }
             }
-        });
+        };
+        tokio::spawn(serving.instrument(operation("change stream")));
         Ok(rx)
     }
 }

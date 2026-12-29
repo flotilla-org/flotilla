@@ -108,6 +108,8 @@ flotilla-drydock = {workspace = true}
 libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
+flotilla-cli = {workspace = true}
+rigging-alloc = {workspace = true}
 flotilla-relay-store-testkit = {workspace = true}
 binnacle-described = {workspace = true}
 flotilla-log-testkit = {workspace = true}
