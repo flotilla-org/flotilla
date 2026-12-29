@@ -20,7 +20,7 @@ use flotilla_schema::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::sql::KindSql;
+use crate::{effect::held, sql::KindSql};
 
 /// What a snapshot held that this build does not declare, per log: kept and written back.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,11 +233,12 @@ impl Codec {
                 };
                 for row in table_rows {
                     let (key, values) = row.split_at(table.key.len());
-                    let key: Vec<Value> = plan.key.iter().map(|at| key[*at].clone()).collect();
+                    let key: Vec<Value> =
+                        sql.tables[plan.table].columns.iter().zip(&plan.key).map(|(column, at)| held(column, &key[*at])).collect();
                     let mut data = Vec::with_capacity(plan.columns.len());
                     for (column, at) in sql.tables[plan.table].data().iter().zip(&plan.columns) {
                         data.push(match at {
-                            Some(at) => values[*at].clone(),
+                            Some(at) => held(column, &values[*at]),
                             None => match column.default() {
                                 Some(default) => Value::Int(default),
                                 None if column.nullable => Value::Null,

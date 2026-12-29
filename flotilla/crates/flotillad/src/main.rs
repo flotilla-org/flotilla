@@ -21,12 +21,16 @@ mod validate;
 
 #[cfg(unix)]
 mod unix {
-    use std::{io::Write, path::PathBuf};
+    use std::{
+        io::Write,
+        path::{Path, PathBuf},
+    };
 
     use clap::Parser;
     use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
     use flotilla_daemon::store_inspection::{rehearse_move, RecordName, StoreInspection};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
+    use rigging_sqlite::file;
 
     use crate::validate::{self, ValidateArgs};
 
@@ -102,6 +106,15 @@ mod unix {
             /// The log to write, which must not exist
             to: PathBuf,
         },
+        /// Print what any store's file holds, whether or not a program has it open: its version, its
+        /// size, each table's rows and what SQLite's checks find wrong. Exits 1 when they find anything
+        File {
+            /// A SQLite file: this host's engine log, Porthole's policy, or another's
+            path: PathBuf,
+            /// Also copy it to a file that must not exist: whole, as it was at one moment
+            #[arg(long, value_name = "FILE")]
+            copy_to: Option<PathBuf>,
+        },
     }
 
     impl StoreCommand {
@@ -111,9 +124,27 @@ mod unix {
                 StoreCommand::Show { record } => StoreInspection::open(state_dir)?.show(record.as_ref(), &mut out),
                 StoreCommand::Log { record } => StoreInspection::open(state_dir)?.log(&record, &mut out),
                 StoreCommand::RehearseMove { from, to } => rehearse_move(&from, &to, &mut out),
+                StoreCommand::File { path, copy_to } => look_at(&path, copy_to.as_deref(), &mut out),
             };
             out.flush().map_err(|error| error.to_string())?;
             ran
+        }
+    }
+
+    fn look_at(path: &Path, copy_to: Option<&Path>, out: &mut impl Write) -> Result<(), String> {
+        let failed = |error: rigging_sqlite::Error| format!("{}: {error}", path.display());
+        let look = file::look(path).map_err(failed)?;
+        let tables: serde_json::Map<_, _> = look.tables.into_iter().map(|(table, rows)| (table, rows.into())).collect();
+        let found = serde_json::json!({
+            "version": look.version, "bytes": look.bytes, "log_bytes": look.log_bytes, "tables": tables, "problems": look.problems,
+        });
+        writeln!(out, "{found}").map_err(|error| error.to_string())?;
+        if let Some(to) = copy_to {
+            file::copy(path, to).map_err(failed)?;
+        }
+        match look.problems.is_empty() {
+            true => Ok(()),
+            false => Err(format!("{}: SQLite's checks found it damaged", path.display())),
         }
     }
 

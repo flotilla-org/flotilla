@@ -20,20 +20,22 @@ const PAGE: PageLimit = PageLimit { entries: 1024, bytes: 8 * 1024 * 1024 };
 
 pub struct TableRead {
     pub descriptor: Table,
-    pub rows: Vec<BTreeMap<String, Value>>,
+    /// Each row's values, in the order of the descriptor's key and then its columns.
+    pub rows: Vec<Vec<Value>>,
     pub sequence: u64,
 }
 
 /// One row of the read, by its filterable columns' paths.
 struct Cells<'a> {
-    row: &'a BTreeMap<String, Value>,
+    row: &'a [Value],
+    names: &'a [&'a str],
     fields: &'a Filterable,
 }
 
 impl Row for Cells<'_> {
     fn get(&self, path: &Path) -> Lookup<'_> {
         let field = self.fields.column(path).zip(self.fields.schema().field(path));
-        let cell = field.and_then(|(column, field)| match (&field.ty, self.row.get(column)?) {
+        let cell = field.and_then(|(column, field)| match (&field.ty, &self.row[self.names.iter().position(|name| *name == column)?]) {
             (Type::Timestamp, Value::Int(micros)) => Some(Cell::Timestamp(Timestamp::from_unix_micros(*micros)?)),
             (_, Value::Int(value)) => Some(Cell::Int(*value)),
             (_, Value::Text(value)) => Some(Cell::String(value.clone())),
@@ -132,6 +134,7 @@ pub(crate) fn read_log(
     };
     let descriptor = stored.readable();
     let fields = descriptor.filterable();
+    let columns: Vec<&str> = descriptor.key.iter().chain(&descriptor.columns).map(|column| column.name.as_str()).collect();
     let names = Names::of(set);
     let text = |value: Option<&str>| value.map_or(Value::Null, |value| Value::Text(value.to_owned()));
     // Every home's last sequence summed: it moves with each entry any home's log adds here.
@@ -155,8 +158,9 @@ pub(crate) fn read_log(
                 ("to", text(to)),
                 ("at", Value::Int(at.micros())),
             ];
-            let row: BTreeMap<String, Value> = cells.map(|(name, value)| (name.to_owned(), value)).into();
-            if filter.is_none_or(|filter| filter.evaluate(&Cells { row: &row, fields: &fields }).is_true()) {
+            let value = |column: &&str| cells.iter().find(|(name, _)| name == column).map_or(Value::Null, |(_, value)| value.clone());
+            let row: Vec<Value> = columns.iter().map(value).collect();
+            if filter.is_none_or(|filter| filter.evaluate(&Cells { row: &row, names: &columns, fields: &fields }).is_true()) {
                 rows.push(row);
             }
             Ok(rows.len() < limit)
@@ -165,5 +169,6 @@ pub(crate) fn read_log(
             break;
         }
     }
+    drop(columns);
     Ok(TableRead { descriptor, rows, sequence })
 }

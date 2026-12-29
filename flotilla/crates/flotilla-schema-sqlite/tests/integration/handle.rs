@@ -4,7 +4,7 @@
 
 use std::{
     sync::{mpsc, Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use flotilla_schema::reads::{within, CallerReads, UNATTRIBUTED};
@@ -46,27 +46,26 @@ fn each_hold_is_named_for_its_caller() {
     assert_eq!(holds.iter().map(|hold| &*hold.caller).collect::<Vec<_>>(), ["controller Checkout", UNATTRIBUTED]);
 }
 
-// The handle times real lock holds, so the hold is a real thread's real sleep.
 #[test]
 fn a_hold_behind_another_reports_its_wait() {
     let (handle, holds) = timed();
-    let (taken, waiting) = mpsc::channel();
-    let holder = {
+    let held = handle.lock().expect("lock");
+    let since = Instant::now();
+    let waiter = {
         let handle = Arc::clone(&handle);
-        std::thread::spawn(move || {
-            let held = handle.lock().expect("lock");
-            taken.send(()).expect("taken");
-            std::thread::sleep(Duration::from_millis(20));
-            drop(held);
-        })
+        std::thread::spawn(move || drop(handle.lock().expect("lock")))
     };
-    waiting.recv().expect("the holder has the store");
-    drop(handle.lock().expect("lock"));
-    holder.join().expect("holder");
+    while handle.waiting() == 0 {
+        std::thread::yield_now();
+    }
+    let at_least = since.elapsed();
+    drop(held);
+    waiter.join().expect("waiter");
     let holds = holds.lock().expect("holds");
-    assert_eq!(holds.len(), 2);
-    assert!(holds[0].held >= Duration::from_millis(20), "{holds:?}");
-    assert!(holds[1].wait > Duration::ZERO, "the second hold waited for the first: {holds:?}");
+    // A hold frees the lock before it reports, so either may report first.
+    let (free, waited): (Vec<_>, Vec<_>) = holds.iter().partition(|hold| hold.wait == Duration::ZERO);
+    assert_eq!((free.len(), waited.len()), (1, 1), "only the hold behind another waited: {holds:?}");
+    assert!(free[0].held >= at_least, "it was held for {at_least:?}: {holds:?}");
     assert!(handle.time_holds(Arc::new(|_| {})).is_err(), "a handle takes one timer");
 }
 

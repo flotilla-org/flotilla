@@ -1070,9 +1070,31 @@ async fn receiver_snapshot_decode_measurement() {
     assert!(rows(&full) > rows(&targeted));
 }
 
+/// Watches `table` over `http`, reading what it is sent and keeping none of it.
+#[cfg(unix)]
+async fn watch_table(http: flotilla_daemon::server::MainHttp, table: String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut client, mut server) = tokio::net::UnixStream::pair().expect("socket pair");
+    let _serving = AbortOnDropHandle::new(tokio::spawn(async move {
+        let first = server.read_u8().await.expect("a request");
+        http.serve(server, first, flotilla_daemon::server::MainSocketCaller::Local).await
+    }));
+    let request =
+        format!("GET /tables/{table}/rows?limit=10000&watch=true HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n");
+    client.write_all(request.as_bytes()).await.expect("ask");
+    let (mut buffer, mut read) = (vec![0; 1 << 16], 0);
+    loop {
+        let more = client.read(&mut buffer).await.expect("read");
+        assert!(more > 0, "the watch of {table} ended after {read} bytes");
+        read += more;
+        println!("watched {table}: {read} bytes");
+    }
+}
+
 /// What a daemon holds once it has started over a filled store and settled: each stack whose
 /// blocks are still held, with its bytes and blocks. Fill `FLOTILLA_LOAD_DIR` with `load_baseline`
-/// first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written.
+/// first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
+/// `FLOTILLA_LOAD_WATCH` a table a client watches meanwhile.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measurement: run over a store load_baseline has filled"]
@@ -1084,6 +1106,10 @@ async fn held_at_rest() {
     tracing::subscriber::set_global_default(flotilla_daemon::cli::subscriber("info".into(), &traces, std::io::sink)).expect("subscriber");
     let homes = env_or("FLOTILLA_LOAD_DAEMONS", 1usize);
     let fleet = InProcessFleet::start(homes, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
+    let _watching = std::env::var("FLOTILLA_LOAD_WATCH").ok().map(|table| {
+        let http = flotilla_daemon::server::MainHttp::for_daemon(&fleet.homes[0].daemon, HookEndpoint::default());
+        AbortOnDropHandle::new(tokio::spawn(watch_table(http, table)))
+    });
     let settle = env_or("FLOTILLA_LOAD_HELD_SECS", 90);
     let began = tokio::time::Instant::now();
     for _ in 0..settle / 15 {

@@ -193,3 +193,26 @@ impl LaterBuild {
         log.append(Batch { log: record.home.clone(), expected: next, term: u64::MAX, entries }).expect("the entries are taken");
     }
 }
+
+/// `event` as a build that spells the text of its rows as `spell` does would have written it.
+pub fn spelled(event: &Event, spell: impl Fn(&str) -> String) -> Event {
+    let mut event = event.clone();
+    let spell_all = |named: &mut Named| {
+        for value in named.values_mut() {
+            if let Value::Str(text) | Value::Text(text) = value {
+                *text = spell(text);
+            }
+        }
+    };
+    for change in &mut event.effect.changes {
+        match change {
+            Change::Set { values, .. } | Change::State { values, .. } | Change::Append { values, .. } => spell_all(values),
+            Change::Put { key, values, .. } => {
+                spell_all(key);
+                spell_all(values);
+            }
+            Change::Remove { key, .. } => spell_all(key),
+        }
+    }
+    event
+}

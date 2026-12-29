@@ -284,6 +284,39 @@ fn store_prints_a_stopped_hosts_records() {
 // Behaviour (#5081): a daemon that has stopped holds its lifecycle lock until its process ends, so
 // no other opens the store while this one can still write to it. Here a trace collector that never
 // answers keeps the process for some seconds after the stop.
+/// Porthole's file or any other, while the program it belongs to has it open.
+#[test]
+fn store_file_looks_at_any_stores_file_and_copies_it() {
+    use rigging_sqlite::{
+        file::{File, Options},
+        params, Database, Error, Store,
+    };
+    const OTHER: Store =
+        Store { name: "other", version: 3, prepare: |write, _| write.script("CREATE TABLE thing (name TEXT)"), unmarked: None };
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("store").join("other.sqlite");
+    let copy = directory.path().join("copy.sqlite");
+    let store = File::open(&path, &OTHER, Options::default()).expect("open");
+    store.write(|write| write.execute("INSERT INTO thing VALUES (?1)", params!["one"])).map_err(|error: Error| error).expect("write");
+
+    let run = |arguments: &[&Path]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_flotillad")).args(["store", "file"]).args(arguments).output().expect("flotillad");
+        (output.status.success(), String::from_utf8(output.stdout).expect("UTF-8"), String::from_utf8(output.stderr).expect("UTF-8"))
+    };
+    let (done, printed, error) = run(&[&path, Path::new("--copy-to"), &copy]);
+    assert!(done, "{error}");
+    let found: serde_json::Value = serde_json::from_str(&printed).expect("one line of JSON");
+    assert_eq!(
+        (&found["version"], &found["tables"], &found["problems"]),
+        (&3.into(), &serde_json::json!({"thing": 1}), &serde_json::json!([]))
+    );
+    drop(store);
+    assert!(run(&[&copy]).1.contains("\"thing\":1"), "the copy has what was in the log");
+
+    let (done, _, error) = run(&[&path, Path::new("--copy-to"), &copy]);
+    assert!(!done && error.contains("copy.sqlite"), "{error}");
+}
+
 #[test]
 fn a_stopping_daemon_keeps_its_lock_until_its_process_ends() {
     let host = Host::new();
@@ -335,16 +368,16 @@ fn a_daemon_records_its_allocations_from_its_start_only_when_told_to() {
         };
         daemon.kill().expect("the daemon is stopped");
         daemon.wait().expect("the process");
-        let opened = std::fs::read_dir(host.state()).expect("the state directory").map(|entry| {
-            let metadata = entry.expect("an entry").metadata().expect("its metadata");
-            metadata.modified().expect("when it was written").duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos()
-        });
-        (answer, opened.min().expect("the daemon keeps state"))
+        // Not the first file of all: that is made within the tick by which a file's time runs behind
+        // the clock.
+        let store = host.state().join("engine.sqlite").metadata().expect("the daemon keeps its store").created();
+        let opened = store.expect("when it was made").duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos();
+        (answer, opened)
     };
     let ((status, body), opened) = stopped(&["--record-allocations=4096"]);
     assert_eq!(status, "HTTP/1.1 200 OK");
     let profile = flotilla_tracing::pprof::Profile::from_file(&body).expect("a profile");
-    assert!((profile.time_nanos as u128) < opened, "recording since {}, and the first state was written at {opened}", profile.time_nanos);
+    assert!((profile.time_nanos as u128) < opened, "recording since {}, and the store was made at {opened}", profile.time_nanos);
     assert_eq!(profile.period, 4096);
     assert!(profile.totals().1 > 0, "the daemon holds some of what it allocated");
     let ((status, _), _) = stopped(&[]);

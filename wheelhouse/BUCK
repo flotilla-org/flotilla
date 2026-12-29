@@ -541,6 +541,7 @@ rust_library(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:stream",
         "//third-party:foldhash",
         "//third-party:kdl",
@@ -586,6 +587,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -642,6 +644,7 @@ rust_binary(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:stream",
         "//third-party:foldhash",
         "//third-party:kdl",
@@ -696,6 +699,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -754,6 +758,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -812,6 +817,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -870,6 +876,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -928,6 +935,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -986,6 +994,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1044,6 +1053,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1102,6 +1112,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1160,6 +1171,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1218,6 +1230,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1276,6 +1289,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1334,6 +1348,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1392,6 +1407,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1450,6 +1466,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1508,6 +1525,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1566,6 +1584,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1624,6 +1643,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1682,6 +1702,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1740,6 +1761,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1798,6 +1820,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1856,6 +1879,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1914,6 +1938,7 @@ rust_test(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -1971,6 +1996,7 @@ rust_binary(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
@@ -2021,6 +2047,7 @@ rust_binary(
     deps = [
         "//binnacle:binnacle-core",
         "//binnacle:binnacle-group",
+        "//rigging:rigging-address",
         "//rigging:rigging-alloc",
         "//rigging:stream",
         "//third-party:foldhash",
