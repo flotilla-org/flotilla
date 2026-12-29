@@ -17,8 +17,6 @@ async-trait = {workspace = true}
 bon = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
-serde = {workspace = true, features = ["derive", "rc"]}
-serde_json = {workspace = true}
 sha2 = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 futures = {workspace = true}
@@ -26,6 +24,7 @@ tokio-util = {workspace = true, features = ["rt"]}
 
 [dev-dependencies]
 flotilla-manifest = {workspace = true}
+rigging-alloc = {workspace = true}
 flotilla-forgejo-providers = {workspace = true}
 flotilla-forge-forgejo = {workspace = true}
 flotilla-fake-forge = {workspace = true}

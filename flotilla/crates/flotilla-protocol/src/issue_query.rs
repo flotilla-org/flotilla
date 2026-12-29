@@ -10,7 +10,7 @@ use crate::provider_data::Issue;
 pub const READY_ISSUE_LABEL: &str = "ready";
 
 /// Parameters for an issue query.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct IssueQuery {
     pub search: Option<String>,
     pub label: Option<String>,

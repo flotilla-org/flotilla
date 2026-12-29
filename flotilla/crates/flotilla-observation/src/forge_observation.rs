@@ -1,5 +1,6 @@
 //! Source-scoped forge ownership and per-host forge reads.
 use std::{
+    any::{Any, TypeId},
     collections::{btree_map::Entry, BTreeMap},
     future::Future,
     sync::Arc,
@@ -21,7 +22,6 @@ use flotilla_resources::{
     Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
-use serde::{de::DeserializeOwned, Serialize};
 use tokio::sync::Mutex;
 
 pub const OWNER_LOCAL_INCREMENTAL_READ_ERROR: &str = "incremental forge reads are owner-local";
@@ -34,8 +34,7 @@ const READ_FRESHNESS: Duration = Duration::seconds(60);
 const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// One forge read, keyed with its source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ForgeReadRequest {
     Query { params: IssueQuery, page: u32, count: usize },
     Issue { id: String },
@@ -46,12 +45,24 @@ pub enum ForgeReadRequest {
     MergedBranches { limit: usize },
 }
 
-type ReadLock = Arc<Mutex<Option<LastRead>>>;
+/// What one held answer is the answer to.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct ReadKey {
+    credential: Option<String>,
+    source: IssueSource,
+    request: ForgeReadRequest,
+    /// The type the caller asked for, which the held answer has.
+    answer: TypeId,
+}
+
+/// One request's answer while it can be used. A read locks it for as long as it asks the forge, so
+/// others of the same request wait for its answer.
+type ReadSlot = Arc<Mutex<Option<HeldRead>>>;
 
 /// This host's latest completed read of one request.
-struct LastRead {
-    attempted_at: DateTime<Utc>,
-    result: Result<serde_json::Value, ObservationError>,
+struct HeldRead {
+    usable_until: DateTime<Utc>,
+    result: Result<Arc<dyn Any + Send + Sync>, ObservationError>,
 }
 
 fn canonical_source(source: &IssueSource) -> IssueSource {
@@ -299,7 +310,7 @@ pub struct ForgeReads {
     /// The credential these reads are made with, where it is not the host's login: one credential's
     /// answers, refusals and limits are never another's.
     pub credential: Option<String>,
-    reads: Arc<Mutex<BTreeMap<String, ReadLock>>>,
+    reads: Arc<Mutex<BTreeMap<ReadKey, ReadSlot>>>,
     clock: Arc<dyn Clock>,
 }
 impl ForgeReads {
@@ -310,17 +321,18 @@ impl ForgeReads {
         self.clock = clock;
         self
     }
-    pub async fn read<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<T, String>
+    pub async fn read<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, String>
     where
-        T: Serialize + DeserializeOwned,
+        T: Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, String>> + Send,
     {
         self.read_typed(source, request, || async { load().await.map_err(ObservationError::from) }).await.map_err(|error| error.to_string())
     }
-    pub async fn read_typed<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<T, ObservationError>
+    /// The answer to `request`, shared with every other read it is given to.
+    pub async fn read_typed<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, ObservationError>
     where
-        T: Serialize + DeserializeOwned,
+        T: Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, ObservationError>> + Send,
     {
@@ -335,30 +347,33 @@ impl ForgeReads {
             if !owns_source(&self.ownership, &self.namespace, &source).await? {
                 return Err("forge observer changed during read".into());
             }
-            return result;
+            return result.map(Arc::new);
         }
-        let lock = self.lock(&source, &request).await;
-        let mut last = lock.lock().await;
-        let now = self.clock.now();
-        // #4851: a failed read is no answer to hold: the next read asks the forge again, unless
-        // the forge said when to retry.
-        let fresh = last.as_ref().is_some_and(|last| match &last.result {
-            Ok(_) => now.signed_duration_since(last.attempted_at) < READ_FRESHNESS,
-            Err(error) => error.retry_at().is_some_and(|at| at > now),
-        });
-        if !fresh {
-            let result = tokio::time::timeout(LOAD_TIMEOUT, load())
-                .await
-                .unwrap_or_else(|_| Err("forge observation timed out".into()))
-                .and_then(|value| serde_json::to_value(value).map_err(|error| ObservationError::from(error.to_string())));
-            *last = Some(LastRead { attempted_at: self.clock.now(), result });
+        let slot = self.slot(ReadKey { credential: self.credential.clone(), source, request, answer: TypeId::of::<T>() }).await;
+        let mut held = slot.lock().await;
+        if let Some(read) = held.as_ref().filter(|read| read.usable_until > self.clock.now()) {
+            return read.result.clone().map(|answer| answer.downcast().expect("a slot holds the type its key names"));
         }
-        let value = last.as_ref().expect("a read completed under this lock").result.clone()?;
-        serde_json::from_value(value).map_err(|error| ObservationError::from(error.to_string()))
+        *held = None;
+        let result =
+            tokio::time::timeout(LOAD_TIMEOUT, load()).await.unwrap_or_else(|_| Err("forge observation timed out".into())).map(Arc::new);
+        // A failed read is no answer to hold: the next read asks the forge again, unless the forge
+        // said when to retry.
+        let usable_until = match &result {
+            Ok(_) => Some(self.clock.now() + READ_FRESHNESS),
+            Err(error) => error.retry_at(),
+        };
+        *held = usable_until
+            .map(|usable_until| HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>) });
+        result
     }
-    async fn lock(&self, source: &IssueSource, request: &ForgeReadRequest) -> ReadLock {
-        let key = serde_json::json!([self.credential, source, request]).to_string();
-        self.reads.lock().await.entry(key).or_default().clone()
+    /// The slot of `key`, once every slot whose answer can no longer be used is dropped.
+    async fn slot(&self, key: ReadKey) -> ReadSlot {
+        let mut reads = self.reads.lock().await;
+        let now = self.clock.now();
+        // A slot is shared only under this lock, so one held here alone has no read in flight.
+        reads.retain(|_, slot| Arc::get_mut(slot).is_none_or(|slot| slot.get_mut().as_ref().is_some_and(|read| read.usable_until > now)));
+        reads.entry(key).or_default().clone()
     }
 }
 
@@ -375,14 +390,19 @@ impl IssueProvider for ObservedIssueProvider {
         self.reads
             .read(source, ForgeReadRequest::Query { params: params.clone(), page, count }, || self.inner.query(source, params, page, count))
             .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn fetch_by_id(&self, reference: &IssueRef) -> Result<Issue, String> {
-        self.reads.read(&reference.source, ForgeReadRequest::Issue { id: reference.id.clone() }, || self.inner.fetch_by_id(reference)).await
+        self.reads
+            .read(&reference.source, ForgeReadRequest::Issue { id: reference.id.clone() }, || self.inner.fetch_by_id(reference))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn list_changed_since(&self, source: &IssueSource, since: &str, count: usize) -> Result<IssueChangeset, String> {
         self.reads
             .read(source, ForgeReadRequest::Changes { since: since.into(), count }, || self.inner.list_changed_since(source, since, count))
             .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn open_in_browser(&self, reference: &IssueRef) -> Result<(), String> {
         self.inner.open_in_browser(reference).await
@@ -408,7 +428,10 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
         self.inner.observe_bound(numbers, logins, merge_check).await
     }
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
-        self.reads.read(&self.source, ForgeReadRequest::ChangeRequests { limit }, || self.inner.list_change_requests(limit)).await
+        self.reads
+            .read(&self.source, ForgeReadRequest::ChangeRequests { limit }, || self.inner.list_change_requests(limit))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn find_change_request_by_branch(&self, branch: &str) -> Result<Option<(String, ChangeRequest)>, ObservationError> {
         self.reads
@@ -416,18 +439,25 @@ impl ChangeRequestTracker for ObservedChangeRequestTracker {
                 self.inner.find_change_request_by_branch(branch)
             })
             .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn find_change_request_by_branch_for_admission(&self, branch: &str) -> Result<Option<(String, ChangeRequest)>, ObservationError> {
         self.inner.find_change_request_by_branch_for_admission(branch).await
     }
     async fn get_change_request(&self, id: &str) -> Result<(String, ChangeRequest), String> {
-        self.reads.read(&self.source, ForgeReadRequest::ChangeRequest { id: id.into() }, || self.inner.get_change_request(id)).await
+        self.reads
+            .read(&self.source, ForgeReadRequest::ChangeRequest { id: id.into() }, || self.inner.get_change_request(id))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn get_change_request_for_admission(&self, id: &str) -> Result<ChangeRequestAdmission, ObservationError> {
         self.inner.get_change_request_for_admission(id).await
     }
     async fn list_merged_branch_names(&self, limit: usize) -> Result<Vec<String>, String> {
-        self.reads.read(&self.source, ForgeReadRequest::MergedBranches { limit }, || self.inner.list_merged_branch_names(limit)).await
+        self.reads
+            .read(&self.source, ForgeReadRequest::MergedBranches { limit }, || self.inner.list_merged_branch_names(limit))
+            .await
+            .map(Arc::unwrap_or_clone)
     }
     async fn update_body(&self, id: &str, body: &str) -> Result<(), String> {
         self.inner.update_body(id, body).await
@@ -512,6 +542,7 @@ mod tests {
                     self.response.lock().unwrap().clone()
                 })
                 .await
+                .map(|answer| *answer)
         }
     }
 
@@ -579,6 +610,62 @@ mod tests {
         });
     }
 
+    async fn read_issue(reads: &ForgeReads, id: usize) -> Arc<usize> {
+        reads.read(&source(), ForgeReadRequest::Issue { id: id.to_string() }, || async { Ok(id) }).await.unwrap()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_answers_still_usable_stay_held() {
+        let (reads, clock, _engine) = clocked_reads("host");
+        let mut past = Vec::new();
+        for id in 0..100 {
+            past.push(Arc::downgrade(&read_issue(&reads, id).await));
+        }
+        let retry_at = clock.now() + READ_FRESHNESS * 2;
+        let limited = ObservationError::RateLimited { budget: "forge".into(), retry_at: Some(retry_at), detail: "quota".into() };
+        let refused = ForgeReadRequest::Branch { branch: "refused".into() };
+        let refusal = reads.read_typed::<u64, _, _>(&source(), refused.clone(), || async { Err(limited.clone()) }).await;
+        assert_eq!(refusal.unwrap_err(), limited);
+
+        // This read is with the forge while the others go stale and are dropped.
+        let (answer, wait) = tokio::sync::oneshot::channel();
+        let slow = ForgeReadRequest::Branch { branch: "slow".into() };
+        let source = source();
+        let mut first = Box::pin(reads.read(&source, slow.clone(), || async { Ok::<u64, String>(wait.await.expect("answer")) }));
+        assert!(futures::poll!(&mut first).is_pending());
+
+        clock.advance(READ_FRESHNESS / 2);
+        let fresh = Arc::downgrade(&read_issue(&reads, 100).await);
+        clock.advance(READ_FRESHNESS / 2);
+        assert!(past.iter().all(|answer| answer.upgrade().is_some()), "nothing is dropped until the cache is touched");
+        drop(read_issue(&reads, 101).await);
+
+        assert!(past.iter().all(|answer| answer.upgrade().is_none()), "answers past use are dropped");
+        assert!(Arc::ptr_eq(&fresh.upgrade().expect("a fresh answer stays held"), &read_issue(&reads, 100).await));
+        let refusal = reads.read_typed::<u64, _, _>(&source, refused, || async { panic!("the refusal is held") }).await;
+        assert_eq!(refusal.unwrap_err(), limited);
+        let second = reads.read::<u64, _, _>(&source, slow, || async { panic!("the read in flight is shared") });
+        answer.send(7).unwrap();
+        let (first, second) = tokio::join!(first, second);
+        assert!(Arc::ptr_eq(&first.unwrap(), &second.unwrap()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn answers_are_separate_for_each_credential() {
+        let (host, _, _engine) = clocked_reads("host");
+        let mut other = host.clone();
+        other.credential = Some("reader".into());
+        let source = source();
+        let request = ForgeReadRequest::Issue { id: "1".into() };
+        for (reads, answer) in [(&host, 1_u64), (&other, 2)] {
+            assert_eq!(*reads.read(&source, request.clone(), || async { Ok(answer) }).await.unwrap(), answer);
+        }
+        for (reads, answer) in [(&host, 1_u64), (&other, 2)] {
+            let held = reads.read::<u64, _, _>(&source, request.clone(), || async { panic!("the answer is held") });
+            assert_eq!(*held.await.unwrap(), answer);
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_host_that_does_not_own_the_source_reads_from_its_own_call() {
         let owner = EngineReads::open("owner");
@@ -608,7 +695,7 @@ mod tests {
             _ = &mut started => {}
         }
         drop(first);
-        assert_eq!(reads.read(&source, ForgeReadRequest::Issue { id: "1".into() }, || async { Ok(42_u64) }).await.unwrap(), 42);
+        assert_eq!(reads.read(&source, ForgeReadRequest::Issue { id: "1".into() }, || async { Ok(42_u64) }).await.unwrap().as_ref(), &42);
     }
 
     #[hegel::test]
