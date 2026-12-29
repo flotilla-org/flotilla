@@ -65,10 +65,10 @@ pub fn subject_id(entity: &EntityRef) -> ItemId {
 /// A subject's kind as its address names it: the kind of the address's
 /// last segment (`project:p/convoy:c` is a convoy), as flotilla's facet
 /// addresses spell it (wheelhouse#963), else the kind it was published as.
+/// A trailing `about:` or `of:` is no kind: the segment before it is.
 pub fn subject_kind(entity: &EntityRef) -> &str {
-    let last = entity.id.rsplit('/').next().unwrap_or_default();
-    match last.split_once(':') {
-        Some((kind, _)) if !kind.is_empty() && kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => kind,
+    match rigging_address::kind_of(&entity.id) {
+        Some(kind) if kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') => kind,
         _ => &entity.kind,
     }
 }

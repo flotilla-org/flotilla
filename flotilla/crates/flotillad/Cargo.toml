@@ -29,6 +29,7 @@ flotilla-resources = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-tracing = {workspace = true}
 flotilla-vcs = {workspace = true}
+rigging-sqlite = {workspace = true}
 rigging-tls = {workspace = true}
 base64 = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}

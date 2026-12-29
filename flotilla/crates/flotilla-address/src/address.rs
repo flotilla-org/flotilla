@@ -36,6 +36,11 @@ impl Grammar for Shape {
         Qualifier::Of
     }
 
+    /// Shim `address-about-qualifier`: `about:`, which a later build writes, is read as `of:`.
+    fn held_as(&self, _read: Qualifier) -> Qualifier {
+        Qualifier::Of
+    }
+
     fn may_follow(&self, address: Option<&rigging_address::Address>, kind: OpenKind<'_>) -> Result<(), Error> {
         let kind = Kind::try_from(kind)?;
         let parent = address.map(kind_of);
@@ -69,12 +74,12 @@ impl Grammar for Shape {
         Ok(())
     }
 
-    /// Only an artifact is qualified, and only by `of:` (ADR 0066 §8).
-    fn may_qualify(&self, address: Option<&rigging_address::Address>, qualifier: Qualifier) -> Result<(), Error> {
-        match qualifier {
-            Qualifier::Of if address.map(kind_of) == Some(Kind::Artifact) => Ok(()),
-            Qualifier::Of => Err(Error::OfNotAfterArtifact),
-            Qualifier::About => Err(Error::UnknownKind(qualifier.to_string())),
+    /// Only an artifact is qualified (ADR 0066 §8).
+    fn may_qualify(&self, address: Option<&rigging_address::Address>, _qualifier: Qualifier) -> Result<(), Error> {
+        if address.map(kind_of) == Some(Kind::Artifact) {
+            Ok(())
+        } else {
+            Err(Error::OfNotAfterArtifact)
         }
     }
 
@@ -284,8 +289,9 @@ fn validate_repository(kind: ForgeKind, repository: &str) -> Result<(), Error> {
 impl FromStr for Address {
     type Err = Error;
 
-    /// Parses canonical text, with no lookups. Any other spelling is refused;
-    /// lenient input goes through [`crate::resolve`].
+    /// Parses canonical text, with no lookups. Any other spelling is refused,
+    /// but for an artifact's `about:`, read as its `of:`; lenient input goes
+    /// through [`crate::resolve`].
     ///
     /// Without a lookup the parser knows only the built-in `github` forge's
     /// kind, so it refuses an uppercase GitHub repository but cannot check the

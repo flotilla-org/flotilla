@@ -361,7 +361,7 @@ PLATFORMS = {
     "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
 }
 # The members built for wasm32 whose dependencies there are not Linux's.
-WASM32 = {"tender-types"}
+WASM32 = {"rigging-sqlite", "rigging-sqlite-testkit", "tender-types"}
 WASM32_PLATFORM = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 

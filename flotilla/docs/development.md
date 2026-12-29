@@ -142,6 +142,13 @@ stored; records of a kind this build does not have are left out.
 `flotillad store rehearse-move <from> <to>` runs a first start's move of an earlier build's store over
 a copy: see [the roll onto the engine's log](fleet-install.md#the-roll-onto-the-engines-log-5081).
 
+`flotilla store file <path>` looks at any store's SQLite file, whether or not a program has it open and
+whatever kind of store it is: this host's engine log, or Porthole's `agent-policy.sqlite`. It prints one
+line of JSON with the store's `version`, the `bytes` of the file and `log_bytes` of the write-ahead log
+beside it, the rows in each of its `tables`, and the `problems` SQLite's checks find, and exits 1 when
+there are any. `--copy-to <file>` also copies the store there, as it was at one moment; never copy an
+open store's file by hand, because its newest writes can be in the log beside it.
+
 Pass `--state-dir` for a store elsewhere, such as a copy. To read a store with another build, run
 that build's `flotillad --state-dir <dir> store show`.
 

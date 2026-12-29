@@ -645,11 +645,11 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
         kind: AddressKind::Session.token(),
         table: "agent_session",
         address: |row| {
-            let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty());
+            let text = |field: &str| row(field).filter(|text| !text.is_empty());
             let name = text("resource.name")?;
             match text("convoy") {
-                Some(convoy) => session_address(text("convoy.home")?, convoy, text("role")?, name),
-                None => outside_address(text("resource.home")?, name),
+                Some(convoy) => session_address(&text("convoy.home")?, &convoy, &text("role")?, &name),
+                None => outside_address(&text("resource.home")?, &name),
             }
         },
         described: &[],
@@ -658,7 +658,7 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
     registry.register_subject(SubjectTable {
         kind: AddressKind::Message.token(),
         table: "message",
-        address: |row| row["resource.name"].as_str()?.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message),
+        address: |row| row("resource.name")?.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message),
         described: &[],
         parent: None,
     })
