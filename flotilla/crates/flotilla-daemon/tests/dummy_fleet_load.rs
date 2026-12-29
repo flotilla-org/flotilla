@@ -762,7 +762,7 @@ impl FleetTarget for InProcessFleet {
                 errors.extend(home.fleet.remaining_for(convoy).into_iter().map(|artifact| format!("{convoy}: {artifact}")));
             }
             let lifecycle = home.daemon.lifecycle_reads();
-            for vessel in vessel_reads::listed(lifecycle.as_ref())?.into_iter().filter(|vessel| vessel.here) {
+            for vessel in vessel_reads::listed(lifecycle.as_ref(), [])?.into_iter().filter(|vessel| vessel.here) {
                 if ended.contains(&vessel.launch.convoy) {
                     errors.push(format!("{}: vessel {} remains", vessel.launch.convoy, vessel.name()));
                 }

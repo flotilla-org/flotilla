@@ -903,7 +903,8 @@ impl Aggregator {
     /// Reads every convoy and crew anew, holding what was last read where any cannot be.
     fn read_every_convoy(&mut self) -> Result<(), String> {
         let reads = self.lifecycle_reads.as_ref();
-        let (convoys, vessels, sessions) = (convoy_reads::listed(reads)?, vessel_reads::listed(reads)?, crew_sessions::listed(reads)?);
+        let (convoys, sessions) = (convoy_reads::listed(reads)?, crew_sessions::listed(reads)?);
+        let vessels = vessel_reads::listed(reads, &convoys.convoys)?;
         self.convoys.replace(reads.convoys()?.home(), convoys);
         self.crews.replace(vessels, sessions);
         Ok(())
@@ -2254,7 +2255,8 @@ fn read_convoy(reads: &dyn crate::ports::LifecycleReads, name: &str) -> Result<C
     if convoys.convoys.is_empty() {
         return Ok((convoys, Vec::new(), Vec::new()));
     }
-    Ok((convoys, vessel_reads::of_convoy(reads, name)?, crew_sessions::of_convoy(reads, name)?))
+    let vessels = vessel_reads::of_convoy(reads, name, &convoys.convoys)?;
+    Ok((convoys, vessels, crew_sessions::of_convoy(reads, name)?))
 }
 
 fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {

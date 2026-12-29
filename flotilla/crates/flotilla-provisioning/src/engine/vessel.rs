@@ -39,7 +39,10 @@ use flotilla_resources::{
     lifecycle_reads::RecordChange,
     vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
-use flotilla_schema::{read::EngineRead, Identity, Kind, Timestamp};
+use flotilla_schema::{
+    read::{EngineRead, RefIn},
+    Identity, Kind, Timestamp,
+};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, ConvoySpec, Priority, VesselClass},
@@ -505,13 +508,33 @@ impl EngineVessels {
 }
 
 /// The vessels at `home` that serve one of `convoys`; one whose convoy does not read is left out, as a
-/// listing leaves it.
+/// listing leaves it. Those of a convoy held at any home are read by its index; those of one no home
+/// holds, whose home is not known, by a scan.
 pub(super) fn serving(read: &impl EngineRead, convoys: &HashSet<String>, home: &str) -> Result<Vec<Identity>, flotilla_schema::ReadError> {
     let mut vessels = Vec::new();
+    let mut unheld = HashSet::new();
+    for convoy in convoys {
+        let mut held = false;
+        for copy in read.named::<ConvoySpec>(convoy)? {
+            held = true;
+            for vessel in read.walk(VesselSpec::of_convoy(RefIn::new(convoy, copy?.home())))? {
+                let vessel = vessel?;
+                if vessel.home() == home {
+                    vessels.push(vessel.identity());
+                }
+            }
+        }
+        if !held {
+            unheld.insert(convoy.as_str());
+        }
+    }
+    if unheld.is_empty() {
+        return Ok(vessels);
+    }
     for vessel in read.every_at::<VesselSpec>(home)? {
         let vessel = vessel?;
         match vessel.get(VesselSpec::CONVOY) {
-            Ok(convoy) if convoys.contains(convoy.name) => vessels.push(vessel.identity()),
+            Ok(convoy) if unheld.contains(convoy.name) => vessels.push(vessel.identity()),
             Ok(_) | Err(flotilla_schema::ReadError::Unreadable { .. }) => {}
             Err(error) => return Err(error),
         }

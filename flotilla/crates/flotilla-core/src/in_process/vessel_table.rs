@@ -71,7 +71,7 @@ impl MemoryTable for VesselTable {
         // Counted before the read, so a change during it is counted after these rows.
         let counted = self.changes.now();
         let mut rows = BTreeMap::new();
-        for vessel in vessel_reads::listed(self.reads.as_ref())? {
+        for vessel in vessel_reads::listed(self.reads.as_ref(), [])? {
             let here = vessel.here;
             let name = vessel.name().to_owned();
             if here || !rows.contains_key(&name) {

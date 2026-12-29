@@ -677,7 +677,7 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
         let joins = reads.joins().expect("the held joins").held();
         HeldWork {
             joins: (joins.vessels, joins.sessions),
-            listed: (vessel_reads::listed(reads).expect("the vessels").len(), crew_sessions::listed(reads).expect("the sessions").len()),
+            listed: (vessel_reads::listed(reads, []).expect("the vessels").len(), crew_sessions::listed(reads).expect("the sessions").len()),
         }
     };
     let running = held().await;

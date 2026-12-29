@@ -121,14 +121,29 @@ pub fn requirement(reads: &dyn LifecycleReads, vessel: &str) -> Result<VesselReq
         .ok_or_else(|| format!("vessel {} missing from convoy {}'s snapshot", launch.work(), convoy.name))
 }
 
-/// Every vessel listed, at every home.
-pub fn listed(reads: &dyn LifecycleReads) -> Result<Vec<VesselRead>, String> {
-    listed_among(reads, reads.vessels()?.every()?)
+/// Every vessel listed, at every home. Those of the convoys in `read` are joined with them as they
+/// are there: a caller that has read a convoy hands it over, and it is not read again.
+pub fn listed<'r>(reads: &'r dyn LifecycleReads, read: impl IntoIterator<Item = &'r ConvoyRead>) -> Result<Vec<VesselRead>, String> {
+    listed_among(reads, reads.vessels()?.every()?, read)
 }
 
 /// Those [`listed`] lists of the convoys named in `convoys`: only theirs are joined.
-pub fn listed_of(reads: &dyn LifecycleReads, convoys: &HashSet<String>) -> Result<Vec<VesselRead>, String> {
-    listed_among(reads, reads.vessels()?.every_of(convoys)?)
+pub fn listed_of<'r>(
+    reads: &'r dyn LifecycleReads,
+    convoys: &HashSet<String>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    listed_among(reads, reads.vessels()?.every_of(convoys)?, read)
+}
+
+/// The launches [`listed_of`] lists, without what they are joined with.
+pub fn listed_launches_of<'r>(
+    reads: &'r dyn LifecycleReads,
+    convoys: &HashSet<String>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRecord>, String> {
+    let launches = reads.vessels()?.every_of(convoys)?;
+    Convoys::given(reads, read).listed(launches)
 }
 
 /// The launches [`listed`] lists, without what they are joined with.
@@ -144,9 +159,14 @@ pub fn listed_launches_here(reads: &dyn LifecycleReads) -> Result<Vec<VesselReco
     Convoys::new(reads).listed(launches)
 }
 
-/// The vessels listed of convoy `convoy`'s works, at every home.
-pub fn of_convoy(reads: &dyn LifecycleReads, convoy: &str) -> Result<Vec<VesselRead>, String> {
-    listed_among(reads, reads.vessels()?.of_convoy(convoy)?)
+/// The vessels listed of convoy `convoy`'s works, at every home, joined with it as it is in `read`
+/// where it is there.
+pub fn of_convoy<'r>(
+    reads: &'r dyn LifecycleReads,
+    convoy: &str,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    listed_among(reads, reads.vessels()?.of_convoy(convoy)?, read)
 }
 
 /// `launches`, each read as it is, whichever launch of its work it is.
@@ -162,8 +182,12 @@ pub fn crewed<'a>(convoy: &ConvoyRead, vessels: impl IntoIterator<Item = &'a Ves
     chosen(convoy, of_convoy, |vessel| (vessel.name(), Some(&vessel.launch), vessel.here))
 }
 
-fn listed_among(reads: &dyn LifecycleReads, launches: Vec<VesselRecord>) -> Result<Vec<VesselRead>, String> {
-    let mut convoys = Convoys::new(reads);
+fn listed_among<'r>(
+    reads: &'r dyn LifecycleReads,
+    launches: Vec<VesselRecord>,
+    read: impl IntoIterator<Item = &'r ConvoyRead>,
+) -> Result<Vec<VesselRead>, String> {
+    let mut convoys = Convoys::given(reads, read);
     convoys.listed(launches)?.into_iter().map(|launch| convoys.join(launch)).collect()
 }
 
@@ -183,9 +207,11 @@ fn newest(launches: Vec<VesselRecord>) -> impl Iterator<Item = VesselRecord> {
 /// or is and it or its crew's records do not read.
 type HeldConvoy = Option<(Arc<ConvoyRecord>, ConvoyReading)>;
 
-/// The convoys one read's vessels serve, each read once.
+/// The convoys one read's vessels serve, each read once, and only where its caller had not.
 struct Convoys<'a> {
     reads: &'a dyn LifecycleReads,
+    /// Those the caller had read.
+    given: BTreeMap<(&'a str, &'a str), &'a ConvoyRead>,
     held: BTreeMap<(String, String), HeldConvoy>,
     /// Those of `held` that are held here and do not read, or whose crew's records do not.
     unread: BTreeSet<(String, String)>,
@@ -193,13 +219,23 @@ struct Convoys<'a> {
 
 impl<'a> Convoys<'a> {
     fn new(reads: &'a dyn LifecycleReads) -> Self {
-        Self { reads, held: BTreeMap::new(), unread: BTreeSet::new() }
+        Self::given(reads, [])
+    }
+
+    fn given(reads: &'a dyn LifecycleReads, read: impl IntoIterator<Item = &'a ConvoyRead>) -> Self {
+        let given = read.into_iter().map(|convoy| ((convoy.name(), convoy.launch.home.as_str()), convoy)).collect();
+        Self { reads, given, held: BTreeMap::new(), unread: BTreeSet::new() }
     }
 
     fn of(&mut self, launch: &VesselRecord) -> Result<HeldConvoy, String> {
         let key = (launch.convoy.clone(), launch.convoy_home.clone());
         if let Some(held) = self.held.get(&key) {
             return Ok(held.clone());
+        }
+        if let Some(convoy) = self.given.get(&(launch.convoy.as_str(), launch.convoy_home.as_str())) {
+            let held = Some((Arc::new(convoy.launch.clone()), convoy.phases()));
+            self.held.insert(key, held.clone());
+            return Ok(held);
         }
         // One that cannot be read says nothing of its vessels, which read without it.
         let listing = self.reads.convoys()?.named(&launch.convoy, Some(&launch.convoy_home))?;

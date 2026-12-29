@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{Relationship, Subject};
 
 use crate::{
+    convoy::view::ConvoyReading,
     convoy_compose::joined,
     convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, Over, UnreadableLaunch, WorkFacts},
     lifecycle_reads::LifecycleReads,
@@ -108,6 +109,16 @@ impl ConvoyRead {
 
     pub fn is_over(&self) -> bool {
         self.phase.is_terminal()
+    }
+
+    /// Its phase, each work's and each crew member's.
+    pub fn phases(&self) -> ConvoyReading {
+        let crew = |crew: &BTreeMap<String, CrewWorkState>| crew.iter().map(|(role, state)| (role.clone(), state.phase)).collect();
+        ConvoyReading {
+            phase: self.phase,
+            work: self.work.iter().map(|(work, state)| (work.clone(), state.phase)).collect(),
+            crew: self.crew.iter().map(|(work, roles)| (work.clone(), crew(roles))).collect(),
+        }
     }
 
     /// Its open stalls; an over convoy has none.
