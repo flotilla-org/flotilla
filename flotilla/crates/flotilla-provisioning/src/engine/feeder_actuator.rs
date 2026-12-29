@@ -187,6 +187,7 @@ where
             return Ok(Holding::followed(true, environment.identity()));
         }
         if let Some(session) = &request.agent_session {
+            read.readable(&session.identity())?;
             let state = |session: Record<AgentSessionSpec, _>| session.get(AgentSessionSpec::STATE);
             let state = read.views().in_place().get(&session.name, &session.home)?.map(state).transpose()?;
             if state.is_some_and(|state| state != AgentSessionLabel::Live) {

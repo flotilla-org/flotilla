@@ -416,6 +416,7 @@ where
         };
         let convoy = &found.value.spec().convoy;
         let record = Identity { kind: CONVOY, name: convoy.name.to_string(), home: convoy.home.to_string() };
+        read.readable(&record)?;
         // A convoy this store does not hold yet has not ended: its entries wake the session once
         // they replicate.
         let state = |convoy: Record<ConvoySpec, _>| convoy.get(ConvoySpec::STATE);

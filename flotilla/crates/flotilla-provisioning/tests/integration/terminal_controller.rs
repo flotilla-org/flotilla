@@ -206,7 +206,11 @@ impl World {
 
     /// As [`World::start`], with the environment sessions run in made from `environment`.
     fn start_in(provider: RecordingProvider, ready: bool, environment: &EnvironmentSpec) -> Self {
-        let directory = tempfile::tempdir().expect("directory");
+        Self::over(tempfile::tempdir().expect("directory"), provider, ready, environment)
+    }
+
+    /// As [`World::start_in`], over the store in `directory`.
+    fn over(directory: tempfile::TempDir, provider: RecordingProvider, ready: bool, environment: &EnvironmentSpec) -> Self {
         let service =
             Arc::new(Service::open(&directory.path().join("decided.sqlite"), HOME, decided_registry().expect("registry")).expect("store"));
         let commits = Arc::new(Notify::new());
@@ -338,6 +342,41 @@ async fn a_session_waits_untried_for_its_brief_artifacts_upload_then_starts() {
     writer.replicate_to(&world.service);
     world.until("ready", |world| world.ready(&launch)).await;
     assert_eq!(world.provider.asked().launches, vec![launch]);
+}
+
+// Behaviour (#5736): a crew's session is not tried while its convoy does not read, whatever of the
+// convoy does: what launches it reads more of the convoy, and a launch refused there gives up for good.
+#[tokio::test(start_paused = true)]
+async fn a_session_waits_untried_while_its_convoy_does_not_read() {
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let registry = || decided_registry().expect("registry");
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("decided.sqlite");
+    let (read, unread) = {
+        let service = Service::open(&path, HOME, registry()).expect("store");
+        let convoys = flotilla_provisioning_testkit::CheckoutFixture::over(HOME, service.store());
+        (convoys.open_convoy("read"), convoys.open_convoy("unread"))
+    };
+    let mut later = LaterBuild::over(&path, registry());
+    let convoy = later.record("convoy", &unread);
+    let started_by = [
+        ("started_by_harness", Cell::Text("claude-code")),
+        ("started_by_thread", Cell::Text("t1")),
+        ("started_by_session", Cell::Text("berth:later/session:s1")),
+    ];
+    later.write("convoy", &convoy, &started_by);
+    drop(later);
+
+    let world = World::over(directory, RecordingProvider::default(), true, &host_direct());
+    let agent = |convoy: &str| {
+        let lease = world.vessels.vessels.request(convoy, "v1", HOME);
+        world.terminals.request(&TerminalsFixture::agent(&lease, "lead", ENVIRONMENT))
+    };
+    let (waiting, started) = (agent(&unread), agent(&read));
+    world.until("the other's session", |world| world.ready(&started)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(world.provider.asked().launches, [started]);
+    assert_eq!(world.reading(&waiting), LifecycleReading::InProgress, "waiting spends no try");
 }
 
 const UNREGISTERED: &str = "environment host-direct-home is not registered on this host yet";

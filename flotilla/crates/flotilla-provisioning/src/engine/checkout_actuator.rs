@@ -277,6 +277,7 @@ struct HeldConvoy {
 }
 
 fn held_convoy(read: &Reading, convoy: &Identity) -> Result<Option<HeldConvoy>, ReadError> {
+    read.readable(convoy)?;
     let state = read.views().in_place();
     let Some(held) = state.get::<ConvoySpec>(&convoy.name, &convoy.home)? else { return Ok(None) };
     let written = read.views().cause(CONVOY, &convoy.name, &convoy.home).map(|cause| cause.seq);
