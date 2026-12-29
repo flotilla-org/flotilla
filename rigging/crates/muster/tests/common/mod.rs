@@ -155,7 +155,18 @@ pub fn settlement(
 }
 
 pub fn settle(keeper: &mut Memory, fleet: &FleetId, by: (&PersonId, &str), about: &PersonId, recovery: Option<&ChangeId>) -> ChangeId {
-    let change = settlement(keeper, fleet, by, about, recovery, &[]).expect("a draft");
+    settle_keeping(keeper, fleet, by, about, recovery, &[])
+}
+
+pub fn settle_keeping(
+    keeper: &mut Memory,
+    fleet: &FleetId,
+    by: (&PersonId, &str),
+    about: &PersonId,
+    recovery: Option<&ChangeId>,
+    keeping: &[ChangeId],
+) -> ChangeId {
+    let change = settlement(keeper, fleet, by, about, recovery, keeping).expect("a draft");
     keep(keeper, change)
 }
 

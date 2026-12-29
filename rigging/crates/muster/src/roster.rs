@@ -149,7 +149,6 @@ pub(crate) struct View {
     by_listed: Places,
     /// People brought in with the word of a device on their list.
     agreed_by_listed: Places,
-    might: Places,
 }
 
 #[derive(Clone, Debug)]
@@ -301,12 +300,10 @@ impl Roster {
         self.seen_agreed.add_all(&self.view.agreed_by_listed);
     }
 
-    /// What a new change by `by` follows: the newest that count, every settlement that might, so
-    /// that a new settlement overrides them, and `keep`.
+    /// What a new change by `by` follows: the newest that count, and `keep`.
     pub fn heads(&self, by: &Author, action: &RosterAction, keep: &BTreeSet<ChangeId>) -> Result<BTreeSet<ChangeId>, Refusal> {
         let nodes = &self.graph.nodes;
         let counts = |place: usize| matches!(self.view.standing[place], Standing::Counts | Standing::NotUnderstood);
-        let might_settle = |place: usize| nodes[place].what.settles().is_some() && self.view.might.contains(place);
         let about = match action {
             RosterAction::AddPerson { offer } => match open_membership(offer)? {
                 RosterOffer::Person(offer, _) => Some(offer.offer.person),
@@ -331,7 +328,7 @@ impl Roster {
                 || matches!(action, RosterAction::RemoveWorker { worker } if *worker == nodes[place].id)
         };
         let kept: Vec<_> = keep.iter().map(|id| self.graph.place(id).ok_or(Refusal::NotThere)).collect::<Result<_, _>>()?;
-        let known = || (0..nodes.len()).filter(|place| counts(*place) || might_settle(*place));
+        let known = || (0..nodes.len()).filter(|place| counts(*place));
         Ok(self.graph.heads(known().filter(|place| needs(*place)).chain(kept), known()))
     }
 
@@ -442,7 +439,8 @@ impl<'a> Rules<'a> {
     /// James's settlement to know that he was added before, and needs him in the fleet to count it.
     ///
     /// So where this keeper has nothing else to go by, a settlement that holds up once it is
-    /// believed is believed, unless another that also does picks a different recovery.
+    /// believed is believed. If two do that pick different recoveries, they stand against each
+    /// other as any two that disagree.
     fn grant(&mut self) {
         loop {
             let (counts, might) = self.decide();
@@ -458,10 +456,8 @@ impl<'a> Rules<'a> {
                     if picks.iter().any(|(place, _)| counts.contains(*place)) {
                         continue;
                     }
-                    let holding: Vec<_> = picks.into_iter().filter(|(place, _)| self.holds_up(*place, person, &start.rivals)).collect();
-                    if holding.iter().all(|(_, picked)| *picked == holding[0].1) {
-                        holding.iter().for_each(|(place, _)| _ = granted.insert(*place));
-                    }
+                    let holding = picks.into_iter().map(|(place, _)| place).filter(|place| self.holds_up(*place, person, &start.rivals));
+                    holding.for_each(|place| _ = granted.insert(place));
                 }
             }
             if granted.iter().next().is_none() {
@@ -639,7 +635,7 @@ impl<'a> Rules<'a> {
         let roster = self.roster;
         let graph = &roster.graph;
         let (counts, might) = self.decide();
-        let mut view = View { might: might.clone(), ..View::default() };
+        let mut view = View::default();
 
         let mut disputes = Vec::new();
         for (person, of) in &self.people {
