@@ -24,7 +24,7 @@
 //! person) runs in the requester's task under that environment's lock, never queued behind other
 //! environments or a pass; different environments deliver concurrently, the loop's too. Delivering
 //! one environment reads only what it needs: its vessels by key and index, the repositories its
-//! crews' scopes name by key, and, where they name any, the credential grants.
+//! crews' scopes name by key, and the credential grants held since their last change.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -236,6 +236,19 @@ pub(super) struct Deliveries {
     delivered: StdMutex<BTreeMap<String, u64>>,
     sequence: AtomicU64,
     every_in_flight: std::sync::atomic::AtomicUsize,
+    /// The credential grants, which no index finds by what they select: read whole once after each
+    /// change to one, so a delivery reads no whole kind.
+    grants: StdMutex<HeldGrants>,
+}
+
+/// The credential grants a delivery read, for the ones after it until a grant changes.
+#[derive(Default)]
+struct HeldGrants {
+    read: Option<Arc<Vec<CredentialGrantSpec>>>,
+    /// Whether changes to them are watched: none are held otherwise.
+    watched: bool,
+    /// How often they have changed: a reading one overtook is not held.
+    changes: u64,
 }
 
 fn locked<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
@@ -277,6 +290,7 @@ impl CredentialDelivery {
             delivered: StdMutex::default(),
             sequence: AtomicU64::new(0),
             every_in_flight: std::sync::atomic::AtomicUsize::new(0),
+            grants: StdMutex::default(),
         });
         *locked(&events.deliveries) = Arc::downgrade(&deliveries);
         Some(Self {
@@ -303,7 +317,10 @@ impl CredentialDelivery {
         })
         .await;
         self.watch::<CredentialSpec>(|pending, _| pending.definitions = true).await;
-        self.watch::<CredentialGrant>(|pending, _| pending.definitions = true).await;
+        let grants = self.state.daemon.resource_reads().listed::<CredentialGrant>();
+        let opened = grants.record_changes(&self.namespace).await;
+        self.deliveries.grants_changed(opened.is_ok());
+        self.sources.spawn(inherit(watch_grants(grants, opened, Arc::clone(&self.deliveries))));
         let result = self.deliveries.deliver_every(Occasion::TakenUp).instrument(info_span!("credential_delivery.start")).await;
         self.tell_refresh_failures().await;
         self.events.started.send_replace(true);
@@ -689,7 +706,7 @@ impl Deliveries {
         let scoped =
             vessels.iter().flat_map(|vessel| vessel.requirement.credential_scopes.values().flatten()).collect::<BTreeSet<&RepositoryKey>>();
         let (grants, unread, repository_trust) = if vessels.iter().all(|vessel| vessel.requirement.credential_scopes.is_empty()) {
-            (Vec::new(), Vec::new(), BTreeMap::new())
+            (Arc::default(), Vec::new(), BTreeMap::new())
         } else {
             let grants = self.grants().await?;
             let unread = self.state.daemon.resource_reads().keyed::<CredentialGrant>().unreadable().await;
@@ -786,12 +803,30 @@ impl Deliveries {
         Ok(wanted)
     }
 
-    /// The credential grants, as every home's records now read. A failure fails the delivery, which
-    /// its environment's backoff retries.
-    async fn grants(&self) -> Result<Vec<CredentialGrantSpec>, String> {
+    /// The credential grants, as every home's records read since the last change to one. A failure
+    /// fails the delivery, which its environment's backoff retries.
+    async fn grants(&self) -> Result<Arc<Vec<CredentialGrantSpec>>, String> {
+        let changes = {
+            let held = locked(&self.grants);
+            if let Some(read) = &held.read {
+                return Ok(Arc::clone(read));
+            }
+            held.changes
+        };
         let listed = self.state.daemon.resource_reads().listed::<CredentialGrant>().listed(&self.namespace).await;
         let listed = listed.map_err(|error| format!("list credential grants: {error}"))?;
-        Ok(listed.into_iter().map(|grant| grant.object.spec).collect())
+        let read = Arc::new(listed.into_iter().map(|grant| grant.object.spec).collect::<Vec<_>>());
+        let mut held = locked(&self.grants);
+        if held.watched && held.changes == changes {
+            held.read = Some(Arc::clone(&read));
+        }
+        Ok(read)
+    }
+
+    /// Lets go of the grants held: one may have changed.
+    fn grants_changed(&self, watched: bool) {
+        let mut held = locked(&self.grants);
+        *held = HeldGrants { read: None, watched, changes: held.changes + 1 };
     }
 }
 
@@ -802,6 +837,47 @@ fn joined(results: Vec<Result<(), String>>) -> Result<(), String> {
         Ok(())
     } else {
         Err(errors.join("; "))
+    }
+}
+
+/// Lets go of the held credential grants at each change to one, local or replicated, and wakes a
+/// redelivery of every environment: from the watch `opened`, then from one of its own each time that
+/// ends, at a capped backoff for as long as it runs.
+async fn watch_grants(
+    grants: Arc<dyn KindListed<CredentialGrant>>,
+    opened: Result<RecordChanges, ResourceError>,
+    deliveries: Arc<Deliveries>,
+) {
+    let changed = || {
+        deliveries.grants_changed(true);
+        deliveries.events.record(|pending| pending.definitions = true);
+    };
+    let mut opened = Some(opened);
+    let mut failures = 0_u32;
+    loop {
+        let changes = match opened.take() {
+            Some(opened) => opened,
+            None => grants.record_changes(&deliveries.namespace).await.inspect(|_| changed()),
+        };
+        match changes {
+            // One that could not say what changed may have missed a grant's.
+            Ok(mut changes) => {
+                while let Some(change) = changes.next().await {
+                    if let Err(error) = change {
+                        debug!(%error, "credential delivery grant watch could not say what changed");
+                    }
+                    failures = 0;
+                    changed();
+                }
+            }
+            Err(error) => debug!(%error, "credential delivery grant watch did not open"),
+        }
+        deliveries.grants_changed(false);
+        failures = failures.saturating_add(1);
+        if failures == WATCH_RETRY_LIMIT {
+            warn!(failures, "credential delivery keeps failing to watch credential grants; each delivery reads them until it opens");
+        }
+        tokio::time::sleep(RETRY_INITIAL.min(Duration::from_secs(u64::from(failures)))).await;
     }
 }
 

@@ -1,4 +1,4 @@
-//! What a watch of a kind holds and allocates (#5728). An isolated target: it counts through the
+//! What a watch of a kind holds and allocates. An isolated target: it counts through the
 //! process's allocator, so its one test owns it.
 
 use std::{
@@ -106,7 +106,7 @@ async fn watched(records: usize) -> (isize, isize, usize) {
     (opened, after, allocated)
 }
 
-// Behaviour (#5728): a watch holds its place in the logs and none of the kind's records, and telling a
+// Behaviour: a watch holds its place in the logs and none of the kind's records, and telling a
 // change allocates what the change takes, however many records the kind has.
 #[tokio::test(start_paused = true)]
 async fn a_watch_holds_no_record_and_allocates_by_the_change() {

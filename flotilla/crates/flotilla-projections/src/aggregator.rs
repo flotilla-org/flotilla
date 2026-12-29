@@ -141,8 +141,9 @@ pub struct Aggregator {
     /// it did not read.
     #[builder(skip)]
     standing_readings: HashMap<(String, String), Result<crate::ports::StandingRoleReading, String>>,
-    repositories: HashMap<RepositoryKey, ResourceObject<Repository>>,
-    repository_sources: BTreeMap<RepositorySourceKey, ReadResourceObject<Repository>>,
+    /// The one of `repository_sources` that stands for each repository.
+    repositories: HashMap<RepositoryKey, Arc<ReadResourceObject<Repository>>>,
+    repository_sources: BTreeMap<RepositorySourceKey, Arc<ReadResourceObject<Repository>>>,
     /// The checkouts this host's refresh discovered, as Checkouts in `discovered_namespace`.
     #[builder(skip)]
     discovered_checkouts: DiscoveredCheckouts,
@@ -694,7 +695,10 @@ impl Aggregator {
         self.repository_sources = items
             .into_iter()
             .map(|source| {
-                (repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance), source)
+                (
+                    repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance),
+                    Arc::new(source),
+                )
             })
             .collect();
         self.rebuild_repository_catalog().await;
@@ -1256,7 +1260,7 @@ impl Aggregator {
         match event {
             ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source) => {
                 let key = repository_source_key(&source.object.metadata.namespace, &source.object.metadata.name, &source.provenance);
-                self.repository_sources.insert(key, source);
+                self.repository_sources.insert(key, Arc::new(source));
             }
             ReadWatchEvent::Deleted { tombstone, provenance } => {
                 self.repository_sources.remove(&repository_source_key(&tombstone.namespace, &tombstone.name, &provenance));
@@ -1271,7 +1275,7 @@ impl Aggregator {
         // one root's observation cannot erase another root's catalogue entry.
         // Ordered origins make the representative stable, with local first.
         for source in self.repository_sources.values() {
-            self.repositories.entry(source.object.spec.key()).or_insert_with(|| source.object.clone());
+            self.repositories.entry(source.object.spec.key()).or_insert_with(|| Arc::clone(source));
         }
         self.rebuild_store_catalog().await;
         if let Err(error) = self.rebuild_checkout_rows().await {
@@ -1288,7 +1292,7 @@ impl Aggregator {
     }
 
     fn repository_labels(&self) -> HashMap<RepositoryKey, String> {
-        repository_display_labels(self.repositories.iter().map(|(key, repository)| (key, &repository.spec))).into_iter().collect()
+        repository_display_labels(self.repositories.iter().map(|(key, repository)| (key, &repository.object.spec))).into_iter().collect()
     }
 
     async fn rebuild_store_catalog(&self) {
@@ -1343,7 +1347,7 @@ impl Aggregator {
                     .iter()
                     .map(|membership| ProjectRepositoryMembership {
                         key: membership.repo.clone(),
-                        slug: self.repositories.get(&membership.repo).map(|repo| repo.spec.catalog_slug()),
+                        slug: self.repositories.get(&membership.repo).map(|repo| repo.object.spec.catalog_slug()),
                         subpath: membership.subpath.clone(),
                         subpaths: membership.subpaths.clone(),
                     })
@@ -1391,11 +1395,13 @@ impl Aggregator {
                 .repo_label(
                     self.repositories
                         .get(&spec.repo_ref)
-                        .map(|repository| repository.spec.qualified_label())
+                        .map(|repository| repository.object.spec.qualified_label())
                         .unwrap_or_else(|| UNKNOWN_REPOSITORY_LABEL.to_string()),
                 )
                 .maybe_repo_fact(
-                    self.repositories.get(&spec.repo_ref).map(|repository| flotilla_protocol::RepoKey(repository.spec.repo_fact_value())),
+                    self.repositories
+                        .get(&spec.repo_ref)
+                        .map(|repository| flotilla_protocol::RepoKey(repository.object.spec.repo_fact_value())),
                 )
                 .path(spec.path.clone())
                 .branch(spec.r#ref.clone())
@@ -1765,7 +1771,7 @@ impl Aggregator {
             Some(&launch.project),
             project.map(|project| &project.spec),
             &[],
-            |key| self.repositories.get(key).map(|record| &record.spec),
+            |key| self.repositories.get(key).map(|record| &record.object.spec),
         );
         let mut subjects = convoy_subject_rows(convoy, &reference_context);
         for entry in &mut subjects {
@@ -1907,7 +1913,7 @@ impl Aggregator {
             .as_ref()
             .and_then(|admission| admission.sole_repository())
             .and_then(|snapshot| self.repositories.get(&snapshot.repo_ref))
-            .map(|repository| repository.spec.repo_fact_value())
+            .map(|repository| repository.object.spec.repo_fact_value())
     }
 
     fn convoy_subject_repository_key(&self, convoy: &ConvoyRead, subject: &flotilla_protocol::Subject) -> Option<RepositoryKey> {
@@ -1917,7 +1923,7 @@ impl Aggregator {
                 Some(&convoy.launch.project),
                 None,
                 &[],
-                |key| self.repositories.get(key).map(|record| &record.spec),
+                |key| self.repositories.get(key).map(|record| &record.object.spec),
             );
             let matches = context.repositories.iter().any(|alias| alias.source == subject.source);
             matches.then(|| repository.repo_ref.clone())

@@ -64,7 +64,7 @@ pub async fn run_allocations_command(_cli: &Cli, _args: AllocationsArgs, _format
 /// the program it runs; calls into libraries from this machine's files, where they are the same
 /// build.
 #[cfg(unix)]
-fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
+pub fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
     let program = profile.mapping.first().ok_or_else(|| eyre!("the daemon could not say where its program is loaded"))?;
     let (file, build_id) = (profile.string(program.filename).to_owned(), profile.string(program.build_id).to_owned());
     let path = symbols.unwrap_or(Path::new(&file));

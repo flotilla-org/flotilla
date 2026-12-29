@@ -1,4 +1,4 @@
-//! What a watch tells of an engine-served kind (#5728): it holds its place in each home's log, and
+//! What a watch tells of an engine-served kind: it holds its place in each home's log, and
 //! what it says happened to a record is what the log says, whichever home wrote it.
 
 use std::{path::Path, sync::Arc, time::Duration};
@@ -117,7 +117,7 @@ async fn fed<R: Resource>(fed: &mut FedStream<R>) -> Vec<Said> {
     items.filter_map(|item| if let Fed::Event(event) = item { Some(say(event)) } else { None }).collect()
 }
 
-// Behaviour (#5728): a record's creation, change and deletion are each told as what they are, at this
+// Behaviour: a record's creation, change and deletion are each told as what they are, at this
 // home and at a followed one, each as its home's.
 #[tokio::test(start_paused = true)]
 async fn a_watch_tells_a_records_creation_change_and_deletion_at_each_home() {
@@ -150,7 +150,7 @@ async fn a_watch_tells_a_records_creation_change_and_deletion_at_each_home() {
     assert_eq!(events(&mut watch).await, [said("deleted", "app", "beta")]);
 }
 
-// Behaviour (#5728): what happened between two reads is told together: a record deleted and created
+// Behaviour: what happened between two reads is told together: a record deleted and created
 // again was there before and is there now, one created and deleted was never there to be told of, and
 // one created and changed is new. The records beside them, read with the same root, are not told of.
 #[tokio::test(start_paused = true)]
@@ -176,7 +176,7 @@ async fn changes_between_two_reads_are_told_as_one() {
     assert_eq!(fed(&mut resumed).await, expected, "a resume from before them says the same");
 }
 
-// Behaviour (#5728): the archive's removal of a record already told as deleted is not told; a reader
+// Behaviour: the archive's removal of a record already told as deleted is not told; a reader
 // that saw neither is told once.
 #[tokio::test(start_paused = true)]
 async fn a_deleted_records_archiving_is_not_told_again() {
@@ -194,7 +194,7 @@ async fn a_deleted_records_archiving_is_not_told_again() {
     assert_eq!(fed(&mut resumed).await, [said("deleted", "app", HERE)]);
 }
 
-// Behaviour (#5728): once the log no longer reaches back to a watch, it says so and follows on from
+// Behaviour: once the log no longer reaches back to a watch, it says so and follows on from
 // the present, so a watcher that then reads the present state misses nothing; a resume from there is
 // refused.
 #[tokio::test(start_paused = true)]
@@ -222,7 +222,7 @@ async fn a_watch_the_log_no_longer_reaches_back_to_expires_and_follows_on() {
     assert_eq!(events(&mut watch).await, [said("added", "next", "beta")]);
 }
 
-// Behaviour (#5728): a home first followed after the watch opened has its records told as created.
+// Behaviour: a home first followed after the watch opened has its records told as created.
 #[tokio::test(start_paused = true)]
 async fn a_newly_followed_homes_records_are_told_as_created() {
     let directory = tempfile::tempdir().expect("temp dir");
@@ -234,7 +234,7 @@ async fn a_newly_followed_homes_records_are_told_as_created() {
     assert_eq!(events(&mut watch).await, [said("added", "app", "beta")]);
 }
 
-// Behaviour (#5728, #5339): a record that does not read is neither changed nor gone, so nothing is
+// Behaviour: a record that does not read is neither changed nor gone, so nothing is
 // told of it and the others' changes are; its deletion is told.
 #[tokio::test(start_paused = true)]
 async fn a_record_that_does_not_read_is_told_only_as_deleted() {
@@ -285,7 +285,7 @@ async fn a_record_that_does_not_read_is_told_only_as_deleted() {
     );
 }
 
-// Behaviour (#5728): the resource API's watch keeps its events: ADDED and MODIFIED with the record as
+// Behaviour: the resource API's watch keeps its events: ADDED and MODIFIED with the record as
 // it now reads, DELETED with the record's metadata, each at a version a watch resumes from.
 #[tokio::test(start_paused = true)]
 async fn the_resource_watch_says_added_modified_and_deleted() {
