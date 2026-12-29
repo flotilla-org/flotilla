@@ -25,5 +25,5 @@ for name; do
     tender) target=//rigging:tender-bin-tender ;;
     *) target="//flotilla:$name-bin-$name" ;;
   esac
-  .tools/bin/buck2 build ${config[@]+"${config[@]}"} "$target" --out "$out/$name"
+  .tools/bin/buck2 build --materializations all ${config[@]+"${config[@]}"} "$target" --out "$out/$name"
 done

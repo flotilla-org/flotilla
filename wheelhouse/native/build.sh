@@ -40,7 +40,7 @@ if [ -n "$commit" ]; then config+=(-c "flotilla.tree_commit=$commit"); fi
 "$tree/buck2/fetch-tools.sh"
 mkdir -p "$build"
 cd "$tree"
-buck_build() { .tools/bin/buck2 build ${config[@]+"${config[@]}"} "$1" --out "$2"; }
+buck_build() { .tools/bin/buck2 build --materializations all ${config[@]+"${config[@]}"} "$1" --out "$2"; }
 if [ -n "$meta" ]; then buck_build //wheelhouse:generated "$source"; fi
 if [ -n "$watcher" ]; then buck_build //wheelhouse:wheelhouse-git-watcher-bin-wheelhouse-git-watcher "$build/wheelhouse-git-watcher"; fi
 if [ -n "$cleat" ]; then buck_build //cleat:cleat-bin-cleat "$build/cleat"; fi

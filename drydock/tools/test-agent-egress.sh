@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 command -v nft >/dev/null
 command -v ip >/dev/null
 ../buck2/fetch-tools.sh
-executable=$(../.tools/bin/buck2 build --show-full-simple-output //drydock:drydock-agent-unittest)
+executable=$(../.tools/bin/buck2 build --materializations all --show-full-simple-output //drydock:drydock-agent-unittest)
 # Private mount prevents the test CA and nft entrypoint from touching tools.
 sudo unshare --net --mount --fork bash -euc '
     mount --make-rprivate /

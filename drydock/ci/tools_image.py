@@ -89,7 +89,7 @@ OUTPUT = ROOT / "target/tools-image"
 def build_program(tree, name, out):
     """Buck2's static release build of one of drydock's programs, from `tree`, at `out`."""
     subprocess.run(["buck2/fetch-tools.sh"], cwd=tree, check=True)
-    subprocess.run([".tools/bin/buck2", "build", "-c", "flotilla.release=true", "-c", "flotilla.incremental=false",
+    subprocess.run([".tools/bin/buck2", "build", "--materializations", "all", "-c", "flotilla.release=true", "-c", "flotilla.incremental=false",
                     f"//drydock:{name}-static", "--out", str(out)], cwd=tree, check=True)
 
 

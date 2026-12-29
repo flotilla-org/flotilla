@@ -153,7 +153,7 @@ def build(log, guest):
     step([TREE / 'buck2/fetch-tools.sh'])
     programs = PROGRAMS | (GUEST_PROGRAMS if guest else {})
     companion = '//drydock:host-ts-companion'
-    built = json.loads(step([BUCK, 'build', '--show-full-json-output',
+    built = json.loads(step([BUCK, 'build', '--materializations', 'all', '--show-full-json-output',
                              *programs.values(), companion], stdout=subprocess.PIPE))
     paths = {target.removeprefix('root'): Path(path) for target, path in built.items()}
     return {name: paths[target] for name, target in programs.items()} | {

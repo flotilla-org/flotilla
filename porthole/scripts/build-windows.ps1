@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $out 'examples') | Out-Null
 Push-Location (Join-Path $porthole '..')
 try {
     foreach ($name in $programs.Keys) {
-        & .tools\bin\buck2.exe build "//porthole:$($programs[$name])" --out (Join-Path $out $name)
+        & .tools\bin\buck2.exe build --materializations all "//porthole:$($programs[$name])" --out (Join-Path $out $name)
         if ($LASTEXITCODE -ne 0) { throw "buck2 build of $name failed" }
     }
 } finally { Pop-Location }

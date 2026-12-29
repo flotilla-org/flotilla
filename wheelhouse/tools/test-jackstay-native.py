@@ -32,7 +32,7 @@ if sys.platform != 'darwin':
 with tempfile.TemporaryDirectory(prefix='wh-js-native-', dir='/tmp') as temporary:
     work = Path(temporary)
     for name in ('source', 'driver'):
-        subprocess.run(['buck2', 'build', f'//wheelhouse:jackstay-native-{name}', '--out', str(work/name)], cwd=ROOT, check=True)
+        subprocess.run(['buck2', 'build', '--materializations', 'all', f'//wheelhouse:jackstay-native-{name}', '--out', str(work/name)], cwd=ROOT, check=True)
     path = work/'source.sock'
     # Windows are a Dashboard's Presentation State, kept beside an explicit
     # --user file; the window's tab is its workspace record's, in the Dashboard.
