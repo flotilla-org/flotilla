@@ -349,13 +349,20 @@ include. A current member signs it, and for a disputed recovery it must be someo
 
 **A `Settle` vouches for what it follows** and ends the rest of what the gone devices signed. What one
 left out stays out: a later `Settle` that merely follows it, through honest changes made after it,
-doesn't bring it back. Only one that names it in its own `after` does.
+doesn't bring it back. Only one that names it in its own `after` does, and so must each one after
+that. What a `Settle` says rests only on what it follows and names, so it says the same to every
+keeper.
 
 The library drafts a `Settle` only if it does what was asked. The first to leave a change out can't
 follow it at all, so if something to be kept rests on that change, the draft is refused, and whoever
 signs keeps both or ends both. They can also end changes that count so far, such as what a stolen
 phone did before anyone knew. An adding by one person's lost device, agreed to by another's, needs a
 `Settle` about each.
+
+**Two sides can each put the other out.** If one code is used twice, a member settles on each
+`Recover`, and each side then removes the other's member, nothing in the record shows which is right.
+A keeper goes by the side it can believe, and reports the dispute until a `Settle` that counts there
+follows the rival one. People have to agree which it is, or start a new roster.
 
 **A device approved again** speaks for what it does from then on. What a `Settle` left out while it
 was gone stays out.
@@ -388,7 +395,8 @@ once written stay. Muster doesn't limit how many valid changes someone who was o
 many wait, so whatever carries them between keepers should. A flood can't stop anyone removing whoever
 made it, or recovering: a new change names at most 256 it follows, those it needs first. If those are
 too many, it is refused, and not drafted to mean something else. A member who makes hundreds of
-`Settle`s about someone at once can hold up settling that person's list until they are removed.
+`Settle`s about someone at once can hold up settling that person's list until they are removed. A
+`Settle` can bring back at most 256 changes; more than that have to be made again.
 
 ## What a keeper needs from storage
 

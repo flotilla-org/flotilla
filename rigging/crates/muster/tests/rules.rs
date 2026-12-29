@@ -424,12 +424,75 @@ mod flows {
             assert!(late.unsettled(&lab).next().is_some());
 
             // james can say which, from any keeper.
+            if !knew_the_fleet {
+                let refused = settlement(&late, &lab, (&james, "studio"), &robert, Some(&real), &[]).unwrap_err();
+                assert_eq!(refused, Refusal::KeepsAlso(vec![joined.clone()]), "that james was added");
+            }
             let keeping: Vec<_> = if knew_the_fleet { vec![] } else { vec![joined.clone()] };
             let settled = settlement(&late, &lab, (&james, "studio"), &robert, Some(&real), &keeping).expect("a draft");
             keep(&mut late, settled);
             assert_eq!(fleet_labels(&late, &lab, &robert), ["laptop"]);
             assert_eq!(late.member(&lab, &friend), None);
         }
+    }
+
+    /// Each of robert's recoveries has someone who settled on it, and each side has put the other's
+    /// out. Nothing shows which is right, but nobody may think it is settled.
+    #[test]
+    fn a_rival_settlement_leaves_a_dispute_open() {
+        let Lab { mut keeper, robert, james, lab, .. } = lab();
+        let sam = person(&mut keeper, "sam");
+        add_person(&mut keeper, &lab, (&robert, "kiwi"), (&sam, "sam"), "sam");
+        add_device(&mut keeper, &james, "studio", "desk");
+        remove_device(&mut keeper, &james, "desk", "studio");
+        // This one hears that james joined only once the device he joined with is gone.
+        let mut late = common::keeper();
+        let (devices, roster) = everything(&keeper).into_iter().partition::<Vec<_>, _>(|change| change.payload_type == DEVICE);
+        late.receive(devices).expect("memory");
+        late.receive(roster).expect("memory");
+        assert_eq!(late.member(&lab, &james), None);
+
+        let real = recover(&late, &robert, "kiwi code", "second", &["laptop"]).expect("a draft");
+        let real = keep(&mut late, real);
+        settle(&mut late, &lab, (&sam, "sam"), &robert, Some(&real));
+        settle(&mut late, &lab, (&robert, "laptop"), &james, None);
+
+        let other = recover(&keeper, &robert, "kiwi code", "other", &["tablet"]).expect("a draft");
+        let other = keep(&mut keeper, other);
+        settle(&mut keeper, &lab, (&james, "desk"), &robert, Some(&other));
+        let remove = roster_change(&keeper, &lab, &james, "desk", RosterAction::RemovePerson { person: sam.clone() });
+        keep(&mut keeper, remove.expect("a draft"));
+
+        sync(&keeper, &mut late, &lab);
+        sync(&late, &mut keeper, &lab);
+        let open = |keeper: &Memory| {
+            let recovery = |unsettled: &Unsettled| matches!(unsettled, Unsettled::Recovery { person, .. } if *person == robert);
+            keeper.unsettled(&lab).any(recovery)
+        };
+        assert_eq!((fleet_labels(&late, &lab, &robert), late.member(&lab, &james)), (vec!["laptop".to_owned()], None));
+        assert_eq!((fleet_labels(&keeper, &lab, &robert), keeper.member(&lab, &sam)), (vec!["tablet".to_owned()], None));
+        assert!(open(&late) && open(&keeper));
+
+        // sam has seen what james settled, and still says the same.
+        settle(&mut late, &lab, (&sam, "sam"), &robert, Some(&real));
+        assert!(!open(&late));
+    }
+
+    /// Whoever settles james's list doesn't have to keep his joining for him: he has said so.
+    #[test]
+    fn someones_own_agreement_is_in_nobodys_way() {
+        let Lab { mut keeper, robert, james, lab, joined } = lab();
+        let [one, other] = ["one", "other"].map(|new| recover(&keeper, &james, "studio code", new, &["tablet"]).expect("a draft"));
+        let one = keep(&mut keeper, one);
+        settle(&mut keeper, &lab, (&james, "tablet"), &james, None);
+        keep(&mut keeper, other);
+        let mut late = common::keeper();
+        late.receive(everything(&keeper)).expect("memory");
+        assert_eq!(late.member(&lab, &james), None);
+        settle(&mut late, &lab, (&robert, "kiwi"), &james, Some(&one));
+        assert_eq!(standing(&late, &lab, &joined), Standing::Counts);
+        let choices = Choices { recovery: Some(one), end: [joined.clone()].into(), ..Choices::default() };
+        assert_eq!(choose(&late, &lab, (&robert, "kiwi"), &james, &choices).unwrap_err(), Refusal::SettlesOtherwise(vec![joined]));
     }
 
     /// sam's devices are in doubt until their dispute is settled, but they did remove james.
