@@ -7,3 +7,9 @@
 # above-listed licenses.
 
 buildscript.run = false
+
+# 0.2 won't compile for a browser unless told where random bytes come from there. Muster's build
+# (//rigging:muster-wasm32) reaches it only through features other crates turn on, and never calls
+# it. With `custom`, a program that did call it would fail to link.
+['cfg(all(target_arch = "wasm32", version = "0.2"))']
+features = ["custom"]
