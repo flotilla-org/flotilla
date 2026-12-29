@@ -76,11 +76,6 @@ impl Holder {
     pub fn vessel(name: &str) -> Holder {
         Holder(format!("vessel:{name}").into())
     }
-
-    /// The vessel `holder`, a holder's text, names, if it is a vessel's.
-    pub fn vessel_in(holder: &str) -> Option<&str> {
-        holder.strip_prefix("vessel:")
-    }
 }
 
 /// A lifecycle kind whose resources are launches of a name (`<of>#<n>`, owner's ruling, #3108):

@@ -104,7 +104,9 @@ impl<K: Kind> Columns for Ref<K> {
     fn decode(d: &mut Decoder) -> Result<Option<Self>, DecodeError> {
         match d.take()? {
             Value::Null => Ok(None),
-            Value::Ref(identity) if identity.kind == K::CODE => Ok(Some(Ref::new(Text::from(identity.name), Text::from(identity.home)))),
+            Value::Ref(identity) if identity.kind == K::CODE => {
+                Ok(Some(Ref::new(Text::interned(identity.name), Text::interned(identity.home))))
+            }
             Value::Ref(identity) => Err(DecodeError::RefKind { column: String::new(), expected: K::CODE, found: identity.kind }),
             other => Err(DecodeError::unexpected("reference", &other)),
         }

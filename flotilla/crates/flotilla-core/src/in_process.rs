@@ -2946,18 +2946,9 @@ impl InProcessDaemon {
         let views = self.views().clone();
         primitives.install_host_names(Arc::new(move |home| {
             use flotilla_provisioning::stored::host::{Connection, HostRecord};
-            use flotilla_schema::read::EngineRead;
-            let read = views.read().ok()?;
-            let state = read.in_place();
-            let mut named = None;
-            for host in state.every_at::<HostRecord>(home).ok()?.flatten() {
-                let (Ok(connection), Ok(name)) = (host.get(HostRecord::CONNECTION), host.get(HostRecord::DISPLAY_NAME)) else { continue };
-                if connection == Connection::DAEMON && !name.is_empty() {
-                    named = Some(name.to_owned());
-                    break;
-                }
-            }
-            named
+            let hosts = views.read().ok()?.every::<HostRecord>(home).ok()?;
+            let named = |host: &HostRecord| matches!(host.connection, Connection::Daemon) && !host.display_name.is_empty();
+            hosts.found.into_iter().find(|host| named(&host.value)).map(|host| host.value.display_name.to_string())
         }))?;
         self.attentions.install(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
         let records = Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace)));

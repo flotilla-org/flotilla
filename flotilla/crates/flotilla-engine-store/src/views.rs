@@ -7,10 +7,9 @@
 //! - which records changed since a position ([`ViewRead::changed_since`]): the state holds each
 //!   record's position and has no order by it;
 //! - the records this build cannot decode ([`Unreadable`]), which a reader is refused: each record is
-//!   decoded once as it is written to learn whether it reads.
-//!
-//! No decoded record is kept (#5736). A reader asks the state for the fields it needs
-//! ([`ViewRead::in_place`]); one that returns whole records decodes those it returns.
+//!   decoded once as it is written to learn whether it reads;
+//! - the decoded value of each record of a kind whose readers are not yet moved to the packed state
+//!   (#5736): [`PACKED`] are those moved, which have none.
 //!
 //! The materialiser learns what changed from the log: each home's entries in its order. Every commit
 //! wakes it, and it brings every home the views hold to one moment, then publishes them together. A
@@ -28,11 +27,15 @@ use std::{
 use flotilla_schema::{
     engine::{What, Written},
     reads::ReadShape,
-    ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
+    AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Tokens,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
     MemoryReading, Moment, Packed, StoreError, StoreHandle,
+};
+use flotilla_state_machines::{
+    machines::{agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message},
+    Resource,
 };
 use tokio::sync::Notify;
 
@@ -41,7 +44,15 @@ use crate::unreadable::{sets, texts, Selected, Unreadable};
 /// Entries read per page.
 const PAGE: u32 = 256;
 
-/// One resource as a read holds it: packed.
+/// The kinds read from the packed state alone, of whose records no decoded value is kept.
+const PACKED: [KindCode; 4] = [
+    <Resource<Convoy> as Kind>::CODE,
+    <Resource<Message> as Kind>::CODE,
+    <Resource<AgentSession> as Kind>::CODE,
+    <Resource<AwaitingReply> as Kind>::CODE,
+];
+
+/// One resource as a read holds it: packed, with its decoded value where its kind still keeps one.
 #[derive(Clone)]
 pub struct Held {
     pub version: u64,
@@ -51,12 +62,7 @@ pub struct Held {
     /// declared index breaks ties by.
     pub arrival: i64,
     packed: Packed,
-}
-
-impl Held {
-    fn of(packed: Packed) -> Held {
-        Held { version: packed.version(), created_at: packed.created().unwrap_or(CreatedAt(0)), arrival: packed.order(), packed }
-    }
+    value: Option<AnyValue>,
 }
 
 /// What the views keep of one home beside the state, as of its watermark: persistent maps, so a
@@ -64,6 +70,8 @@ impl Held {
 #[derive(Clone, Default)]
 struct Partition {
     watermark: u64,
+    /// The decoded values of the kinds not in [`PACKED`], by name.
+    values: imbl::OrdMap<KindCode, imbl::OrdMap<Arc<str>, AnyValue>>,
     /// Each kind's resources by the position of their last write, those deleted and not yet
     /// expunged among them: what changed since a position.
     changes: imbl::OrdMap<KindCode, imbl::OrdMap<u64, Arc<str>>>,
@@ -162,13 +170,18 @@ impl ViewRead {
     pub fn held(&self, kind: KindCode, name: &str, home: &str) -> Result<Option<Held>, StoreError> {
         match self.unreadable(kind, name, home) {
             Some(unreadable) => Err(unreadable.error()),
-            None => Ok(self.moment().packed(kind, name, home).map(Held::of)),
+            None => Ok(self.moment().packed(kind, name, home).map(|packed| self.with_value(kind, home, packed))),
         }
     }
 
     /// [`Held::arrival`] of resource `name` of `kind` homed at `home`, readable or not.
     pub fn arrival(&self, kind: KindCode, name: &str, home: &str) -> Option<i64> {
         self.moment().packed(kind, name, home).map(|packed| packed.order())
+    }
+
+    fn with_value(&self, kind: KindCode, home: &str, packed: Packed) -> Held {
+        let value = self.partition(home).and_then(|partition| partition.values.get(&kind)?.get(packed.name()).cloned());
+        Held { version: packed.version(), created_at: packed.created().unwrap_or(CreatedAt(0)), arrival: packed.order(), packed, value }
     }
 
     /// The change that last wrote resource `name` of `kind` homed at `home`, readable or not.
@@ -223,16 +236,26 @@ impl ViewRead {
         Ok(changed)
     }
 
-    /// `packed`, a resource of kind `K` homed at `home`, decoded.
-    fn found_as<K: Kind + Send + Sync + 'static>(&self, home: &str, packed: Packed) -> Result<Found<K>, StoreError> {
+    /// The value of `held`, a resource of kind `K`: the one kept, or decoded now where its kind keeps
+    /// none.
+    fn value<K: Kind + Send + Sync + 'static>(&self, held: &Held) -> Result<Arc<K>, StoreError> {
+        let wrong = || StoreError::Stream(format!("a record of another type is held as a {}", K::KIND));
+        if let Some(value) = &held.value {
+            return Arc::clone(value).downcast::<K>().map_err(|_| wrong());
+        }
         flotilla_schema::reads::decoded(K::KIND, 1);
-        let value = flotilla_schema::Decoder::decode::<K>(self.moment().rows(&packed)?)?;
-        let held = Held::of(packed);
+        let value = flotilla_schema::Decoder::decode::<K>(self.moment().rows(&held.packed)?)?;
+        Ok(Arc::new(value.with_identity(held.packed.name(), held.version)))
+    }
+
+    fn found_as<K: Kind + Send + Sync + 'static>(&self, home: &str, packed: Packed) -> Result<Found<K>, StoreError> {
+        let held = self.with_value(K::CODE, home, packed);
+        let value = self.value(&held)?;
         Ok(Found {
             home: Arc::from(home),
             name: held.packed.name().to_owned(),
             version: held.version,
-            value: Arc::new(value.with_identity(held.packed.name(), held.version)),
+            value,
             created_at: held.created_at,
             arrival: held.arrival,
         })
@@ -589,6 +612,8 @@ struct Moved {
 struct Inner {
     source: Arc<dyn LogSource>,
     kinds: KindRegistry,
+    /// Each home's strings: a decoded record's text is its home's, shared by every record holding it.
+    interners: Mutex<BTreeMap<String, flotilla_schema::Interner>>,
     published: RwLock<Arc<Published>>,
     /// Why each unreadable record held does not read, as last logged: each is logged once.
     logged: Mutex<BTreeMap<Identity, flotilla_schema::DecodeError>>,
@@ -618,6 +643,7 @@ impl Views {
         let inner = Arc::new(Inner {
             source,
             kinds,
+            interners: Mutex::default(),
             published: RwLock::new(published),
             logged: Mutex::default(),
             runtime: tokio::runtime::Handle::try_current()
@@ -880,11 +906,20 @@ impl Inner {
             if held.is_some_and(|held| held.watermark == moment.through(&home)) {
                 continue;
             }
-            let brought = self.bring(held, &before.moment, moment, &home, &mut wake)?;
+            let brought = self.interned(&home, || self.bring(held, &before.moment, moment, &home, &mut wake))?;
             partitions.insert(home, Arc::new(brought));
         }
         self.publish(Published { moment: moment.clone(), partitions }, &wake);
         Ok(())
+    }
+
+    /// `work`, decoding with `home`'s interner, which is swept after it.
+    fn interned<T>(&self, home: &str, work: impl FnOnce() -> T) -> T {
+        let mut interner = self.interners.lock().unwrap_or_else(PoisonError::into_inner).remove(home).unwrap_or_default();
+        let done = flotilla_schema::text::interning(&mut interner, work);
+        interner.sweep();
+        self.interners.lock().unwrap_or_else(PoisonError::into_inner).insert(home.to_owned(), interner);
+        done
     }
 
     /// `home`'s partition at `moment`: `held`, which is as of `before`, moved by what the log says
@@ -959,6 +994,9 @@ impl Inner {
         if let Some((_, position)) = before.written(kind, name, home) {
             partition.changes.entry(kind).or_default().remove(&position);
         }
+        if let Some(values) = partition.values.get_mut(&kind) {
+            values.remove(name);
+        }
         if let Some(unreadable) = partition.unreadable.get_mut(&kind) {
             unreadable.remove(name);
         }
@@ -966,7 +1004,7 @@ impl Inner {
     }
 
     /// Places what is kept of record `name` of `kind` at `home`, as `moment` holds it: its write
-    /// among the changes, and what does not decode of it. A kind not registered by its
+    /// among the changes, and its value or what does not decode of it. A kind not registered by its
     /// type is not read.
     fn settle(&self, partition: &mut Partition, moment: &Moment, kind: KindCode, name: &str, home: &str) -> Result<(), StoreError> {
         let (Some(typed), Some(set)) = (self.kinds.typed(kind), self.kinds.get(kind)) else { return Ok(()) };
@@ -977,7 +1015,12 @@ impl Inner {
         let rows = moment.rows(&packed)?;
         let identity = Identity { kind, name: name.to_string(), home: home.to_owned() };
         match (typed.decode)(rows.clone(), &name, position) {
-            Ok(_) => drop(self.logged.lock().unwrap_or_else(PoisonError::into_inner).remove(&identity)),
+            Ok(value) => {
+                self.logged.lock().unwrap_or_else(PoisonError::into_inner).remove(&identity);
+                if !PACKED.contains(&kind) {
+                    partition.values.entry(kind).or_default().insert(name, value);
+                }
+            }
             Err(reason) => {
                 let held = Unreadable {
                     kind: set.kind.clone(),

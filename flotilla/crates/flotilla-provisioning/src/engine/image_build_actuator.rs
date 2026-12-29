@@ -31,14 +31,17 @@ use flotilla_resources::{
     image_architecture::canonical_image_architecture, ImageBuildFailure, ImageBuildFailureClass, ImageBuildSpec, ImageDelivery,
     ImageLayerSource, ImageProbeOutcome,
 };
-use flotilla_schema::{read::EngineRead, Identity, Kind, KindCode, Timestamp};
-use flotilla_state_machines::{Cause, CauseCategory};
+use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
+use flotilla_state_machines::{
+    machines::lifecycle::{Lifecycle, LifecycleState},
+    Cause, CauseCategory, Resource,
+};
 use tokio::sync::Notify;
 
 use super::{
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     image_builds::{demands_of, spec_of},
-    reads::{backing_of, failures_of, ReadError, Reading, StoreReads},
+    reads::{ReadError, Reading, StoreReads},
 };
 use crate::stored::{
     host::{HostObservation, HostRecord, ImageBuilds},
@@ -256,15 +259,19 @@ impl ImageBuildActuator {
     /// The slots this host offers for `architecture`, as its records say now.
     fn host_slots(&self, read: &Reading, architecture: &str) -> Result<Option<u32>, ReadError> {
         let host = read.get::<HostRecord>(&self.host, &self.home)?.map(|found| found.value);
-        let state = read.in_place();
-        let observed = state.get::<HostObservation>(&self.host, &self.home)?;
-        let observed = observed.as_ref().map(|observed| observed.get(HostObservation::ARCHITECTURE)).transpose()?.flatten();
-        Ok(slots(host.as_deref(), observed, architecture))
+        let observed = read.get::<HostObservation>(&self.host, &self.home)?.and_then(|found| found.value.architecture.clone());
+        Ok(slots(host.as_deref(), observed.as_deref(), architecture))
     }
 
     /// The try `name` runs next: one past its failed tries.
     fn attempt(&self, name: &str) -> u32 {
-        self.reads.read(|read| Ok(failures_of::<ImageBuildKind>(&read.in_place(), name, &self.home)?)).unwrap_or(0) + 1
+        let state = self
+            .reads
+            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home)?.map(|found| found.value.state().clone())));
+        match state {
+            Ok(Some(LifecycleState::Requested { failures, .. })) => failures + 1,
+            _ => 1,
+        }
     }
 }
 
@@ -283,16 +290,25 @@ fn infrastructure(reason: String) -> ProviderFailure {
 impl Actuator<ImageBuildKind> for ImageBuildActuator {
     async fn observe(&self, name: &str, _: &ImageBuildRequest) -> Result<Backing, Cause> {
         // A built image is kept where it was delivered; a requested build is built again.
-        self.reads
-            .read(|read| Ok(backing_of::<ImageBuildKind>(&read.in_place(), name, &self.home)?))
-            .map_err(|error| Cause::new(CauseCategory::Transient, format!("read image build {name}: {error}")))
+        let state = self
+            .reads
+            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home)?.map(|found| found.value.state().clone())))
+            .map_err(|error| Cause::new(CauseCategory::Transient, format!("read image build {name}: {error}")))?;
+        Ok(match state {
+            Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
+            _ => Backing::Absent { reason: None },
+        })
     }
 
     async fn realise(&self, name: &str, request: &ImageBuildRequest) -> Result<String, ProviderFailure> {
         let spec = spec_of(request, &self.host);
         let slots = self
             .reads
-            .read(|read| self.host_slots(read, &spec.architecture))
+            .read(|read| {
+                let host = read.get::<HostRecord>(&self.host, &self.home)?;
+                let observed = read.get::<HostObservation>(&self.host, &self.home)?.and_then(|found| found.value.architecture.clone());
+                Ok(slots(host.as_ref().map(|found| &*found.value), observed.as_deref(), &spec.architecture))
+            })
             .map_err(|error| infrastructure(format!("read this host's build slots: {error}")))?
             .ok_or_else(|| infrastructure(format!("this host does not build {} images", spec.architecture)))?;
         let _slot = self.running.take(slots).await;
