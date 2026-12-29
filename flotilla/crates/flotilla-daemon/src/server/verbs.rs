@@ -79,7 +79,7 @@ impl Verbs {
             let (verbs, params) = self.catalog.rows();
             (Catalog::description(), vec![verbs, params])
         });
-        DerivedSet { set, rows, held }
+        DerivedSet { set, rows, _held: held }
     }
 }
 

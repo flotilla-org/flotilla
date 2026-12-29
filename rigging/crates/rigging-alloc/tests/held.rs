@@ -97,7 +97,9 @@ fn a_value_holds_what_dropping_it_frees() {
     // Past one node the count of them is reckoned.
     for count in [200, 500, 5000] {
         let mut set = BTreeSet::new();
-        names(count).for_each(|name| drop(set.insert(name)));
+        for name in names(count) {
+            set.insert(name);
+        }
         near(set);
     }
 }

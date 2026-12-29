@@ -192,15 +192,15 @@ fn a_store_claims_what_dropping_it_frees() {
         let (messages, convoys) = (stamps::<Resource<Message>>(&mut store, 1_000), stamps::<Resource<Convoy>>(&mut store, 100));
         let mut write = store.write().expect("write");
         for (n, stamp) in messages.into_iter().enumerate() {
-            match n % 3 {
-                0 => drop(write.touch::<Resource<Message>>(stamp, &from_convoy(n)).expect("touch")),
-                _ => drop(write.delete::<Resource<Message>>(stamp, &from_convoy(n)).expect("delete")),
+            if n % 3 == 0 {
+                write.touch::<Resource<Message>>(stamp, &from_convoy(n)).expect("touch");
+            } else {
+                write.delete::<Resource<Message>>(stamp, &from_convoy(n)).expect("delete");
             }
         }
-        convoys
-            .into_iter()
-            .enumerate()
-            .for_each(|(n, stamp)| drop(write.touch::<Resource<Convoy>>(stamp, &from_convoy(n)).expect("touch")));
+        for (n, stamp) in convoys.into_iter().enumerate() {
+            write.touch::<Resource<Convoy>>(stamp, &from_convoy(n)).expect("touch");
+        }
         write.commit().expect("commit");
         store
     };

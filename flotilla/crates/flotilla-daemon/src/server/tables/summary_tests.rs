@@ -367,7 +367,7 @@ mod sources {
         layout.column("phase", ColumnType::Text, false);
         layout.column("group", ColumnType::Text, true);
         layout.column("number", ColumnType::Integer, true);
-        let derived = DerivedSet { set: layout.finish(), rows: vec![rows], held: Figure::new("a test's table").claim(0, 0) };
+        let derived = DerivedSet { set: layout.finish(), rows: vec![rows], _held: Figure::new("a test's table").claim(0, 0) };
         TableSource::Derived { derived: Arc::new(derived), name: "summary".into(), incarnation: "test".into() }
     }
 

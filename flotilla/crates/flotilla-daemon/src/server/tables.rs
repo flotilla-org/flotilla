@@ -601,7 +601,7 @@ pub(crate) struct DerivedSet {
     pub set: TableSet,
     pub rows: Vec<Vec<Row>>,
     /// What both hold.
-    pub held: Claim,
+    pub _held: Claim,
 }
 
 impl DerivedSet {

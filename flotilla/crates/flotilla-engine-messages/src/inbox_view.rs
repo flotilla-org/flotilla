@@ -620,7 +620,9 @@ impl Index {
     fn insert(&mut self, id: i64, held: Held, filed: Vec<Filed>) {
         self.count(&filed);
         self.held.insert(id, held);
-        filed.into_iter().for_each(|filed| drop(self.filed.insert(filed)));
+        for filed in filed {
+            self.filed.insert(filed);
+        }
     }
 
     fn count(&mut self, filed: &[Filed]) {
