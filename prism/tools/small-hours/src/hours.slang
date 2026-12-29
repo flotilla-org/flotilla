@@ -384,6 +384,7 @@ Surface limbV(uint v,uint i){
     let l=i/(2u*LIMBS);
     let j=(i/2u)%LIMBS;
     let s=spine(l,j);
+    if(s.weight==0.) return inside(l,s.a,float3(0.,1.,0.),float4(0.),s.mat,false,0.);
     let t=float(v/(LIMB_COLS+1u))/float(LIMB_ROWS);
     let long=2.*PI*float(v%(LIMB_COLS+1u))/float(LIMB_COLS);
     let flat=s.mat==EAR&&kind(l)==1u;
@@ -418,9 +419,12 @@ float4 lit(Surface s){return frame.light.apply(float4(s.p,1.));}
 [shader("vertex")] float4 tongueSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{return lit(tongueV(v,i*2u));}
 // Front and upper teeth stand between the sleeper and the light. Leave them out.
 [shader("vertex")] float4 toothSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{
-    let j=i%TEETH;
-    let b=((float(j)+.5)/float(TEETH/2u)*2.-1.)*2.35;
-    return j>=TEETH/2u||abs(b)<1.5?float4(0.,0.,2.,1.):lit(toothV(v,i*2u));
+    // Only submit the two ends of the lower arch. Restore each molar's
+    // full-row index so its shape and animation agree with the colour pass.
+    let row=i/(2u*MOLARS_PER_SIDE);
+    let j=i%(2u*MOLARS_PER_SIDE);
+    let tooth=j<MOLARS_PER_SIDE?j:j+TEETH/2u-2u*MOLARS_PER_SIDE;
+    return lit(toothV(v,(row*TEETH+tooth)*2u));
 }
 [shader("vertex")] float4 budSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{return lit(budV(v,i*2u));}
 [shader("vertex")] float4 limbSun(uint v:SV_VertexID,uint i:SV_InstanceID):SV_Position{return lit(limbV(v,i*2u));}
@@ -760,12 +764,14 @@ float4 ink(Surface o):SV_Target{
     // One hard tone, broken by a halftone that belongs to the page.
     let s=sunPoint(o.p+n*.022);
     var cast=0.;
-    if(s.edge<.5){
+    // Skip all nine comparisons once the floor's shadow has faded out.
+    let fadeStart=2.5;
+    if(s.edge<.5&&(own||levels[l].place.w>fadeStart)){
         [ForceUnroll] for(int j=-1;j<=1;j++) [ForceUnroll] for(int i=-1;i<=1;i++)
             cast+=depthMap.SampleCmpLevelZero(comparison,s.uv,s.depth-.0012,int2(i,j))/9.;
     }else cast=1.;
     // A mouth we are leaving stops being a place. Its floor sheds the shadows.
-    if(!own) cast=lerp(1.,cast,smoothstep(2.5,6.,levels[l].place.w));
+    if(!own) cast=lerp(1.,cast,smoothstep(fadeStart,6.,levels[l].place.w));
     cast=smoothstep(.35,.65,cast);
     let tone=min(dot(n,frame.sun.xyz)*.9+.32,cast*1.3-.3);
     let cell=o.clip.xy*frame.motion.w*150.;
