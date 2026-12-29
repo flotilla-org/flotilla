@@ -155,7 +155,14 @@ pub fn spawn(mut stream: Stream, source: Arc<dyn ByteSource>, settings: Settings
                             pending >= settings.chunk_bytes as u64
                                 || (pending > 0 && (unread || turn_ended || flushed.elapsed() >= settings.flush_interval))
                         }
-                        Ok(None) => false,
+                        Ok(None) => {
+                            // Read again, and there is nothing to ship.
+                            progress.send_if_modified(|progress| {
+                                let unread = progress.failure.take_if(|failure| failure.at == FailedAt::Transcript).is_some();
+                                std::mem::take(&mut progress.unshipped) > 0 || unread
+                            });
+                            false
+                        }
                         Err(error) => {
                             let failure = Failure::from(&ShipError::Source(error));
                             progress.send_if_modified(|progress| {

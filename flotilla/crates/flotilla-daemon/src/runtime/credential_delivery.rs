@@ -137,14 +137,15 @@ impl CredentialEvents {
     /// Delivers `environment` now, whatever its backoff, and answers how that went. It runs here,
     /// in the caller's task, waiting only for an earlier delivery to the same environment. Fails
     /// when no controller is built to deliver.
-    pub(super) async fn deliver(&self, environment: &str) -> Result<(), String> {
+    pub(super) async fn deliver(&self, environment: &str) -> Result<Delivery, String> {
         let deliveries = self.deliveries().ok_or_else(|| "the credential delivery controller is not running".to_string())?;
-        deliveries.request(environment).instrument(info_span!("credential_delivery.request_wait", environment)).await
+        deliveries.request(environment).instrument(info_span!("credential_delivery.request_wait", environment)).await?;
+        Ok(if locked(&self.owed).contains(environment) { Delivery::Owed } else { Delivery::Made })
     }
 
     /// [`Self::deliver`], on a host with a credential store: a request that comes after a restart
     /// before the controller has made its start pass waits for it (#5559).
-    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<(), String> {
+    pub(super) async fn deliver_once_started(&self, environment: &str) -> Result<Delivery, String> {
         // The sender is held here, so the wait ends only once one has started.
         let _ = self.started.subscribe().wait_for(|started| *started).await;
         self.deliver(environment).await
@@ -177,6 +178,14 @@ impl CredentialEvents {
             false => Ok(()),
         }
     }
+}
+
+/// How a request to deliver an environment was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Delivery {
+    Made,
+    /// This daemon cannot reach the environment yet: delivered once it does, and before any turn there.
+    Owed,
 }
 
 /// An environment's failing delivery: how many attempts in a row, and when the next timed one
