@@ -14,7 +14,7 @@ use imbl::OrdSet;
 use super::{
     flat::FlatRow,
     memory::{Before, Found, IndexRow, MemoryState, Placed},
-    seek::first_from,
+    seek::{first_from, last_within},
 };
 use crate::{index::IndexKey, record::ResourceId};
 
@@ -45,6 +45,10 @@ impl HeldRecord for MemoryHeld<'_> {
 
     fn created(&self) -> Result<Option<CreatedAt>, ReadError> {
         Ok(self.placed.created)
+    }
+
+    fn version(&self) -> Result<u64, ReadError> {
+        Ok(self.placed.position)
     }
 
     fn table(&self, table: usize) -> Result<impl Iterator<Item = impl RowCells<'_>>, ReadError> {
@@ -157,8 +161,9 @@ impl<'a> MemoryReading<'a> {
         self.state.schema.codec.name(kind).ok_or_else(|| ReadError::storage(format!("kind {kind} is not known")))
     }
 
+    /// The record `id` is; none while it is marked unread, as no reader reads those.
     fn held(&self, id: i64) -> Option<MemoryHeld<'_>> {
-        self.by_id(id)
+        self.by_id(id).filter(|held| !self.unread(held))
     }
 }
 
@@ -187,8 +192,36 @@ impl EngineRead for MemoryReading<'_> {
             let log = self.state.next_log(last)?;
             last = Some(log);
             if let Found::Held(placed) = self.state.find_at(log, kind, name) {
+                if let Some(held) = self.held(placed.id) {
+                    reads::rows(named, 1);
+                    return Some(Ok(held));
+                }
+            }
+        }))
+    }
+
+    fn prefixed_of<'s>(
+        &'s self,
+        kind: KindCode,
+        prefix: &'s str,
+        home: &'s str,
+    ) -> Result<impl Iterator<Item = Result<MemoryHeld<'s>, ReadError>>, ReadError> {
+        let named = self.known(kind)?;
+        reads::read(named, if prefix.is_empty() { ReadShape::WholeKind } else { ReadShape::Index });
+        let records = self.state.records(home, kind);
+        let mut last: Option<&str> = None;
+        Ok(iter::from_fn(move || loop {
+            let (name, placed) = match last {
+                None => first_from(records?, |name| **name < *prefix)?,
+                Some(last) => first_from(records?, |name| **name <= *last)?,
+            };
+            if !name.starts_with(prefix) {
+                return None;
+            }
+            last = Some(name);
+            if let Some(held) = self.held(placed.id) {
                 reads::rows(named, 1);
-                return self.held(placed.id).map(Ok);
+                return Some(Ok(held));
             }
         }))
     }
@@ -198,6 +231,7 @@ impl EngineRead for MemoryReading<'_> {
         kind: KindCode,
         index: &str,
         eq: EqCells<'s>,
+        down: bool,
     ) -> Result<impl Iterator<Item = Result<MemoryHeld<'s>, ReadError>>, ReadError> {
         let named = self.known(kind)?;
         let unknown = || ReadError::storage(format!("kind {kind} has no index {index} of these columns"));
@@ -209,9 +243,10 @@ impl EngineRead for MemoryReading<'_> {
         reads::read(named, ReadShape::Index);
         // An index holds no row under a null: nothing equals one.
         let rows = self.state.index(kind).filter(|_| !eq.cells().contains(&Cell::Null));
-        Ok(IndexWalk { rows, at, eq, last: None }.filter_map(move |id| {
+        Ok(IndexWalk { rows, at, eq, down, last: None }.filter_map(move |id| {
+            let held = self.held(id)?;
             reads::rows(named, 1);
-            self.held(id).map(Ok)
+            Some(Ok(held))
         }))
     }
 
@@ -239,11 +274,12 @@ impl EngineRead for MemoryReading<'_> {
     }
 }
 
-/// The ids of the rows of index `at` under `eq`, in key order.
+/// The ids of the rows of index `at` under `eq`, in key order, or from the last when `down`.
 struct IndexWalk<'s> {
     rows: Option<&'s OrdSet<IndexRow>>,
     at: usize,
     eq: EqCells<'s>,
+    down: bool,
     last: Option<&'s IndexRow>,
 }
 
@@ -252,9 +288,11 @@ impl Iterator for IndexWalk<'_> {
 
     fn next(&mut self) -> Option<i64> {
         let under = |key: &IndexKey| key.against(self.at, self.eq.cells());
-        let next = match self.last {
-            None => first_from(self.rows?, |(key, _)| under(key).is_lt()),
-            Some(last) => first_from(self.rows?, |row| row <= last),
+        let next = match (self.last, self.down) {
+            (None, false) => first_from(self.rows?, |(key, _)| under(key).is_lt()),
+            (Some(last), false) => first_from(self.rows?, |row| row <= last),
+            (None, true) => last_within(self.rows?, |(key, _)| under(key).is_le()),
+            (Some(last), true) => last_within(self.rows?, |row| row < last),
         };
         // Past the last, it stays there.
         self.rows = self.rows.filter(|_| next.is_some_and(|(key, _)| under(key).is_eq()));

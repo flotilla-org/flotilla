@@ -69,7 +69,7 @@ impl Left {
         }
         let checkouts = releasing::<CheckoutKind>(read, home, |_| None)?;
         let checkouts = checkouts.into_iter().map(|(name, _)| launched(&name).to_owned()).collect();
-        let deliveries = read.every::<AccessDeliverySpec>(home).whole()?;
+        let deliveries = read.every::<AccessDeliverySpec>(home)?.whole()?;
         let convoys = deliveries.iter().filter_map(|delivery| convoy_of_access(&delivery.value.access)).collect();
         Ok(Self { home: home.to_owned(), vessels, archived_vessels, checkouts, convoys })
     }
@@ -98,7 +98,7 @@ fn releasing<K: LifecycleKind>(
 where
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    let held = read.every::<Resource<Lifecycle<K>>>(home).whole()?;
+    let held = read.every::<Resource<Lifecycle<K>>>(home)?.whole()?;
     let releasing = held.into_iter().filter(|found| found.value.state().releasing());
     Ok(releasing.map(|found| (found.name.clone(), holder(found.value.spec()))).collect())
 }

@@ -21,10 +21,14 @@ use flotilla_resources::{
     feeder_records::{FeederRecord, FeederRecords, SERVER_EXITED},
     terminal_records::AgentLaunch,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
+use flotilla_schema::{
+    read::{EngineRead, Record},
+    reads::carry,
+    Identity, Kind, KindCode, Text,
+};
 use flotilla_state_machines::{
     machines::{
-        agent_session::AgentSession,
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionSpec},
         lifecycle::{Lifecycle, LifecycleState},
         vessel::VesselKind,
     },
@@ -183,10 +187,9 @@ where
             return Ok(Holding::followed(true, environment.identity()));
         }
         if let Some(session) = &request.agent_session {
-            let ended = read
-                .get::<Resource<AgentSession>>(&session.name, &session.home)?
-                .is_some_and(|found| found.value.state().end_reason().is_some());
-            if ended {
+            let state = |session: Record<AgentSessionSpec, _>| session.get(AgentSessionSpec::STATE);
+            let state = read.views().in_place().get(&session.name, &session.home)?.map(state).transpose()?;
+            if state.is_some_and(|state| state != AgentSessionLabel::Live) {
                 return Ok(Holding::followed(true, session.identity()));
             }
         }

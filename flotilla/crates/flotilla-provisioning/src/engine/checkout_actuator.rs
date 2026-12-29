@@ -23,23 +23,22 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_engine_store::store::StoreError;
-use flotilla_engine_store::views::{Held, ResourceLog};
+use flotilla_engine_store::views::ResourceLog;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
     clone_records::gave_up,
-    convoy::admission::AdmissionDocument,
-    vessel_resource_name, CheckoutSpec, CloneCredentials,
+    CheckoutSpec, CloneCredentials,
 };
 use flotilla_schema::CodeEnum;
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
+use flotilla_schema::{read::EngineRead, reads::carry, Identity, Kind, KindCode, Text};
 use flotilla_state_machines::{
     machines::{
-        convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel},
+        convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel, ConvoySpec},
         lifecycle::{Lifecycle, LifecycleState},
         vessel::{VesselKind, VesselSpec},
     },
-    Cause, CauseCategory, Resource, StateValue,
+    Cause, CauseCategory, Resource,
 };
 use flotilla_vcs::vcs::{CheckoutMaterialisationError, LocalCloneIntent, LocalCloneRequest};
 use tracing::warn;
@@ -252,30 +251,36 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
         warn!(checkout = name, convoy = %record.name, revision = ?item.revision, "a checkout's holder has no version read; it is held open");
         return Ok(Holding::followed(false, record));
     };
-    let held = read.views().held(CONVOY, &record.name, &record.home)?;
-    let ended = read.history(&record, |log| ended_since(log, held, read_at))?;
+    let held = held_convoy(read, &record)?;
+    let ended = read.history(&record, |log| ended_since(log, &held, read_at))?;
     Ok(Holding::followed(ended, record))
 }
 
-/// The live terminal sessions held for engine Convoy `convoy`'s vessels: those of each work its
-/// admission names.
+/// The live terminal sessions held for engine Convoy `convoy`'s vessels.
 fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
-    let Some(found) = read.get::<Resource<EngineConvoy>>(&convoy.name, &convoy.home)? else { return Ok(Vec::new()) };
-    let admission = found
-        .value
-        .admission(|bytes| AdmissionDocument::decode(&convoy.name, bytes))
-        .map_err(|error| ReadError::new(format!("convoy {}'s admission: {error}", convoy.name)))?;
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let mut sessions = Vec::new();
-    for work in admission.iter().flat_map(|admission| &admission.workflow_snapshot.vessels) {
-        let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy.name), &work.name);
-        for vessel in live::<VesselKind, _>(read, &VesselSpec::by_launch(&of, launch_of.as_str()), VESSEL)? {
-            let holder = Holder::vessel(&vessel.name);
-            let held = TerminalSessionRequest::by_holder(&holder);
-            sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
-        }
+    for vessel in live::<VesselKind, _>(read, &VesselSpec::of_convoy(&of), VESSEL)? {
+        let holder = Holder::vessel(&vessel.name);
+        let held = TerminalSessionRequest::by_holder(&holder);
+        sessions.extend(live::<TerminalSessionKind, _>(read, &held, TERMINAL_SESSION)?);
     }
     Ok(sessions)
+}
+
+/// What the views hold of a convoy a checkout is held for.
+struct HeldConvoy {
+    version: u64,
+    label: ConvoyLabel,
+    /// Where in its home's log the change its state came from is.
+    written: Option<u64>,
+}
+
+fn held_convoy(read: &Reading, convoy: &Identity) -> Result<Option<HeldConvoy>, ReadError> {
+    let state = read.views().in_place();
+    let Some(held) = state.get::<ConvoySpec>(&convoy.name, &convoy.home)? else { return Ok(None) };
+    let written = read.views().cause(CONVOY, &convoy.name, &convoy.home).map(|cause| cause.seq);
+    Ok(Some(HeldConvoy { version: held.version()?, label: held.get(ConvoySpec::STATE)?, written }))
 }
 
 /// Whether an engine Convoy has ended since version `read_at`, over its own `log`: an entry after it
@@ -286,7 +291,7 @@ fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, Rea
 /// Entries the log does not hold, because it holds the Convoy from a snapshot taken after
 /// `read_at`, are judged from `held`, its record as the views hold it, instead
 /// (`ended_in_snapshot`).
-fn ended_since(log: &mut dyn ResourceLog, held: Option<&Held>, read_at: u64) -> Result<bool, StoreError> {
+fn ended_since(log: &mut dyn ResourceLog, held: &Option<HeldConvoy>, read_at: u64) -> Result<bool, StoreError> {
     let mut after = read_at;
     let mut first = true;
     loop {
@@ -296,10 +301,10 @@ fn ended_since(log: &mut dyn ResourceLog, held: Option<&Held>, read_at: u64) -> 
             Some(entry) if first => entry.prev_seq > read_at,
             Some(_) => false,
             // Nothing after `read_at`: unless the record itself is newer, nothing happened.
-            None if first => held.is_some_and(|held| held.version > read_at),
+            None if first => held.as_ref().is_some_and(|held| held.version > read_at),
             None => return Ok(false),
         };
-        if missing && held.is_some_and(|held| ended_in_snapshot(held, read_at)) {
+        if missing && held.as_ref().is_some_and(|held| ended_in_snapshot(held, read_at)) {
             return Ok(true);
         }
         first = false;
@@ -321,11 +326,8 @@ fn ends_convoy(entry: &flotilla_schema::Event) -> bool {
 /// entries before the snapshot it was restored from that the log never received. Its cause, the
 /// change its state came from, says whether anything was written after `read_at`; if so, the state
 /// says whether it was delivered or abandoned.
-fn ended_in_snapshot(held: &Held, read_at: u64) -> bool {
-    if held.cause.as_ref().is_some_and(|cause| cause.seq <= read_at) {
-        return false;
-    }
-    held.value.downcast_ref::<Resource<EngineConvoy>>().is_some_and(|convoy| convoy.state().label() != ConvoyLabel::Open)
+fn ended_in_snapshot(held: &HeldConvoy, read_at: u64) -> bool {
+    held.written.is_none_or(|written| written > read_at) && held.label != ConvoyLabel::Open
 }
 
 /// How a checkout is removed, with its clone at `clone_path` when it is a worktree's and the clone

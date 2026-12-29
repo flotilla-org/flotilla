@@ -172,8 +172,9 @@ impl flotilla_resources::repository_records::RepositoryRecords for EngineReposit
 impl flotilla_resources::repository_records::RepositoryObservations for EngineRepositories {
     fn held_here(&self) -> Result<Vec<String>, String> {
         // One that is unreadable is observed once an entry makes it readable.
-        let here = self.reads.viewed()?.every::<RepositoryRecord>(&self.home);
-        Ok(here.found.into_iter().map(|repository| repository.name).collect())
+        let read = self.reads.viewed()?;
+        let here = read.names(CODE, "", &self.home).filter(|name| read.unreadable(CODE, name, &self.home).is_none());
+        Ok(here.map(str::to_owned).collect())
     }
 
     fn here(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
@@ -220,13 +221,18 @@ impl KindRecords<Repository> for EngineRepositories {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
-        let copies = self.reads.viewed()?.named::<RepositoryRecord>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        let copies = self
+            .reads
+            .viewed()?
+            .named::<RepositoryRecord>(name)
+            .and_then(|held| held.resolving(&self.home))
+            .map_err(|error| error.to_string())?;
         let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
         held.map(found).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<Repository>>, String> {
-        let held = resolvable::<RepositoryRecord>(&self.reads.viewed()?, &self.home);
+        let held = resolvable::<RepositoryRecord>(&self.reads.viewed()?, &self.home).map_err(|error| error.to_string())?;
         Ok(resolved(&held, &self.home).into_iter().filter_map(|(_, _, held)| encoded(found(held))).collect())
     }
 
@@ -240,7 +246,11 @@ impl KindRecords<Repository> for EngineRepositories {
 
     async fn positioned(&self) -> Result<(Vec<Record<Repository>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        let records = by_name::<RepositoryRecord>(&read).values().filter_map(|held| encoded(found(held))).collect();
+        let records = by_name::<RepositoryRecord>(&read)
+            .map_err(|error| error.to_string())?
+            .values()
+            .filter_map(|held| encoded(found(held)))
+            .collect();
         Ok((records, LogPosition::logged(read.watermarks())))
     }
 
@@ -254,7 +264,12 @@ impl KindRecords<Repository> for EngineRepositories {
 
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Repository>>, String> {
-        let copies = self.reads.viewed()?.named::<RepositoryRecord>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        let copies = self
+            .reads
+            .viewed()?
+            .named::<RepositoryRecord>(name)
+            .and_then(|held| held.resolving(&self.home))
+            .map_err(|error| error.to_string())?;
         Ok(copies.iter().filter_map(|held| encoded(found(held))).collect())
     }
 
@@ -267,7 +282,11 @@ impl KindRecords<Repository> for EngineRepositories {
         };
         let mut records = BTreeMap::new();
         let mut index = ViewIndex::default();
-        for (key, held) in by_name::<RepositoryRecord>(&read) {
+        let every = match by_name::<RepositoryRecord>(&read) {
+            Ok(every) => every,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        for (key, held) in every {
             if local && key.1 != self.home {
                 continue;
             }

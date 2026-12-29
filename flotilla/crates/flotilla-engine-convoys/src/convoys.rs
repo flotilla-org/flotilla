@@ -120,9 +120,10 @@ impl Convoys {
     /// still resolve, and nothing else wakes it once a restart has lost what it reads. One that is
     /// unreadable is not: the entry that makes it readable wakes its controllers.
     pub fn unretired_launches(&self) -> Result<Vec<String>, String> {
-        let unretired = self.views()?.select_at::<_, Resource<Convoy>>(&ConvoySpec::unretired(), &self.home_name);
-        let unretired = unretired.map_err(|error| format!("convoys: {error}"))?;
-        Ok(unretired.found.into_iter().map(|convoy| convoy.name).collect())
+        let read = self.views()?;
+        let unretired = read.names_at(&ConvoySpec::unretired(), &self.home_name).map_err(|error| format!("convoys: {error}"))?;
+        let readable = |name: &&str| read.unreadable(<Resource<Convoy> as Kind>::CODE, name, &self.home_name).is_none();
+        Ok(unretired.into_iter().filter(readable).map(str::to_owned).collect())
     }
 
     /// The launch named `name` (`<of>#<n>`) homed here, whether or not it is the newest.

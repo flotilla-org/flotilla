@@ -8,21 +8,24 @@
 
 use std::{
     hint::black_box,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use flotilla_address::Kind as AddressKind;
 use flotilla_engine_convoys::{
+    convoy_records::EngineConvoyRecords,
     holds::holds,
     reads::{holds_vessel, over, unretired},
 };
+use flotilla_engine_messages::awaiting::OpenAwaiting;
 use flotilla_provisioning::stored::Holder;
 use flotilla_resources::{
     access_delivery::access_key,
     account_access::requester_address,
     convoy::engine::{launch_address, seat_address},
     convoy_reads,
-    convoy_records::Over,
+    convoy_records::{ConvoyRecords, Over},
 };
 use flotilla_schema::{
     read::{EngineRead, Record, RefIn},
@@ -197,7 +200,6 @@ async fn costs() {
     measure("list the convoys", 1, || records.unretired());
     measure("is a convoy over", n, || asked.iter().filter(|(name, _)| convoy_reads::is_over(reads, name) == Ok(Some(true))).count());
     measure("what holds a convoy", n, || asked.iter().filter(|(name, home)| records.holds(name, Some(home)).is_ok()).count());
-
     if let Ok(path) = std::env::var("ANSWERS") {
         let mut answers = format!(
             "{:?} {:?} {:?}\n",
@@ -240,5 +242,32 @@ async fn costs() {
             held.count()
         });
         sources(read, &asked);
+    });
+}
+
+#[tokio::test]
+#[ignore = "measures; run it in release"]
+async fn whole_record_costs() {
+    let [busy, ..] = generated::homes().await;
+    let asked: Vec<(String, &str)> = generated::every_unretired().map(|n| (generated::launch(n), generated::home_of(n))).collect();
+    let n = asked.len();
+    let stalls = OpenAwaiting::open(busy.service()).expect("open records");
+    let records = EngineConvoyRecords::new("busy", Arc::clone(busy.service()), Arc::default(), stalls).expect("records");
+    println!("| read, in memory through the daemon's ports | us | allocations |\n|---|---|---|");
+    measure("read a convoy whole", n, || asked.iter().filter(|(name, home)| records.get(name, Some(home)).is_ok()).count());
+    measure("list every convoy not retired, each whole", 1, || records.every().expect("listed").records.len());
+    measure("list a project's open convoys, each whole", 1, || records.open_in("project-0").expect("listed").records.len());
+    measure("the newest convoy of a role", 1, || records.newest_holding("role-0", None).expect("read").is_some());
+    measure("the convoys that failed", 1, || records.failed_since(chrono::DateTime::UNIX_EPOCH).expect("listed").len());
+    let messages = busy.messages.primitives();
+    let inboxes: Vec<_> = generated::every_unretired().map(|n| generated::inbox(n, "coder")).collect();
+    measure("a seat's pending messages", n, || inboxes.iter().map(|inbox| messages.pending_in(inbox).expect("read").len()).sum::<usize>());
+    measure("a seat's last delivered message", n, || {
+        inboxes.iter().filter(|inbox| messages.newest_delivered(inbox).expect("read").is_some()).count()
+    });
+    let aboard = std::collections::BTreeSet::from([("vessel".to_owned(), "busy".to_owned())]);
+    measure("a crew's newest session", n, || {
+        let of = asked.iter().map(|(name, home)| messages.newest_session(&ConvoyId::new(name.as_str(), *home), "coder", &aboard));
+        of.filter(|session| session.as_ref().expect("read").is_some()).count()
     });
 }
