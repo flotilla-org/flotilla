@@ -162,6 +162,137 @@ async fn a_crew_with_no_conversation_yet_reaches_no_one() {
     assert_eq!(told(&daemon).await, once, "still told, and not again");
 }
 
+/// Everything waiting for a person that is about their crews' conversations.
+async fn told_of_conversations(daemon: &TestDaemon) -> Vec<PersonInboxItem> {
+    person_inbox(daemon).await.into_iter().filter(|item| item.body.to_lowercase().contains("conversation")).collect()
+}
+
+/// `convoy`'s coder's vessel's environment.
+async fn environment_of(daemon: &TestDaemon, convoy: &str) -> String {
+    let session = daemon.wait_row("the coder's session", "agent_session", "", |row| text(row, "convoy") == convoy).await;
+    format!("env-{}", text(&session, "vessel").replace([':', '/', '#'], "-"))
+}
+
+/// Waits until the store has some of `convoy`'s coder's log.
+async fn shipped(daemon: &TestDaemon, convoy: &str) {
+    for _ in 0..600 {
+        if !listed(daemon, convoy).await.0.is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("{convoy}'s log is not in the store");
+}
+
+/// Watches what a person is told of conversations for `long`, at every second of it: each message
+/// seen, once.
+async fn told_during(daemon: &TestDaemon, long: Duration) -> Vec<PersonInboxItem> {
+    let mut seen: Vec<PersonInboxItem> = Vec::new();
+    for _ in 0..long.as_secs() {
+        for item in told_of_conversations(daemon).await {
+            if !seen.contains(&item) {
+                seen.push(item);
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    seen
+}
+
+// Behaviour (#5668): a vessel that vanishes under a crew at work, while the store takes every log, is
+// no storage fault. A person is told once, for that crew, that the end of its conversation was lost;
+// nothing says that this host's conversations are not being saved, then or for a moment before.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_lost_mid_conversation_is_told_as_that_crews_lost_end() {
+    // A turn long enough to be lost in.
+    let agent = "turn_delay_ms = 600_000\n";
+    let daemon = TestDaemon::builder().agent(agent).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let environment = environment_of(&daemon, &convoy).await;
+    assert_eq!(told_of_conversations(&daemon).await, [], "its log ships");
+
+    assert!(daemon.vendor().vanish(&environment), "{environment} is the vendor's");
+    let seen = told_during(&daemon, 10 * MINUTE).await;
+    let [lost] = seen.as_slice() else { panic!("told once: {seen:?}") };
+    assert!(lost.body.starts_with("The end of this crew's conversation was lost with its vessel"), "{}", lost.body);
+    assert!(!lost.body.contains(SESSION_LOG_STORE) && !lost.body.contains("shipped to"), "no store is named: {}", lost.body);
+    assert!(lost.sender.ends_with("/role:vessels"), "{lost:?}");
+}
+
+// Behaviour (#5668): a vessel lost while its crew rests, its conversation saved to the end, lost
+// nothing of it: no one is told anything of conversations.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_lost_after_its_conversation_is_saved_tells_no_one_of_it() {
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let rests = |row: &Row| text(row, "convoy") == convoy && text(row, "activity") == "Idle" && !text(row, "thread_id").is_empty();
+    daemon.wait_row("the crew at rest", "agent_session", "", rests).await;
+    shipped(&daemon, &convoy).await;
+    tokio::time::sleep(MINUTE).await;
+    assert!(daemon.vendor().vanish(&environment_of(&daemon, &convoy).await));
+    assert_eq!(told_during(&daemon, 10 * MINUTE).await, []);
+}
+
+// Behaviour (#5667): the daemon's link to its vessels drops and comes back, as when their drydockd
+// restarts. Nobody is told that conversations are not saved, at any moment of it, and the log goes on
+// shipping afterwards.
+#[tokio::test(start_paused = true)]
+async fn a_link_that_drops_and_returns_tells_no_one_of_conversations() {
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let environment = environment_of(&daemon, &convoy).await;
+    for down in [Duration::from_secs(5), 3 * MINUTE] {
+        assert!(daemon.vendor().drop_link(&environment, true));
+        assert_eq!(told_during(&daemon, down).await, [], "while the link is down for {down:?}");
+        assert!(daemon.vendor().drop_link(&environment, false));
+        assert_eq!(told_during(&daemon, 5 * MINUTE).await, [], "once it is back after {down:?}");
+    }
+    let bytes = |rows: &[Row]| rows.iter().map(|row| row.get("bytes").cloned()).collect::<Vec<_>>();
+    let before = bytes(&daemon.rows("session_logs", "").await);
+    send(&daemon, &convoy, "after-the-drop").await;
+    for _ in 0..600 {
+        if bytes(&daemon.rows("session_logs", "").await) != before {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("the log ships no more: {:?}", daemon.rows("session_logs", "").await);
+}
+
+// Behaviour (#5668): a transcript that cannot be read, on a vessel that answers, while the store takes
+// every log. A person is told what failed, and no store is named; it is withdrawn once the transcript
+// is read again.
+#[tokio::test(start_paused = true)]
+async fn a_transcript_that_cannot_be_read_is_told_as_that_until_it_is_read() {
+    let daemon = TestDaemon::builder().agent(STALLS).change_request(NEVER_MERGED).session_log_store(true).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let thread = thread_of(&daemon, &convoy).await;
+    shipped(&daemon, &convoy).await;
+    let (environment, transcript) = daemon.vendor().find(&format!("{thread}.jsonl")).expect("the crew's transcript");
+    // `<home>/projects/<directory>/<thread>.jsonl`, as Claude Code lays it out.
+    let home = transcript.ancestors().nth(3).expect("the harness home").to_string_lossy().into_owned();
+    let away = format!("{home}-away");
+    let vessel = daemon.vendor().runner(&environment).expect("the crew's vessel");
+    let moved = async |from: &str, to: &str| {
+        let label = flotilla_provider_runtime::ChannelLabel::Default;
+        vessel.run("mv", &[from, to], std::path::Path::new("/"), &label).await.expect("the home is moved")
+    };
+
+    moved(&home, &away).await;
+    let once = told_once(&daemon, "the transcript cannot be read", |told| !told.is_empty()).await;
+    let [message] = once.as_slice() else { panic!("told once: {once:?}") };
+    let cause = format!("- the transcript could not be read from the crew's vessel (1 crew): {convoy}/coder. It said: ");
+    assert!(message.body.contains(&cause) && message.body.contains(&home), "{}", message.body);
+    assert!(!message.body.contains(SESSION_LOG_STORE), "no store is named: {}", message.body);
+
+    moved(&away, &home).await;
+    told_once(&daemon, "the transcript is read again", |told| told.is_empty()).await;
+}
+
 /// The fleet's session-log store, which refuses every request while `refusing`.
 #[derive(Debug)]
 struct Store {
