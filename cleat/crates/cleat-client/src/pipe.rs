@@ -6,6 +6,10 @@ use std::{
     mem::zeroed,
     path::Path,
     ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -25,6 +29,8 @@ use windows_sys::Win32::{
 #[derive(Debug)]
 pub struct PipeStream {
     handle: HANDLE,
+    /// Shared by every clone.
+    cancelled: Arc<AtomicBool>,
     read_timeout: Cell<Option<Duration>>,
     write_timeout: Cell<Option<Duration>>,
 }
@@ -38,7 +44,7 @@ impl PipeStream {
     /// # Safety
     /// `handle` must be such a handle, open, and owned by nobody else.
     pub unsafe fn from_handle(handle: HANDLE) -> Self {
-        Self { handle, read_timeout: Cell::new(None), write_timeout: Cell::new(None) }
+        Self { handle, cancelled: Arc::default(), read_timeout: Cell::new(None), write_timeout: Cell::new(None) }
     }
 
     pub fn try_clone(&self) -> io::Result<Self> {
@@ -49,7 +55,8 @@ impl PipeStream {
             Err(io::Error::last_os_error())
         } else {
             // SAFETY: the duplicate was just made and has no other owner.
-            let stream = unsafe { Self::from_handle(handle) };
+            let mut stream = unsafe { Self::from_handle(handle) };
+            stream.cancelled = Arc::clone(&self.cancelled);
             stream.read_timeout.set(self.read_timeout.get());
             stream.write_timeout.set(self.write_timeout.get());
             Ok(stream)
@@ -68,9 +75,11 @@ impl PipeStream {
         self.write_timeout.set(timeout);
     }
 
-    /// Stop every read and write under way on the pipe: reads end as at the
-    /// end of the stream.
+    /// Stop every read and write on the pipe, under way or still to come:
+    /// reads end as at the end of the stream.
     pub fn cancel(&self) {
+        // First, so that one that starts too late to be cancelled here sees it.
+        self.cancelled.store(true, Ordering::SeqCst);
         // SAFETY: this owns the live handle; a null OVERLAPPED means all.
         unsafe { CancelIoEx(self.handle, null_mut()) };
     }
@@ -86,13 +95,19 @@ impl Drop for PipeStream {
 
 impl Read for PipeStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        overlapped_read_blocking(self.handle, buf, self.read_timeout.get())
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        overlapped_read_blocking(self.handle, buf, self.read_timeout.get(), &self.cancelled)
     }
 }
 
 impl Write for PipeStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        overlapped_write_blocking(self.handle, buf, self.write_timeout.get())
+        if self.cancelled.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        overlapped_write_blocking(self.handle, buf, self.write_timeout.get(), &self.cancelled)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -111,7 +126,7 @@ pub fn connect(socket_path: &Path) -> io::Result<PipeStream> {
     Ok(unsafe { PipeStream::from_handle(handle) })
 }
 
-fn overlapped_read_blocking(handle: HANDLE, buf: &mut [u8], timeout: Option<Duration>) -> io::Result<usize> {
+fn overlapped_read_blocking(handle: HANDLE, buf: &mut [u8], timeout: Option<Duration>, cancelled: &AtomicBool) -> io::Result<usize> {
     let event = unsafe { CreateEventW(null(), 1, 0, null()) };
     if event.is_null() {
         return Err(io::Error::last_os_error());
@@ -124,7 +139,7 @@ fn overlapped_read_blocking(handle: HANDLE, buf: &mut [u8], timeout: Option<Dura
         Ok(read as usize)
     } else {
         match unsafe { GetLastError() } {
-            ERROR_IO_PENDING => wait_overlapped(handle, &mut overlapped, timeout),
+            ERROR_IO_PENDING => wait_overlapped(handle, &mut overlapped, timeout, cancelled),
             err => Err(io_error_from_code(err)),
         }
     };
@@ -141,7 +156,7 @@ fn overlapped_read_blocking(handle: HANDLE, buf: &mut [u8], timeout: Option<Dura
     }
 }
 
-fn overlapped_write_blocking(handle: HANDLE, buf: &[u8], timeout: Option<Duration>) -> io::Result<usize> {
+fn overlapped_write_blocking(handle: HANDLE, buf: &[u8], timeout: Option<Duration>, cancelled: &AtomicBool) -> io::Result<usize> {
     let event = unsafe { CreateEventW(null(), 1, 0, null()) };
     if event.is_null() {
         return Err(io::Error::last_os_error());
@@ -154,7 +169,7 @@ fn overlapped_write_blocking(handle: HANDLE, buf: &[u8], timeout: Option<Duratio
         Ok(written as usize)
     } else {
         match unsafe { GetLastError() } {
-            ERROR_IO_PENDING => wait_overlapped(handle, &mut overlapped, timeout),
+            ERROR_IO_PENDING => wait_overlapped(handle, &mut overlapped, timeout, cancelled),
             ERROR_BROKEN_PIPE | ERROR_OPERATION_ABORTED => Ok(0),
             err => Err(io_error_from_code(err)),
         }
@@ -165,7 +180,11 @@ fn overlapped_write_blocking(handle: HANDLE, buf: &[u8], timeout: Option<Duratio
     result
 }
 
-fn wait_overlapped(handle: HANDLE, overlapped: &mut OVERLAPPED, timeout: Option<Duration>) -> io::Result<usize> {
+fn wait_overlapped(handle: HANDLE, overlapped: &mut OVERLAPPED, timeout: Option<Duration>, cancelled: &AtomicBool) -> io::Result<usize> {
+    if cancelled.load(Ordering::SeqCst) {
+        // SAFETY: the operation is pending, and is waited for below.
+        unsafe { CancelIoEx(handle, overlapped) };
+    }
     match unsafe { WaitForSingleObject(overlapped.hEvent, timeout.map(wait_timeout_ms).unwrap_or(u32::MAX)) } {
         WAIT_OBJECT_0 => {
             let mut transferred = 0;

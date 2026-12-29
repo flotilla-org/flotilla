@@ -33,7 +33,7 @@ phones = [d for ds in json.load(sys.stdin)["devices"].values() for d in ds if d[
 phones.sort(key=lambda d: d["state"] != "Booted")
 print(phones[0]["udid"] if phones else "")')}
 [ -n "$device" ] || { echo "test-client-ios: no iPhone simulator; add one in Xcode" >&2; exit 1; }
-if ! xcrun simctl list devices booted | grep -q "$device"; then
+if [[ "$(xcrun simctl list devices booted)" != *"$device"* ]]; then
   xcrun simctl boot "$device"
   booted=$device
 fi

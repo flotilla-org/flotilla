@@ -1284,7 +1284,6 @@ dependencies = [
  "libc",
  "nix 0.31.4",
  "png 0.17.16",
- "postcard",
  "semver",
  "serde",
  "serde_json",

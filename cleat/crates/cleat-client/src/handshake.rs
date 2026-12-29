@@ -5,6 +5,8 @@
 //! [`Handshake::wanted`] says how many it can use, so that a caller that hands
 //! the stream on afterwards reads nothing past the directory.
 
+use std::io;
+
 use cleat_protocol::packet::{
     ControlHello, DirectorySnapshot, PacketFrame, PacketSubscribeRequest, CHANNEL_CONTROL, MAX_PACKET_PAYLOAD_LEN,
     MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_HELLO, PROTOCOL_VERSION, VIEWS_PROTOCOL_VERSION,
@@ -138,7 +140,7 @@ impl Handshake {
     }
 
     /// What is being waited for, for an error that stops it.
-    pub fn step(&self) -> &'static str {
+    fn step(&self) -> &'static str {
         match self.step {
             Step::Head | Step::Refused(_) => "read packet upgrade response",
             Step::Hello => "read packet hello",
@@ -230,6 +232,15 @@ impl Handshake {
             Step::Head => format!("{}: connection closed before HTTP response headers completed", self.step()),
             _ => format!("{}: connection closed", self.step()),
         })
+    }
+
+    /// Why a stream that failed here opened no connection. A daemon may reset
+    /// it on closing, which must not hide that it refused.
+    pub fn broken(&self, err: &io::Error) -> HandshakeError {
+        match self.step {
+            Step::Refused(_) => self.closed(),
+            _ => HandshakeError::Failed(format!("{}: {err}", self.step())),
+        }
     }
 
     /// The bytes that came after the handshake.

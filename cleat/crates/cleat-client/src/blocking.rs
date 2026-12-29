@@ -43,7 +43,7 @@ fn shake_hands(
             Ok(0) => return Err(handshake.closed()),
             Ok(read) => read,
             Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(HandshakeError::Failed(format!("{}: {err}", handshake.step()))),
+            Err(err) => return Err(handshake.broken(&err)),
         };
         if let Some(connected) = handshake.receive(&buffer[..read])? {
             return Ok(connected);
@@ -53,21 +53,35 @@ fn shake_hands(
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use std::io::{self, Cursor};
 
     use super::*;
     use crate::handshake::{tests::opening, REMOTE_OUTPUT_CONTEXT};
 
-    /// A stream that answers with `answer` whatever it is told.
-    struct Answers(Cursor<Vec<u8>>);
+    #[test]
+    fn a_reset_after_a_refusal_does_not_hide_the_reason() {
+        struct Reset;
+        impl Read for Reset {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let refusal = b"HTTP/1.1 409 Conflict\r\n\r\n{\"error\":\"it shows its own output\"}";
+        let mut stream = Answers(Cursor::new(refusal.to_vec()).chain(Reset));
+        let err = shake_hands(&mut stream, &PacketSubscribeRequest::default(), REMOTE_OUTPUT_CONTEXT).unwrap_err();
+        assert_eq!(err.into_reason(), "it shows its own output");
+    }
 
-    impl Read for Answers {
+    /// A stream that answers with what it holds, whatever it is told.
+    struct Answers<R>(R);
+
+    impl<R: Read> Read for Answers<R> {
         fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
             self.0.read(buffer)
         }
     }
 
-    impl Write for Answers {
+    impl<R> Write for Answers<R> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             Ok(bytes.len())
         }

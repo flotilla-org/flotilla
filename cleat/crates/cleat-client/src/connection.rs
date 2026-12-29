@@ -2,8 +2,9 @@
 //! any thread may use the client and so write.
 //!
 //! One lock guards the client. Messages are encoded under it, in the client's
-//! order, and written with it released, by one thread at a time: a write that
-//! waits for a slow daemon stops neither the reader nor another caller.
+//! order, and written with it released, by one thread at a time. That thread
+//! also writes what others add meanwhile, so a slow daemon holds up one thread,
+//! which may be the reader, and no other.
 
 use std::{
     collections::VecDeque,
@@ -148,7 +149,8 @@ impl Connection {
     }
 
     /// Use the client, then send what it wants sent. The result is `act`'s, or
-    /// why its messages were not sent.
+    /// why its messages were not sent. Messages left to a thread that is
+    /// writing count as sent, as do those in the stream's own buffer.
     pub fn act<R>(&self, act: impl FnOnce(&mut Client) -> Result<R, String>) -> Result<R, String> {
         let mut state = self.lock();
         let result = act(&mut state.client);
@@ -308,7 +310,7 @@ impl Connection {
             .map_err(|err| HandshakeError::Failed(format!("write packet upgrade request: {err}")));
         let result = opened.and_then(|()| self.read_stream(&mut *reader, writer, wire));
         self.lock().close_stream();
-        match result {
+        let served = match result {
             Ok(()) => {
                 let now = self.now();
                 let mut state = self.lock();
@@ -332,7 +334,10 @@ impl Connection {
                 Err(HandshakeError::Failed(reason))
             }
             Err(err) => Err(err),
-        }
+        };
+        // The next stream's messages wait for a write still under way on this.
+        link.close();
+        served
     }
 
     fn read_stream(&self, reader: &mut dyn Read, writer: Box<dyn Write + Send>, mut wire: Wire) -> Result<(), HandshakeError> {
@@ -345,7 +350,7 @@ impl Connection {
                 Ok(0) => return failed(wire.closed()),
                 Ok(read) => read,
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(err) => return failed(HandshakeError::Failed(format!("read the daemon's answer: {err}"))),
+                Err(err) => return failed(wire.broken(&err)),
             };
             let received = match wire.receive(&buffer[..read]) {
                 Ok(received) => received,

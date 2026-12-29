@@ -23,7 +23,7 @@ extern "C" {
 
 typedef struct cleat_provider_desc {
     uint32_t abi_version;
-    uint32_t requested_features;
+    uint32_t requested_features; /* not read: every feature is available */
     uint32_t backend;
     const uint8_t *runtime_root;
     size_t runtime_root_len;

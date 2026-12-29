@@ -77,8 +77,7 @@ Proxy never starts a daemon. When the selected daemon is unreachable it exits
 non-zero with a one-line reason on stderr and writes nothing to stdout, which
 is the data channel.
 
-A provider host chooses its transport with `cleat_provider_open_transport`
-:
+A provider host chooses its transport with `cleat_provider_open_transport`:
 
 - `CLEAT_TRANSPORT_UNIX_SOCKET` connects to a socket path, such as a forwarded
   socket. It reconnects with backoff, like the local runtime transport.

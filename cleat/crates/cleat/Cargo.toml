@@ -24,7 +24,6 @@ humantime = {workspace = true}
 libc = {workspace = true}
 nix = {workspace = true, features = ["event", "fs", "poll", "process", "signal", "socket", "uio", "term"]}
 png = {version = "0.17", optional = true}
-postcard = {workspace = true, features = ["alloc"]}
 semver = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}

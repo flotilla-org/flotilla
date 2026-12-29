@@ -1,6 +1,8 @@
 //! One connection's bytes, for a transport that hands over what arrives: a
 //! WebSocket, or any stream read on an event loop.
 
+use std::io;
+
 use cleat_protocol::{
     codec::{self, InvalidImage},
     message::{ClientMessage, DaemonMessage},
@@ -66,6 +68,14 @@ impl Wire {
             return Err("the connection is not open".into());
         };
         encode(message, *views)
+    }
+
+    /// Why a read that failed stopped this connection.
+    pub fn broken(&self, err: &io::Error) -> HandshakeError {
+        match &self.0 {
+            State::Opening(handshake) => handshake.broken(err),
+            State::Open { .. } => HandshakeError::Failed(format!("read a packet frame: {err}")),
+        }
     }
 
     /// Why the stream's end stopped this connection.

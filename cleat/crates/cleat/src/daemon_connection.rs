@@ -74,3 +74,82 @@ pub(crate) fn connect_command_line(
     }
     Ok((stream, directory))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        io::{Read, Write},
+        sync::{mpsc, Arc, Mutex},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use cleat_client::connection::Connection;
+    use cleat_protocol::packet::{
+        ControlHello, PacketFrame, CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_HELLO, PROTOCOL_VERSION,
+    };
+
+    use super::*;
+    use crate::platform::ipc::{bind_session_listener, SessionListener};
+
+    const SOON: Duration = Duration::from_secs(10);
+
+    fn accept(listener: &SessionListener) -> SessionStream {
+        let deadline = Instant::now() + SOON;
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("accept: {err}"),
+            }
+        };
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap();
+        stream.read_exact(&mut vec![0; length.parse().unwrap()]).unwrap();
+        let hello = ControlHello { version: PROTOCOL_VERSION, min_supported_version: PROTOCOL_VERSION };
+        let directory = DirectorySnapshot { daemon: None, sessions: Vec::new() };
+        stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nx-cleat-output-admission: 1\r\n\r\n").unwrap();
+        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_HELLO, &hello).unwrap().write(&mut stream).unwrap();
+        PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_DIRECTORY_SNAPSHOT, &directory).unwrap().write(&mut stream).unwrap();
+        stream
+    }
+
+    /// The reader is about to read, not reading, when its stream is closed. A
+    /// pipe on Windows cancels only what is under way unless it remembers.
+    #[test]
+    fn a_shutdown_ends_a_reader_that_is_between_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(root.path().to_path_buf());
+        std::fs::create_dir_all(layout.socket_path().parent().unwrap()).unwrap();
+        let listener = bind_session_listener(&layout.socket_path()).unwrap();
+        let (woken, wakes) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let wake = Arc::new(move || {
+            let _ = woken.send(());
+            let _ = released.lock().unwrap().recv();
+        });
+        let connection = Connection::open(Box::new(RuntimeDaemon(layout)), Vec::new(), wake);
+        let daemon = accept(&listener);
+        wakes.recv_timeout(SOON).unwrap();
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            connection.shutdown();
+            let _ = done.send(());
+        });
+        // Long enough for the shutdown to have closed the stream.
+        thread::sleep(Duration::from_millis(200));
+        drop(release);
+        ended.recv_timeout(SOON).expect("the reader outlived its shutdown");
+        // Only now: a daemon that goes would end the reader too.
+        drop(daemon);
+    }
+}
