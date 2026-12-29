@@ -595,12 +595,33 @@ impl SessionService {
 
     fn list_hosted(&self) -> Result<Vec<SessionInfo>, String> {
         let listed: http_uds::SessionListResponse = self.http_json_daemon(Method::GET, "/sessions", &())?;
+        Ok(self.hosted_sessions(listed))
+    }
+
+    /// What this numbered process has, asked of it even while the daemon
+    /// answers in its place: nothing when it is gone. One that runs and does not
+    /// answer fails the list: its sessions are not known to have ended.
+    fn list_numbered(&self) -> Result<Vec<SessionInfo>, String> {
+        let listed = self.daemon_exchange(Method::GET, "/sessions", &[], None).and_then(|response| {
+            if response.status != StatusCode::OK {
+                return Err(http_error_message(response));
+            }
+            serde_json::from_slice(&response.body).map_err(|err| format!("parse HTTP response: {err}"))
+        });
+        match listed {
+            Ok(listed) => Ok(self.hosted_sessions(listed)),
+            Err(_) if daemon_control_is_unavailable(&self.layout) => Ok(Vec::new()),
+            Err(err) => Err(format!("{}: {err}", self.layout.daemon_name())),
+        }
+    }
+
+    fn hosted_sessions(&self, listed: http_uds::SessionListResponse) -> Vec<SessionInfo> {
         let info = |result: cleat_protocol::protocol::InspectResult| {
             let status = if has_controller_attachment(&result.attachments) { SessionStatus::Attached } else { SessionStatus::Detached };
             let directory = Some(self.layout.session_dir(&result.session.id));
             SessionInfo { directory, ..session_info_from_inspect(result, status) }
         };
-        Ok(listed.sessions.into_iter().map(info).collect())
+        listed.sessions.into_iter().map(info).collect()
     }
 
     fn list_one_daemon(&self) -> Result<Vec<SessionInfo>, String> {
@@ -625,12 +646,15 @@ impl SessionService {
             }
         }
         found.extend(recordings(&self.layout)?);
+        // Sessions only move into the daemon, so it is asked last: one that
+        // moves meanwhile is in both lists, never in neither.
+        let mut beside = Vec::new();
+        for numbered in self.numbered_beside() {
+            beside.extend(numbered.list_numbered()?);
+        }
         let mut sessions = self.list_hosted()?;
         let mut hosted: std::collections::HashSet<_> = sessions.iter().map(|session| session.id.clone()).collect();
-        for numbered in self.numbered_beside() {
-            let listed = numbered.list_hosted().unwrap_or_default();
-            sessions.extend(listed.into_iter().filter(|session| hosted.insert(session.id.clone())));
-        }
+        sessions.extend(beside.into_iter().filter(|session| hosted.insert(session.id.clone())));
         // A session that ended is over. One whose process died under it is
         // reported as lost.
         let lost = found.into_iter().map(|(id, path)| {
@@ -1824,6 +1848,75 @@ mod tests {
         assert!(discarded_dir.exists(), "non-recreatable live session should not be swept");
         assert!(layout.socket_path().exists(), "daemon socket should remain reachable");
         assert!(layout.daemon_pid_path().exists(), "daemon pid should remain");
+    }
+
+    /// A daemon, and beside it a process that a host started when it went back
+    /// to the previous release, with a recorded session in its directory.
+    fn daemon_with_a_numbered_process(root: &Path) -> (RuntimeLayout, UnixListener, UnixListener) {
+        let layout = RuntimeLayout::new(root.to_path_buf());
+        layout.ensure_daemon_dirs().unwrap();
+        let session = root.join("default@1/sessions/crew");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(session.join(crate::recording::CAST_FILE_NAME), "{\"version\":3}\n").unwrap();
+        let daemon = UnixListener::bind(layout.socket_path()).unwrap();
+        (layout, daemon, UnixListener::bind(root.join("default@1/socket")).unwrap())
+    }
+
+    fn inspected(id: &str) -> cleat_protocol::protocol::InspectResult {
+        serde_json::from_value(serde_json::json!({
+            "session": { "id": id, "state": "running", "vt_engine": "passthrough" },
+            "terminal": { "cols": 80, "rows": 24 },
+            "process": { "leader_pid": 1, "foreground_pgid": null },
+            "attachments": [],
+            "recording": { "active": true, "bytes_written": 0, "markers": {} },
+        }))
+        .unwrap()
+    }
+
+    /// Answer every list with the ids `hosted` gives at that moment.
+    fn answer_lists(listener: UnixListener, hosted: impl Fn() -> Vec<&'static str> + Send + 'static) {
+        thread::spawn(move || loop {
+            let mut stream = accept_request(&listener);
+            let request = read_http_request_for_test(&mut stream);
+            let _ = if request.starts_with("GET /sessions ") {
+                let sessions = hosted().into_iter().map(inspected).collect();
+                http_uds::write_json(&mut stream, http::StatusCode::OK, &http_uds::SessionListResponse { sessions })
+            } else {
+                http_uds::write_json(&mut stream, http::StatusCode::OK, &serde_json::json!({ "drain_state": "serving" }))
+            };
+        });
+    }
+
+    // It runs, and does not say what it has. That is not the end of its session.
+    #[test]
+    fn a_list_fails_when_a_numbered_process_does_not_answer() {
+        let temp = tempfile::tempdir().unwrap();
+        let (layout, daemon, numbered) = daemon_with_a_numbered_process(temp.path());
+        answer_lists(daemon, Vec::new);
+        thread::spawn(move || numbered.incoming().for_each(drop));
+        let listed = SessionService::new(layout).list();
+        assert!(listed.is_err(), "{listed:?}");
+    }
+
+    // The next update moves its session into the daemon. Here that happens as
+    // soon as either of the two has been asked.
+    #[test]
+    fn a_list_has_a_session_that_leaves_a_numbered_process_meanwhile() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering::SeqCst},
+            Arc,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let (layout, daemon, numbered) = daemon_with_a_numbered_process(temp.path());
+        let moved = Arc::new(AtomicBool::new(false));
+        let has = |here_once_moved: bool| {
+            let moved = Arc::clone(&moved);
+            move || if moved.swap(true, SeqCst) == here_once_moved { vec!["crew"] } else { Vec::new() }
+        };
+        answer_lists(daemon, has(true));
+        answer_lists(numbered, has(false));
+        let listed = SessionService::new(layout).list().unwrap();
+        assert_eq!(listed.iter().map(|session| (session.id.as_str(), &session.error)).collect::<Vec<_>>(), [("crew", &None)]);
     }
 
     #[test]

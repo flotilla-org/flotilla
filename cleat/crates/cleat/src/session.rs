@@ -4012,6 +4012,9 @@ fn handle_http_request(
             http_uds::write_error(stream, StatusCode::NOT_IMPLEMENTED, "session transfer is only supported on Unix")
                 .map_err(|err| format!("write HTTP transfer error: {err}"))
         }
+        // What is left here is not the daemon's list. Only the newest process,
+        // which adds its own, is told.
+        http_uds::Route::Sessions if *state.draining && !http_uds::is_relayed(request) => write_superseded(stream),
         http_uds::Route::Sessions => {
             let mut sessions = Vec::new();
             for hosted in state.sessions.values() {
