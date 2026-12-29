@@ -1593,6 +1593,18 @@ go tool pprof -http=: heap.pb.gz         # or open it at https://www.speedscope.
 `inuse_objects` are what of it was not freed by the end. A stack is taken about once in every 512 KiB
 a thread allocates (`--every`), and the figures are estimates of the whole from those samples.
 
+A recording has only what is allocated after it starts. For what the daemon has held since its
+start, such as what it read from its store, start it already recording and take the profile later:
+
+```bash
+flotillad --record-allocations           # or --record-allocations=65536, for a stack every 64 KiB
+flotilla allocations stop -o heap.pb.gz
+```
+
+SQLite and other C libraries allocate past Rust's allocator, so they are in no recording. The
+recording's own tables, up to about 60 MB and resident as they fill, are not in it either, though
+`flotilla_heap_in_use_bytes` has them.
+
 The daemon records addresses and holds no line tables. `stop` names them on the machine it runs
 on, from the daemon's own program: functions, and no lines. For lines, and for a daemon on another
 machine, give it the whole program of the daemon's build, which must have the same build id. Calls in
