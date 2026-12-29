@@ -404,6 +404,47 @@ async fn a_session_waits_untried_while_its_environment_does_not_read() {
     assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "waiting spends no try");
 }
 
+// Behaviour: a launch or its facts lacking a part every build stores is refused as unreadable, never
+// read with the part empty: an empty command would be started.
+#[tokio::test(start_paused = true)]
+async fn a_launch_lacking_a_part_it_always_has_is_refused() {
+    use flotilla_resources::terminal_records::AgentLaunch;
+    use flotilla_schema_sqlite_testkit::later_build::{Cell, LaterBuild};
+    let registry = || decided_registry().expect("registry");
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("decided.sqlite");
+    let (commandless, stanceless, daemonless) = {
+        let service = Service::open(&path, HOME, registry()).expect("store");
+        let terminals = TerminalsFixture::over(HOME, service.store());
+        let ready = |role: &str, facts: TerminalLaunchFacts| {
+            let launch = terminals.request(&TerminalsFixture::agent("v1", role, ENVIRONMENT));
+            terminals.ready(&launch, role, &facts);
+            launch
+        };
+        let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "ask".into(), home: None, version: None };
+        (
+            terminals.request(&tool("shell")),
+            ready("lead", TerminalLaunchFacts { agent: Some(agent), ..Default::default() }),
+            ready("mate", TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "d1".into())), ..Default::default() }),
+        )
+    };
+    let mut later = LaterBuild::over(&path, registry());
+    for (table, launch, column) in [
+        ("terminal_session", &commandless, "source_command"),
+        ("terminal_launch_facts", &stanceless, "agent_stance"),
+        ("terminal_launch_facts", &daemonless, "endpoint_daemon"),
+    ] {
+        let record = later.record(table, launch);
+        later.write(table, &record, &[(column, Cell::Null)]);
+    }
+    drop(later);
+
+    let service = Service::open(&path, HOME, registry()).expect("store");
+    let terminals = TerminalsFixture::over(HOME, service.store());
+    let read: Vec<_> = [commandless, stanceless, daemonless].iter().map(|launch| terminals.terminals.get(launch, None)).collect();
+    assert!(read.iter().all(|read| read.as_ref().is_err_and(|error| error.contains("cannot read it"))), "{read:#?}");
+}
+
 const UNREGISTERED: &str = "environment host-direct-home is not registered on this host yet";
 
 // Behaviour: a launch that reaches its pool before its environment is registered here, as after a

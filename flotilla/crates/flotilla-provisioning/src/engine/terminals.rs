@@ -25,7 +25,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{
     read::{EngineRead, HeldRecord, Record},
-    CreatedAt, Frozen, Kind, Ref, Text, Timestamp,
+    CreatedAt, Frozen, Kind, ReadError as Unread, Ref, Text, Timestamp,
 };
 use flotilla_state_machines::Resource;
 
@@ -67,15 +67,6 @@ pub fn request_of(request: &TerminalLaunchRequest, home: &str) -> Result<Termina
 /// The vessel `holder` names, for a crew's session.
 pub fn holder_vessel(holder: &Holder) -> Option<&str> {
     Holder::vessel_in(&holder.0)
-}
-
-/// The facts `facts` show their readers.
-pub fn facts_view(facts: &TerminalLaunchFacts) -> FactsView {
-    FactsView {
-        endpoint: facts.endpoint.as_ref().map(|endpoint| (endpoint.runtime_root.to_string(), endpoint.daemon.to_string())),
-        agent: facts.agent.as_ref().map(agent_view),
-        build_jobs: facts.build_jobs,
-    }
 }
 
 /// The stored facts `facts` make.
@@ -124,6 +115,11 @@ fn record(read: &Reading, held: &Record<TerminalSessionRequest, impl HeldRecord>
     record_with(read, held, facts.as_ref())
 }
 
+/// `part`, which every stored `held` has: one without it does not read.
+fn present<S, T>(held: &Record<S, impl HeldRecord>, field: &'static str, part: Option<T>) -> Result<T, Unread> {
+    part.ok_or_else(|| Unread::Unreadable { record: held.identity(), field })
+}
+
 /// `held` as a reader sees it, with `facts`, those its launch was realised with: each field from its
 /// own column, so what only starting it reads (its brief's document, its declared environment) is
 /// not fetched.
@@ -139,7 +135,9 @@ fn record_with(
             adapter: held.get(Request::SOURCE.then_in(Launch::ADAPTER))?.map(str::to_owned),
             model: held.get(Request::SOURCE.then_in(Launch::MODEL))?.map(str::to_owned),
         },
-        None => TerminalProgram::Tool { command: held.get(Request::SOURCE.then_in(Launch::COMMAND))?.unwrap_or_default().to_owned() },
+        None => {
+            TerminalProgram::Tool { command: present(held, "command", held.get(Request::SOURCE.then_in(Launch::COMMAND))?)?.to_owned() }
+        }
     };
     let environment = held.get(Request::ENVIRONMENT)?;
     let vessel = held.get(Request::HOLDER)?.and_then(|holder| Holder::vessel_in(holder.as_str())).map(str::to_owned);
@@ -170,20 +168,24 @@ fn record_with(
 /// The facts `facts` show their readers.
 fn launch_facts(facts: &Record<TerminalLaunchFacts, impl HeldRecord>) -> Result<FactsView, ReadError> {
     use TerminalLaunchFacts as Facts;
-    let runtime_root = facts.get(Facts::ENDPOINT.then_some(TerminalEndpoint::RUNTIME_ROOT))?;
-    let daemon = facts.get(Facts::ENDPOINT.then_some(TerminalEndpoint::DAEMON))?;
+    let endpoint = match facts.get(Facts::ENDPOINT.then_some(TerminalEndpoint::RUNTIME_ROOT))? {
+        Some(runtime_root) => {
+            let daemon = present(facts, "daemon", facts.get(Facts::ENDPOINT.then_some(TerminalEndpoint::DAEMON))?)?;
+            Some((runtime_root.to_owned(), daemon.to_owned()))
+        }
+        None => None,
+    };
     let owned = |text: Option<&str>| text.map(str::to_owned);
     let agent = match facts.get(Facts::AGENT.then_some(StoredAgent::ADAPTER))? {
         Some(adapter) => Some(AgentLaunch {
             adapter: adapter.to_owned(),
             model: owned(facts.get(Facts::AGENT.then_some(StoredAgent::MODEL))?.flatten()),
-            stance: facts.get(Facts::AGENT.then_some(StoredAgent::STANCE))?.unwrap_or_default().to_owned(),
+            stance: present(facts, "stance", facts.get(Facts::AGENT.then_some(StoredAgent::STANCE))?)?.to_owned(),
             home: owned(facts.get(Facts::AGENT.then_some(StoredAgent::HOME))?.flatten()),
             version: owned(facts.get(Facts::AGENT.then_some(StoredAgent::VERSION))?.flatten()),
         }),
         None => None,
     };
-    let endpoint = runtime_root.zip(daemon).map(|(runtime_root, daemon)| (runtime_root.to_owned(), daemon.to_owned()));
     Ok(FactsView { endpoint, agent, build_jobs: facts.get(Facts::BUILD_JOBS)? })
 }
 
