@@ -10,7 +10,7 @@ use flotilla_schema::{
     engine::{Batch, Entry, EntryLog, History, LogError, PageLimit, SnapshotPart, SnapshotRefusal},
     Hash, Timestamp,
 };
-use flotilla_schema_sqlite::{LogOptions, SqliteLog, WalPolicy, ENGINE_LOG_DDL};
+use flotilla_schema_sqlite::{SharedOptions, SqliteLog, WalPolicy, ENGINE_LOG_DDL};
 use hegel::{generators as gs, TestCase};
 use rusqlite::Connection;
 
@@ -33,7 +33,7 @@ impl TempLog {
     }
 
     pub(crate) fn open(&self) -> SqliteLog {
-        SqliteLog::open(&self.path(), LogOptions::default()).expect("open log")
+        SqliteLog::open(&self.path(), SharedOptions::default()).expect("open log")
     }
 
     pub(crate) fn raw(&self) -> Connection {
@@ -292,10 +292,12 @@ fn a_later_or_foreign_file_is_refused() {
     assert_eq!(tables, agreed);
     raw.pragma_update(None, "user_version", 2).expect("later format");
     drop(raw);
-    assert!(matches!(SqliteLog::open(&temp.path(), LogOptions::default()), Err(LogError::Format { found: 2, known: 1 })));
+    assert!(matches!(SqliteLog::open(&temp.path(), SharedOptions::default()), Err(LogError::Format { found: 2, known: 1 })));
     let foreign = TempLog::new();
     foreign.raw().execute_batch("CREATE TABLE log (change INTEGER);").expect("an old store");
-    assert!(SqliteLog::open(&foreign.path(), LogOptions::default()).is_err());
+    assert!(matches!(SqliteLog::open(&foreign.path(), SharedOptions::default()), Err(LogError::Unreadable(_))));
+    foreign.raw().pragma_update(None, "user_version", 2).expect("a later format with other tables");
+    assert!(matches!(SqliteLog::open(&foreign.path(), SharedOptions::default()), Err(LogError::Format { found: 2, known: 1 })));
 }
 
 // Behaviour: a slow follower reading a log a page at a time, pausing between pages, holds no read
@@ -304,7 +306,7 @@ fn a_later_or_foreign_file_is_refused() {
 fn a_slow_follower_does_not_stop_checkpoints() {
     let entries = one_message_log();
     let temp = TempLog::new();
-    let options = LogOptions { wal: WalPolicy { checkpoint_pages: 4, ..WalPolicy::default() }, ..LogOptions::default() };
+    let options = SharedOptions { wal: WalPolicy { checkpoint_pages: 4, ..WalPolicy::default() }, ..SharedOptions::default() };
     let log = Arc::new(SqliteLog::open(&temp.path(), options).expect("open"));
     let mut expected = 1;
     let mut append = |log: &SqliteLog, round: u64| {

@@ -24,7 +24,7 @@ use flotilla_schema::{
     ChangeHeader, Event, Hash, KindCode, Timestamp, LOG_LIMITS,
 };
 use rigging_sqlite::{
-    file::{Held, Jobs, Options, Readers, Reading, Shared as SharedStore, SharedOptions, WalCheckpoints, WalPolicy},
+    file::{Held, Jobs, Options, Readers, Reading, Shared as SharedStore, SharedOptions, WalCheckpoints},
     params, Error, FromValue, Read, Row, Store, ToValue, ValueRef, Write,
 };
 
@@ -89,6 +89,10 @@ const ENGINE_LOG: Store = Store {
     prepare: |write, _| write.script(ENGINE_LOG_DDL),
     // Builds before the log opened through `rigging-sqlite` marked it with its format alone.
     unmarked: Some(|read, format| {
+        // A later format may have other tables.
+        if format > ENGINE_LOG_FORMAT {
+            return Ok(u32::try_from(format).ok());
+        }
         let own = ["document", "entry", "entry_document", "log", "snapshot", "snapshot_part"];
         let tables = read.tables()?;
         Ok(own.iter().all(|table| tables.iter().any(|found| found == table)).then(|| u32::try_from(format).ok()).flatten())
@@ -140,24 +144,6 @@ const LOG_DELETE: &str = "DELETE FROM log WHERE id = ?1";
 const SNAPSHOT_CLEAR: &str = "DELETE FROM snapshot WHERE log = ?1";
 const SNAPSHOT_PART_INSERT: &str = "INSERT INTO snapshot_part (log, position, part, kind, digest, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
 const SNAPSHOT_PART_LIST: &str = "SELECT part, kind, digest, body FROM snapshot_part WHERE log = ?1 AND position = ?2 ORDER BY part";
-
-/// How the log runs.
-#[derive(Debug, Clone, Copy)]
-pub struct LogOptions {
-    /// Jobs one commit takes at most.
-    pub group: usize,
-    /// Read connections kept.
-    pub readers: usize,
-    pub wal: WalPolicy,
-    /// Whether each commit is flushed to disk. Only a store that goes with its process is not.
-    pub flush: bool,
-}
-
-impl Default for LogOptions {
-    fn default() -> Self {
-        Self { group: 512, readers: 4, wal: WalPolicy::default(), flush: true }
-    }
-}
 
 /// One log as the writer and readers know it.
 #[derive(Debug, Clone, Copy)]
@@ -226,12 +212,11 @@ impl Removal {
 impl SqliteLog {
     /// Opens (creating if absent) the log file at `path`. A file of a later format is refused, as
     /// is a file that is not an engine log.
-    pub fn open(path: &Path, options: LogOptions) -> Result<SqliteLog, LogError> {
+    pub fn open(path: &Path, options: SharedOptions) -> Result<SqliteLog, LogError> {
         let published = Arc::new(Published::default());
         let writer = Writer { published: Arc::clone(&published) };
         // The log is one of several things in this host's state directory.
-        let file = Options { private_directory: false, ..Options::default() };
-        let options = SharedOptions { file, group: options.group, readers: options.readers, wal: options.wal, flush: options.flush };
+        let options = SharedOptions { file: Options { private_directory: false, ..options.file }, ..options };
         let store = SharedStore::open(path, &ENGINE_LOG, options, |read| {
             let metas = Metas { logs: load_metas(read)?, linked: 0 };
             published.metas().clone_from(&metas.logs);
@@ -1017,6 +1002,7 @@ impl From<Error> for Failed {
     fn from(error: Error) -> Self {
         Failed(match error {
             Error::Later { found, known, .. } => LogError::Format { found, known: i64::from(known) },
+            error @ (Error::NotThisStore { .. } | Error::Damaged(_)) => LogError::Unreadable(error.to_string()),
             error => LogError::storage(error),
         })
     }

@@ -9,7 +9,6 @@
 //! writer runs the checkpoints ([`WalPolicy`]).
 
 use std::{
-    fmt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -357,11 +356,3 @@ fn commit<J: Jobs>(
         }
     }
 }
-
-impl fmt::Display for Closed {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the store is closed")
-    }
-}
-
-impl std::error::Error for Closed {}
