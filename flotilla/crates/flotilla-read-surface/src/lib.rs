@@ -261,7 +261,7 @@ impl ResourceReads {
     }
 
     /// What happened to each record of `kind`, from now, without reading any
-    /// ([`flotilla_store::kind_ports::KindListed::record_changes`]).
+    /// ([`flotilla_store::kind_ports::KindQueried::record_changes`]).
     pub async fn record_changes(
         &self,
         namespace: &str,
