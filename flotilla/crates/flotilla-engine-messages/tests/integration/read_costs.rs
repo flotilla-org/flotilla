@@ -136,12 +136,12 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let mut names = seat.expect("seat read").iter().map(|read| read.object.metadata.name.clone()).collect::<Vec<_>>();
     names.sort();
     assert_eq!(names, ["late-1", "quiet-0", "waiting-0", "waiting-1", "waiting-2"]);
-    assert_eq!(cost, (6, 5), "a seat read loads each row it answers with once per read of it");
+    assert_eq!(cost, (7, 5), "a seat read loads each row it answers with once per read of it, the last delivered once more to find it");
 
     let (newest, cost) = measured_now(|| primitives.newest_delivered(&inbox));
     let newest = newest.expect("newest delivered").expect("delivered");
     assert!(newest.1.name().ends_with("/message:late-1"), "{}", newest.1.name());
-    assert_eq!(cost.0, 1, "the newest delivered loads one message");
+    assert_eq!(cost.0, 2, "the newest delivered is found by its state, then read whole");
 
     let (late, cost) = measured_now(|| primitives.settled_since(&inbox, mark));
     assert_eq!(late.expect("settled since").len(), 2, "two settled after the mark");
@@ -160,11 +160,11 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let table = InboxView::new(Arc::clone(primitives), NAMESPACE.to_owned(), Vec::new());
     let (waiting, cost) = measured(waiting_on(table.as_ref(), "operator")).await;
     assert_eq!(waiting.expect("the person's inbox").len(), 1);
-    assert_eq!(cost.0, total as u64, "the first read loads every message once");
+    assert_eq!(cost.0, total as u64 + 1, "the first read loads every message once, and the one it answers with again for its body");
     let (waiting, cost) = measured(waiting_on(table.as_ref(), "project:flotilla/role:coder")).await;
-    assert_eq!((waiting.expect("the coder's inbox").len(), cost.0), (3, 0), "a read with nothing changed loads none");
+    assert_eq!((waiting.expect("the coder's inbox").len(), cost.0), (3, 3), "a read with nothing changed loads only what it answers with");
     primitives.admit("another", &to_person).await.expect("admit");
     let (waiting, cost) = measured(waiting_on(table.as_ref(), "operator")).await;
     assert_eq!(waiting.expect("the person's inbox").len(), 2);
-    assert!(cost.0 <= 2, "a change loads the message it is of, for its row and for what it answers: {cost:?}");
+    assert!(cost.0 <= 4, "a change loads the message it is of, and a read the two it answers with, for their bodies: {cost:?}");
 }

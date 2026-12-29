@@ -180,7 +180,7 @@ fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> Res
         }
     }
     // Every demand withdrawn: the builder is the daemon of its home.
-    let mut hosts = read.every::<HostRecord>(home);
+    let mut hosts = read.every::<HostRecord>(home)?;
     hosts.found.sort_by_key(|found| found.arrival);
     match hosts.found.iter().find(|found| found.value.connection == Connection::Daemon) {
         Some(found) => Ok(found.name.clone()),

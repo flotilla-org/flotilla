@@ -1,13 +1,19 @@
 //! The states of the engine: both backends, holding what a store holds.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use flotilla_schema::{
     engine::{DocumentSource, EngineState, Entry},
     ChangeHeader, Hash, KindRegistry,
 };
-use flotilla_schema_sqlite::{MemoryReading, MemoryState, SqliteReading, SqliteState, Store};
+use flotilla_schema_sqlite::{MemoryReading, MemoryState, SqliteReading, SqliteState, Store, Write, MAX_PAGE};
 use rusqlite::Connection;
+use tempfile::TempDir;
+
+use crate::{
+    carry,
+    later_build::{Cell, LaterBuild},
+};
 
 /// Every entry of `home` in `source`, changes and events, in position order.
 pub fn entries_of(source: &mut Store, home: &str) -> Vec<Entry> {
@@ -102,6 +108,57 @@ impl BothStates {
 
     pub fn sqlite(&mut self) -> SqliteReading<'_> {
         self.sqlite.reading().expect("reading")
+    }
+}
+
+/// What the home `here` holds: its own records and those `there` wrote, some as a later build wrote
+/// them.
+pub struct TwoHomes {
+    dir: TempDir,
+    kinds: KindRegistry,
+}
+
+impl TwoHomes {
+    pub const HERE: &'static str = "here";
+    pub const THERE: &'static str = "there";
+
+    /// The records `write` writes at each home it is given.
+    pub fn of(kinds: KindRegistry, mut write: impl FnMut(&str, &mut Write<'_>)) -> TwoHomes {
+        let held = TwoHomes { dir: tempfile::tempdir().expect("a directory"), kinds };
+        let mut here = held.store();
+        let mut there = Store::in_memory(Self::THERE, held.kinds.clone()).expect("a store");
+        for (home, store) in [(Self::HERE, &mut here), (Self::THERE, &mut there)] {
+            let mut writing = store.write().expect("write");
+            write(home, &mut writing);
+            writing.commit().expect("commit");
+        }
+        let events = there.read().expect("read").changes_since(Self::THERE, 0, MAX_PAGE).expect("events");
+        let mut writing = here.write().expect("write");
+        for event in &events {
+            carry(&mut there, &mut writing, event).expect("applied");
+        }
+        writing.commit().expect("commit");
+        held
+    }
+
+    fn file(&self) -> PathBuf {
+        self.dir.path().join("engine")
+    }
+
+    fn store(&self) -> Store {
+        Store::open(&self.file(), Self::HERE, self.kinds.clone()).expect("the store")
+    }
+
+    /// `name`'s `column` as a later build wrote it, which this one cannot read.
+    pub fn later(self, table: &str, name: &str, column: &str, cell: Cell<'_>) -> TwoHomes {
+        let mut build = LaterBuild::over(&self.file(), self.kinds.clone());
+        let record = build.record(table, name);
+        build.write(table, &record, &[(column, cell)]);
+        self
+    }
+
+    pub fn states(&self) -> BothStates {
+        BothStates::of(&mut self.store(), &self.kinds)
     }
 }
 

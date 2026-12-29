@@ -8,6 +8,7 @@ mod condition_freshness;
 mod creation_time;
 mod earlier_thread;
 mod home_order;
+mod in_place;
 mod person_inboxes;
 mod placeholder_identity;
 mod primitives_awaiting;

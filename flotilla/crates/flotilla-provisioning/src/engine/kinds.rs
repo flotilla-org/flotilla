@@ -138,10 +138,11 @@ impl EngineKinds {
     }
 
     /// Every home's records, by name, then home.
-    fn records(&self, read: &ViewRead) -> BTreeMap<(String, String), Held> {
+    fn records(&self, read: &ViewRead) -> Result<BTreeMap<(String, String), Held>, String> {
         // One read of each root the kinds name, whatever their number.
         let roots = &mut provenance::Roots::default();
-        by_name::<FulfilmentKindDefinition>(read).into_iter().map(|(key, found)| (key, object(read, roots, &found))).collect()
+        let every = by_name::<FulfilmentKindDefinition>(read).map_err(|error| error.to_string())?;
+        Ok(every.into_iter().map(|(key, found)| (key, object(read, roots, &found))).collect())
     }
 
     fn now(&self) -> Timestamp {
@@ -221,7 +222,8 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
 
     async fn get(&self, name: &str) -> Result<Option<Held>, String> {
         let read = self.reads.viewed()?;
-        let copies = read.named::<FulfilmentKindDefinition>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        let copies =
+            read.named::<FulfilmentKindDefinition>(name).and_then(|held| held.resolving(&self.home)).map_err(|error| error.to_string())?;
         let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
         Ok(held.map(|held| object(&read, &mut provenance::Roots::default(), held)))
     }
@@ -229,7 +231,7 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
     async fn list(&self) -> Result<Vec<Held>, String> {
         let read = self.reads.viewed()?;
         let roots = &mut provenance::Roots::default();
-        let held = resolvable::<FulfilmentKindDefinition>(&read, &self.home);
+        let held = resolvable::<FulfilmentKindDefinition>(&read, &self.home).map_err(|error| error.to_string())?;
         let records = held.into_iter().map(|(key, found)| (key, object(&read, roots, &found))).collect();
         Ok(resolved(&records, &self.home).into_iter().map(|(_, _, held)| held.clone()).collect())
     }
@@ -239,12 +241,12 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
     }
 
     async fn sources(&self) -> Result<Vec<Held>, String> {
-        Ok(self.records(&self.reads.viewed()?).into_values().collect())
+        Ok(self.records(&self.reads.viewed()?)?.into_values().collect())
     }
 
     async fn positioned(&self) -> Result<(Vec<Held>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        Ok((self.records(&read).into_values().collect(), LogPosition::logged(read.watermarks())))
+        Ok((self.records(&read)?.into_values().collect(), LogPosition::logged(read.watermarks())))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
@@ -262,7 +264,8 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
     async fn copies(&self, name: &str) -> Result<Vec<Held>, String> {
         let read = self.reads.viewed()?;
         let roots = &mut provenance::Roots::default();
-        let copies = read.named::<FulfilmentKindDefinition>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        let copies =
+            read.named::<FulfilmentKindDefinition>(name).and_then(|held| held.resolving(&self.home)).map_err(|error| error.to_string())?;
         Ok(copies.iter().map(|held| object(&read, roots, held)).collect())
     }
 
