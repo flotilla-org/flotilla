@@ -21,6 +21,8 @@ pub mod host_observation;
 pub mod hosts;
 pub mod image_build_actuator;
 pub mod image_builds;
+#[cfg(test)]
+mod in_place_tests;
 pub mod kind_cursor;
 pub mod kinds;
 pub mod launch_log;
