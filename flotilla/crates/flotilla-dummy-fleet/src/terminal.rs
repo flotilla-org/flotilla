@@ -500,6 +500,7 @@ impl TerminalPool for DummyTerminalPool {
             runner.run("true", &[], cwd.as_path(), &ChannelLabel::Default).await?;
         }
         let account = self.account(session_name, env_vars).await?;
+        self.fleet.vendor.launches_released().await;
         self.launch(session_name, command, cwd, env_vars, account)
     }
 
