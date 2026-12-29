@@ -1,14 +1,18 @@
 use std::{
-    fs,
+    ops::ControlFlow,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use porthole_core::agent_policy::{
     ActionClass, AgentId, Constraint, Denial, DenialId, DurationSpec, Grant, GrantId, PermissionRequestId, PolicySnapshot, TargetSelector,
 };
 use porthole_protocol::agent_permissions::{AgentIdentityMetadata, PermissionRequestContext};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rigging_sqlite::{
+    Database, Read, Row, Store, Write,
+    file::{File, Options},
+    params,
+};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -16,16 +20,14 @@ use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentStoreError {
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    #[error("agent policy store: {0}")]
+    Store(#[from] rigging_sqlite::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("blocking database task failed: {0}")]
     Join(#[from] tokio::task::JoinError),
-    #[error("agent policy store lock poisoned")]
-    LockPoisoned,
     #[error("permission request not found")]
     PermissionRequestNotFound,
     #[error("permission request is not pending")]
@@ -40,7 +42,7 @@ pub type StoreResult<T> = Result<T, AgentStoreError>;
 
 #[derive(Clone)]
 pub struct AgentPolicyStore {
-    conn: Arc<Mutex<Connection>>,
+    db: Arc<File>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,10 +148,8 @@ pub struct ExecutionAuditRecord {
 
 impl AgentPolicyStore {
     pub fn open_in_memory_sync() -> StoreResult<Self> {
-        let conn = Connection::open_in_memory()?;
-        init_schema(&conn)?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            db: Arc::new(File::in_memory(&POLICY)?),
         })
     }
 
@@ -184,33 +184,28 @@ impl AgentPolicyStore {
     }
 
     pub async fn open_at_path(path: impl AsRef<Path>) -> StoreResult<Self> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-            set_owner_only_dir_permissions(parent)?;
-        }
-        let mut conn = Connection::open(path)?;
-        // Another process may be writing. SQLite waits for it at the start of a transaction, but
-        // refuses at once when one that has already read asks to write.
-        conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        set_owner_only_file_permissions(path)?;
-        init_schema(&conn)?;
         Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
+            db: Arc::new(File::open(path.as_ref(), &POLICY, Options::default())?),
         })
     }
 
-    async fn with_conn<T, F>(&self, f: F) -> StoreResult<T>
+    async fn read<T, F>(&self, f: F) -> StoreResult<T>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection) -> StoreResult<T> + Send + 'static,
+        F: FnOnce(&Read<'_>) -> StoreResult<T> + Send + 'static,
     {
-        let conn = Arc::clone(&self.conn);
-        tokio::task::spawn_blocking(move || {
-            let mut guard = conn.lock().map_err(|_| AgentStoreError::LockPoisoned)?;
-            f(&mut guard)
-        })
-        .await?
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || db.read(f)).await?
+    }
+
+    /// Runs `f` as one transaction, which an error undoes. Another process may be writing: this waits for it.
+    async fn write<T, F>(&self, f: F) -> StoreResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Write<'_>) -> StoreResult<T> + Send + 'static,
+    {
+        let db = Arc::clone(&self.db);
+        tokio::task::spawn_blocking(move || db.write(f)).await?
     }
 
     pub async fn create_identity(
@@ -220,14 +215,13 @@ impl AgentPolicyStore {
         created_at_unix_ms: u64,
     ) -> StoreResult<CreatedAgentIdentity> {
         let display_name = display_name.into();
-        self.with_conn(move |conn| {
+        self.write(move |tx| {
             let agent_id = AgentId::from(format!("agent_{}", Uuid::new_v4().simple()));
             let token_id = format!("tok_{}", Uuid::new_v4().simple());
             let secret = Uuid::new_v4().simple().to_string();
             let token = format!("pta_{}.{secret}", agent_id.as_str());
             let token_hash = hash_token(&token);
             let metadata_json = serde_json::to_string(&metadata)?;
-            let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO agent_identities(agent_id, display_name, metadata_json, created_at_unix_ms, revoked_at_unix_ms)
                  VALUES(?1, ?2, ?3, ?4, NULL)",
@@ -238,34 +232,32 @@ impl AgentPolicyStore {
                  VALUES(?1, ?2, ?3, ?4, NULL)",
                 params![token_id, agent_id.as_str(), token_hash, created_at_unix_ms],
             )?;
-            tx.commit()?;
             Ok(CreatedAgentIdentity { agent_id, token_id, token })
         })
         .await
     }
 
     pub async fn list_identities(&self) -> StoreResult<Vec<StoredAgentIdentity>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
+        self.read(move |read| {
+            read.query(
                 "SELECT agent_id, display_name, metadata_json, created_at_unix_ms, revoked_at_unix_ms
                  FROM agent_identities
                  ORDER BY created_at_unix_ms, agent_id",
-            )?;
-            let rows = stmt.query_map([], identity_tuple_from_row)?;
-            rows.map(|row| stored_identity_from_tuple(row?)).collect()
+                &[],
+                stored_identity,
+            )
         })
         .await
     }
 
     pub async fn get_identity(&self, agent_id: &AgentId) -> StoreResult<Option<StoredAgentIdentity>> {
         let agent_id = agent_id.clone();
-        self.with_conn(move |conn| select_identity(conn, &agent_id)).await
+        self.read(move |read| select_identity(read, &agent_id)).await
     }
 
     pub async fn revoke_identity(&self, agent_id: &AgentId, revoked_at_unix_ms: u64) -> StoreResult<bool> {
         let agent_id = agent_id.clone();
-        self.with_conn(move |conn| {
-            let tx = conn.transaction()?;
+        self.write(move |tx| {
             let updated = tx.execute(
                 "UPDATE agent_identities
                  SET revoked_at_unix_ms = ?1
@@ -280,7 +272,6 @@ impl AgentPolicyStore {
                    AND revoked_at_unix_ms IS NULL",
                 params![revoked_at_unix_ms, agent_id.as_str()],
             )?;
-            tx.commit()?;
             Ok(updated == 1)
         })
         .await
@@ -288,14 +279,13 @@ impl AgentPolicyStore {
 
     pub async fn mint_token(&self, agent_id: &AgentId, created_at_unix_ms: u64) -> StoreResult<CreatedAgentToken> {
         let agent_id = agent_id.clone();
-        self.with_conn(move |conn| {
-            let exists = conn
-                .query_row(
+        self.write(move |tx| {
+            let exists = tx
+                .first(
                     "SELECT 1 FROM agent_identities WHERE agent_id = ?1 AND revoked_at_unix_ms IS NULL",
                     params![agent_id.as_str()],
-                    |_| Ok(()),
-                )
-                .optional()?
+                    |_| StoreResult::Ok(()),
+                )?
                 .is_some();
             if !exists {
                 return Err(AgentStoreError::IdentityNotFound);
@@ -303,7 +293,7 @@ impl AgentPolicyStore {
             let token_id = format!("tok_{}", Uuid::new_v4().simple());
             let secret = Uuid::new_v4().simple().to_string();
             let token = format!("pta_{}.{secret}", agent_id.as_str());
-            conn.execute(
+            tx.execute(
                 "INSERT INTO agent_tokens(token_id, agent_id, token_hash, created_at_unix_ms, revoked_at_unix_ms)
                  VALUES(?1, ?2, ?3, ?4, NULL)",
                 params![token_id, agent_id.as_str(), hash_token(&token), created_at_unix_ms],
@@ -316,8 +306,8 @@ impl AgentPolicyStore {
     pub async fn revoke_token(&self, agent_id: &AgentId, token_id: &str, revoked_at_unix_ms: u64) -> StoreResult<bool> {
         let agent_id = agent_id.clone();
         let token_id = token_id.to_string();
-        self.with_conn(move |conn| {
-            let updated = conn.execute(
+        self.write(move |tx| {
+            let updated = tx.execute(
                 "UPDATE agent_tokens
                  SET revoked_at_unix_ms = ?1
                  WHERE agent_id = ?2
@@ -332,15 +322,14 @@ impl AgentPolicyStore {
 
     pub async fn authenticate_agent_token(&self, token: &str) -> StoreResult<Option<AgentId>> {
         let token = token.to_string();
-        self.with_conn(move |conn| authenticate_agent_token_in_conn(conn, &token)).await
+        self.read(move |read| authenticate_agent_token_in(read, &token)).await
     }
 
     pub fn authenticate_agent_token_blocking(&self, token: &str) -> StoreResult<Option<AgentId>> {
         // The raw fd listener is a blocking std thread. This deliberately shares
         // the policy connection; keep the query narrow so HTTP policy handlers
         // are not held behind capture auth longer than necessary.
-        let mut conn = self.conn.lock().map_err(|_| AgentStoreError::LockPoisoned)?;
-        authenticate_agent_token_in_conn(&mut conn, token)
+        self.db.read(|read| authenticate_agent_token_in(read, token))
     }
 
     pub async fn create_pending_request(
@@ -372,17 +361,16 @@ impl AgentPolicyStore {
         context: PermissionRequestContext,
         created_at_unix_ms: u64,
     ) -> StoreResult<(StoredPermissionRequest, bool)> {
-        self.with_conn(move |conn| {
+        self.write(move |tx| {
             let actions = canonicalize_actions(actions);
             let target_json = serde_json::to_string(&target)?;
             let actions_json = serde_json::to_string(&actions)?;
-            if let Some(existing) = select_pending_request(conn, &agent_id, &target_json, &actions_json)? {
+            if let Some(existing) = select_pending_request(tx, &agent_id, &target_json, &actions_json)? {
                 return Ok((existing, false));
             }
 
             let request_id = PermissionRequestId::from(format!("apr_{}", Uuid::new_v4().simple()));
             let stored_reason = reason.clone();
-            let tx = conn.transaction()?;
             tx.execute(
                 "INSERT INTO agent_permission_requests(request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json)
                  VALUES(?1, ?2, ?3, ?4, ?5, 'pending', ?6, NULL, ?7)",
@@ -397,7 +385,7 @@ impl AgentPolicyStore {
                 ],
             )?;
             insert_audit(
-                &tx,
+                tx,
                 &agent_id,
                 Some(&request_id),
                 None,
@@ -412,7 +400,6 @@ impl AgentPolicyStore {
                 None,
                 stored_reason.as_deref(),
             )?;
-            tx.commit()?;
             let request = StoredPermissionRequest {
                 context,
                 request_id,
@@ -432,7 +419,7 @@ impl AgentPolicyStore {
 
     pub async fn get_permission_request(&self, request_id: &PermissionRequestId) -> StoreResult<Option<StoredPermissionRequest>> {
         let request_id = request_id.clone();
-        self.with_conn(move |conn| select_request_by_id(conn, &request_id)).await
+        self.read(move |read| select_request_by_id(read, &request_id)).await
     }
 
     /// Terminal retirement, without granting access or remembering an operator denial.
@@ -445,9 +432,8 @@ impl AgentPolicyStore {
     ) -> StoreResult<(StoredPermissionRequest, bool)> {
         let request_id = request_id.clone();
         let reason = reason.to_owned();
-        self.with_conn(move |conn| {
-            let tx = conn.transaction()?;
-            let mut request = select_request_by_id_tx(&tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
+        self.write(move |tx| {
+            let mut request = select_request_by_id(tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
             if request.status != PermissionRequestStatus::Pending {
                 return Ok((request, false));
             }
@@ -456,12 +442,11 @@ impl AgentPolicyStore {
                 params![decided_at_unix_ms, reason, request_id.as_str()],
             )?;
             if updated == 0 {
-                let current = select_request_by_id_tx(&tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
+                let current = select_request_by_id(tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
                 return Ok((current, false));
             }
-            insert_audit(&tx, &request.agent_id, Some(&request_id), None, &request.target, &request.actions,
+            insert_audit(tx, &request.agent_id, Some(&request_id), None, &request.target, &request.actions,
                 "invalidated", None, None, None, Some(decided_at_unix_ms), None, None, Some(&reason))?;
-            tx.commit()?;
             request.status = PermissionRequestStatus::Invalidated;
             request.resolved_at_unix_ms = Some(decided_at_unix_ms);
             request.invalidation_reason = Some(reason);
@@ -477,9 +462,8 @@ impl AgentPolicyStore {
         decided_at_unix_ms: u64,
     ) -> StoreResult<StoredGrant> {
         let request_id = request_id.clone();
-        self.with_conn(move |conn| {
-            let tx = conn.transaction()?;
-            let request = select_request_by_id_tx(&tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
+        self.write(move |tx| {
+            let request = select_request_by_id(tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
             if request.status != PermissionRequestStatus::Pending {
                 return Err(AgentStoreError::PermissionRequestNotPending);
             }
@@ -516,7 +500,7 @@ impl AgentPolicyStore {
                 params![decided_at_unix_ms, request.request_id.as_str()],
             )?;
             insert_audit(
-                &tx,
+                tx,
                 &request.agent_id,
                 Some(&request.request_id),
                 None,
@@ -531,7 +515,6 @@ impl AgentPolicyStore {
                 None,
                 None,
             )?;
-            tx.commit()?;
             Ok(StoredGrant {
                 grant_id,
                 agent_id: request.agent_id,
@@ -550,55 +533,45 @@ impl AgentPolicyStore {
     }
 
     pub async fn list_pending_permission_requests(&self) -> StoreResult<Vec<StoredPermissionRequest>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
+        self.read(move |read| {
+            read.query("SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
                  FROM agent_permission_requests
                  WHERE status = 'pending'
-                 ORDER BY created_at_unix_ms, request_id",
-            )?;
-            let rows = stmt.query_map([], request_tuple_from_row)?;
-            rows.map(|row| stored_request_from_tuple(row?)).collect()
+                 ORDER BY created_at_unix_ms, request_id", &[], stored_request)
         })
         .await
     }
 
     pub async fn list_active_grants(&self, now_unix_ms: u64) -> StoreResult<Vec<StoredGrant>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT grant_id, agent_id, origin_request_id, target_json, actions_json, duration_json, constraints_json, created_at_unix_ms, expires_at_unix_ms, consumed_at_unix_ms, revoked_at_unix_ms
+        self.read(move |read| {
+            read.query("SELECT grant_id, agent_id, origin_request_id, target_json, actions_json, duration_json, constraints_json, created_at_unix_ms, expires_at_unix_ms, consumed_at_unix_ms, revoked_at_unix_ms
                  FROM agent_grants
                  WHERE revoked_at_unix_ms IS NULL
                    AND consumed_at_unix_ms IS NULL
                    AND (expires_at_unix_ms IS NULL OR expires_at_unix_ms > ?1)
-                 ORDER BY created_at_unix_ms, grant_id",
-            )?;
-            let rows = stmt.query_map(params![now_unix_ms], grant_tuple_from_row)?;
-            rows.map(|row| stored_grant_from_tuple(row?)).collect()
+                 ORDER BY created_at_unix_ms, grant_id", params![now_unix_ms], stored_grant)
         })
         .await
     }
 
     pub async fn get_grant(&self, grant_id: &GrantId) -> StoreResult<Option<StoredGrant>> {
         let grant_id = grant_id.clone();
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
+        self.read(move |read| {
+            read.first(
                 "SELECT grant_id, agent_id, origin_request_id, target_json, actions_json, duration_json, constraints_json, created_at_unix_ms, expires_at_unix_ms, consumed_at_unix_ms, revoked_at_unix_ms
                  FROM agent_grants
                  WHERE grant_id = ?1",
-            )?;
-            let row = stmt
-                .query_row(params![grant_id.as_str()], grant_tuple_from_row)
-                .optional()?;
-            row.map(stored_grant_from_tuple).transpose()
+                params![grant_id.as_str()],
+                stored_grant,
+            )
         })
         .await
     }
 
     pub async fn revoke_grant(&self, grant_id: &GrantId, revoked_at_unix_ms: u64) -> StoreResult<bool> {
         let grant_id = grant_id.clone();
-        self.with_conn(move |conn| {
-            let updated = conn.execute(
+        self.write(move |tx| {
+            let updated = tx.execute(
                 "UPDATE agent_grants
                  SET revoked_at_unix_ms = ?1
                  WHERE grant_id = ?2
@@ -618,9 +591,8 @@ impl AgentPolicyStore {
         decided_at_unix_ms: u64,
     ) -> StoreResult<StoredPermissionRequest> {
         let request_id = request_id.clone();
-        self.with_conn(move |conn| {
-            let tx = conn.transaction()?;
-            let request = select_request_by_id_tx(&tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
+        self.write(move |tx| {
+            let request = select_request_by_id(tx, &request_id)?.ok_or(AgentStoreError::PermissionRequestNotFound)?;
             if request.status != PermissionRequestStatus::Pending {
                 return Err(AgentStoreError::PermissionRequestNotPending);
             }
@@ -657,7 +629,7 @@ impl AgentPolicyStore {
                 params![decided_at_unix_ms, request.request_id.as_str()],
             )?;
             insert_audit(
-                &tx,
+                tx,
                 &request.agent_id,
                 Some(&request.request_id),
                 None,
@@ -684,7 +656,6 @@ impl AgentPolicyStore {
                 created_at_unix_ms: request.created_at_unix_ms,
                 resolved_at_unix_ms: Some(decided_at_unix_ms),
             };
-            tx.commit()?;
             Ok(updated_request)
         })
         .await
@@ -692,67 +663,45 @@ impl AgentPolicyStore {
 
     pub async fn load_policy_snapshot(&self, agent_id: &AgentId) -> StoreResult<PolicySnapshot> {
         let agent_id = agent_id.clone();
-        self.with_conn(move |conn| {
-            let mut grants = Vec::new();
+        self.read(move |read| {
             let mut consumed_once_grants = Vec::new();
-            let mut grant_stmt = conn.prepare(
+            let grants = read.query(
                 "SELECT grant_id, target_json, actions_json, duration_json, constraints_json, consumed_at_unix_ms
                  FROM agent_grants
                  WHERE agent_id = ?1
                    AND revoked_at_unix_ms IS NULL",
+                params![agent_id.as_str()],
+                |row| {
+                    let grant_id = GrantId::from(row.get::<String>(0)?);
+                    let duration: DurationSpec = json(row, 3)?;
+                    if duration == DurationSpec::Once && row.get::<Option<u64>>(5)?.is_some() {
+                        consumed_once_grants.push(grant_id.clone());
+                    }
+                    StoreResult::Ok(Grant {
+                        grant_id,
+                        agent_id: agent_id.clone(),
+                        target: json(row, 1)?,
+                        actions: json(row, 2)?,
+                        duration,
+                        constraints: json(row, 4)?,
+                    })
+                },
             )?;
-            let grant_rows = grant_stmt.query_map(params![agent_id.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<u64>>(5)?,
-                ))
-            })?;
-            for row in grant_rows {
-                let (grant_id, target_json, actions_json, duration_json, constraints_json, consumed_at_unix_ms) = row?;
-                let grant_id = GrantId::from(grant_id);
-                let duration: DurationSpec = from_json(&duration_json)?;
-                if duration == DurationSpec::Once && consumed_at_unix_ms.is_some() {
-                    consumed_once_grants.push(grant_id.clone());
-                }
-                grants.push(Grant {
-                    grant_id,
-                    agent_id: agent_id.clone(),
-                    target: from_json(&target_json)?,
-                    actions: from_json(&actions_json)?,
-                    duration,
-                    constraints: from_json(&constraints_json)?,
-                });
-            }
-
-            let mut denials = Vec::new();
-            let mut denial_stmt = conn.prepare(
+            let denials = read.query(
                 "SELECT denial_id, target_json, actions_json, expires_at_unix_ms
                  FROM agent_denials
                  WHERE agent_id = ?1",
+                params![agent_id.as_str()],
+                |row| {
+                    StoreResult::Ok(Denial {
+                        denial_id: DenialId::from(row.get::<String>(0)?),
+                        agent_id: agent_id.clone(),
+                        target: json(row, 1)?,
+                        actions: json(row, 2)?,
+                        expires_at_unix_ms: row.get(3)?,
+                    })
+                },
             )?;
-            let denial_rows = denial_stmt.query_map(params![agent_id.as_str()], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, Option<u64>>(3)?,
-                ))
-            })?;
-            for row in denial_rows {
-                let (denial_id, target_json, actions_json, expires_at_unix_ms) = row?;
-                denials.push(Denial {
-                    denial_id: DenialId::from(denial_id),
-                    agent_id: agent_id.clone(),
-                    target: from_json(&target_json)?,
-                    actions: from_json(&actions_json)?,
-                    expires_at_unix_ms,
-                });
-            }
-
             Ok(PolicySnapshot {
                 grants,
                 denials,
@@ -764,27 +713,17 @@ impl AgentPolicyStore {
 
     pub async fn try_consume_once_grant(&self, grant_id: &GrantId, consumed_at_unix_ms: u64) -> StoreResult<bool> {
         let grant_id = grant_id.clone();
-        self.with_conn(move |conn| {
-            let tx = conn.transaction()?;
-            let existing = tx
-                .query_row(
-                    "SELECT duration_json, consumed_at_unix_ms, revoked_at_unix_ms
-                     FROM agent_grants
-                     WHERE grant_id = ?1",
-                    params![grant_id.as_str()],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, Option<u64>>(1)?,
-                            row.get::<_, Option<u64>>(2)?,
-                        ))
-                    },
-                )
-                .optional()?;
-            let Some((duration_json, consumed_at, revoked_at)) = existing else {
+        self.write(move |tx| {
+            let existing = tx.first(
+                "SELECT duration_json, consumed_at_unix_ms, revoked_at_unix_ms
+                 FROM agent_grants
+                 WHERE grant_id = ?1",
+                params![grant_id.as_str()],
+                |row| StoreResult::Ok((json(row, 0)?, row.get::<Option<u64>>(1)?, row.get::<Option<u64>>(2)?)),
+            )?;
+            let Some((duration, consumed_at, revoked_at)): Option<(DurationSpec, _, _)> = existing else {
                 return Ok(false);
             };
-            let duration: DurationSpec = from_json(&duration_json)?;
             if duration != DurationSpec::Once || consumed_at.is_some() || revoked_at.is_some() {
                 return Ok(false);
             }
@@ -796,17 +735,16 @@ impl AgentPolicyStore {
                    AND revoked_at_unix_ms IS NULL",
                 params![consumed_at_unix_ms, grant_id.as_str()],
             )?;
-            tx.commit()?;
             Ok(updated == 1)
         })
         .await
     }
 
     pub async fn insert_execution_audit(&self, record: ExecutionAuditRecord) -> StoreResult<()> {
-        self.with_conn(move |conn| {
+        self.write(move |tx| {
             let actions = canonicalize_actions(record.actions);
             insert_audit(
-                conn,
+                tx,
                 &record.agent_id,
                 record.request_id.as_ref(),
                 Some(&record.route),
@@ -827,21 +765,22 @@ impl AgentPolicyStore {
 
     #[cfg(test)]
     async fn debug_table_names(&self) -> StoreResult<Vec<String>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.read(move |read| {
+            read.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name", &[], |row| {
+                Ok(row.get(0)?)
+            })
         })
         .await
     }
 
     #[cfg(test)]
     async fn debug_plaintext_token_count(&self) -> StoreResult<u64> {
-        self.with_conn(move |conn| {
-            conn.query_row("SELECT COUNT(*) FROM agent_tokens WHERE token_hash LIKE 'pta_%'", [], |row| {
-                row.get::<_, u64>(0)
-            })
-            .map_err(Into::into)
+        self.read(move |read| {
+            Ok(read
+                .first("SELECT COUNT(*) FROM agent_tokens WHERE token_hash LIKE 'pta_%'", &[], |row| {
+                    row.get(0)
+                })?
+                .unwrap_or_default())
         })
         .await
     }
@@ -849,64 +788,63 @@ impl AgentPolicyStore {
     #[cfg(test)]
     async fn debug_token_hashes_for_agent(&self, agent_id: &AgentId) -> StoreResult<Vec<String>> {
         let agent_id = agent_id.clone();
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare("SELECT token_hash FROM agent_tokens WHERE agent_id = ?1 ORDER BY token_id")?;
-            let rows = stmt.query_map(params![agent_id.as_str()], |row| row.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.read(move |read| {
+            read.query(
+                "SELECT token_hash FROM agent_tokens WHERE agent_id = ?1 ORDER BY token_id",
+                params![agent_id.as_str()],
+                |row| Ok(row.get(0)?),
+            )
         })
         .await
     }
 
     #[cfg(test)]
     async fn debug_permission_request_count(&self) -> StoreResult<u64> {
-        self.with_conn(move |conn| {
-            conn.query_row("SELECT COUNT(*) FROM agent_permission_requests", [], |row| row.get::<_, u64>(0))
-                .map_err(Into::into)
+        self.read(move |read| {
+            Ok(read
+                .first("SELECT COUNT(*) FROM agent_permission_requests", &[], |row| row.get(0))?
+                .unwrap_or_default())
         })
         .await
     }
 
     #[cfg(test)]
     pub(crate) async fn debug_audit_decisions(&self) -> StoreResult<Vec<String>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare("SELECT decision FROM agent_permission_audit ORDER BY rowid")?;
-            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.read(move |read| {
+            read.query("SELECT decision FROM agent_permission_audit ORDER BY rowid", &[], |row| {
+                Ok(row.get(0)?)
+            })
         })
         .await
     }
 
     #[cfg(test)]
     pub(crate) async fn debug_executed_audit_times(&self) -> StoreResult<Vec<u64>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare(
+        self.read(move |read| {
+            read.query(
                 "SELECT executed_at_unix_ms
                  FROM agent_permission_audit
                  WHERE decision = 'executed'
                  ORDER BY rowid",
-            )?;
-            let rows = stmt.query_map([], |row| row.get::<_, u64>(0))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+                &[],
+                |row| Ok(row.get(0)?),
+            )
         })
         .await
     }
 
     #[cfg(test)]
     async fn debug_denial_reasons(&self) -> StoreResult<Vec<Option<String>>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare("SELECT reason FROM agent_denials ORDER BY rowid")?;
-            let rows = stmt.query_map([], |row| row.get::<_, Option<String>>(0))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-        })
-        .await
+        self.read(move |read| read.query("SELECT reason FROM agent_denials ORDER BY rowid", &[], |row| Ok(row.get(0)?)))
+            .await
     }
 
     #[cfg(test)]
     async fn debug_audit_reasons(&self) -> StoreResult<Vec<Option<String>>> {
-        self.with_conn(move |conn| {
-            let mut stmt = conn.prepare("SELECT reason FROM agent_permission_audit ORDER BY rowid")?;
-            let rows = stmt.query_map([], |row| row.get::<_, Option<String>>(0))?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        self.read(move |read| {
+            read.query("SELECT reason FROM agent_permission_audit ORDER BY rowid", &[], |row| {
+                Ok(row.get(0)?)
+            })
         })
         .await
     }
@@ -915,8 +853,8 @@ impl AgentPolicyStore {
     async fn debug_insert_token_hash_for_agent(&self, agent_id: &AgentId, token: &str, created_at_unix_ms: u64) -> StoreResult<()> {
         let agent_id = agent_id.clone();
         let token = token.to_string();
-        self.with_conn(move |conn| {
-            conn.execute(
+        self.write(move |tx| {
+            tx.execute(
                 "INSERT INTO agent_tokens(token_id, agent_id, token_hash, created_at_unix_ms, revoked_at_unix_ms)
                  VALUES(?1, ?2, ?3, ?4, NULL)",
                 params![
@@ -932,8 +870,34 @@ impl AgentPolicyStore {
     }
 }
 
-fn init_schema(conn: &Connection) -> StoreResult<()> {
-    conn.execute_batch(
+/// The policy database. Every build before version 2 left it without a version, and made up for the
+/// columns an earlier one lacked each time it opened.
+const POLICY: Store = Store {
+    name: "porthole agent policy",
+    version: 2,
+    prepare,
+    unmarked: Some(|read, version| {
+        let tables = read.tables()?;
+        let mut ours = version == 0 && !tables.is_empty();
+        for table in tables {
+            ours &= TABLES.contains(&table.as_str()) && read.columns(&table)?.iter().any(|column| column == "agent_id");
+        }
+        Ok(ours.then_some(1))
+    }),
+};
+
+const TABLES: [&str; 6] = [
+    "agent_identities",
+    "agent_tokens",
+    "agent_grants",
+    "agent_denials",
+    "agent_permission_requests",
+    "agent_permission_audit",
+];
+
+/// Makes what is not there: all of it, or what an earlier build's database lacks.
+fn prepare(write: &Write<'_>, _from: u32) -> Result<(), rigging_sqlite::Error> {
+    write.script(
         "
         CREATE TABLE IF NOT EXISTS agent_identities(
             agent_id TEXT PRIMARY KEY,
@@ -1006,252 +970,102 @@ fn init_schema(conn: &Connection) -> StoreResult<()> {
             WHERE origin_request_id IS NOT NULL;
         ",
     )?;
-    add_column_if_missing(conn, "agent_denials", "reason", "reason TEXT")?;
-    add_column_if_missing(conn, "agent_permission_requests", "reason", "reason TEXT")?;
-    add_column_if_missing(
-        conn,
-        "agent_permission_requests",
-        "context_json",
-        "context_json TEXT NOT NULL DEFAULT '{}'",
-    )?;
-    add_column_if_missing(conn, "agent_permission_requests", "invalidation_reason", "invalidation_reason TEXT")?;
-    add_column_if_missing(conn, "agent_permission_audit", "reason", "reason TEXT")?;
-    Ok(())
-}
-
-fn add_column_if_missing(conn: &Connection, table: &str, column: &str, column_definition: &str) -> StoreResult<()> {
-    // SQLite cannot parameterize identifiers. Keep this helper limited to the
-    // compile-time literals passed from init_schema.
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    let columns = rows.collect::<Result<Vec<_>, _>>()?;
-    if !columns.iter().any(|existing| existing == column) {
-        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column_definition}"), [])?;
+    for (table, column, kind) in [
+        ("agent_denials", "reason", "TEXT"),
+        ("agent_permission_requests", "reason", "TEXT"),
+        ("agent_permission_requests", "context_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ("agent_permission_requests", "invalidation_reason", "TEXT"),
+        ("agent_permission_audit", "reason", "TEXT"),
+    ] {
+        if !write.columns(table)?.iter().any(|existing| existing == column) {
+            write.script(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+        }
     }
     Ok(())
 }
 
-#[cfg(unix)]
-fn set_owner_only_dir_permissions(path: &Path) -> StoreResult<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn set_owner_only_dir_permissions(_path: &Path) -> StoreResult<()> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn set_owner_only_file_permissions(path: &Path) -> StoreResult<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn set_owner_only_file_permissions(_path: &Path) -> StoreResult<()> {
-    Ok(())
-}
-
 fn select_pending_request(
-    conn: &Connection,
+    read: &Read<'_>,
     agent_id: &AgentId,
     target_json: &str,
     actions_json: &str,
 ) -> StoreResult<Option<StoredPermissionRequest>> {
-    let row = conn
-        .query_row(
-            "SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
-             FROM agent_permission_requests
-             WHERE agent_id = ?1
-               AND target_json = ?2
-               AND actions_json = ?3
-               AND status = 'pending'",
-            params![agent_id.as_str(), target_json, actions_json],
-            request_tuple_from_row,
-        )
-        .optional()?;
-    row.map(stored_request_from_tuple).transpose()
+    read.first(
+        "SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
+         FROM agent_permission_requests
+         WHERE agent_id = ?1
+           AND target_json = ?2
+           AND actions_json = ?3
+           AND status = 'pending'",
+        params![agent_id.as_str(), target_json, actions_json],
+        stored_request,
+    )
 }
 
-fn select_request_by_id(conn: &Connection, request_id: &PermissionRequestId) -> StoreResult<Option<StoredPermissionRequest>> {
-    let row = conn
-        .query_row(
-            "SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
-             FROM agent_permission_requests
-             WHERE request_id = ?1",
-            params![request_id.as_str()],
-            request_tuple_from_row,
-        )
-        .optional()?;
-    row.map(stored_request_from_tuple).transpose()
+fn select_request_by_id(read: &Read<'_>, request_id: &PermissionRequestId) -> StoreResult<Option<StoredPermissionRequest>> {
+    read.first(
+        "SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
+         FROM agent_permission_requests
+         WHERE request_id = ?1",
+        params![request_id.as_str()],
+        stored_request,
+    )
 }
 
-fn select_request_by_id_tx(
-    conn: &rusqlite::Transaction<'_>,
-    request_id: &PermissionRequestId,
-) -> StoreResult<Option<StoredPermissionRequest>> {
-    let row = conn
-        .query_row(
-            "SELECT request_id, agent_id, target_json, actions_json, reason, status, created_at_unix_ms, resolved_at_unix_ms, context_json, invalidation_reason
-             FROM agent_permission_requests
-             WHERE request_id = ?1",
-            params![request_id.as_str()],
-            request_tuple_from_row,
-        )
-        .optional()?;
-    row.map(stored_request_from_tuple).transpose()
+fn select_identity(read: &Read<'_>, agent_id: &AgentId) -> StoreResult<Option<StoredAgentIdentity>> {
+    read.first(
+        "SELECT agent_id, display_name, metadata_json, created_at_unix_ms, revoked_at_unix_ms
+         FROM agent_identities
+         WHERE agent_id = ?1",
+        params![agent_id.as_str()],
+        stored_identity,
+    )
 }
 
-type RequestTuple = (
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-    u64,
-    Option<u64>,
-    String,
-    Option<String>,
-);
-type IdentityTuple = (String, String, String, u64, Option<u64>);
-type GrantTuple = (
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    String,
-    String,
-    u64,
-    Option<u64>,
-    Option<u64>,
-    Option<u64>,
-);
-
-fn identity_tuple_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<IdentityTuple> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-}
-
-fn stored_identity_from_tuple(row: IdentityTuple) -> StoreResult<StoredAgentIdentity> {
-    let (agent_id, display_name, metadata_json, created_at_unix_ms, revoked_at_unix_ms) = row;
+fn stored_identity(row: &Row<'_>) -> StoreResult<StoredAgentIdentity> {
     Ok(StoredAgentIdentity {
-        agent_id: AgentId::from(agent_id),
-        display_name,
-        metadata: from_json(&metadata_json)?,
-        created_at_unix_ms,
-        revoked_at_unix_ms,
+        agent_id: AgentId::from(row.get::<String>(0)?),
+        display_name: row.get(1)?,
+        metadata: json(row, 2)?,
+        created_at_unix_ms: row.get(3)?,
+        revoked_at_unix_ms: row.get(4)?,
     })
 }
 
-fn select_identity(conn: &Connection, agent_id: &AgentId) -> StoreResult<Option<StoredAgentIdentity>> {
-    let row = conn
-        .query_row(
-            "SELECT agent_id, display_name, metadata_json, created_at_unix_ms, revoked_at_unix_ms
-             FROM agent_identities
-             WHERE agent_id = ?1",
-            params![agent_id.as_str()],
-            identity_tuple_from_row,
-        )
-        .optional()?;
-    row.map(stored_identity_from_tuple).transpose()
-}
-
-fn grant_tuple_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GrantTuple> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-        row.get(7)?,
-        row.get(8)?,
-        row.get(9)?,
-        row.get(10)?,
-    ))
-}
-
-fn stored_grant_from_tuple(row: GrantTuple) -> StoreResult<StoredGrant> {
-    let (
-        grant_id,
-        agent_id,
-        origin_request_id,
-        target_json,
-        actions_json,
-        duration_json,
-        constraints_json,
-        created_at_unix_ms,
-        expires_at_unix_ms,
-        consumed_at_unix_ms,
-        revoked_at_unix_ms,
-    ) = row;
+fn stored_grant(row: &Row<'_>) -> StoreResult<StoredGrant> {
     Ok(StoredGrant {
-        grant_id: GrantId::from(grant_id),
-        agent_id: AgentId::from(agent_id),
-        origin_request_id: origin_request_id.map(PermissionRequestId::from),
-        target: from_json(&target_json)?,
-        actions: from_json(&actions_json)?,
-        duration: from_json(&duration_json)?,
-        constraints: from_json(&constraints_json)?,
-        created_at_unix_ms,
-        expires_at_unix_ms,
-        consumed_at_unix_ms,
-        revoked_at_unix_ms,
+        grant_id: GrantId::from(row.get::<String>(0)?),
+        agent_id: AgentId::from(row.get::<String>(1)?),
+        origin_request_id: row.get::<Option<String>>(2)?.map(PermissionRequestId::from),
+        target: json(row, 3)?,
+        actions: json(row, 4)?,
+        duration: json(row, 5)?,
+        constraints: json(row, 6)?,
+        created_at_unix_ms: row.get(7)?,
+        expires_at_unix_ms: row.get(8)?,
+        consumed_at_unix_ms: row.get(9)?,
+        revoked_at_unix_ms: row.get(10)?,
     })
 }
 
-fn request_tuple_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestTuple> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-        row.get(7)?,
-        row.get(8)?,
-        row.get(9)?,
-    ))
-}
-
-fn stored_request_from_tuple(row: RequestTuple) -> StoreResult<StoredPermissionRequest> {
-    let (
-        request_id,
-        agent_id,
-        target_json,
-        actions_json,
-        reason,
-        status,
-        created_at_unix_ms,
-        resolved_at_unix_ms,
-        context_json,
-        invalidation_reason,
-    ) = row;
+fn stored_request(row: &Row<'_>) -> StoreResult<StoredPermissionRequest> {
     Ok(StoredPermissionRequest {
-        context: from_json(&context_json)?,
-        request_id: PermissionRequestId::from(request_id),
-        agent_id: AgentId::from(agent_id),
-        target: from_json(&target_json)?,
-        actions: from_json(&actions_json)?,
-        reason,
-        status: PermissionRequestStatus::parse(&status)?,
-        invalidation_reason,
-        created_at_unix_ms,
-        resolved_at_unix_ms,
+        request_id: PermissionRequestId::from(row.get::<String>(0)?),
+        agent_id: AgentId::from(row.get::<String>(1)?),
+        target: json(row, 2)?,
+        actions: json(row, 3)?,
+        reason: row.get(4)?,
+        status: PermissionRequestStatus::parse(&row.get::<String>(5)?)?,
+        created_at_unix_ms: row.get(6)?,
+        resolved_at_unix_ms: row.get(7)?,
+        context: json(row, 8)?,
+        invalidation_reason: row.get(9)?,
     })
 }
 
 #[allow(clippy::too_many_arguments)]
 fn insert_audit(
-    conn: &Connection,
+    tx: &Write<'_>,
     agent_id: &AgentId,
     request_id: Option<&PermissionRequestId>,
     route: Option<&str>,
@@ -1269,7 +1083,7 @@ fn insert_audit(
     let audit_id = format!("audit_{}", Uuid::new_v4().simple());
     let target_json = serde_json::to_string(target)?;
     let actions_json = serde_json::to_string(&canonicalize_actions(actions.to_vec()))?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO agent_permission_audit(audit_id, agent_id, request_id, route, target_json, actions_json, decision, grant_id, denial_id, reason, requested_at_unix_ms, decided_at_unix_ms, expires_at_unix_ms, executed_at_unix_ms)
          VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
@@ -1302,27 +1116,30 @@ fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-fn authenticate_agent_token_in_conn(conn: &mut Connection, token: &str) -> StoreResult<Option<AgentId>> {
+fn authenticate_agent_token_in(read: &Read<'_>, token: &str) -> StoreResult<Option<AgentId>> {
     let Some(agent_id) = parse_token_agent_id(token) else {
         return Ok(None);
     };
     let candidate_hash = hash_token(token);
-    let mut stmt = conn.prepare(
+    let mut matched = false;
+    read.walk(
         "SELECT t.token_hash
          FROM agent_tokens t
          INNER JOIN agent_identities i ON i.agent_id = t.agent_id
          WHERE t.agent_id = ?1
            AND t.revoked_at_unix_ms IS NULL
            AND i.revoked_at_unix_ms IS NULL",
+        params![agent_id.as_str()],
+        |row| {
+            matched = bool::from(candidate_hash.as_bytes().ct_eq(row.get::<String>(0)?.as_bytes()));
+            StoreResult::Ok(if matched {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        },
     )?;
-    let rows = stmt.query_map(params![agent_id.as_str()], |row| row.get::<_, String>(0))?;
-    for row in rows {
-        let stored_hash = row?;
-        if bool::from(candidate_hash.as_bytes().ct_eq(stored_hash.as_bytes())) {
-            return Ok(Some(agent_id));
-        }
-    }
-    Ok(None)
+    Ok(matched.then_some(agent_id))
 }
 
 fn parse_token_agent_id(token: &str) -> Option<AgentId> {
@@ -1334,12 +1151,14 @@ fn parse_token_agent_id(token: &str) -> Option<AgentId> {
     Some(AgentId::from(agent_id))
 }
 
-fn from_json<T: DeserializeOwned>(json: &str) -> StoreResult<T> {
-    serde_json::from_str(json).map_err(Into::into)
+fn json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> StoreResult<T> {
+    Ok(serde_json::from_str(&row.get::<String>(column)?)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use porthole_core::{
         SurfaceId,
         agent_policy::{
@@ -1347,6 +1166,8 @@ mod tests {
         },
     };
     use porthole_protocol::agent_permissions::{AgentIdentityMetadata, PermissionRequestContext};
+
+    use rusqlite::{Connection, types::Value};
 
     use super::*;
 
@@ -1384,55 +1205,111 @@ mod tests {
             .unwrap()
     }
 
-    /// Another process's write to the policy database, open until the store under test waits for it.
-    static OTHER_WRITE: Mutex<Option<Connection>> = Mutex::new(None);
-
-    /// Stands in for the other process finishing its write while SQLite waits.
-    fn finish_other_write(_waits: i32) -> bool {
-        let other = OTHER_WRITE.lock().unwrap().take();
-        other.is_some_and(|other| other.execute_batch("COMMIT").is_ok())
-    }
-
     // A decision that meets another process's write waits for its turn (flotilla-org/flotilla#5236).
-    // The other process finishes only once SQLite waits for it.
     #[tokio::test]
     async fn decisions_wait_for_another_process_to_finish_writing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("policy.sqlite");
         let store = AgentPolicyStore::open_at_path(&path).await.unwrap();
-        store
-            .with_conn(|conn| Ok(conn.busy_handler(Some(finish_other_write))?))
-            .await
-            .unwrap();
+        // The other process's write is open when each decision starts, and finishes a moment later.
         let other_process_writes = || {
             let other = Connection::open(&path).unwrap();
             other
                 .execute_batch("BEGIN IMMEDIATE; UPDATE agent_identities SET display_name = 'other'")
                 .unwrap();
-            *OTHER_WRITE.lock().unwrap() = Some(other);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                other.execute_batch("COMMIT").unwrap();
+                Instant::now()
+            })
         };
+        let waited = |other: std::thread::JoinHandle<Instant>| assert!(Instant::now() >= other.join().unwrap());
 
         let request = pending_request(&store).await;
-        other_process_writes();
+        let other = other_process_writes();
         let grant = store
             .approve_request(&request.request_id, DurationSpec::Once, Vec::new(), NOW + 2)
             .await
             .expect("approve");
+        waited(other);
 
-        other_process_writes();
+        let other = other_process_writes();
         assert!(store.try_consume_once_grant(&grant.grant_id, NOW + 3).await.expect("consume"));
+        waited(other);
 
         let request = pending_request(&store).await;
-        other_process_writes();
+        let other = other_process_writes();
         store.deny_request(&request.request_id, false, None, NOW + 4).await.expect("deny");
+        waited(other);
 
         let request = pending_request(&store).await;
-        other_process_writes();
+        let other = other_process_writes();
         let (_, changed) = store
             .invalidate_request(&request.request_id, "gone", NOW + 5)
             .await
             .expect("invalidate");
         assert!(changed);
+        waited(other);
+    }
+
+    /// `tests/fixtures/agent-policy-unversioned.sqlite` was written by the last build before the
+    /// database had a version: an agent with a request each approved, denied for good, invalidated
+    /// and pending, and one revoked.
+    #[tokio::test]
+    async fn a_database_from_before_versions_opens_with_everything_in_it() {
+        const TOKEN: &str = "pta_agent_a414dc85cfd74a4eb8889ea03ac75a9a.3b86c262148d46059714d53e13b3d93a";
+        let rows = |path: &Path| {
+            let conn = Connection::open(path).unwrap();
+            TABLES.map(|table| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1")).unwrap();
+                let width = stmt.column_count();
+                let rows = stmt.query_map([], |row| {
+                    (0..width).map(|column| row.get::<_, Value>(column)).collect::<Result<Vec<_>, _>>()
+                });
+                rows.unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+            })
+        };
+        let schema = |path: &Path| {
+            let conn = Connection::open(path).unwrap();
+            let mut stmt = conn.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").unwrap();
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)));
+            rows.unwrap().collect::<Result<Vec<_>, _>>().unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.sqlite");
+        std::fs::write(&path, include_bytes!("../tests/fixtures/agent-policy-unversioned.sqlite")).unwrap();
+        let before = (rows(&path), schema(&path));
+        assert_eq!(before.0.each_ref().map(Vec::len), [2, 2, 1, 1, 4, 7]);
+
+        for _ in 0..2 {
+            let store = AgentPolicyStore::open_at_path(&path).await.unwrap();
+            assert_eq!((rows(&path), schema(&path)), before);
+            let agent = store.authenticate_agent_token(TOKEN).await.unwrap().expect("its token");
+            assert_eq!(store.list_identities().await.unwrap().len(), 2);
+            let policy = store.load_policy_snapshot(&agent).await.unwrap();
+            assert_eq!((policy.grants.len(), policy.denials.len()), (1, 1));
+            let pending = store.list_pending_permission_requests().await.unwrap();
+            assert_eq!(
+                pending.iter().map(|request| &request.target).collect::<Vec<_>>(),
+                [&target("surf_4")]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_database_of_something_elses_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.sqlite");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE agent_identities(agent_id TEXT); CREATE TABLE other(a)")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            AgentPolicyStore::open_at_path(&path).await,
+            Err(AgentStoreError::Store(rigging_sqlite::Error::NotThisStore { .. }))
+        ));
+        assert!(std::fs::read(&path).unwrap() == before);
     }
 
     #[tokio::test]
