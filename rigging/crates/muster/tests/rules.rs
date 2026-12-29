@@ -1471,8 +1471,6 @@ mod flows {
         let phones = recover(&keeper, &robert, "kiwi code", "second", &["phone"]).expect("a draft");
         let stolen = recover(&keeper, &robert, "kiwi code", "stolen", &["thief"]).expect("a draft");
         let phones = keep(&mut keeper, phones);
-        let mut other = common::keeper();
-        other.receive(everything(&keeper)).expect("memory");
         let choices = Choices { end: [thiefs.clone()].into(), ..Choices::default() };
         let ended = choose(&keeper, &lab, (&robert, "phone"), &robert, &choices).expect("a draft");
         keep(&mut keeper, ended);
