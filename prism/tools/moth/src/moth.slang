@@ -321,7 +321,7 @@ Pixel studio(Screen o){
         if(id==9.)c+=surface*.44;
         if(id>=4.){
             let g=tile(p.xz).life.x;
-            let heat=4.*g*(1.-g);
+            let heat=4.*g*(1.-g)*(state.tint.w>0.?1.:.10);
             let edge=box(p.xz-tile(p.xz).rect.xy,tile(p.xz).rect.zw*g);
             c+=float3(1.9,.47,.057)*heat*(.06+.85*exp(-32.*abs(edge))+.33*pow(1.-abs(n.y),2.));
         }

@@ -275,3 +275,21 @@ fn orrery_clears_the_dial_and_fits_the_stream() {
         assert!(lowest > 0.22, "dial penetration at step {i}, y={lowest}");
     }
 }
+
+#[test]
+fn edits_lift_only_new_controls_and_pick_at_their_visible_size() {
+    let mut s = Instrument::new(0);
+    s.begin(vec2(-5., 2.), 1.7, false);
+    let (&id, &part) = s.layout.iter().next().unwrap();
+    let edge = part.centre + part.half * 0.72;
+    assert_ne!(s.pick(edge), Some(id));
+    s.tick(0.1);
+    let half = s.size(id);
+    assert!((0.45..0.6).contains(&half));
+    s.extend(vec2(-5., 2.));
+    assert_eq!(s.size(id), half);
+    s.tick(0.1);
+    assert_eq!(s.pick(edge), Some(id));
+    s.undo();
+    assert!(s.layout.is_empty());
+}
