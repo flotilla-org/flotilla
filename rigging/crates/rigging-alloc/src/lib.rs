@@ -19,11 +19,13 @@
 //! somebody accounts for (a tracing layer, inside a span) and all the rest. Both are counted as
 //! they happen, so neither is a remainder.
 //!
-//! [`sampling`] records which code allocates, when asked to.
+//! [`sampling`] records which code allocates, when asked to. [`held`] is what each part of the
+//! process holds of what is not freed.
 //!
 //! Sizes are those asked for, not what the system rounds them up to. A resize counts as a new
 //! block and the old one freed. An allocation that fails counts nothing.
 
+pub mod held;
 pub mod sampling;
 
 use std::{

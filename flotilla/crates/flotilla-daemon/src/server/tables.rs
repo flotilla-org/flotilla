@@ -27,6 +27,7 @@ use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
 pub(crate) use query::QueryFeed;
 use read::{whole, Document, Reading, Rows};
+use rigging_alloc::held::{Claim, HeapBytes};
 pub(crate) use row::Shape;
 use row::{Cells, SortValue};
 use serde::{Deserialize, Serialize};
@@ -520,7 +521,7 @@ impl Weigh {
 }
 
 /// A [`Summary`] as its rows are counted, one at a time.
-#[derive(Clone)]
+#[derive(Clone, HeapBytes)]
 struct Tally {
     count: u64,
     total: u64,
@@ -599,6 +600,8 @@ impl Distinct {
 pub(crate) struct DerivedSet {
     pub set: TableSet,
     pub rows: Vec<Vec<Row>>,
+    /// What both hold.
+    pub _held: Claim,
 }
 
 impl DerivedSet {

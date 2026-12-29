@@ -156,7 +156,7 @@ pub fn ranking(report: &Report, top: usize) -> String {
 }
 
 /// `bytes` in the largest unit it fills, to three figures.
-fn bytes(bytes: u64) -> String {
+pub(super) fn bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["kB", "MB", "GB", "TB", "PB"];
     if bytes < 1000 {
         return format!("{bytes} B");
@@ -173,7 +173,7 @@ fn bytes(bytes: u64) -> String {
 }
 
 /// `count` with its thousands apart.
-fn count(count: u64) -> String {
+pub(super) fn count(count: u64) -> String {
     let digits = count.to_string();
     let mut out = String::new();
     for (at, digit) in digits.chars().enumerate() {

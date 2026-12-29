@@ -184,6 +184,7 @@ struct ChangeRequestRefresherInner {
     /// Each record name as the observer confirms it: a read that changes no value writes nothing
     /// to the store, so no watch sees it, yet it makes the record current (run 5 R5-1).
     confirmations: broadcast::Sender<String>,
+    _confirmations_held: rigging_alloc::held::Claim,
 }
 
 impl ChangeRequestRefresher {
@@ -204,6 +205,8 @@ impl ChangeRequestRefresher {
         cadence: ChangeRequestRefreshCadence,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let (confirmations, _confirmations_held) =
+            rigging_alloc::held::made("change request confirmations being told", || broadcast::channel(1024).0);
         Self {
             inner: Arc::new(ChangeRequestRefresherInner {
                 reads,
@@ -224,7 +227,8 @@ impl ChangeRequestRefresher {
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 lifecycle: std::sync::OnceLock::new(),
                 clock,
-                confirmations: broadcast::channel(1024).0,
+                confirmations,
+                _confirmations_held,
             }),
         }
     }

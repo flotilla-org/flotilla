@@ -1,5 +1,6 @@
-//! What a store's records take in memory: live bytes and allocations, load time, and allocations
-//! per write, on a generated store. Ignored by default.
+//! What a store's records take in memory, and what the store says it holds. The measurement of a
+//! full store is ignored by default: live bytes and allocations, load time, and allocations per
+//! write.
 //!
 //! ```text
 //! cargo test -p flotilla-schema-sqlite --release --locked --test state_memory -- --ignored --nocapture
@@ -23,6 +24,7 @@ use flotilla_state_machines::{
     placement::{Dimension, Host},
     Resource,
 };
+use rigging_alloc::held;
 
 #[global_allocator]
 static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
@@ -80,9 +82,10 @@ fn a_convoy(n: usize) -> Resource<Convoy> {
     convoy::linking((0..3).map(|at| address(format!("forge:github/repo:flotilla-org%2Fflotilla/issue:{}", n * 3 + at))))
 }
 
-fn seed(store: &mut Store) {
+/// One in `every` of the records a full store has.
+fn seed(store: &mut Store, every: usize) {
     let mut each = |count: usize, insert: &dyn Fn(&mut flotilla_schema_sqlite::Write<'_>, usize) -> Stamp| {
-        for chunk in (0..count).collect::<Vec<_>>().chunks(1_000) {
+        for chunk in (0..count / every).collect::<Vec<_>>().chunks(1_000) {
             let mut write = store.write().expect("write");
             for n in chunk {
                 insert(&mut write, *n);
@@ -95,9 +98,11 @@ fn seed(store: &mut Store) {
     });
     each(CONVOYS, &|write, n| write.insert(&format!("{}-work", convoy_name(n)), &a_vessel(n), &from_convoy(n)).expect("vessel"));
     each(SESSIONS, &|write, n| {
-        write.insert(&format!("session-{n:032x}"), &agent_session::sample(), &from_convoy(n % CONVOYS)).expect("session")
+        write.insert(&format!("session-{n:032x}"), &agent_session::sample(), &from_convoy(n % (CONVOYS / every))).expect("session")
     });
-    each(MESSAGES, &|write, n| write.insert(&format!("message-{n:064x}"), &a_message(n), &from_convoy(n % CONVOYS)).expect("message"));
+    each(MESSAGES, &|write, n| {
+        write.insert(&format!("message-{n:064x}"), &a_message(n), &from_convoy(n % (CONVOYS / every))).expect("message")
+    });
 }
 
 /// The mean allocations of `count` writes, each committed alone.
@@ -125,7 +130,7 @@ fn stamps<K: Kind>(store: &mut Store, count: u32) -> Vec<Stamp> {
 fn state_memory() {
     let empty = counts();
     let mut store = store();
-    seed(&mut store);
+    seed(&mut store, 1);
     let restart = |store: Store| store.restarted(LOCAL, registry(), StoreOptions::default()).expect("restart");
     eprintln!("{} records", CONVOYS * 2 + SESSIONS + MESSAGES);
     eprintln!("| opened from | ms (median of 5) | live MiB | live allocations | allocations made |\n|---|---:|---:|---:|---:|");
@@ -160,4 +165,45 @@ fn state_memory() {
         write.touch::<Resource<Convoy>>(convoys[n], &from_convoy(n)).expect("touch");
     });
     eprintln!("| a convoy rewritten | {made:.0} |");
+}
+
+// Behaviour: what a store says it holds, by part, is what dropping it frees: as it was written, once
+// records were rewritten and deleted, and opened again.
+#[test]
+fn a_store_claims_what_dropping_it_frees() {
+    let claimed = || held::report().claimed();
+    let elsewhere = claimed();
+    let check = |store: Store, what: &str| {
+        let (claimed, before) = (claimed() - elsewhere, counts());
+        let parts = held::report().parts;
+        drop(store);
+        let freed = before.live_bytes() - counts().live_bytes();
+        assert!((claimed - freed).abs() * 10 <= freed, "{what}: claimed {claimed}, freed {freed}, of {parts:#?}");
+        assert_eq!(held::report().claimed(), elsewhere, "{what}: nothing is claimed of a store dropped");
+    };
+    let filled = || {
+        let mut store = store();
+        seed(&mut store, 4);
+        store
+    };
+    check(filled(), "written");
+    let rewritten = || {
+        let mut store = filled();
+        let (messages, convoys) = (stamps::<Resource<Message>>(&mut store, 1_000), stamps::<Resource<Convoy>>(&mut store, 100));
+        let mut write = store.write().expect("write");
+        for (n, stamp) in messages.into_iter().enumerate() {
+            if n % 3 == 0 {
+                write.touch::<Resource<Message>>(stamp, &from_convoy(n)).expect("touch");
+            } else {
+                write.delete::<Resource<Message>>(stamp, &from_convoy(n)).expect("delete");
+            }
+        }
+        for (n, stamp) in convoys.into_iter().enumerate() {
+            write.touch::<Resource<Convoy>>(stamp, &from_convoy(n)).expect("touch");
+        }
+        write.commit().expect("commit");
+        store
+    };
+    check(rewritten(), "rewritten");
+    check(rewritten().restarted(LOCAL, registry(), StoreOptions::default()).expect("restart"), "opened again");
 }

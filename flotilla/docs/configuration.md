@@ -1579,6 +1579,23 @@ An exported span carries `alloc.bytes` and `alloc.count`, with the spans under i
 `alloc.self_bytes` and `alloc.self_count`, without. The logging filter decides which spans exist,
 so under `warn` most allocations count for the named scope around them.
 
+### What each part holds
+
+The parts that keep data say what they hold now, largest first:
+
+```bash
+flotilla memory          # each part's bytes, how many things it holds, and its share
+flotilla memory --json
+```
+
+The bytes are what the allocator gave each part, spare room included. What several parts share
+counts once, for the one that owns it. `unclaimed` is what the process holds less what every part
+claims, so the rows add up to the last one. It is below zero if the parts claim too much. A part
+that cannot say what it holds has no row, and is in `unclaimed`.
+
+`/metrics` has the same figures as `flotilla_held_bytes{part="..."}`, with `unclaimed` among the
+parts, and `flotilla_held_items{part="..."}`.
+
 ### Which code allocates
 
 A recording says which lines of code allocated, and which still hold what they allocated:

@@ -1,5 +1,6 @@
 //! Indexed list/watch state shared by continuous store consumers.
 //! Authoritative handles and bounded key deltas avoid replica-wide materialization.
+use rigging_alloc::held::{self, Claim};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -443,6 +444,7 @@ pub struct WatchView<T: Resource> {
     flush: tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
     materialized: Arc<std::sync::atomic::AtomicU64>,
     keys: tokio::sync::broadcast::Sender<Option<String>>,
+    keys_held: Arc<Claim>,
 }
 impl<T: Resource> Clone for WatchView<T> {
     fn clone(&self) -> Self {
@@ -453,6 +455,7 @@ impl<T: Resource> Clone for WatchView<T> {
             flush: self.flush.clone(),
             materialized: self.materialized.clone(),
             keys: self.keys.clone(),
+            keys_held: Arc::clone(&self.keys_held),
         }
     }
 }
@@ -482,7 +485,8 @@ impl<T: Resource> WatchView<T> {
         let (tx, changes) = watch::channel(0_u64);
         let worker_state = state.clone();
         let (flush, mut flush_rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(16);
-        let (keys, _) = tokio::sync::broadcast::channel(1024);
+        let ((keys, _), keys_held) = held::made("watch views' changed names", || tokio::sync::broadcast::channel(1024));
+        let keys_held = Arc::new(keys_held);
         let worker_keys = keys.clone();
         let task = tokio::spawn(crate::load_metrics::attributed(crate::load_metrics::caller(VIEW_WORKER), async move {
             let mut warnings = RecoveryWarnings::default();
@@ -535,7 +539,7 @@ impl<T: Resource> WatchView<T> {
                 tx.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
         }));
-        Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys })
+        Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys, keys_held })
     }
     /// Drain queued events before reading, stopping at a fresh resync snapshot,
     /// once the source has queued every change committed before the call.

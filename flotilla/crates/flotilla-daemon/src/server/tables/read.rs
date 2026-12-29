@@ -11,6 +11,7 @@ use flotilla_protocol::table::{Message, Row};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_schema::Value as Stored;
 use flotilla_verbs::SubjectTable;
+use rigging_alloc::held::HeapBytes;
 use serde_json::Value;
 use std::{cmp::Ordering, collections::VecDeque, sync::Arc};
 
@@ -114,7 +115,7 @@ pub(super) fn whole(shape: &Shape, row: &dyn Cells) -> Result<Row, String> {
 }
 
 /// What a query makes of one row.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, HeapBytes)]
 pub(super) struct Judged {
     /// Whether the read serves it.
     pub kept: bool,

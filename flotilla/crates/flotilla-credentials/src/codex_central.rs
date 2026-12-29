@@ -245,6 +245,7 @@ pub struct CodexCentralRefresher {
     endpoints: TokenEndpoints,
     refresher: Arc<dyn CodexTokenRefresher>,
     clock: Arc<dyn Clock>,
+    _client_held: Option<rigging_alloc::held::Claim>,
 }
 
 impl CodexCentralRefresher {
@@ -253,16 +254,13 @@ impl CodexCentralRefresher {
     /// codex-rs and `scripts/codex-token-refresh` do, so this and a real `codex` CLI
     /// agree on where to refresh against without inventing new knobs.
     pub fn new(auth_path: PathBuf, env: &dyn EnvVars) -> Self {
-        Self::new_with_refresher(
-            auth_path,
-            env,
-            Arc::new(RealCodexTokenRefresher { http: Arc::new(ReqwestHttpClient::new()) }),
-            Arc::new(SystemClock),
-        )
+        let (http, held) = rigging_alloc::held::made("Codex token client", || Arc::new(ReqwestHttpClient::new()));
+        let refresher = Arc::new(RealCodexTokenRefresher { http });
+        Self { _client_held: Some(held), ..Self::new_with_refresher(auth_path, env, refresher, Arc::new(SystemClock)) }
     }
 
     fn new_with_refresher(auth_path: PathBuf, env: &dyn EnvVars, refresher: Arc<dyn CodexTokenRefresher>, clock: Arc<dyn Clock>) -> Self {
-        Self { auth_path, endpoints: TokenEndpoints::from_env(env), refresher, clock }
+        Self { auth_path, endpoints: TokenEndpoints::from_env(env), refresher, clock, _client_held: None }
     }
 
     pub fn refresh_once(&self) -> BoxFuture<'_, Result<CodexRefreshSuccess, CodexRefreshFailure>> {

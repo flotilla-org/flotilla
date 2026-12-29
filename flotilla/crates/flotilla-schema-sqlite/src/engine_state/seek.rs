@@ -7,7 +7,7 @@
 use std::{cell::RefCell, cmp::Ordering, sync::Arc};
 
 use equivalent::{Comparable, Equivalent};
-use imbl::{OrdMap, OrdSet};
+use imbl::{shared_ptr::SharedPointerKind, GenericOrdMap, GenericOrdSet};
 
 /// A key between the held keys `before` says it follows and the rest.
 struct Probe<K, F> {
@@ -43,12 +43,12 @@ pub(super) trait Sorted {
     fn held(&self, key: &Self::Key) -> Option<Self::Held<'_>>;
 }
 
-impl<A: Ord + Clone> Sorted for OrdSet<A> {
+impl<A: Ord + Clone, P: SharedPointerKind> Sorted for GenericOrdSet<A, P> {
     type Key = A;
     type Held<'s>
         = &'s A
     where
-        A: 's;
+        Self: 's;
 
     fn look<Q: Comparable<A>>(&self, probe: &Q) {
         let _ = self.contains(probe);
@@ -59,12 +59,12 @@ impl<A: Ord + Clone> Sorted for OrdSet<A> {
     }
 }
 
-impl<V: Clone> Sorted for OrdMap<Arc<str>, V> {
+impl<V: Clone, P: SharedPointerKind> Sorted for GenericOrdMap<Arc<str>, V, P> {
     type Key = Arc<str>;
     type Held<'s>
         = (&'s Arc<str>, &'s V)
     where
-        V: 's;
+        Self: 's;
 
     fn look<Q: Comparable<Arc<str>>>(&self, probe: &Q) {
         let _ = self.contains_key(probe);

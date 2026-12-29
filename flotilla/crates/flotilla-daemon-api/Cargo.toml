@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-protocol = {workspace = true}
 async-trait = {workspace = true}
 tokio = {workspace = true, features = ["full"]}

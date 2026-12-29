@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::{collections::BTreeMap, fmt};
 
 use flotilla_protocol::arg::shell_quote;
@@ -19,7 +20,7 @@ pub mod priority {
     pub const DEFAULT: u16 = 1000;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub enum TargetId {
     GitConfig,
     AgentEnvironment,
@@ -34,7 +35,7 @@ impl fmt::Display for TargetId {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub enum TargetKey {
     GitConfig(GitConfigKey),
     AgentEnvironment(AgentEnvironmentKey),
@@ -49,7 +50,7 @@ impl fmt::Display for TargetKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub struct AgentEnvironmentKey(String);
 
 impl AgentEnvironmentKey {
@@ -70,7 +71,7 @@ impl fmt::Display for AgentEnvironmentKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub struct GitConfigKey {
     section: String,
     subsection: Option<String>,
@@ -102,7 +103,7 @@ impl fmt::Display for GitConfigKey {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, HeapBytes)]
 pub enum Merge {
     Set,
     Append,
@@ -111,7 +112,7 @@ pub enum Merge {
     ErrorOnDuplicate,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub struct Provenance(String);
 
 impl Provenance {
@@ -130,7 +131,7 @@ impl fmt::Display for Provenance {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, bon::Builder, HeapBytes)]
 #[builder(on(String, into), start_fn(vis = "pub(crate)"), builder_type(vis = "pub(crate)"))]
 pub struct Fragment {
     pub(crate) target: TargetId,

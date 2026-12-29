@@ -9,19 +9,22 @@ use std::{
 
 use flotilla_schema::{CreatedAt, DecodeError, Identity, Kind, Row, Rows, TableSet, Value};
 use flotilla_schema_sqlite::{Loaded, ResourceId, StoreError, Write};
+use rigging_alloc::held::HeapBytes;
 
 use crate::views::Found;
 
 /// A record held as rows because this build cannot decode them. It is decoded again at its next
 /// entry, so it reads as soon as it can.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, HeapBytes)]
 pub struct Unreadable {
     pub identity: Identity,
     /// Its kind's name, as a person reads it.
     pub kind: String,
     pub version: u64,
+    #[heap(skip)]
     pub created_at: CreatedAt,
     /// The first part that did not decode.
+    #[heap(skip)]
     pub reason: DecodeError,
     /// Its text columns that do read, by name.
     pub texts: BTreeMap<String, String>,

@@ -1,3 +1,4 @@
+use rigging_alloc::held::HeapBytes;
 use std::path::PathBuf;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -15,7 +16,7 @@ use crate::{
     IssueRef, PlacementDecision, RepoIdentity,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "kebab-case")]
 pub enum TurnDeliveryRung {
     WarmSession,
@@ -1085,7 +1086,7 @@ pub enum CrewSupervisionAction {
     Escalate,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "snake_case")]
 pub enum StallReason {
     Infra,
@@ -1107,7 +1108,7 @@ impl std::fmt::Display for StallReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, HeapBytes)]
 #[serde(rename_all = "kebab-case")]
 pub enum StallProposedDisposition {
     Resume,
