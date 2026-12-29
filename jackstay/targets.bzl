@@ -274,7 +274,14 @@ def targets():
     _c_program(name = "scroll-geometry-contract", srcs = ["tests/scroll_geometry.c", "src/viewer_scroll.c"], sdl = True)
     _c_program(name = "navigation-contract", srcs = ["tests/navigation.c", "src/viewer_navigation.c", "src/viewer_affordances.c", "src/viewer_scroll.c"], sdl = True)
     _c_program(name = "navigation-send-contract", srcs = ["tests/navigation_send.c"], sdl = True, raw_headers = ["src/viewer_navigation.c"])
-    _c_program(name = "input-close-contract", srcs = ["tests/input_close.c", "src/viewer_navigation.c"], sdl = True, raw_headers = ["src/viewer_input.c"])
+    _c_program(
+        name = "input-close-contract",
+        srcs = ["tests/input_close.c", "src/viewer_navigation.c"],
+        sdl = True,
+        raw_headers = ["src/viewer_input.c"],
+        macos_srcs = ["viewer_native_scroll"],
+        macos_link = ["-framework", "AppKit", "-lobjc"],
+    )
     _c_program(name = "scroll-self-test-contract", srcs = ["tests/scroll_self_test.c"], sdl = True)
 
     # The Metal presenter on a real device: a manual hardware check, never a
