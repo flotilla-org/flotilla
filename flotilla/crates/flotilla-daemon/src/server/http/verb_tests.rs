@@ -679,7 +679,7 @@ fn sessions_of_coder() -> flotilla_verbs::SubjectTable {
     flotilla_verbs::SubjectTable {
         kind: Kind::Session.token(),
         table: "agent_session",
-        address: |row| CODER.parse::<Address>().ok()?.child(Kind::Session, row("resource.name")?).ok(),
+        address: |row| CODER.parse::<Address>().ok()?.child(Kind::Session, &row("resource.name")?).ok(),
         described: &[],
         parent: None,
     }

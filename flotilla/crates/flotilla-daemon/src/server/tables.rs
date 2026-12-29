@@ -1234,28 +1234,58 @@ pub(crate) fn test_ordering() {
     assert_eq!(compare(&json!("\u{10000}"), &json!("\u{e000}")), Ordering::Greater);
 }
 
+/// Reads as the tests make them: messages as a client decodes them.
+#[cfg(test)]
+mod testing {
+    use super::{row::Named, *};
+    use flotilla_protocol::table::Message;
+
+    pub(super) fn carrier() -> Carrier {
+        Carrier { encoding: rigging_http_wire::Encoding::Json, id: None, lines: false }
+    }
+
+    pub(super) fn decoded(sent: BoxStream<'static, Result<Sent, Failure>>) -> BoxStream<'static, Message> {
+        sent.map(|sent| serde_json::from_slice(&sent.expect("a message").bytes).expect("a table message")).boxed()
+    }
+
+    pub(super) async fn messages(source: &TableSource, params: &[(String, String)]) -> BoxStream<'static, Message> {
+        let description = source.describe().await.unwrap_or_else(|failure| panic!("{failure}"));
+        let query = Query::parse(params, &description.shape).unwrap_or_else(|failure| panic!("{failure}: {params:?}"));
+        decoded(source.clone().messages(description, query, None, carrier()).await.unwrap_or_else(|failure| panic!("{failure}")))
+    }
+
+    pub(super) fn named<'a>(query: &'a Query, row: &'a Row) -> Named<'a> {
+        Named { row, shape: &query.shape }
+    }
+}
+
 #[cfg(test)]
 mod properties {
-    use super::*;
-    use std::sync::atomic::Ordering as AtomicOrdering;
+    use super::{
+        read::{Found, Opening, Said},
+        testing::{carrier, named},
+        *,
+    };
+    use flotilla_protocol::table::Message;
     #[test]
     fn timestamp_keysets_compare_instants_across_precision_and_offsets() {
-        let table = descriptor("projects", None);
+        let shape = Shape::of(descriptor("projects", None), None);
         for descending in [false, true] {
             let field = if descending { "-metadata.deletionTimestamp" } else { "metadata.deletionTimestamp" };
-            let query = Query::parse(&[("sort".into(), field.into())], &table).unwrap();
-            let whole = vec![json!("2026-10-20T00:00:05Z"), json!("a")];
-            let fraction = vec![json!("2026-10-20T00:00:05.123Z"), json!("a")];
-            let equivalent = vec![json!("2026-10-20T01:00:05.000+01:00"), json!("a")];
-            let null = vec![Value::Null, json!("a")];
+            let query = Query::parse(&[("sort".into(), field.into())], &shape).unwrap();
+            let row = |at: Value| Row::from([("metadata.name".into(), json!("a")), ("metadata.deletionTimestamp".into(), at)]);
+            let values = |at: Value| query.values(&named(&query, &row(at))).unwrap();
+            let whole = values(json!("2026-10-20T00:00:05Z"));
+            let fraction = values(json!("2026-10-20T00:00:05.123Z"));
+            let equivalent = values(json!("2026-10-20T01:00:05.000+01:00"));
+            let null = values(Value::Null);
             let before = if descending { Ordering::Greater } else { Ordering::Less };
             assert_eq!(query.compare(&whole, &fraction), before);
             assert_eq!(query.compare(&whole, &equivalent), Ordering::Equal);
             assert_eq!(query.compare(&null, &whole), before);
-            let row = Row::from([("metadata.name".into(), json!("a")), ("metadata.deletionTimestamp".into(), whole[0].clone())]);
-            let cursor = query.cursor("projects", &row).unwrap();
-            let continued = Query::parse(&[("sort".into(), field.into()), ("cursor".into(), cursor)], &table).unwrap();
-            let boundary = continued.after("projects").unwrap().unwrap();
+            let cursor = query.cursor(&named(&query, &row(json!("2026-10-20T00:00:05Z")))).unwrap();
+            let continued = Query::parse(&[("sort".into(), field.into()), ("cursor".into(), cursor)], &shape).unwrap();
+            let boundary = continued.after().unwrap().unwrap();
             assert_eq!(continued.compare(&fraction, &boundary), before.reverse());
         }
     }
@@ -1267,65 +1297,8 @@ mod properties {
         assert_eq!(source_failure(flotilla_resources::ResourceError::other("disk unavailable")).code, "table_source");
         assert_eq!(source_failure(flotilla_resources::ResourceError::invalid("unsupported predicate")).code, "invalid_request");
         for document in [json!({}), json!({"items":null}), json!({"items":[{}]}), json!({"items":[{"metadata":{"name":3}}]})] {
-            assert!(resource_rows(&document, &descriptor("projects", None), None).is_err());
+            assert!(resource_documents(document).is_err());
         }
-    }
-
-    fn watch_of(
-        stream: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
-    ) -> flotilla_read_surface::DynamicResourceWatch {
-        flotilla_read_surface::DynamicResourceWatch {
-            kind: "Project".into(),
-            plural: "projects".into(),
-            namespace: "test".into(),
-            resource_version: "0".into(),
-            generation: None,
-            initial: vec![],
-            stream,
-        }
-    }
-
-    // A lost feed cannot resume, so the reopened watch's first item is a wake: the read it
-    // starts covers whatever the gap held.
-    #[tokio::test(start_paused = true)]
-    async fn a_lost_resource_feed_reopens_from_now_and_wakes_a_read() {
-        use std::sync::atomic::AtomicUsize;
-        let opens = Arc::new(AtomicUsize::new(0));
-        let observed = opens.clone();
-        let opener: Opener = Box::new(move || {
-            observed.fetch_add(1, AtomicOrdering::SeqCst);
-            Box::pin(async {
-                Ok(watch_of(futures::stream::once(async { Ok(json!({"type":"MODIFIED"})) }).chain(futures::stream::pending()).boxed()))
-            })
-        });
-        let opened = futures::stream::iter(vec![Ok(json!({"type":"ADDED"})), Err(flotilla_resources::ResourceError::other("lost feed"))]);
-        let events = resource_events(opener, opened.boxed());
-        futures::pin_mut!(events);
-        for _ in 0..3 {
-            assert!(events.next().await.unwrap().is_ok());
-        }
-        assert_eq!(opens.load(AtomicOrdering::SeqCst), 1);
-    }
-
-    // The watch opener stands in for the store subscription boundary. Even if every
-    // open succeeds and its stream immediately fails, retries are delayed and bounded.
-    #[tokio::test(start_paused = true)]
-    async fn immediately_failing_reopened_watches_stop_after_three_attempts() {
-        use std::sync::atomic::AtomicUsize;
-        let opens = Arc::new(AtomicUsize::new(0));
-        let observed = opens.clone();
-        let broken = || futures::stream::once(async { Err(flotilla_resources::ResourceError::other("broken watch")) }).boxed();
-        let opener: Opener = Box::new(move || {
-            observed.fetch_add(1, AtomicOrdering::SeqCst);
-            Box::pin(async move { Ok(watch_of(broken())) })
-        });
-        let stream = resource_events(opener, broken());
-        let started = tokio::time::Instant::now();
-        let items: Vec<_> = tokio::time::timeout(Duration::from_secs(1), stream.collect()).await.expect("bounded retries");
-        // Each reopen wakes a read; the third failure ends the stream.
-        assert_eq!(items.iter().map(Result::is_ok).collect::<Vec<_>>(), [true, true, false]);
-        assert_eq!(opens.load(AtomicOrdering::SeqCst), 2, "two reopens after the first watch");
-        assert!(started.elapsed() >= Duration::from_millis(200));
     }
 
     // ADR 0067 keysets use every sort value and the primary key, independent of
@@ -1337,7 +1310,7 @@ mod properties {
         let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(11));
         let phase = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
         let params = vec![("sort".into(), format!("{}status.phase", if descending { "-" } else { "" })), ("columns".into(), "spec".into())];
-        let query = Query::parse(&params, &descriptor("projects", None)).unwrap_or_else(|_| panic!("valid query"));
+        let query = Query::parse(&params, &Shape::of(descriptor("projects", None), None)).unwrap_or_else(|_| panic!("valid query"));
         let row = Row::from([
             (KEY.into(), json!(format!("row-{index}"))),
             (
@@ -1350,14 +1323,17 @@ mod properties {
                 },
             ),
         ]);
-        let cursor = query.cursor("projects", &row).unwrap();
+        let cursor = query.cursor(&named(&query, &row)).unwrap();
         let mut resumed = query.clone();
         resumed.cursor = Some(cursor);
-        let values = resumed.after("projects").unwrap().unwrap();
-        assert_eq!(query.values(&row), values);
-        assert_eq!(query.compare(&values, &query.values(&row)), Ordering::Equal);
-        assert!(query.project(&row).contains_key(KEY));
-        assert!(resumed.after("other-table").is_err());
+        let values = resumed.after().unwrap().unwrap();
+        assert_eq!(query.compare(&values, &query.values(&named(&query, &row)).unwrap()), Ordering::Equal);
+        let served: Value = serde_json::from_slice(&carrier().row(&query, &named(&query, &row)).unwrap()).unwrap();
+        assert!(served.get(KEY).is_some(), "the key is served whatever is projected");
+        let mut other = descriptor("projects", None);
+        other.name = "other-table".into();
+        resumed.shape = Shape::of(other, None);
+        assert!(resumed.after().is_err());
     }
 
     #[test]
@@ -1393,11 +1369,12 @@ mod properties {
         let rows: Vec<Row> =
             (0..count).map(|i| Row::from([(KEY.into(), json!(format!("r{i:02}"))), ("status.phase".into(), numeric_value(&tc))])).collect();
         let sort = format!("{}status.phase", if descending { "-" } else { "" });
-        let mut query = Query::parse(&[("sort".into(), sort)], &table).unwrap_or_else(|_| panic!("valid query"));
+        let mut query = Query::parse(&[("sort".into(), sort)], &Shape::of(table, None)).unwrap_or_else(|_| panic!("valid query"));
         query.limit = limit;
 
         let mut sorted = rows.clone();
-        sorted.sort_by(|a, b| query.compare(&query.values(a), &query.values(b)));
+        let values = |row: &Row| query.values(&named(&query, row)).unwrap();
+        sorted.sort_by(|a, b| query.compare(&values(a), &values(b)));
         let oracle = |row: &Row| {
             let n = row["status.phase"].as_f64().unwrap_or(f64::NEG_INFINITY);
             if descending {
@@ -1413,14 +1390,11 @@ mod properties {
         let mut seen = Vec::new();
         let mut page_query = query.clone();
         loop {
-            // The rows are gathered as a source gathers them: never more than two pages (#5689).
-            let mut gathered = Gathered::new("projects", &page_query);
-            for row in &rows {
-                gathered.push(row.clone());
-                assert!(gathered.rows.len() < 2 * (limit + 1), "{} rows held for a page of {limit}", gathered.rows.len());
-            }
-            let snapshot = Snapshot { rows: gathered.rows(), sequence: 1, incarnation: "same".into(), summary: None };
-            let messages = page("projects", json!({"fields": []}), &page_query, &snapshot).unwrap();
+            let reading = Reading { rows: Rows::Computed(rows.clone()), sequence: 1, incarnation: "same".into() };
+            let found = Found::of(&reading, &page_query, page_query.after().unwrap(), None).unwrap();
+            let said = Said { incarnation: "same", schema: json!({"fields": []}), summary: None, before: Vec::new() };
+            let mut opening = Opening::new(page_query.clone(), carrier(), reading, found, said).unwrap();
+            let messages = std::iter::from_fn(|| opening.next().unwrap()).map(|sent| serde_json::from_slice(&sent.bytes).unwrap());
             let mut cursor = None;
             for message in messages {
                 if let Message::Rows { rows, cursor: next, .. } = message {
@@ -1499,19 +1473,11 @@ mod source_contract_tests {
             TableSource::Decided { service: service.clone(), name: "feed_sample".into(), subject: None },
         ] {
             let description = source.describe().await.unwrap();
-            let query = Query::parse(&[("watch".into(), "true".into())], &description.table).unwrap();
-            let snapshot = source.snapshot(&description.table, &query).await.unwrap();
-            let mut messages = live(Live {
-                source,
-                description,
-                query,
-                snapshot,
-                events: futures::stream::once(async { Err("lost change feed".into()) }).boxed(),
-                pending: VecDeque::new(),
-                failures: 0,
-                done: false,
-                quiet: tokio::time::Instant::now() + PROGRESS,
-            });
+            let query = Query::parse(&[("watch".into(), "true".into())], &description.shape).unwrap();
+            let lost = futures::stream::once(async { Err("lost change feed".into()) }).boxed();
+            let flow = live::woken_by(Some(lost), source, description.schema, query, testing::carrier(), None, Vec::new()).await.unwrap();
+            let mut messages = testing::decoded(flow.messages());
+            while !matches!(messages.next().await, Some(Message::Synced { .. })) {}
             assert!(matches!(messages.next().await, Some(Message::Resync { .. })));
             assert!(matches!(messages.next().await, Some(Message::Table { .. })));
             assert!(matches!(messages.next().await, Some(Message::Rows { .. })));
@@ -1551,21 +1517,57 @@ mod source_contract_tests {
             })
             .unwrap();
         let source = TableSource::Decided { service, name: "frozen_sample".into(), subject: None };
-        let description = source.describe().await.unwrap();
-        let query = Query::parse(&[], &description.table).unwrap();
-        let snapshot = source.read(&description.table, &query).await.unwrap();
-        let [row] = snapshot.rows.as_slice() else { panic!("one row: {:?}", snapshot.rows) };
+        let messages: Vec<Message> = testing::messages(&source, &[]).await.collect().await;
+        let rows = messages.iter().find_map(|message| match message {
+            Message::Rows { rows, .. } => Some(rows.as_slice()),
+            _ => None,
+        });
+        let Some([row]) = rows else { panic!("one row: {messages:?}") };
         assert_eq!(row["admission"], json!({"workflow": "implement", "opaque": "oQA="}));
     }
-    #[test]
-    fn live_diff_observes_projected_values_only() {
-        let table = descriptor("projects", None);
-        let query = Query::parse(&[("columns".into(), "spec".into())], &table).unwrap();
-        let row = Row::from([(KEY.into(), json!("one")), ("spec".into(), json!({})), ("metadata.labels".into(), json!({"group":"a"}))]);
-        let before = Snapshot { rows: vec![row.clone()], sequence: 1, incarnation: "same".into(), summary: None };
-        let mut row = row;
-        row.insert("metadata.labels".into(), json!({"group":"b"}));
-        let after = Snapshot { rows: vec![row], sequence: 2, incarnation: "same".into(), summary: None };
-        assert!(matches!(diff(&before, &after, &query).unwrap().as_slice(), [Message::Progress { sequence: 2 }]));
+    // A watch is told of the columns it asked for: a write to another moves its position alone.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_to_a_column_not_served_is_progress() {
+        #[derive(flotilla_schema::Stored, Clone)]
+        #[store(kind = "ProjectedSample", code = "pj")]
+        struct ProjectedSample {
+            served: i64,
+            other: i64,
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut kinds = flotilla_schema::KindRegistry::new();
+        kinds.register::<ProjectedSample>().unwrap();
+        let service = Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
+        let change = flotilla_schema::NewChange::new("test", flotilla_schema::Timestamp(1));
+        let id = service
+            .with_store(|store| {
+                let mut write = store.write()?;
+                let id = write.insert("one", &ProjectedSample { served: 1, other: 1 }, &change)?.id;
+                write.commit()?;
+                Ok(id)
+            })
+            .unwrap();
+        let write = |sample: ProjectedSample| {
+            service
+                .with_store(|store| {
+                    let mut write = store.write()?;
+                    let current = write.load::<ProjectedSample>(id)?.unwrap();
+                    write.update(&current, &sample, &change)?;
+                    write.commit()
+                })
+                .unwrap();
+        };
+        let source = TableSource::Decided { service: service.clone(), name: "projected_sample".into(), subject: None };
+        let params = [("watch".to_owned(), "true".to_owned()), ("columns".to_owned(), "served".to_owned())];
+        let mut messages = testing::messages(&source, &params).await;
+        while !matches!(messages.next().await, Some(Message::Synced { .. })) {}
+        write(ProjectedSample { served: 1, other: 2 });
+        assert!(matches!(messages.next().await, Some(Message::Progress { sequence: 2 })));
+        write(ProjectedSample { served: 2, other: 2 });
+        let told = messages.next().await;
+        assert!(
+            matches!(&told, Some(Message::Upsert { sequence: 3, row, .. }) if row["served"] == 2 && !row.contains_key("other")),
+            "{told:?}"
+        );
     }
 }

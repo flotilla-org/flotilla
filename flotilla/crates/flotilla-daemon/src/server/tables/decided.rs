@@ -309,8 +309,7 @@ pub(super) struct Plan {
 
 impl PartialEq for Plan {
     fn eq(&self, other: &Self) -> bool {
-        // A table's subject is registered once, by the table's name.
-        let subject = |plan: &Self| plan.subject.map(|subject| (subject.kind, subject.table));
+        let subject = |plan: &Self| plan.subject.map(|subject| (subject.kind, subject.table, subject.address as usize));
         (self.kind, &self.kind_name, self.table, &self.columns) == (other.kind, &other.kind_name, other.table, &other.columns)
             && (&self.joins, &self.withdrawn, &self.retired) == (&other.joins, &other.withdrawn, &other.retired)
             && subject(self) == subject(other)

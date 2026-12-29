@@ -245,7 +245,10 @@ impl Found {
             if let Some(each) = &mut each {
                 each(row, judged)?;
             }
-            if !kept || in_order && seen == sorted.page {
+            if !kept {
+                return Ok(true);
+            }
+            if in_order && seen == sorted.page {
                 return Ok(whole);
             }
             if in_order && after.is_none() {

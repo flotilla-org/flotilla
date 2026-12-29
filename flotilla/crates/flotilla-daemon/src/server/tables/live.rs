@@ -110,13 +110,26 @@ pub(super) async fn start(
     query: Query,
     carrier: Carrier,
     resume: Option<Resume>,
-    mut before: Vec<Message>,
+    before: Vec<Message>,
 ) -> Result<Flow, Failure> {
     // Woken from before the read: a change made during it is found by the next.
     let wakes = match query.watch {
         true => Some(source.wakes(&query).await?),
         false => None,
     };
+    woken_by(wakes, source, schema, query, carrier, resume, before).await
+}
+
+/// As [`start`], a watch following `wakes`.
+pub(super) async fn woken_by(
+    wakes: Option<BoxStream<'static, Result<(), String>>>,
+    source: TableSource,
+    schema: Value,
+    query: Query,
+    carrier: Carrier,
+    resume: Option<Resume>,
+    mut before: Vec<Message>,
+) -> Result<Flow, Failure> {
     let log = match query.watch {
         true => source.log_position().await?,
         false => None,
