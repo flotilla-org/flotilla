@@ -581,9 +581,13 @@ impl OlderProcesses {
 
 /// One request to another process of this daemon.
 fn exchange(socket: &Path, method: Method, path: &str, body: &[u8]) -> Result<http_uds::HttpResponse, String> {
+    exchange_with(socket, |stream| http_uds::write_request(stream, method, path, body))
+}
+
+fn exchange_with(socket: &Path, write: impl FnOnce(&mut SessionStream) -> std::io::Result<()>) -> Result<http_uds::HttpResponse, String> {
     let failed = |err: std::io::Error| format!("ask the older process: {err}");
     let mut stream = try_connect_session_stream(socket).map_err(failed)?;
-    http_uds::write_request(&mut stream, method, path, body).map_err(failed)?;
+    write(&mut stream).map_err(failed)?;
     http_uds::read_response(&mut stream).map_err(failed)
 }
 
@@ -606,7 +610,9 @@ fn request_move(socket: &Path, id: &str, request: &http_uds::SessionTransferRequ
 }
 
 fn list_sessions(socket: &Path) -> Result<Vec<InspectResult>, String> {
-    let response = exchange(socket, Method::GET, "/sessions", &[])?;
+    // As the newer process: anyone else is sent to that one.
+    let request = http::Request::get("/sessions").body(Vec::new()).map_err(|err| err.to_string())?;
+    let response = exchange_with(socket, |stream| http_uds::write_relayed_request(stream, &request))?;
     serde_json::from_slice::<http_uds::SessionListResponse>(&response.body)
         .map(|listed| listed.sessions)
         .map_err(|err| format!("read the older process's sessions: {err}"))
@@ -1021,6 +1027,56 @@ mod tests {
         let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
         older.list(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
         assert_eq!(http_uds::read_response(&mut client).unwrap().status, StatusCode::BAD_GATEWAY);
+    }
+
+    // The older process has let go of the session, and it is not here yet: the
+    // moment that made Flotilla end a crew (flotilla-org/flotilla#5614).
+    #[test]
+    fn a_list_taken_while_a_session_is_between_two_processes_waits_for_its_move() {
+        let temp = tempfile::tempdir().unwrap();
+        let layout = RuntimeLayout::new(temp.path().to_path_buf());
+        let socket = temp.path().join("older");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                http_uds::read_http_request_for_test(&mut stream);
+                let _ = http_uds::write_json(&mut stream, StatusCode::OK, &http_uds::SessionListResponse { sessions: Vec::new() });
+            }
+        });
+        let mut older = OlderProcesses::take_over(&layout, 1, Vec::new());
+        older.processes.push(Process {
+            id: 1,
+            socket,
+            numbered: None,
+            pid: None,
+            entries: Some(HashMap::new()),
+            unfollowed: None,
+            retire_at: None,
+            retired: false,
+        });
+        older.moving.insert("moving".into(), 1);
+        let (stream, _client) = SessionStream::pair().unwrap();
+        let request = Box::new(http::Request::get("/sessions").body(Vec::new()).unwrap());
+        older.list(PendingHttpRequest { stream, request, admission: Default::default(), older_sessions: None });
+        let answered = older.rx.recv().unwrap();
+        older.tx.send(answered).unwrap();
+        let mut request = older.service(&layout, |_| false).requests.pop().unwrap();
+        assert!(request.older_sessions.take().unwrap().is_empty(), "no process has it");
+        assert!(older.missed_in(&HashSet::new()));
+
+        older.park(request);
+        assert!(older.service(&layout, |_| false).requests.is_empty(), "its move has not ended");
+        let result = TransferResult {
+            session_id: "moving".into(),
+            address: "daemon:default".into(),
+            hosting_epoch: 2,
+            dropped_clients: Vec::new(),
+            warning: None,
+        };
+        older.tx.send(Event::Moved { id: "moving".into(), result: Ok(result) }).unwrap();
+        assert_eq!(older.service(&layout, |id| id == "moving").requests.len(), 1);
+        assert!(!older.missed_in(&HashSet::new()));
     }
 
     // An update that died left its older process handing over a session. The
