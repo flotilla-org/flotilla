@@ -10,7 +10,6 @@ mod private;
 mod statement;
 
 use std::{
-    fs,
     future::Future,
     io,
     path::{Path, PathBuf},
@@ -19,10 +18,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, OpenFlags, config::DbConfig};
+use rusqlite::{Connection, OpenFlags};
 
 use self::{
     copy::UpgradeCopy,
+    look::{has_log, keep_log},
     statement::{Open, error},
 };
 pub use self::{
@@ -162,22 +162,21 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 
 /// A connection to `path`, whose file is new or this store's. Nothing has been written through it.
 fn accept(path: &Path, store: &Store, options: Options) -> Result<Connection, Error> {
-    let log = beside(path, "-wal");
-    let left_open = fs::metadata(&log).is_ok_and(|log| log.len() > 0);
+    let left = has_log(path);
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(error)?;
     conn.busy_timeout(options.wait).map_err(error)?;
     // A file whose log was left behind is changed by the last connection to close, which copies the
     // log into it. A refused one must not be.
-    let keep_log = |keep| match left_open {
-        true => conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, keep).map(drop).map_err(error),
-        false => Ok(()),
-    };
-    keep_log(true)?;
+    if left {
+        keep_log(&conn, true)?;
+    }
     {
         let open = Open::begin(&conn, false)?;
         version(&open, store)?;
     }
-    keep_log(false)?;
+    if left {
+        keep_log(&conn, false)?;
+    }
     Ok(conn)
 }
 

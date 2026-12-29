@@ -110,7 +110,7 @@ path = "lib.rs"
 "regex" = {version = "=1.13.2", features = ["perf", "std", "unicode", "unicode-case", "unicode-perl"]}
 "reqwest" = {version = "=0.13.5", default-features = false, features = ["blocking", "charset", "http2", "json", "query", "rustls-no-provider", "stream", "system-proxy"]}
 "rstest" = {version = "=0.23.0"}
-"rusqlite" = {version = "=0.37.0", features = ["bundled", "functions", "hooks"]}
+"rusqlite" = {version = "=0.37.0", features = ["backup", "bundled", "functions", "hooks"]}
 "rustc-demangle" = {version = "=0.1.28"}
 "rustix" = {version = "=1.1.6", features = ["event", "fs", "mount", "net", "param", "process", "stdio", "system", "termios", "thread", "time"]}
 "rustls" = {version = "=0.23.49", default-features = false, features = ["log", "logging", "ring", "std", "tls12"]}
@@ -219,6 +219,10 @@ path = "lib.rs"
 [target."cfg(not(target_family = \"wasm\"))".dependencies]
 "crossterm-0_28" = {version = "=0.28.1", package = "crossterm"}
 
+[target."cfg(target_arch = \"wasm32\")".dependencies]
+"wasm-bindgen-futures" = {version = "=0.4.80"}
+"worker" = {version = "=0.9.0"}
+
 [target."cfg(target_os = \"linux\")".dependencies]
 "accesskit_unix" = {version = "=0.24.2"}
 "linux-raw-sys" = {version = "=0.12.1", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"]}
@@ -226,6 +230,7 @@ path = "lib.rs"
 "netlink-packet-route" = {version = "=0.34.0"}
 "netlink-sys" = {version = "=0.9.0", default-features = false}
 "tokio-vsock" = {version = "=0.7.3"}
+"worker-macros" = {version = "=0.9.0", features = ["queue"]}
 "zbus" = {version = "=6.6.0", default-features = false, features = ["proxy", "tokio"]}
 
 [target."cfg(target_os = \"macos\")".dependencies]
