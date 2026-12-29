@@ -93,7 +93,8 @@ type ReadAddress = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 /// address literals are read.
 #[derive(Clone, Default)]
 pub struct Schema {
-    fields: BTreeMap<Path, FieldDecl>,
+    /// Shared by its clones, so a [`Checked`] condition costs no copy of what it was checked against.
+    fields: Arc<BTreeMap<Path, FieldDecl>>,
     variables: BTreeMap<Variable, Type>,
     addresses: Option<ReadAddress>,
 }
@@ -143,7 +144,7 @@ impl Schema {
         if clash {
             return Err(SchemaError::Conflict(path));
         }
-        self.fields.insert(path, FieldDecl { ty, nullable });
+        Arc::make_mut(&mut self.fields).insert(path, FieldDecl { ty, nullable });
         Ok(())
     }
 

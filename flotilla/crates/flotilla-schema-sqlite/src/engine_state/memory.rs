@@ -38,6 +38,11 @@ use crate::{
 /// Changes kept per log for the entries that name them; an older one is read from the log.
 const CHANGES_KEPT: usize = 1024;
 
+/// Records kept per log as they were before an entry replaced or removed them, and their bytes: what
+/// a reader that holds only its position takes a change's earlier contents from.
+const REPLACED_KEPT: usize = 1024;
+const REPLACED_BYTES: usize = 512 * 1024;
+
 /// What every clone of a state shares: how it reads each kind.
 pub(crate) struct Schema {
     pub codec: Codec,
@@ -103,6 +108,45 @@ struct LogState {
     unknown: OrdMap<String, Arc<Vec<u8>>>,
     /// Its newest changes, by position.
     changes: OrdMap<u64, Arc<ChangeHeader>>,
+    replaced: Replaced,
+}
+
+/// What a log's newest entries replaced.
+#[derive(Clone, Default)]
+struct Replaced {
+    /// By the entry's position, the name of the record it is about and the record as it was before;
+    /// none where it was not held.
+    records: OrdMap<u64, (Arc<str>, Option<Arc<Placed>>)>,
+    bytes: usize,
+    /// Every entry after this position is in `records`.
+    after: u64,
+}
+
+impl Replaced {
+    fn keep(&mut self, position: u64, name: &str, before: Option<Arc<Placed>>) {
+        let weight = |held: &Option<Arc<Placed>>| held.as_ref().map_or(0, |placed| placed.flat.bytes());
+        self.bytes += weight(&before);
+        self.records.insert(position, (name.into(), before));
+        while self.records.len() > REPLACED_KEPT || self.bytes > REPLACED_BYTES {
+            let Some((oldest, held)) = self.records.get_min().map(|(at, (_, held))| (*at, held.clone())) else { return };
+            self.records.remove(&oldest);
+            self.bytes -= weight(&held);
+            self.after = oldest;
+        }
+    }
+
+    /// Keeps nothing from before `position`.
+    fn forget(&mut self, position: u64) {
+        *self = Replaced { after: position, ..Replaced::default() };
+    }
+}
+
+/// A record as it was before an entry of its log.
+pub(crate) enum Before<'a> {
+    Held(&'a str, &'a Arc<Placed>),
+    Absent,
+    /// The entry is older than those whose records are kept.
+    Unknown,
 }
 
 /// A change of this host's own log, kept by the records it names.
@@ -333,6 +377,33 @@ impl MemoryState {
         rows.into_iter().flatten().take_while(move |(key, _)| key.starts_with(&eq))
     }
 
+    /// The record the entry at `position` of `log` is about, as it was before that entry.
+    pub(crate) fn before(&self, log: &str, position: u64) -> Before<'_> {
+        match self.logs.get(log).filter(|log| position > log.replaced.after).and_then(|log| log.replaced.records.get(&position)) {
+            Some((name, Some(placed))) => Before::Held(name, placed),
+            Some((_, None)) => Before::Absent,
+            None => Before::Unknown,
+        }
+    }
+
+    /// `kind`'s held records at `log`, by name, from `from` on.
+    pub(crate) fn named_from<'s>(
+        &'s self,
+        log: &str,
+        kind: KindCode,
+        from: Bound<&str>,
+    ) -> impl Iterator<Item = (Named<'s>, &'s Arc<Placed>)> + use<'s> {
+        let range = self.kind(log, kind).map(|state| (&state.place, state.records.range::<_, str>((from, Bound::Unbounded))));
+        range
+            .into_iter()
+            .flat_map(move |(place, records)| records.map(move |(name, placed)| (Named { kind, name, home: &place.home }, placed)))
+    }
+
+    /// Whether a reader finds `placed`, of `kind`, unread.
+    pub(crate) fn unread(&self, kind: KindCode, placed: &Placed) -> bool {
+        placed.unread(self.schema.codec.closed(kind))
+    }
+
     /// The change at `seq` of `log`, when it is one of its newest.
     pub(crate) fn recent_change(&self, log: &str, seq: u64) -> Option<&Arc<ChangeHeader>> {
         self.logs.get(log)?.changes.get(&seq)
@@ -538,16 +609,23 @@ impl MemoryState {
             .ok_or_else(|| StoreError::MissingChange { home: event.home.clone(), seq: event.change })?;
         if let Cause::Expunge = event.cause {
             let identity = event.effect.expunged.clone().unwrap_or_else(|| event.identity());
+            let held = match self.find(&identity) {
+                Found::Held(placed) => Some(Arc::clone(placed)),
+                _ => None,
+            };
+            self.log_mut(&event.home).replaced.keep(event.home_seq, &identity.name, held);
             self.forget(&identity);
             return Ok(());
         }
         let create = matches!(event.cause, Cause::Create);
-        let held = match self.find_at(&event.home, kind, &event.name) {
+        let held: Option<Arc<Placed>> = match self.find_at(&event.home, kind, &event.name) {
             Found::Held(placed) => Some(Arc::clone(placed)),
             _ => None,
         };
         let rows = held.as_ref().map(|placed| placed.flat.open());
-        match self.schema.lowering.move_rows(rows, event)? {
+        let lowered = self.schema.lowering.move_rows(rows, event)?;
+        self.log_mut(&event.home).replaced.keep(event.home_seq, &event.name, held.clone());
+        match lowered {
             None => self.delete(&event.home, kind, &event.name, event.home_seq),
             Some(Lowered { mut rows, unread }) => {
                 rows.sort();
@@ -611,6 +689,10 @@ impl MemoryState {
             }
         }
         order.sort();
+        for (_, log) in self.logs.iter_mut() {
+            // What the entries it started from replaced: no reader holds a position before them.
+            log.replaced.forget(log.position);
+        }
         (self.ids, self.next_id, self.indexes, self.undeclared) = (OrdMap::new(), 1, OrdMap::new(), OrdMap::new());
         for (home, kind) in order.iter().map(|(_, _, home, kind, _)| (home, *kind)).collect::<BTreeSet<_>>() {
             self.kind_mut(home, kind).ids = OrdSet::new();
@@ -707,6 +789,7 @@ impl MemoryState {
             let state = self.log_mut(log);
             (state.position, state.unknown) = (position, unknown);
             state.changes = OrdMap::new();
+            state.replaced.forget(position);
         }
         if self.own.as_deref() == Some(log) {
             self.naming = Names::default();

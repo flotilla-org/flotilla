@@ -11,8 +11,9 @@ mod seek;
 mod sqlite;
 
 pub(crate) use codec::{row_documents, Codec, Held, RecordExtras};
-pub(crate) use flat::{kind_code, CodeColumns, Flat, FlatRow, PackedCell};
+pub use flat::FlatRow;
+pub(crate) use flat::{kind_code, CodeColumns, Flat, PackedCell};
 pub use memory::MemoryState;
 pub(crate) use memory::{Found, Placed};
-pub use reading::{MemoryHeld, MemoryReading};
+pub use reading::{Earlier, MemoryHeld, MemoryReading};
 pub use sqlite::{SqliteHeld, SqliteReading, SqliteState, STATE_HOME};
