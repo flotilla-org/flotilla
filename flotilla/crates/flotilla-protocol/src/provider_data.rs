@@ -72,14 +72,38 @@ impl std::fmt::Display for ChangeRequestStatus {
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, flotilla_schema::Shaped, HeapBytes)]
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    flotilla_schema::Describe,
+    flotilla_schema::Shaped,
+    HeapBytes,
+)]
 pub struct IssueSource {
     pub service: String,
     pub scope: String,
 }
 
 #[derive(
-    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, flotilla_schema::Describe, flotilla_schema::Shaped, HeapBytes)]
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+    flotilla_schema::Describe,
+    flotilla_schema::Shaped,
+    HeapBytes,
+)]
 pub struct IssueRef {
     pub source: IssueSource,
     pub id: String,
@@ -108,7 +132,9 @@ pub enum IssueState {
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, flotilla_schema::Shaped, HeapBytes)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe, flotilla_schema::Shaped, HeapBytes,
+)]
 pub struct Issue {
     pub reference: IssueRef,
     pub title: String,
