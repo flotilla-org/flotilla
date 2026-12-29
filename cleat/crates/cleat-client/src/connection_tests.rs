@@ -51,7 +51,7 @@ impl Open for Pipes {
 }
 
 /// Read the request that opens a connection, and answer it.
-fn accept(reader: &mut PipeReader, writer: &mut PipeWriter) {
+fn accept(reader: &mut impl Read, writer: &mut impl Write) {
     let mut request = Vec::new();
     let mut byte = [0];
     while !request.ends_with(b"\r\n\r\n") {
@@ -221,17 +221,11 @@ fn a_shutdown_lets_accepted_input_out() {
         let _ = wake.lock().unwrap().send(());
     });
     let connection = Connection::open(Box::new(Given(Mutex::new(Some(near)))), Vec::new(), wake);
-    let mut request = Vec::new();
-    while !request.ends_with(b"}") {
-        let mut byte = [0];
-        far.read_exact(&mut byte).unwrap();
-        request.push(byte[0]);
-    }
     let geometry = TerminalResizeEvent { cols: 80, rows: 24, cell_width_px: 9.0, cell_height_px: 18.0 };
     let attach =
         |client: &mut Client| client.attach("alpha".into(), AttachmentIdentity::default(), Some((geometry, ChannelRole::Controller)));
     let channel = connection.act(attach).unwrap();
-    far.write_all(&opening(PROTOCOL_VERSION)).unwrap();
+    accept(&mut far.try_clone().unwrap(), &mut far);
     assert_eq!(PacketFrame::read(&mut far).unwrap().msg_type, MSG_CONTROL_OPEN_CHANNEL);
     cleat_protocol::packet::ViewFrame::wrap(0, &controller(channel)).unwrap().write(&mut far).unwrap();
     while !connection.read(|client| client.attachment(channel).is_some() && client.role(channel, 0) == Some(ChannelRole::Controller)) {
