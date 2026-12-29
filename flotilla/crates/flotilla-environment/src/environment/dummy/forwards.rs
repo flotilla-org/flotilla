@@ -50,8 +50,8 @@ impl Forwards {
     pub(super) fn reach(&self, guest: &Path) -> Result<PathBuf, String> {
         let mut standing = self.standing();
         let forward = standing.entry(guest.to_path_buf()).or_insert_with(|| {
-            // Directly under /tmp, whatever TMPDIR is: a socket's path must fit in sun_path.
-            let local = PathBuf::from(format!("/tmp/dummy-forward-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]));
+            // Beside the stand-in, whose test removes the directory.
+            let local = guest.with_extension(&uuid::Uuid::new_v4().simple().to_string()[..16]);
             Forward { local, serving: None }
         });
         if forward.serving.is_none() {
