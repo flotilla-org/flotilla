@@ -126,6 +126,15 @@ fn connect(path: &Path, store: &Store, options: Options) -> Result<(Connection, 
         private::directory(parent(path)).map_err(io_error("make private", parent(path)))?;
     }
     private::file(path).map_err(io_error("make private", path))?;
+    // SQLite gives what it keeps beside the file the file's permissions when it makes them, which for
+    // these was before now: as the file was accepted, or by a process that left them.
+    for suffix in ["-wal", "-shm"] {
+        let kept = beside(path, suffix);
+        match private::file(&kept) {
+            Err(source) if source.kind() != io::ErrorKind::NotFound => return Err(io_error("make private", &kept)(source)),
+            _ => {}
+        }
+    }
     settle(&conn).map_err(at)?;
     prepare(&conn, store, Some(path)).map_err(at)?;
     Ok((conn, UpgradeCopy::kept(path, options.keep_copy)))
