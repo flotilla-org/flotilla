@@ -10,6 +10,9 @@ fn main() -> Result<(), String> {
 #[cfg(unix)]
 fn main() -> Result<(), String> {
     flotilla_daemon_api::build_info::initialize_build_id(env!("FLOTILLA_BUILD_ID"));
+    if let Some(commit) = option_env!("FLOTILLA_TREE_COMMIT") {
+        flotilla_resources::stdlib::initialize_tree_commit(commit);
+    }
     unix::run()
 }
 

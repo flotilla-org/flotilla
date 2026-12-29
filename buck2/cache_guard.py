@@ -148,7 +148,7 @@ def end(child):
     for how, limit in ((signal.SIGTERM, 10), (signal.SIGKILL, None)):
         try:
             os.killpg(child.pid, how)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):  # macOS's answer for a group that has ended is EPERM
             pass
         try:
             child.wait(limit)

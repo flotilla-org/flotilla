@@ -19,9 +19,10 @@
 #       CARGO_MANIFEST_DIR and OUT_DIR as absolute paths, so a test built in
 #       another checkout would read that checkout's fixtures. A caller building
 #       another checkout than this script's passes that one's path as a --salt.
-#       With --host it also names the Ubuntu release, the toolchain pin and the
+#       With --host it also names the Linux release, the toolchain pin and the
 #       versions of the installed compilers and -dev packages: what a crew
-#       vessel and CI's crew cache job (buck2/crew_image.py) both pass
+#       vessel and CI's crew cache job (buck2/crew_image.py) both pass. On macOS
+#       it names the system's and Xcode's versions, the pin and Homebrew's packages
 #   buck2/cache.sh start --dir DIR [--max-size GIB] [--upload-limit MIB] [--host] [--salt TEXT]... [--salt-file FILE]...
 #       start the server over DIR (default 10 GiB, least recently used evicted,
 #       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache,
@@ -57,13 +58,15 @@
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
 # Start it before the first buck2 command, or `buck2 kill` after: a Buck2
-# daemon reads the cache's address when it starts. Linux x86_64 only. The
-# server's binary is fetched, checked against its SHA-256, into .tools/bin
-# (or $BUCK2_CACHE_TOOLS).
+# daemon reads the cache's address when it starts. The server (`start`, `fetch`)
+# runs on Linux x86_64 only; the rest works on macOS too. The server's binary
+# is fetched, checked against its SHA-256, into .tools/bin (or $BUCK2_CACHE_TOOLS).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 die() { echo "buck2/cache.sh: $*" >&2; exit 1; }
+# macOS has shasum, and sha256sum only in its newer releases.
+sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 
 BAZEL_REMOTE_RELEASE=2.6.4
 BAZEL_REMOTE_SHA256=6a6b64666c2238ec6b49b7b29f5e41e4149de09417a0028897c9bffe40376876
@@ -101,7 +104,12 @@ salt() {
     if [[ -x /usr/bin/gcc ]]; then /usr/bin/gcc --version | sed -n 1p; fi
     if command -v ldd >/dev/null; then ldd --version 2>&1 | sed -n 1p; fi
     echo "$root"
-    if [[ $host == true ]]; then
+    if [[ $host == true && "$(uname -s)" == Darwin ]]; then
+      sw_vers
+      xcodebuild -version
+      cat "$root/rust-toolchain.toml"
+      if command -v brew >/dev/null; then brew list --versions; fi
+    elif [[ $host == true ]]; then
       # shellcheck disable=SC1091
       (. /etc/os-release && echo "$ID $VERSION_ID")
       cat "$root/rust-toolchain.toml"
@@ -115,7 +123,7 @@ salt() {
         file:*) [[ -r ${item#file:} ]] || die "cannot read ${item#file:}"; cat "${item#file:}" ;;
       esac
     done
-  } | sha256sum | cut -c1-16
+  } | sha256 | cut -c1-16
 }
 
 bazel_remote() {
@@ -199,7 +207,7 @@ probe_write="\\0\\0\\0\\0\\x52\\x12\\x50\\x0a\\x44$probe_digest\\x12\\x08flotill
 # whole build is stored. `digest TEXT` prints TEXT's digest message.
 digest() {
   local text="flotilla crew cache $1"
-  printf '\\x0a\\x40%s\\x10\\x%02x' "$(printf %s "$text" | sha256sum | cut -c1-64)" "${#text}"
+  printf '\\x0a\\x40%s\\x10\\x%02x' "$(printf %s "$text" | sha256 | cut -c1-64)" "${#text}"
 }
 mark_lookup() { printf '\\0\\0\\0\\0\\x46\\x12\\x44%s' "$(digest "$1")"; }
 # The result's one field is `stdout_raw`, since a server may refuse an empty one.
