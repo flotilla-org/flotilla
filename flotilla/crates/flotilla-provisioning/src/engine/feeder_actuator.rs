@@ -29,7 +29,7 @@ use flotilla_schema::{
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionLabel, AgentSessionSpec},
-        lifecycle::{Lifecycle, LifecycleLabel},
+        lifecycle::Lifecycle,
         vessel::VesselKind,
     },
     Cause, CauseCategory, Resource,
@@ -40,9 +40,9 @@ use tracing::{debug, warn};
 
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
-    environment_actuator::has_ended,
+    environment_actuator::{environment_realised, has_ended},
     launch_log::StagedFacts,
-    reads::{label_of, ReadError, Reading, StoreReads},
+    reads::{ReadError, Reading, StoreReads},
     terminal_actuator::{environment_teardown, tried_again, AfterFailure, LaunchFailure},
     terminals::{holder_vessel, stored_agent},
 };
@@ -206,8 +206,7 @@ where
 
     fn usability(&self, read: &Reading, request: &ProcessRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
+        let realised = environment_realised(read, environment)?;
         Ok(vec![Usability { fact: environment.identity(), usable: realised }])
     }
 }

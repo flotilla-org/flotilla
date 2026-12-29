@@ -50,7 +50,7 @@ use flotilla_schema::{
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyLabel, ConvoySpec},
-        lifecycle::{Lifecycle, LifecycleLabel},
+        lifecycle::Lifecycle,
         vessel::{VesselKind, VesselSpec},
     },
     Cause, CauseCategory, Resource,
@@ -61,10 +61,10 @@ use tracing::{debug, info, warn};
 
 use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
-    environment_actuator::has_ended,
+    environment_actuator::{environment_realised, has_ended},
     environments::RecipeOf,
     launch_log::StagedFacts,
-    reads::{label_of, ReadError, Reading, StoreReads},
+    reads::{ReadError, Reading, StoreReads},
     terminals::{holder_vessel, stored_facts},
 };
 use crate::stored::{
@@ -433,8 +433,7 @@ where
 
     fn usability(&self, read: &Reading, request: &TerminalSessionRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
-        let realised =
-            label_of::<EnvironmentKind>(&read.in_place(), &environment.name, &environment.home)? == Some(LifecycleLabel::Realised);
+        let realised = environment_realised(read, environment)?;
         let mut facts = vec![Usability { fact: environment.identity(), usable: realised }];
         facts.extend(self.brief_body(read, request)?);
         Ok(facts)
@@ -450,6 +449,7 @@ impl<P: ?Sized> TerminalActuator<P> {
         let Some(digest) = brief.value().artifact_digest.as_deref() else { return Ok(None) };
         let Some(vessel) = request.holder.as_ref().and_then(holder_vessel) else { return Ok(None) };
         let Some((fact, uploaded)) = brief_artifact(&read.in_place(), vessel, &self.home, digest)? else { return Ok(None) };
+        read.readable(&fact)?;
         Ok(Some(Usability { usable: fact.home == self.home || uploaded, fact }))
     }
 }
