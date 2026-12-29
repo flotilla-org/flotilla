@@ -130,9 +130,9 @@ Every message is an object with a `type` field holding one of the names above. `
 | `upsert` | `key`, `row`, `sequence` | A row appeared or changed. `key` is the values of the primary key columns. |
 | `delete` | `key`, `sequence` | A row disappeared. |
 | `progress` | `sequence` | Nothing changed; sent at least every 15 seconds on a watch. |
-| `resync` | `reason` | Discard what you hold. Sent for a bad cursor (followed by a fresh page), a changed `incarnation` (followed by a fresh snapshot), or a source failure. |
+| `resync` | `reason` | Discard what you hold. Sent for a bad cursor (followed by a fresh page), a changed `incarnation` or a watch whose changes can no longer be told one by one (followed by a fresh snapshot), or a source failure. |
 
-Order: `[resync]` (bad cursor only), `table`, `[count]`, `[values]`…, one or more `rows`, `synced`. With `watch`, afterwards any number of `upsert`, `delete`, `count`, `values` and `progress` messages; a change that alters no projected row produces `progress`. After a `resync` for a changed `incarnation`, a fresh `table`, `rows`, `synced` sequence follows. After a source failure the server retries, up to three times, and then ends the stream.
+Order: `[resync]` (bad cursor only), `table`, `[count]`, `[values]`…, one or more `rows`, `synced`. With `watch`, afterwards any number of `upsert`, `delete`, `count`, `values` and `progress` messages; a change that alters no projected row produces `progress`. After a `resync` for a changed `incarnation`, a fresh `table`, `rows`, `synced` sequence follows. So it does where a watch of an engine table is behind what its store can tell: its position is older than the log reaches back to, or, for a watch with `count` or `values` or of a table within a record, more was written since than the store keeps of what records were (the last 1,024 records replaced at each home, 512 KiB of them). A watch may send a `delete` for a key its client never had. After a source failure the server retries, up to three times, and then ends the stream.
 
 ## Description
 
