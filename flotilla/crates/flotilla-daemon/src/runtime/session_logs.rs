@@ -52,8 +52,8 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
-    read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError, Settings, Shipping,
-    Stream, StreamSummary, VesselFiles,
+    read_page, spawn, ByteSource, Cursor, FailedAt, Failure, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError,
+    Settings, Shipping, Stream, StreamSummary, VesselFiles,
 };
 use flotilla_state_machines::machines::agent_session::{Activity, AgentSessionState};
 use futures::{future::join_all, StreamExt};

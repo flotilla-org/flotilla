@@ -171,9 +171,9 @@ impl CredentialEvents {
         }
         deliveries.request(environment).instrument(info_span!("credential_delivery.owed", environment)).await?;
         match locked(&self.owed).contains(environment) {
-            true => {
-                Err(format!("environment {environment} is not taken up or does not answer yet; its credentials are delivered before its turn"))
-            }
+            true => Err(format!(
+                "environment {environment} is not taken up or does not answer yet; its credentials are delivered before its turn"
+            )),
             false => Ok(()),
         }
     }
@@ -729,7 +729,9 @@ impl Deliveries {
                 self.store
                     .adopt_github_app_deliveries_with_permissions(environment, &running, &scopes, &permissions, runner.clone())
                     .await
-                    .map_err(|error| (format!("mint work credentials for environment {environment}: {}", error.message), Fault::Elsewhere))?;
+                    .map_err(|error| {
+                        (format!("mint work credentials for environment {environment}: {}", error.message), Fault::Elsewhere)
+                    })?;
             }
             self.store.set_github_app_scopes(environment, &live_scopes).await;
         }
