@@ -4,11 +4,11 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::{Memory, code, device_change, keeper, name, person_offer, project, roster_change, secret, settlement, worker_offer};
+use common::{Memory, choose, code, device_change, keeper, name, person_offer, project, roster_change, secret, settlement, worker_offer};
 use hegel::{TestCase, generators as gs};
 use muster::{
-    ChangeId, Device, DeviceAction, FleetId, Keeper, Membership, Offer, Outcome, PersonId, Refusal, RosterAction, RosterChange, Signed,
-    Standing, Unsettled, begin_fleet, begin_person,
+    ChangeId, Choices, Device, DeviceAction, FleetId, Keeper, Membership, Offer, Outcome, PersonId, Refusal, RosterAction, RosterChange,
+    Signed, Standing, Unsettled, begin_fleet, begin_person,
 };
 
 const PEOPLE: usize = 3;
@@ -258,6 +258,13 @@ impl World {
                             let settle = |keep: &[ChangeId]| settlement(keeper, &self.fleet, (person, device), about, recovery, keep);
                             match settle(&[]) {
                                 Err(Refusal::KeepsAlso(also)) => settle(&also).ok(),
+                                // What a device did before it was gone can be what removes whoever
+                                // settles. Then they have to end that.
+                                Err(Refusal::WouldNotCount) => {
+                                    let end = keeper.left_out(&self.fleet, about);
+                                    let choices = Choices { recovery: recovery.cloned(), end, ..Choices::default() };
+                                    choose(keeper, &self.fleet, (person, device), about, &choices).ok()
+                                }
                                 settled => settled.ok(),
                             }
                         },

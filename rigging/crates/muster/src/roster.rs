@@ -148,6 +148,8 @@ pub(crate) struct View {
     pub unsettled: BTreeSet<Unsettled>,
     /// The changes, each with a device that signed it, for which that device can't speak.
     unheard: BTreeSet<(usize, Author)>,
+    /// Those of them by a device that is listed now, from before it was approved again.
+    from_away: BTreeSet<(usize, Author)>,
     /// Changes that settlements about a person left out, each with those settlements, whether or not
     /// they count.
     left_out: BTreeMap<(PersonId, usize), BTreeSet<usize>>,
@@ -404,9 +406,12 @@ impl Roster {
             let signers: Vec<_> = signers.collect();
             let left_out = left_out_by(place).next().is_some();
             // A device that only this settlement puts on the list again wasn't heard until now.
-            let unheard = signers
-                .iter()
-                .any(|who| lost(&who.device) || self.view.unheard.contains(&(place, who.clone())) && (left_out || !present(&who.device)));
+            let unheard = signers.iter().any(|who| {
+                lost(&who.device) || {
+                    let said = (place, (*who).clone());
+                    self.view.unheard.contains(&said) && (left_out || self.view.from_away.contains(&said) || !present(&who.device))
+                }
+            });
             let later = !signers.is_empty() && signers.iter().all(|who| !present(&who.device) && !gone(&who.device) && !lost(&who.device));
             let chosen = end.contains(&place) || keep.contains(&place);
             let about_other = node.what.settles().is_some_and(|(about, _)| about != person);
@@ -1109,6 +1114,9 @@ impl<'a> Rules<'a> {
                 speaker(word, seen, vouched, heard == anywhere.speaks(place, part, &counts_anywhere, &might_anywhere));
                 if !heard {
                     view.unheard.insert((place, word.who.clone()));
+                    if self.listed(&word.who, &counts, &might) {
+                        view.from_away.insert((place, word.who.clone()));
+                    }
                 }
             }
             view.standing.push(match (counts.contains(place), set_aside) {
