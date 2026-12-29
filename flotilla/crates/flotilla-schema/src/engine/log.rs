@@ -9,7 +9,7 @@ use std::{
 use crate::{
     event::{Cause, ChangeHeader, Event},
     time::Timestamp,
-    value::{Hash, Identity},
+    value::{Hash, Identity, KindCode},
 };
 
 /// What an entry is: the `what` its log stores beside it, which a reader skips by without
@@ -378,6 +378,15 @@ impl<'a> History<'a> {
     }
 }
 
+/// An entry about a record, without its body: which record, and what happened to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    pub position: u64,
+    pub what: What,
+    pub kind: KindCode,
+    pub name: String,
+}
+
 /// Told the log and its next position after each commit that moved it.
 pub type AppendListener = dyn Fn(&str, u64) + Send + Sync;
 
@@ -407,6 +416,10 @@ pub trait EntryLog: Send + Sync {
 
     /// `log`'s entries of `kind` at or after `from`, in position order, up to `limit`.
     fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError>;
+
+    /// What was written about records of `kinds` in `log` after `after`, through `through`, in
+    /// position order. No body is read.
+    fn written(&self, log: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, LogError>;
 
     /// The edges about the master `about` ([`about_text`]) in every log, by log then position, up
     /// to `limit` of those after `after`, the log and position of the last one read.
@@ -487,6 +500,9 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     }
     fn of_kind(&self, log: &str, kind: &str, from: u64, limit: PageLimit) -> Result<Vec<Logged>, LogError> {
         (**self).of_kind(log, kind, from, limit)
+    }
+    fn written(&self, log: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, LogError> {
+        (**self).written(log, kinds, after, through)
     }
     fn about(&self, about: &str, after: Option<(&str, u64)>, limit: u32) -> Result<Vec<Logged>, LogError> {
         (**self).about(about, after, limit)

@@ -1,0 +1,25 @@
+[package]
+name = "rigging-sqlite-testkit"
+description = "What every rigging-sqlite driver does, as one suite, and the Worker that runs it in a Durable Object"
+version = "0.1.0"
+publish = false
+edition = "2024"
+license = "Apache-2.0 OR MIT"
+repository = "https://github.com/flotilla-org/rigging"
+
+# The Worker is the wasm32 cdylib.
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+rigging-sqlite = {workspace = true}
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# What `#[durable_object]` expands to names these.
+js-sys = {workspace = true}
+wasm-bindgen = {workspace = true}
+wasm-bindgen-futures = {workspace = true}
+worker = {workspace = true}
+
+[lints.clippy]
+absolute_paths = "warn"

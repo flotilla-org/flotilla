@@ -9,10 +9,7 @@
 //! `seeding`'s; admission's placement snapshot is `admission`'s, with the Convoy it was frozen for
 //! as the change's item.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
@@ -30,7 +27,7 @@ use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewCha
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{by_name, names_at, resolvable, resolved, written_since, StoreReads};
+use super::reads::{by_name, joined, names_at, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::{manifest_root::ManifestRoot, placement::FulfilmentKindDefinition};
 
@@ -256,20 +253,9 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
 
     /// A root's change names every kind of its home: its baselines hold the paths they read with.
     async fn changed_since(&self, position: &LogPosition) -> Result<Since, String> {
-        let read = self.reads.viewed()?;
-        let (changed, through) = match written_since(&read, &[CODE, ROOT], position) {
-            Ok(written) => written,
-            Err(reason) => return Ok(Since::Expired(reason)),
-        };
-        let mut names = BTreeSet::new();
-        for identity in changed {
-            if identity.kind == ROOT {
-                names.extend(names_at::<FulfilmentKindDefinition>(&read, &identity.home));
-            } else {
-                names.insert(identity.name);
-            }
-        }
-        Ok(Since::Changed { names, through: LogPosition::logged(through) })
+        self.reads
+            .joined_since(&[CODE, ROOT], position, |read, home, _| joined(home, names_at::<FulfilmentKindDefinition>(read, home)))
+            .await
     }
 
     /// Every home's record `name`.

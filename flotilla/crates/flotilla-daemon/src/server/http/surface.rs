@@ -20,7 +20,7 @@ use rigging_http_wire::Encoding;
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, OwnedSemaphorePermit, Semaphore},
     task::JoinHandle,
     time::Instant,
 };
@@ -34,7 +34,7 @@ use tokio_tungstenite::{
 };
 
 use super::{CallerAuth, HttpRouter, RouterState};
-use crate::server::tables::{Failure, Query, QueryFeed, Resume, TableSource, MAX_LIMIT};
+use crate::server::tables::{Carrier, Failure, Query, QueryFeed, Resume, Sent, TableSource, MAX_LIMIT};
 
 pub(super) const PATH: &str = "/v1/surface";
 pub(super) const CBOR: &str = "flotilla.surface.v1+cbor";
@@ -43,6 +43,9 @@ pub(super) const JSON: &str = "flotilla.surface.v1+json";
 pub(super) const FRAME_LIMIT: usize = 64 * 1024;
 /// Server frames queued for one connection; a consumer that falls this far behind is closed.
 const SEND_QUEUE: usize = 1024;
+/// Messages of first answers a connection holds that have not reached its client: the rest are not
+/// read until these are written.
+const OPENING: usize = 2;
 const PING_INTERVAL: Duration = Duration::from_secs(20);
 /// A connection silent this long, pongs included, is closed.
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
@@ -216,25 +219,87 @@ async fn send(socket: &mut Socket, frame: Frame) -> bool {
 /// What the connection loop does next.
 enum Event {
     Inbound(Option<Result<Frame, SocketError>>),
-    Outbound(Value),
+    Outbound(Queued),
     Finished((String, u64)),
     Daemon(Result<Box<DaemonEvent>, broadcast::error::RecvError>),
     Overflow,
     Ping,
 }
 
+/// A message as it is written, and the room it takes among those of first answers.
+struct Queued {
+    bytes: Vec<u8>,
+    _room: Option<OwnedSemaphorePermit>,
+}
+
+/// `message` as `encoding` writes it; one that cannot be written becomes an `encoding` error.
+fn encoded(encoding: Encoding, message: &Value) -> Option<Vec<u8>> {
+    let refused = |reason| encoding.encode(&error("encoding", reason, message.get("id")));
+    encoding.encode(message).or_else(refused).ok()
+}
+
 /// Messages reach the socket through one bounded queue; a producer that finds it full closes
-/// the connection rather than wait or buffer.
+/// the connection rather than wait or buffer. A first answer alone waits, before it is read on.
 #[derive(Clone)]
 struct Outbox {
-    queue: mpsc::Sender<Value>,
+    encoding: Encoding,
+    queue: mpsc::Sender<Queued>,
     overflow: mpsc::Sender<()>,
+    opening: Arc<Semaphore>,
 }
 
 impl Outbox {
     /// Queues `message`; false once the connection is closing.
     fn send(&self, message: Value) -> bool {
-        match self.queue.try_send(message) {
+        encoded(self.encoding, &message).is_some_and(|bytes| self.push(bytes))
+    }
+
+    /// Room for one message of a first answer; none once the connection is closing.
+    async fn room(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.opening).acquire_owned().await.ok()
+    }
+
+    /// Queues every message of `read`, then that it ended; false once the connection is closing.
+    async fn carry(&self, mut read: BoxStream<'static, Result<Sent, Failure>>, id: &Id) -> bool {
+        // A read opens with its first answer. Each message of one is made once there is room for it.
+        let mut opening = true;
+        loop {
+            let mut room = None;
+            if opening {
+                room = self.room().await;
+                if room.is_none() {
+                    return false;
+                }
+            }
+            let Some(sent) = read.next().await else {
+                // A watch can end for good while the connection lives; a client told nothing would wait for ever.
+                return self.send(tagged(json!({"type": "ended"}), Some(id)));
+            };
+            let sent = match sent {
+                Ok(sent) => sent,
+                Err(reason) => {
+                    return self.send(failure(reason, id)) && self.send(tagged(json!({"type": "ended"}), Some(id)));
+                }
+            };
+            opening = sent.opening;
+            if !opening {
+                drop(room);
+                if !self.push(sent.bytes) {
+                    return false;
+                }
+                continue;
+            }
+            if room.is_none() {
+                room = self.room().await;
+            }
+            if self.queue.send(Queued { bytes: sent.bytes, _room: room }).await.is_err() {
+                return false;
+            }
+        }
+    }
+
+    fn push(&self, bytes: Vec<u8>) -> bool {
+        match self.queue.try_send(Queued { bytes, _room: None }) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Full(_)) => {
                 let _ = self.overflow.try_send(());
@@ -245,7 +310,14 @@ impl Outbox {
     }
 }
 
-type Work = BoxFuture<'static, Result<BoxStream<'static, Value>, Failure>>;
+type Work = BoxFuture<'static, Result<Answers, Failure>>;
+
+/// What an open request sends.
+enum Answers {
+    Messages(BoxStream<'static, Value>),
+    /// A table's, as they are written.
+    Table(BoxStream<'static, Result<Sent, Failure>>),
+}
 
 /// An open request: its task, and the named query or wait watcher it holds until it ends.
 struct Open {
@@ -293,10 +365,11 @@ impl Connection {
         let (queue, mut outbound) = mpsc::channel(SEND_QUEUE);
         let (overflow, mut overflowed) = mpsc::channel(1);
         let (finished, mut ended) = mpsc::unbounded_channel::<(String, u64)>();
-        let outbox = Outbox { queue, overflow };
+        let outbox = Outbox { encoding: self.encoding, queue, overflow, opening: Arc::new(Semaphore::new(OPENING)) };
         let mut ping = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
         let mut heard = Instant::now();
         let mut close = None;
+        let hello = encoded(self.encoding, &hello).expect("a greeting is written");
         if self.write(&mut socket, hello).await {
             loop {
                 let event = tokio::select! {
@@ -336,7 +409,7 @@ impl Connection {
                         self.receive(&bytes, &outbox, &finished).await;
                     }
                     Event::Outbound(message) => {
-                        if !self.write(&mut socket, message).await {
+                        if !self.write(&mut socket, message.bytes).await {
                             break;
                         }
                     }
@@ -404,14 +477,7 @@ impl Connection {
         }
     }
 
-    async fn write(&self, socket: &mut Socket, message: Value) -> bool {
-        let bytes = match self.encoding.encode(&message) {
-            Ok(bytes) => bytes,
-            Err(reason) => match self.encoding.encode(&error("encoding", reason, message.get("id"))) {
-                Ok(bytes) => bytes,
-                Err(_) => return false,
-            },
-        };
+    async fn write(&self, socket: &mut Socket, bytes: Vec<u8>) -> bool {
         let frame = match self.encoding {
             Encoding::Cbor => Frame::Binary(bytes.into()),
             Encoding::Json => Frame::Text(String::from_utf8(bytes).expect("JSON is UTF-8").into()),
@@ -501,7 +567,12 @@ impl Connection {
         let name = key(&id);
         let task = tokio::spawn(async move {
             match work.await {
-                Ok(mut messages) => {
+                Ok(Answers::Table(read)) => {
+                    if !outbox.carry(read, &id).await {
+                        return;
+                    }
+                }
+                Ok(Answers::Messages(mut messages)) => {
                     while let Some(message) = messages.next().await {
                         if !outbox.send(tagged(message, Some(&id))) {
                             return;
@@ -549,6 +620,7 @@ impl Connection {
             TableSource::Query(named) => Some(named.query()?.clone()),
             _ => None,
         };
+        let carrier = Carrier { encoding: self.encoding, id: Some(subscribe.id), lines: false };
         let work = Box::pin(async move {
             let description = source.describe().await?;
             let mut params: Vec<(String, String)> = vec![("watch".into(), "true".into()), ("limit".into(), MAX_LIMIT.to_string())];
@@ -559,12 +631,9 @@ impl Connection {
             params.extend(lists.into_iter().filter_map(|(name, list)| Some((name.to_owned(), list?.join(",")))));
             params.extend(subscribe.namespace.map(|namespace| ("namespace".to_owned(), namespace)));
             params.extend(subscribe.count.map(|count| ("count".to_owned(), count)));
-            let query = Query::parse(&source.ordered(params), &description.table)?;
+            let query = Query::parse(&source.ordered(params), &description.shape)?;
             let resume = subscribe.cursor.map(|cursor| Resume { incarnation: cursor.incarnation, sequence: cursor.sequence });
-            let messages = source.messages(description, query, resume).await?;
-            // A watch can end for good while the connection lives; a client told nothing would wait for ever.
-            let ended = futures::stream::once(async { json!({"type": "ended"}) });
-            Ok(messages.map(body_of).chain(ended).boxed())
+            Ok(Answers::Table(source.messages(description, query, resume, carrier).await?))
         });
         Ok((query, work))
     }
@@ -577,7 +646,7 @@ impl Connection {
                 return Err(Failure::new("invalid_request", format!("query is not subscribed on this connection: {query}")));
             }
             feed.daemon().fetch_more(&query).await.map_err(|reason| Failure::new("fetch_more", reason))?;
-            Ok(futures::stream::empty().boxed())
+            Ok(Answers::Messages(futures::stream::empty().boxed()))
         })
     }
 
@@ -591,7 +660,7 @@ impl Connection {
             }
             let feed = feed.ok_or_else(|| Failure::new("unavailable", "wait subscriptions need the daemon"))?;
             feed.daemon().subscribe_wait(watcher, subscription).await.map_err(|reason| Failure::new("wait", reason))?;
-            Ok(futures::stream::pending().boxed())
+            Ok(Answers::Messages(futures::stream::pending().boxed()))
         })
     }
 
@@ -613,7 +682,7 @@ impl Connection {
                 };
                 Failure::new(code, message)
             })?;
-            Ok(progress.map(body_of).boxed())
+            Ok(Answers::Messages(progress.map(body_of).boxed()))
         })
     }
 }

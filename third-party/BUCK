@@ -313,6 +313,12 @@ third_party.rust_library(
     ],
 )
 
+alias(
+    name = "addr2line",
+    actual = ":addr2line-0.27",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "addr2line-0.27.1.crate",
     sha256 = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4",
@@ -345,13 +351,25 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
+    features = [
+        "loader",
+        "rustc-demangle",
+        "std",
+    ],
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":gimli-0.34"],
+    deps = [
+        ":gimli-0.34",
+        ":memmap2-0.9",
+        ":object-0.40",
+        ":rustc-demangle-0.1",
+        ":typed-arena-2",
+    ],
 )
 
 http_archive(
@@ -10210,11 +10228,13 @@ third_party.rust_library(
     features = [
         "read",
         "read-core",
+        "std",
     ],
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
 )
@@ -15498,6 +15518,45 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "matchit-0.7.3.crate",
+    sha256 = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94",
+    size_bytes = 30372,
+    strip_prefix = "matchit-0.7.3",
+    urls = ["https://static.crates.io/crates/matchit/0.7.3/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "matchit-0.7",
+    srcs = [":matchit-0.7.3.crate"],
+    crate = "matchit",
+    crate_root = "matchit-0.7.3.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "matchit",
+        "CARGO_CRATE_NAME": "matchit",
+        "CARGO_MANIFEST_DIR": "matchit-0.7.3.crate",
+        "CARGO_PKG_AUTHORS": "Ibraheem Ahmed <ibraheem@ibraheem.ca>",
+        "CARGO_PKG_DESCRIPTION": "A high performance, zero-copy URL router.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "matchit",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/ibraheemdev/matchit",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.7.3",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "7",
+        "CARGO_PKG_VERSION_PATCH": "3",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["default"],
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
     name = "matchit-0.8.4.crate",
     sha256 = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3",
     size_bytes = 33986,
@@ -18831,6 +18890,12 @@ third_party.rust_library(
     ],
 )
 
+alias(
+    name = "object",
+    actual = ":object-0.40",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "object-0.40.0.crate",
     sha256 = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c",
@@ -18866,10 +18931,13 @@ third_party.rust_library(
     features = [
         "archive",
         "coff",
+        "compression",
         "elf",
         "macho",
         "pe",
+        "read",
         "read_core",
+        "std",
         "unaligned",
         "xcoff",
     ],
@@ -18877,9 +18945,14 @@ third_party.rust_library(
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
         "wasm32": dict(),
+        "windows-msvc": dict(),
     },
     visibility = [],
-    deps = [":memchr-2"],
+    deps = [
+        ":flate2-1",
+        ":memchr-2",
+        ":ruzstd-0.9",
+    ],
 )
 
 alias(
@@ -24968,6 +25041,7 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     features = [
+        "backup",
         "bundled",
         "functions",
         "hooks",
@@ -24988,6 +25062,12 @@ third_party.rust_library(
         ":libsqlite3-sys-0.35",
         ":smallvec-1",
     ],
+)
+
+alias(
+    name = "rustc-demangle",
+    actual = ":rustc-demangle-0.1",
+    visibility = ["PUBLIC"],
 )
 
 http_archive(
@@ -25908,6 +25988,53 @@ third_party.buildscript_run(
         "windows-msvc": dict(),
     },
     version = "1.0.23",
+)
+
+http_archive(
+    name = "ruzstd-0.9.1.crate",
+    sha256 = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5",
+    size_bytes = 106716,
+    strip_prefix = "ruzstd-0.9.1",
+    urls = ["https://static.crates.io/crates/ruzstd/0.9.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "ruzstd-0.9",
+    srcs = [":ruzstd-0.9.1.crate"],
+    crate = "ruzstd",
+    crate_root = "ruzstd-0.9.1.crate/src/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "ruzstd",
+        "CARGO_CRATE_NAME": "ruzstd",
+        "CARGO_MANIFEST_DIR": "ruzstd-0.9.1.crate",
+        "CARGO_PKG_AUTHORS": "Moritz Borcherding <moritz.borcherding@web.de>",
+        "CARGO_PKG_DESCRIPTION": "A decoder for the zstd compression format",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/KillingSpark/zstd-rs",
+        "CARGO_PKG_NAME": "ruzstd",
+        "CARGO_PKG_README": "Readme.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/KillingSpark/zstd-rs",
+        "CARGO_PKG_RUST_VERSION": "1.87",
+        "CARGO_PKG_VERSION": "0.9.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "default",
+        "hash",
+        "std",
+    ],
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":twox-hash-2"],
 )
 
 http_archive(
@@ -28554,7 +28681,10 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["alloc"],
+    features = [
+        "alloc",
+        "std",
+    ],
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
@@ -32439,6 +32569,48 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "twox-hash-2.1.5.crate",
+    sha256 = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2",
+    size_bytes = 38461,
+    strip_prefix = "twox-hash-2.1.5",
+    urls = ["https://static.crates.io/crates/twox-hash/2.1.5/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "twox-hash-2",
+    srcs = [":twox-hash-2.1.5.crate"],
+    crate = "twox_hash",
+    crate_root = "twox-hash-2.1.5.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "twox_hash",
+        "CARGO_CRATE_NAME": "twox_hash",
+        "CARGO_MANIFEST_DIR": "twox-hash-2.1.5.crate",
+        "CARGO_PKG_AUTHORS": "Jake Goulding <jake.goulding@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "A Rust implementation of the XXHash and XXH3 algorithms",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "twox-hash",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/shepmaster/twox-hash",
+        "CARGO_PKG_RUST_VERSION": "1.81",
+        "CARGO_PKG_VERSION": "2.1.5",
+        "CARGO_PKG_VERSION_MAJOR": "2",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "5",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["xxhash64"],
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+)
+
+http_archive(
     name = "typed-arena-2.0.2.crate",
     sha256 = "6af6ae20167a9ece4bcb41af5b80f8a1f1df981f6391189ce00fd257af04126a",
     size_bytes = 11848,
@@ -33929,6 +34101,12 @@ third_party.buildscript_run(
     version = "0.2.130",
 )
 
+alias(
+    name = "wasm-bindgen-futures",
+    actual = ":wasm-bindgen-futures-0.4",
+    visibility = ["PUBLIC"],
+)
+
 http_archive(
     name = "wasm-bindgen-futures-0.4.80.crate",
     sha256 = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501",
@@ -34419,6 +34597,51 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "wasm-streams-0.7.1.crate",
+    sha256 = "434504846030952e6c0d1e0abf6cb4be16f56e129a9af54a4452d5a2a40f84b1",
+    size_bytes = 43773,
+    strip_prefix = "wasm-streams-0.7.1",
+    urls = ["https://static.crates.io/crates/wasm-streams/0.7.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasm-streams-0.7",
+    srcs = [":wasm-streams-0.7.1.crate"],
+    crate = "wasm_streams",
+    crate_root = "wasm-streams-0.7.1.crate/src/lib.rs",
+    edition = "2024",
+    env = {
+        "CARGO_BIN_NAME": "wasm_streams",
+        "CARGO_CRATE_NAME": "wasm_streams",
+        "CARGO_MANIFEST_DIR": "wasm-streams-0.7.1.crate",
+        "CARGO_PKG_AUTHORS": "Mattias Buelens <mattias@buelens.com>",
+        "CARGO_PKG_DESCRIPTION": "Bridging between web streams and Rust streams using WebAssembly\n",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasm-streams",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/MattiasBuelens/wasm-streams/",
+        "CARGO_PKG_RUST_VERSION": "1.88",
+        "CARGO_PKG_VERSION": "0.7.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "7",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":futures-util-0.3",
+        ":js-sys-0.3",
+        ":wasm-bindgen-0.2",
+        ":wasm-bindgen-futures-0.4",
+        ":web-sys-0.3",
+    ],
+)
+
+http_archive(
     name = "web-sys-0.3.107.crate",
     sha256 = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88",
     size_bytes = 682676,
@@ -34453,48 +34676,68 @@ third_party.rust_library(
     features = [
         "AbortController",
         "AbortSignal",
+        "BinaryType",
         "Blob",
-        "BlobPropertyBag",
+        "Cache",
+        "CacheQueryOptions",
+        "CacheStorage",
+        "CloseEvent",
+        "ErrorEvent",
+        "Event",
         "EventTarget",
         "File",
         "FormData",
         "Headers",
-        "QueuingStrategy",
-        "ReadableByteStreamController",
+        "MessageEvent",
+        "Performance",
+        "ProgressEvent",
         "ReadableStream",
-        "ReadableStreamByobReader",
-        "ReadableStreamByobRequest",
-        "ReadableStreamDefaultController",
         "ReadableStreamDefaultReader",
-        "ReadableStreamGetReaderOptions",
-        "ReadableStreamReadResult",
-        "ReadableStreamReaderMode",
-        "ReadableStreamType",
         "ReadableWritablePair",
-        "ReferrerPolicy",
         "Request",
         "RequestCache",
-        "RequestCredentials",
         "RequestInit",
-        "RequestMode",
+        "RequestRedirect",
         "Response",
-        "ServiceWorkerGlobalScope",
-        "StreamPipeOptions",
+        "ResponseInit",
         "TransformStream",
-        "TransformStreamDefaultController",
-        "Transformer",
-        "UnderlyingSink",
-        "UnderlyingSource",
-        "Window",
+        "WebSocket",
         "WorkerGlobalScope",
         "WritableStream",
-        "WritableStreamDefaultController",
         "WritableStreamDefaultWriter",
+        "console",
         "default",
         "std",
     ],
     platform = {
-        "wasm32": dict(),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(
+            features = [
+                "BlobPropertyBag",
+                "QueuingStrategy",
+                "ReadableByteStreamController",
+                "ReadableStreamByobReader",
+                "ReadableStreamByobRequest",
+                "ReadableStreamDefaultController",
+                "ReadableStreamGetReaderOptions",
+                "ReadableStreamReadResult",
+                "ReadableStreamReaderMode",
+                "ReadableStreamType",
+                "ReferrerPolicy",
+                "RequestCredentials",
+                "RequestMode",
+                "ServiceWorkerGlobalScope",
+                "StreamPipeOptions",
+                "TransformStreamDefaultController",
+                "Transformer",
+                "UnderlyingSink",
+                "UnderlyingSource",
+                "Window",
+                "WritableStreamDefaultController",
+            ],
+        ),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
@@ -36735,6 +36978,185 @@ third_party.rust_library(
         "windows-msvc": dict(),
     },
     visibility = [],
+)
+
+alias(
+    name = "worker",
+    actual = ":worker-0.9",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "worker-0.9.0.crate",
+    sha256 = "1d055db1ea6baa6c329730897f63ff7b6ac93c46a9f053804e497e5960eb98e3",
+    size_bytes = 132542,
+    strip_prefix = "worker-0.9.0",
+    urls = ["https://static.crates.io/crates/worker/0.9.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "worker-0.9",
+    srcs = [":worker-0.9.0.crate"],
+    crate = "worker",
+    crate_root = "worker-0.9.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "worker",
+        "CARGO_CRATE_NAME": "worker",
+        "CARGO_MANIFEST_DIR": "worker-0.9.0.crate",
+        "CARGO_PKG_AUTHORS": "Cloudflare Workers Team <workers@cloudflare.com>",
+        "CARGO_PKG_DESCRIPTION": "A Rust SDK for writing Cloudflare Workers.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "worker",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/cloudflare/workers-rs",
+        "CARGO_PKG_RUST_VERSION": "1.91",
+        "CARGO_PKG_VERSION": "0.9.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":async-trait-0.1",
+        ":bytes-1",
+        ":chrono-0.4",
+        ":futures-channel-0.3",
+        ":futures-util-0.3",
+        ":http-1",
+        ":http-body-1",
+        ":js-sys-0.3",
+        ":matchit-0.7",
+        ":pin-project-1",
+        ":serde-1",
+        ":serde-wasm-bindgen-0.6",
+        ":serde_json-1",
+        ":serde_urlencoded-0.7",
+        ":strum-0.28",
+        ":tokio-1",
+        ":url-2",
+        ":wasm-bindgen-0.2",
+        ":wasm-bindgen-futures-0.4",
+        ":wasm-streams-0.7",
+        ":web-sys-0.3",
+        ":worker-macros-0.9",
+        ":worker-sys-0.9",
+    ],
+)
+
+alias(
+    name = "worker-macros",
+    actual = ":worker-macros-0.9",
+    visibility = ["PUBLIC"],
+)
+
+http_archive(
+    name = "worker-macros-0.9.0.crate",
+    sha256 = "37729e2aa37d2bc2a755e4cc71c6e567b31496c0f2de634c200608aa70bd3ead",
+    size_bytes = 15337,
+    strip_prefix = "worker-macros-0.9.0",
+    urls = ["https://static.crates.io/crates/worker-macros/0.9.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "worker-macros-0.9",
+    srcs = [":worker-macros-0.9.0.crate"],
+    crate = "worker_macros",
+    crate_root = "worker-macros-0.9.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "worker_macros",
+        "CARGO_CRATE_NAME": "worker_macros",
+        "CARGO_MANIFEST_DIR": "worker-macros-0.9.0.crate",
+        "CARGO_PKG_AUTHORS": "Cloudflare Workers Team <workers@cloudflare.com>",
+        "CARGO_PKG_DESCRIPTION": "Macros to support the `worker` crate and remove FFI boilerplate / conversion from user code.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "worker-macros",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/cloudflare/workers-rs/tree/main/worker-macros",
+        "CARGO_PKG_RUST_VERSION": "1.91",
+        "CARGO_PKG_VERSION": "0.9.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = ["queue"],
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    proc_macro = True,
+    visibility = [],
+    deps = [
+        ":async-trait-0.1",
+        ":proc-macro2-1",
+        ":quote-1",
+        ":strum-0.28",
+        ":syn-3",
+        ":wasm-bindgen-0.2",
+        ":wasm-bindgen-macro-support-0.2",
+        ":worker-sys-0.9",
+    ],
+)
+
+http_archive(
+    name = "worker-sys-0.9.0.crate",
+    sha256 = "9adbe3d1305578979a7019a140bbfb7448254e73c0e62521717e4ce8c2ab5a64",
+    size_bytes = 19431,
+    strip_prefix = "worker-sys-0.9.0",
+    urls = ["https://static.crates.io/crates/worker-sys/0.9.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "worker-sys-0.9",
+    srcs = [":worker-sys-0.9.0.crate"],
+    crate = "worker_sys",
+    crate_root = "worker-sys-0.9.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "worker_sys",
+        "CARGO_CRATE_NAME": "worker_sys",
+        "CARGO_MANIFEST_DIR": "worker-sys-0.9.0.crate",
+        "CARGO_PKG_AUTHORS": "Cloudflare Workers Team <workers@cloudflare.com>",
+        "CARGO_PKG_DESCRIPTION": "Low-level extern definitions / FFI bindings to the Cloudflare Workers JS Runtime.",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "worker-sys",
+        "CARGO_PKG_README": "",
+        "CARGO_PKG_REPOSITORY": "https://github.com/cloudflare/workers-rs/tree/main/worker-sys",
+        "CARGO_PKG_RUST_VERSION": "1.91",
+        "CARGO_PKG_VERSION": "0.9.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "9",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "d1",
+        "queue",
+    ],
+    platform = {
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
+        "wasm32": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":cfg-if-1",
+        ":js-sys-0.3",
+        ":wasm-bindgen-0.2",
+        ":web-sys-0.3",
+    ],
 )
 
 http_archive(

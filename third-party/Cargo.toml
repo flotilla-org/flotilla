@@ -14,6 +14,7 @@ path = "lib.rs"
 [dependencies]
 "accesskit" = {version = "=0.25.2"}
 "accesskit_consumer" = {version = "=0.39.3"}
+"addr2line" = {version = "=0.27.1", default-features = false, features = ["loader", "rustc-demangle"]}
 "ansi_term" = {version = "=0.12.1"}
 "async-stream" = {version = "=0.3.6"}
 "async-trait" = {version = "=0.1.92"}
@@ -84,6 +85,7 @@ path = "lib.rs"
 "minijinja" = {version = "=2.24.0"}
 "nix" = {version = "=0.31.4", features = ["event", "fs", "poll", "process", "signal", "socket", "term", "uio"]}
 "notify" = {version = "=8.2.2", default-features = false, features = ["macos_kqueue"]}
+"object" = {version = "=0.40.0", default-features = false, features = ["compression", "read", "std", "unaligned"]}
 "object_store" = {version = "=0.12.5", features = ["aws"]}
 "opentelemetry" = {version = "=0.33.1", default-features = false, features = ["metrics", "trace"]}
 "opentelemetry-otlp" = {version = "=0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"]}
@@ -108,7 +110,8 @@ path = "lib.rs"
 "regex" = {version = "=1.13.2", features = ["perf", "std", "unicode", "unicode-case", "unicode-perl"]}
 "reqwest" = {version = "=0.13.5", default-features = false, features = ["blocking", "charset", "http2", "json", "query", "rustls-no-provider", "stream", "system-proxy"]}
 "rstest" = {version = "=0.23.0"}
-"rusqlite" = {version = "=0.37.0", features = ["bundled", "functions", "hooks"]}
+"rusqlite" = {version = "=0.37.0", features = ["backup", "bundled", "functions", "hooks"]}
+"rustc-demangle" = {version = "=0.1.28"}
 "rustix" = {version = "=1.1.6", features = ["event", "fs", "mount", "net", "param", "process", "stdio", "system", "termios", "thread", "time"]}
 "rustls" = {version = "=0.23.49", default-features = false, features = ["log", "logging", "ring", "std", "tls12"]}
 "rustls-native-certs" = {version = "=0.8.5"}
@@ -171,6 +174,7 @@ path = "lib.rs"
 "webpki-root-certs" = {version = "=1.0.12"}
 "webpki-roots" = {version = "=1.0.12"}
 "wgpu" = {version = "=31.0.1", default-features = false, features = ["dx12", "metal", "noop", "std", "vulkan", "wgsl"]}
+"worker-macros" = {version = "=0.9.0", features = ["queue"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 
 [target."cfg(any(unix, windows))".dependencies]
@@ -215,6 +219,10 @@ path = "lib.rs"
 
 [target."cfg(not(target_family = \"wasm\"))".dependencies]
 "crossterm-0_28" = {version = "=0.28.1", package = "crossterm"}
+
+[target."cfg(target_arch = \"wasm32\")".dependencies]
+"wasm-bindgen-futures" = {version = "=0.4.80"}
+"worker" = {version = "=0.9.0"}
 
 [target."cfg(target_os = \"linux\")".dependencies]
 "accesskit_unix" = {version = "=0.24.2"}

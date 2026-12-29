@@ -18,8 +18,9 @@ use std::{
 };
 
 use flotilla_schema::{
-    reads::ReadShape, AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, Tokens,
-    Value,
+    engine::{What, Written},
+    reads::ReadShape,
+    AnyValue, ChangeHeader, Code, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, KindRegistry, Rows, Tokens, Value,
 };
 use flotilla_schema_sqlite::{
     stream::{CommitListener, Committed},
@@ -173,6 +174,18 @@ impl Partition {
         for (index, key) in keys {
             rows.remove(&IndexRow { index: *index, key: key.clone(), arrival, name: name.to_owned() });
         }
+    }
+
+    /// Refused, with why, where what changed since position `since` is not known.
+    fn reaches(&self, since: u64) -> Result<(), String> {
+        let home = &self.home;
+        if since > self.watermark {
+            return Err(format!("{home}'s views were reset behind position {since}"));
+        }
+        if since < self.loaded_at {
+            return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", self.loaded_at));
+        }
+        Ok(())
     }
 
     /// Holds `held` as resource `name` of `kind`, marked unread: no reader finds it, and its write
@@ -339,12 +352,7 @@ impl ViewRead {
     /// [`ViewRead::changed_since`] reads each home.
     pub fn changed_at(&self, kinds: &[KindCode], home: &str, since: u64) -> Result<Vec<Identity>, String> {
         let Some(partition) = self.partition(home) else { return Ok(Vec::new()) };
-        if since > partition.watermark {
-            return Err(format!("{home}'s views were reset behind position {since}"));
-        }
-        if since < partition.loaded_at {
-            return Err(format!("{home}'s views were loaded from a checkpoint at {} since position {since}", partition.loaded_at));
-        }
+        partition.reaches(since)?;
         let mut changed = Vec::new();
         for kind in kinds {
             let written = partition.changes.get(kind).into_iter().flat_map(|changes| changes.range(since + 1..));
@@ -592,6 +600,9 @@ pub trait LogSource: Send + Sync {
     fn position(&self, home: &str) -> Result<u64, StoreError>;
     /// Up to `limit` of `home`'s entries after `after`.
     fn tail(&self, home: &str, after: u64, limit: u32) -> Result<Tail, StoreError>;
+    /// What `home` wrote about its records of `kinds` after `after`, through `through`, in its order
+    /// ([`flotilla_schema_sqlite::Read::written`]).
+    fn written(&self, home: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, StoreError>;
     /// Every record `home` holds now, and the position they are as of.
     fn checkpoint(&self, home: &str) -> Result<(u64, Vec<Snapshot>), StoreError>;
     /// Calls `listener` after each commit to the log, while the caller keeps it alive.
@@ -691,6 +702,10 @@ impl LogSource for StoreLogSource {
                 true => Tail::Cut,
             })
         })
+    }
+
+    fn written(&self, home: &str, kinds: &[KindCode], after: u64, through: u64) -> Result<Vec<Written>, StoreError> {
+        self.with_reader(|read| read.written(home, kinds, after, through))
     }
 
     fn checkpoint(&self, home: &str) -> Result<(u64, Vec<Snapshot>), StoreError> {
@@ -934,6 +949,39 @@ impl Views {
             Ok(())
         })?;
         done.ok_or_else(|| StoreError::Stream("the log was not read".into()))
+    }
+
+    /// What each home wrote about its records of `kinds` since its position in `at`, from its log,
+    /// through where `read` holds it: `each` is handed the home and the entry. A home `at` does not
+    /// name is one followed since, whose records are each handed as created. Expired, with why, where
+    /// the log no longer reaches back: a home was loaded from a checkpoint since the position, or was
+    /// reset behind it. Blocking.
+    pub fn written_since(
+        &self,
+        read: &ViewRead,
+        kinds: &[KindCode],
+        at: &BTreeMap<String, u64>,
+        mut each: impl FnMut(&str, Written),
+    ) -> Result<Result<(), String>, StoreError> {
+        for (home, partition) in &read.partitions {
+            let Some(since) = at.get(home).copied() else {
+                for kind in kinds {
+                    let unreadable = partition.every_unreadable(*kind).map(|held| (held.version, held.identity.name.as_str()));
+                    let held = partition.every_held(*kind).map(|(name, held)| (held.version, name));
+                    held.chain(unreadable).for_each(|(position, name)| {
+                        each(home, Written { position, what: What::Create, kind: *kind, name: name.to_owned() });
+                    });
+                }
+                continue;
+            };
+            if let Err(expired) = partition.reaches(since) {
+                return Ok(Err(expired));
+            }
+            if since < partition.watermark {
+                self.inner.source.written(home, kinds, since, partition.watermark)?.into_iter().for_each(|entry| each(home, entry));
+            }
+        }
+        Ok(Ok(()))
     }
 
     /// Resolves once the views hold every write the log holds now, at every home whose position

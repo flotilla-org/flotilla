@@ -1,5 +1,6 @@
 //! Process-local tracing context. No context belongs in a stored resource.
 pub mod allocations;
+pub mod pprof;
 
 use std::{
     cell::Cell,

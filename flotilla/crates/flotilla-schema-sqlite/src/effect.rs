@@ -12,7 +12,7 @@
 //! carries is lost, and this build's rows hold what this build reads. A closed kind's record that
 //! loses a part this way is marked unread ([`Op::Unread`]): the parts it keeps are not the record.
 
-use flotilla_schema::{Change, ColumnDef, Effect, Named, Row, Rows, Step, TableRole, Value};
+use flotilla_schema::{respell, Change, ColumnDef, ColumnType, Effect, Named, Row, Rows, Step, TableRole, Value, ADDRESS_DOMAIN};
 
 use crate::{
     error::{Malformed, StoreError},
@@ -87,6 +87,16 @@ impl Op {
     }
 }
 
+/// `value` as this build holds it in `column`: rows are compared and indexed by their text, so an
+/// address or condition another build spelled its own way is held in this build's spelling (shim
+/// `address-about-qualifier`). The entry or snapshot it came from keeps the text it has.
+pub(crate) fn held(column: &ColumnDef, value: &Value) -> Value {
+    match value {
+        Value::Str(text) if column.ty == ColumnType::Interned(ADDRESS_DOMAIN) => Value::Str(respell(text).unwrap_or_else(|| text.clone())),
+        value => value.clone(),
+    }
+}
+
 /// `values` named by `columns`, null columns omitted.
 pub(crate) fn named(columns: &[ColumnDef], values: &[Value]) -> Named {
     columns
@@ -133,7 +143,7 @@ impl TableSql {
         for (name, value) in named {
             let current = self.current(name);
             match columns.iter().position(|column| column.name == current) {
-                Some(at) => values[at] = value.clone(),
+                Some(at) => values[at] = held(&columns[at], value),
                 None => *left_out = true,
             }
         }
@@ -148,7 +158,7 @@ impl TableSql {
         for (name, value) in named {
             let current = self.current(name);
             let Some(at) = columns.iter().position(|column| column.name == current) else { return Ok(None) };
-            key[at] = Some(value.clone());
+            key[at] = Some(held(&columns[at], value));
         }
         key.into_iter().collect::<Option<Vec<_>>>().map(Some).ok_or_else(|| Malformed::Shape { table: self.name.clone() }.into())
     }
@@ -429,12 +439,17 @@ impl KindSql {
                     return Err(shape());
                 }
                 left_out |= unknown.iter().any(|at| row.values[*at] != Value::Null);
-                let key: Vec<Value> = key_at.iter().map(|at| row.key[at.expect("every key column placed")].clone()).collect();
+                let key: Vec<Value> = sql
+                    .columns
+                    .iter()
+                    .zip(&key_at)
+                    .map(|(column, at)| held(column, &row.key[at.expect("every key column placed")]))
+                    .collect();
                 let values: Vec<Value> = data
                     .iter()
                     .zip(&values_at)
                     .map(|(column, at)| match at {
-                        Some(at) => row.values[*at].clone(),
+                        Some(at) => held(column, &row.values[*at]),
                         None => column.default().map_or(Value::Null, Value::Int),
                     })
                     .collect();

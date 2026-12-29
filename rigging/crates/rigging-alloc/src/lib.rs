@@ -4,9 +4,7 @@
 //! #[global_allocator]
 //! static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 //!
-//! let before = rigging_alloc::thread().expect("this thread has counters of its own").sum();
-//! let held = vec![0_u8; 4096];
-//! let made = rigging_alloc::thread().expect("counters").sum().since(&before);
+//! let (held, made) = rigging_alloc::counted(|| vec![0_u8; 4096]);
 //! assert_eq!((made.allocations, made.allocated_bytes), (1, 4096));
 //! # drop(held);
 //! ```
@@ -21,15 +19,19 @@
 //! somebody accounts for (a tracing layer, inside a span) and all the rest. Both are counted as
 //! they happen, so neither is a remainder.
 //!
+//! [`sampling`] records which code allocates, when asked to.
+//!
 //! Sizes are those asked for, not what the system rounds them up to. A resize counts as a new
 //! block and the old one freed. An allocation that fails counts nothing.
+
+pub mod sampling;
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
     ops::{Add, AddAssign},
     ptr,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicI64, AtomicU64, Ordering},
 };
 
 /// Threads that can count in a slot of their own at once. Any more share [`SHARED`].
@@ -53,6 +55,17 @@ impl Counts {
             frees: self.frees.saturating_sub(earlier.frees),
             freed_bytes: self.freed_bytes.saturating_sub(earlier.freed_bytes),
         }
+    }
+
+    /// Bytes allocated and not freed. A thread may free what another allocated, so this means
+    /// something for the process, and for one thread only while it keeps to its own.
+    pub fn live_bytes(&self) -> i64 {
+        self.allocated_bytes.wrapping_sub(self.freed_bytes) as i64
+    }
+
+    /// Allocations not freed; see [`Self::live_bytes`].
+    pub fn live_allocations(&self) -> i64 {
+        self.allocations.wrapping_sub(self.frees) as i64
     }
 }
 
@@ -142,10 +155,14 @@ struct Local {
     /// The half this thread counts in; null while it holds no slot.
     counters: Cell<*const Counters>,
     holding: Cell<Holding>,
+    /// Until this thread's next sample, while a recording is made.
+    countdown: Cell<sampling::Countdown>,
 }
 
 thread_local! {
-    static LOCAL: Local = const { Local { counters: Cell::new(ptr::null()), holding: Cell::new(Holding::Nothing) } };
+    static LOCAL: Local = const {
+        Local { counters: Cell::new(ptr::null()), holding: Cell::new(Holding::Nothing), countdown: Cell::new(sampling::Countdown::NONE) }
+    };
 }
 
 impl Local {
@@ -174,6 +191,13 @@ impl Local {
         let (calls, sizes) = field(counters);
         calls.fetch_add(1, Ordering::Relaxed);
         sizes.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn slot(&self) -> Option<usize> {
+        match self.holding.get() {
+            Holding::Slot(slot) => Some(slot),
+            Holding::Nothing | Holding::Shared => None,
+        }
     }
 
     fn take_slot(&self) {
@@ -278,6 +302,26 @@ pub fn thread() -> Option<Totals> {
     })
 }
 
+/// What `work` returns, and what it allocated and freed on this thread.
+///
+/// # Panics
+///
+/// In a program that does not allocate through [`CountingAllocator`], or on a thread without a slot.
+pub fn counted<T>(work: impl FnOnce() -> T) -> (T, Counts) {
+    let count = || thread().expect("this thread has counters of its own").sum();
+    let start = count();
+    drop(std::hint::black_box(Box::new(0_u8)));
+    let before = count();
+    assert_ne!(before, start, "the program's allocator is CountingAllocator");
+    let out = work();
+    (out, count().since(&before))
+}
+
+/// How often `work` allocated on this thread; panics as [`counted`] does.
+pub fn allocations(work: impl FnOnce()) -> u64 {
+    counted(work).1.allocations
+}
+
 /// Picks the half this thread counts in from here on: see [`Totals`]. A thread without a slot
 /// always counts outside.
 pub fn set_inside(inside: bool) {
@@ -308,7 +352,37 @@ pub struct CountingAllocator;
 fn allocated(block: *mut u8, bytes: usize) {
     if !block.is_null() {
         LOCAL.with(|local| local.count(|counters| (&counters.allocations, &counters.allocated_bytes), bytes));
+        if sampling::on() {
+            record_allocated(block, bytes);
+        }
     }
+}
+
+// Calls of their own, by value, so that an allocation keeps nothing for them on its stack while no
+// recording is made.
+
+#[cold]
+#[inline(never)]
+fn record_allocated(block: *mut u8, bytes: usize) {
+    LOCAL.with(|local| sampling::allocated(local.slot(), &local.countdown, block, bytes));
+}
+
+/// Before `block` goes back to the system, which may give it to another thread at once.
+#[cold]
+#[inline(never)]
+fn record_freeing(block: *mut u8) {
+    LOCAL.with(|local| sampling::freeing(local.slot(), block));
+}
+
+/// `CountingAllocator::dealloc` while a recording is made. The whole of it, so that the other
+/// keeps nothing for a call in the middle.
+#[cold]
+#[inline(never)]
+unsafe fn recorded_dealloc(block: *mut u8, layout: Layout) {
+    record_freeing(block);
+    // SAFETY: the caller's obligations are `System`'s.
+    unsafe { System.dealloc(block, layout) };
+    freed(layout.size());
 }
 
 #[inline(always)]
@@ -339,6 +413,10 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     #[inline(never)]
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        if sampling::on() {
+            // SAFETY: as in `alloc`.
+            return unsafe { recorded_dealloc(block, layout) };
+        }
         // SAFETY: as in `alloc`.
         unsafe { System.dealloc(block, layout) };
         freed(layout.size());
@@ -346,11 +424,72 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
     #[inline(never)]
     unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        // A recording loses sight of a block whose resize fails.
+        if sampling::on() {
+            record_freeing(block);
+        }
         // SAFETY: as in `alloc`.
         let resized = unsafe { System.realloc(block, layout, size) };
         if !resized.is_null() {
             allocated(resized, size);
             freed(layout.size());
+        }
+        resized
+    }
+}
+
+/// [`CountingAllocator`], also keeping the most bytes the process held at once since
+/// [`reset_peak`]. For tests: every thread writes the same two counters.
+pub struct PeakAllocator;
+
+static LIVE: AtomicI64 = AtomicI64::new(0);
+static PEAK: AtomicI64 = AtomicI64::new(0);
+
+/// Starts [`peak_bytes`] over from what is held now.
+pub fn reset_peak() {
+    PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
+pub fn peak_bytes() -> i64 {
+    PEAK.load(Ordering::Relaxed)
+}
+
+fn grew(block: *mut u8, bytes: usize) {
+    if !block.is_null() {
+        let bytes = bytes as i64;
+        PEAK.fetch_max(LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes, Ordering::Relaxed);
+    }
+}
+
+// SAFETY: every call goes to `CountingAllocator` as it came, and what it returns is returned.
+unsafe impl GlobalAlloc for PeakAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: the caller's obligations are `CountingAllocator`'s.
+        let block = unsafe { CountingAllocator.alloc(layout) };
+        grew(block, layout.size());
+        block
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: as in `alloc`.
+        let block = unsafe { CountingAllocator.alloc_zeroed(layout) };
+        grew(block, layout.size());
+        block
+    }
+
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as i64, Ordering::Relaxed);
+        // SAFETY: as in `alloc`.
+        unsafe { CountingAllocator.dealloc(block, layout) };
+    }
+
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        // SAFETY: as in `alloc`.
+        let resized = unsafe { CountingAllocator.realloc(block, layout, size) };
+        // Both blocks at once, as when it moves.
+        grew(resized, size);
+        if !resized.is_null() {
+            LIVE.fetch_sub(layout.size() as i64, Ordering::Relaxed);
         }
         resized
     }

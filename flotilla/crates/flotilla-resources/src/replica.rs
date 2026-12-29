@@ -1,11 +1,13 @@
 /// Trusted origin retained when a typed replica read is projected to a resource object.
 pub const ORIGIN_ROOT_ANNOTATION: &str = "flotilla.work/origin-root";
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use flotilla_protocol::NodeId;
 use serde::{Deserialize, Serialize};
 
-use crate::{Resource, ResourceObject, ResourceTombstone, WatchEvent};
+use crate::{ObjectMeta, Resource, ResourceObject, ResourceTombstone};
 
 /// Compare whole observations without cloning them. A local copy wins only
 /// after the resource's observation timestamp and authority tie exactly.
@@ -72,18 +74,19 @@ pub struct ReadResourceList<T: Resource> {
 pub enum ReadWatchEvent<T: Resource> {
     Added(ReadResourceObject<T>),
     Modified(ReadResourceObject<T>),
-    Deleted(ReadResourceObject<T>),
-    DeletedByName { tombstone: ResourceTombstone, provenance: ResourceProvenance },
+    /// Its contents are not kept: a watch holds no record.
+    Deleted {
+        tombstone: ResourceTombstone,
+        provenance: ResourceProvenance,
+    },
 }
 
 impl<T: Resource> ReadWatchEvent<T> {
-    pub fn local(event: WatchEvent<T>) -> Self {
-        match event {
-            WatchEvent::Added(object) => Self::Added(ReadResourceObject { object, provenance: ResourceProvenance::Local }),
-            WatchEvent::Modified(object) => Self::Modified(ReadResourceObject { object, provenance: ResourceProvenance::Local }),
-            WatchEvent::Deleted(object) => Self::Deleted(ReadResourceObject { object, provenance: ResourceProvenance::Local }),
-            WatchEvent::DeletedByName(tombstone) => Self::DeletedByName { tombstone, provenance: ResourceProvenance::Local },
-        }
+    /// The deletion of the record `read` was of.
+    pub fn deleted(read: ReadResourceObject<T>) -> Self {
+        let ObjectMeta { name, namespace, resource_version, .. } = read.object.metadata;
+        let tombstone = ResourceTombstone { name, namespace, resource_version, annotations: BTreeMap::new() };
+        Self::Deleted { tombstone, provenance: read.provenance }
     }
 }
 

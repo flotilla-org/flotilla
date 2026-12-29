@@ -22,6 +22,6 @@ pub use durable::{
 };
 pub use log::{
     about_text, AppendListener, Batch, Entry, EntryLog, FullCopy, History, LogError, LogInfo, LogStep, LogWrite, Logged, Page, PageLimit,
-    Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What,
+    Queued, SavedSnapshot, SnapshotInfo, SnapshotPart, SnapshotRefusal, What, Written,
 };
 pub use state::{DocumentSource, EngineState, StateError, StateRecord, Why};

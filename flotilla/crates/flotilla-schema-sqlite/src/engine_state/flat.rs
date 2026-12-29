@@ -234,6 +234,11 @@ impl Flat {
         Flat(packed.into_boxed_slice())
     }
 
+    /// How many bytes it takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0.len()
+    }
+
     /// `why` alone.
     pub(crate) fn reason(why: Reason<'_>) -> Flat {
         Flat::pack(Some(why), &Rows::default(), &CodeColumns::default())
@@ -348,7 +353,7 @@ impl Flat {
 
 /// One row of a packed record.
 #[derive(Clone, Copy)]
-pub(crate) struct FlatRow<'a> {
+pub struct FlatRow<'a> {
     flat: &'a Flat,
     first: usize,
     key: usize,

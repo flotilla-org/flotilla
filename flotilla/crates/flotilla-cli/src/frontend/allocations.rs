@@ -1,21 +1,52 @@
 //! `flotilla allocations`: what each of a running daemon's operations allocates, as
 //! `flotilla_tracing::allocations` counts it.
 
+#[cfg(unix)]
+use std::{collections::HashMap, path::Path};
+
+#[cfg(unix)]
+use color_eyre::eyre::{eyre, WrapErr as _};
 use color_eyre::Result;
 use comfy_table::{presets::UTF8_FULL_CONDENSED, CellAlignment, Table};
 use flotilla_protocol::output::OutputFormat;
 use flotilla_tracing::allocations::{Allocated, Report};
+#[cfg(unix)]
+use flotilla_tracing::pprof::Profile;
 
+#[cfg(unix)]
+use self::symbols::Symbols;
+#[cfg(unix)]
+use crate::cli::args::AllocationsSubCommand;
 use crate::cli::args::{AllocationsArgs, Cli};
 
 #[cfg(unix)]
-pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: OutputFormat) -> Result<()> {
-    use color_eyre::eyre::eyre;
+mod symbols;
 
-    use super::daemon_http::{request_json, Method};
+#[cfg(unix)]
+pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: OutputFormat) -> Result<()> {
+    use super::daemon_http::{request, request_json, Method};
 
     super::connection::reset_sigpipe();
     let daemon = cli.daemon_endpoint().map_err(|error| eyre!(error))?;
+    const RECORDING: &str = "/v1/allocations/recording";
+    match args.command {
+        Some(AllocationsSubCommand::Start { every }) => {
+            let path = format!("{RECORDING}?every={every}");
+            request(&daemon, Method::POST, &path, "a recording of its allocations").await.map_err(|error| eyre!(error))?;
+            println!("Recording. End it with `flotilla allocations stop`.");
+            return Ok(());
+        }
+        Some(AllocationsSubCommand::Stop { output, symbols }) => {
+            let answer = request(&daemon, Method::DELETE, RECORDING, "its recording of allocations").await;
+            let mut profile = Profile::from_file(&answer.map_err(|error| eyre!(error))?)?;
+            let named = name_calls(&mut profile, symbols.as_deref());
+            // Written even without names, which a viewer can still find: the daemon's copy is gone.
+            std::fs::write(&output, profile.to_file()?).wrap_err_with(|| format!("write {}", output.display()))?;
+            println!("{}", recorded(&profile, &output));
+            return named;
+        }
+        None => {}
+    }
     let answer = request_json(&daemon, Method::GET, "/v1/allocations", "its allocations").await.map_err(|error| eyre!(error))?;
     match format {
         OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&answer)?),
@@ -27,6 +58,61 @@ pub async fn run_allocations_command(cli: &Cli, args: AllocationsArgs, format: O
 #[cfg(not(unix))]
 pub async fn run_allocations_command(_cli: &Cli, _args: AllocationsArgs, _format: OutputFormat) -> Result<()> {
     Err(color_eyre::eyre::eyre!("a daemon's allocations are read over its socket, which this platform has none of"))
+}
+
+/// Names a profile's calls from `symbols`, which must be of the daemon's own build, or else from
+/// the program it runs; calls into libraries from this machine's files, where they are the same
+/// build.
+#[cfg(unix)]
+pub fn name_calls(profile: &mut Profile, symbols: Option<&Path>) -> Result<()> {
+    let program = profile.mapping.first().ok_or_else(|| eyre!("the daemon could not say where its program is loaded"))?;
+    let (file, build_id) = (profile.string(program.filename).to_owned(), profile.string(program.build_id).to_owned());
+    let path = symbols.unwrap_or(Path::new(&file));
+    let named = Symbols::read(path)?;
+    if named.build_id != build_id || build_id.is_empty() {
+        return Err(eyre!(
+            "{} is build {}, and the daemon runs build {}: the profile was written without names; name the daemon's build with --symbols",
+            path.display(),
+            or_unknown(&named.build_id),
+            or_unknown(&build_id),
+        ));
+    }
+    let mut files: HashMap<String, Option<Symbols>> = HashMap::from([(file, Some(named))]);
+    let strings = profile.string_table.clone();
+    profile.name_calls(|mapping, address| {
+        let file = &strings[mapping.filename as usize];
+        let symbols = files.entry(file.clone()).or_insert_with(|| {
+            let loaded = &strings[mapping.build_id as usize];
+            Symbols::read(Path::new(file)).ok().filter(|here| !loaded.is_empty() && here.build_id == *loaded)
+        });
+        let offset = address - mapping.memory_start + mapping.file_offset;
+        symbols.as_ref().map(|symbols| symbols.calls_at(offset)).unwrap_or_default()
+    });
+    Ok(())
+}
+
+#[cfg(unix)]
+fn or_unknown(build_id: &str) -> &str {
+    if build_id.is_empty() {
+        "unknown"
+    } else {
+        build_id
+    }
+}
+
+/// What a recording found, and what opens it.
+#[cfg(unix)]
+fn recorded(profile: &Profile, file: &Path) -> String {
+    let (allocated, held) = profile.totals();
+    format!(
+        "{} allocated in {:.1} s, of which {} is still held, from {} stacks: {}\nOpen it with a pprof viewer, such as `go tool pprof -http=: {}` or https://www.speedscope.app.",
+        bytes(allocated),
+        profile.duration_nanos as f64 / 1e9,
+        bytes(held),
+        profile.sample.len(),
+        file.display(),
+        file.display(),
+    )
 }
 
 /// The operations by bytes, most first, then what no operation is given: the rows add up to the

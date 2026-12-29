@@ -284,6 +284,39 @@ fn store_prints_a_stopped_hosts_records() {
 // Behaviour (#5081): a daemon that has stopped holds its lifecycle lock until its process ends, so
 // no other opens the store while this one can still write to it. Here a trace collector that never
 // answers keeps the process for some seconds after the stop.
+/// Porthole's file or any other, while the program it belongs to has it open.
+#[test]
+fn store_file_looks_at_any_stores_file_and_copies_it() {
+    use rigging_sqlite::{
+        file::{File, Options},
+        params, Database, Error, Store,
+    };
+    const OTHER: Store =
+        Store { name: "other", version: 3, prepare: |write, _| write.script("CREATE TABLE thing (name TEXT)"), unmarked: None };
+    let directory = tempfile::tempdir().expect("directory");
+    let path = directory.path().join("store").join("other.sqlite");
+    let copy = directory.path().join("copy.sqlite");
+    let store = File::open(&path, &OTHER, Options::default()).expect("open");
+    store.write(|write| write.execute("INSERT INTO thing VALUES (?1)", params!["one"])).map_err(|error: Error| error).expect("write");
+
+    let run = |arguments: &[&Path]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_flotillad")).args(["store", "file"]).args(arguments).output().expect("flotillad");
+        (output.status.success(), String::from_utf8(output.stdout).expect("UTF-8"), String::from_utf8(output.stderr).expect("UTF-8"))
+    };
+    let (done, printed, error) = run(&[&path, Path::new("--copy-to"), &copy]);
+    assert!(done, "{error}");
+    let found: serde_json::Value = serde_json::from_str(&printed).expect("one line of JSON");
+    assert_eq!(
+        (&found["version"], &found["tables"], &found["problems"]),
+        (&3.into(), &serde_json::json!({"thing": 1}), &serde_json::json!([]))
+    );
+    drop(store);
+    assert!(run(&[&copy]).1.contains("\"thing\":1"), "the copy has what was in the log");
+
+    let (done, _, error) = run(&[&path, Path::new("--copy-to"), &copy]);
+    assert!(!done && error.contains("copy.sqlite"), "{error}");
+}
+
 #[test]
 fn a_stopping_daemon_keeps_its_lock_until_its_process_ends() {
     let host = Host::new();
@@ -303,4 +336,50 @@ fn a_stopping_daemon_keeps_its_lock_until_its_process_ends() {
     assert!(daemon.try_wait().expect("the process").is_none(), "the collector keeps it");
     assert!(daemon.wait().expect("the process").success());
     lock.try_lock().expect("the lock went with the process");
+}
+
+/// `method target` on the daemon's socket, as its user: the answer's status line and its body.
+fn asked(socket: &Path, method: &str, target: &str) -> Option<(String, Vec<u8>)> {
+    use std::io::{Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+    stream.write_all(format!("{method} {target} HTTP/1.1\r\nHost: flotilla.local\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).ok()?;
+    let end = answer.windows(4).position(|bytes| bytes == b"\r\n\r\n")?;
+    let head = String::from_utf8(answer[..end].to_vec()).ok()?;
+    Some((head.lines().next()?.to_owned(), answer[end + 4..].to_vec()))
+}
+
+// Behaviour: a daemon told to record from its start is recording before it opens its store, and one
+// that is not told to is not recording.
+#[test]
+fn a_daemon_records_its_allocations_from_its_start_only_when_told_to() {
+    let stopped = |arguments: &[&str]| {
+        let host = Host::new();
+        let mut daemon = host.command(arguments).spawn().expect("flotillad runs");
+        let socket = host.config().join("run/flotilla.sock");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let answer = loop {
+            if let Some(answer) = asked(&socket, "DELETE", "/v1/allocations/recording") {
+                break answer;
+            }
+            assert!(std::time::Instant::now() < deadline, "the daemon answers on its socket");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        daemon.kill().expect("the daemon is stopped");
+        daemon.wait().expect("the process");
+        let opened = std::fs::read_dir(host.state()).expect("the state directory").map(|entry| {
+            let metadata = entry.expect("an entry").metadata().expect("its metadata");
+            metadata.modified().expect("when it was written").duration_since(std::time::UNIX_EPOCH).expect("after 1970").as_nanos()
+        });
+        (answer, opened.min().expect("the daemon keeps state"))
+    };
+    let ((status, body), opened) = stopped(&["--record-allocations=4096"]);
+    assert_eq!(status, "HTTP/1.1 200 OK");
+    let profile = flotilla_tracing::pprof::Profile::from_file(&body).expect("a profile");
+    assert!((profile.time_nanos as u128) < opened, "recording since {}, and the first state was written at {opened}", profile.time_nanos);
+    assert_eq!(profile.period, 4096);
+    assert!(profile.totals().1 > 0, "the daemon holds some of what it allocated");
+    let ((status, _), _) = stopped(&[]);
+    assert_eq!(status, "HTTP/1.1 409 Conflict");
 }
