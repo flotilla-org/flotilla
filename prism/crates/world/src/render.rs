@@ -2266,6 +2266,22 @@ impl Renderer {
             let y = ((h - sh) / 2).saturating_sub(margin);
             [x, y, w - 2 * x, h - 2 * y]
         };
+        let coverage = if primary
+            && role == ViewRole::Primary
+            && output == [w, h]
+            && study.is_none()
+            && viewport.is_none()
+            && aperture.is_none()
+            && anchor.is_none()
+            && resolving == 0
+        {
+            self.composite
+                .as_ref()
+                .and_then(|slot| slot.region(w, h))
+                .unwrap_or(coverage)
+        } else {
+            coverage
+        };
         let key = Resolve::new(
             uniform,
             station,
@@ -2473,6 +2489,7 @@ impl Renderer {
                 ),
             };
             if step == Step::Develop
+                && role == ViewRole::Primary
                 && viewport.is_none()
                 && aperture.is_none()
                 && anchor.is_none()
