@@ -382,7 +382,12 @@ fn the_same_changes_give_the_same_answer(tc: TestCase) {
         let disputed = keeper.unsettled(&world.fleet).any(|unsettled| matches!(unsettled, Unsettled::Recovery { .. }));
         let mut changes = keeper.roster_changes(&world.fleet);
         let removed = changes.any(|(_, change, _)| matches!(&change.action, RosterAction::RemovePerson { person } if person == founder));
-        !(removed && disputed)
+        // Someone else's word on the founder's list can be that their lost device did remove them.
+        let mut changes = keeper.roster_changes(&world.fleet);
+        let vouched = changes.any(|(_, change, _)| {
+            matches!(&change.action, RosterAction::Settle { person, .. } if person == founder) && change.by.person != *founder
+        });
+        !(removed && (disputed || vouched))
             && !twice(&world, founder)
             && keeper.member(&world.fleet, founder).is_some_and(|member| !member.devices.is_empty())
     };
