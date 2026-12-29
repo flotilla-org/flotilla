@@ -173,6 +173,11 @@ pub struct Claim {
 }
 
 impl Claim {
+    /// The bytes it claims now.
+    pub fn bytes(&self) -> i64 {
+        self.bytes
+    }
+
     /// Claims `bytes` in place of what it claimed.
     pub fn set(&mut self, bytes: usize) {
         self.add(signed(bytes) - self.bytes);
@@ -516,6 +521,14 @@ macro_rules! counted_map {
 counted_map!(BTreeMap, Ord);
 counted_map!(HashMap, Eq + Hash);
 
+impl<K: Ord + HeapBytes, V: HeapBytes> Tree<K, V> {
+    /// Takes in many at once, into fuller nodes than one at a time would leave.
+    pub fn load(&mut self, mut entries: Vec<(K, V)>) {
+        let given = signed(contents(&entries));
+        self.bytes += given + grown(|| self.entries.append(&mut entries.drain(..).collect())).1;
+    }
+}
+
 impl<T: Ord + HeapBytes> TreeSet<T> {
     pub fn insert(&mut self, value: T) -> bool {
         let bytes = signed(value.heap_bytes());
@@ -524,6 +537,12 @@ impl<T: Ord + HeapBytes> TreeSet<T> {
             self.bytes += grown + bytes;
         }
         new
+    }
+
+    /// Takes in many at once, into fuller nodes than one at a time would leave.
+    pub fn load(&mut self, mut values: Vec<T>) {
+        let given = signed(contents(&values));
+        self.bytes += given + grown(|| self.entries.append(&mut values.drain(..).collect())).1;
     }
 
     pub fn remove<Q: Ord + ?Sized>(&mut self, value: &Q) -> bool

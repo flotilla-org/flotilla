@@ -6,6 +6,7 @@ description = "Message on the engine: admission, the inbox, consumer records, at
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 uuid = {workspace = true, features = ["v4"]}
 flotilla-address = {workspace = true}
 flotilla-engine-store = {workspace = true}

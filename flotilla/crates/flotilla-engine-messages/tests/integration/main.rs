@@ -1,3 +1,6 @@
+#[global_allocator]
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
+
 mod admission;
 mod attentions_contract;
 mod awaiting_bench;

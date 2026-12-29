@@ -285,3 +285,28 @@ async fn deciding_one_message_costs_the_same_however_many_are_held() {
     }
     assert_eq!(costs[0], costs[1]);
 }
+
+// Behaviour: what the table says it holds is what dropping it frees, loaded whole and kept up as
+// messages come and are archived.
+#[tokio::test(start_paused = true)]
+async fn the_table_claims_what_dropping_it_frees() {
+    let watched = Watched::start().await;
+    let live = || rigging_alloc::thread().expect("counters").sum().live_bytes();
+    let whole = |table: &InboxView| selections(table, &[], &[]);
+    for n in 0..300 {
+        watched.send(&format!("held-{n}"), &watched.receiver, OPERATOR).await;
+        if n % 50 == 49 {
+            read(&watched.table, whole(&watched.table), None, 0).await;
+        }
+    }
+    let loaded = opened(&watched.primitives);
+    read(&loaded, whole(&loaded), None, 0).await;
+    // The table holds the buffer its changes are told through until the last receiver goes.
+    drop(watched.changes);
+    for (table, what) in [(loaded, "loaded"), (watched.table, "kept up")] {
+        let (claimed, before) = (table.held_bytes(), live());
+        drop(table);
+        let freed = before - live();
+        assert!((claimed - freed).abs() * 10 <= freed, "{what}: claimed {claimed}, freed {freed}");
+    }
+}
