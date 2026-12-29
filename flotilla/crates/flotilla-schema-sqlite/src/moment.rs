@@ -7,10 +7,9 @@ use std::{
 };
 
 use flotilla_schema::{engine::DocumentSource, Cell, ChangeHeader, CreatedAt, Hash, Identity, IndexQuery, KindCode, RecordName, Rows};
-use imbl::OrdMap;
 
 use crate::{
-    engine_state::{Found, MemoryReading, MemoryState, Placed},
+    engine_state::{Found, MemoryReading, MemoryState, OrdMap, Placed},
     line::Core,
     record::ResourceId,
     store::{Read, View},

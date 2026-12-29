@@ -57,6 +57,7 @@ pub struct ConvoyEngine {
     namespace: String,
     clock: Arc<dyn flotilla_resources::Clock>,
     changes: tokio::sync::broadcast::Sender<String>,
+    _changes_held: rigging_alloc::held::Claim,
 }
 
 /// How many changed-convoy names a slow follower may fall behind by; a
@@ -72,7 +73,9 @@ impl ConvoyEngine {
         namespace: &str,
         clock: Arc<dyn flotilla_resources::Clock>,
     ) -> Self {
-        Self { convoys, forges, namespace: namespace.to_owned(), clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("convoy changes being told", || tokio::sync::broadcast::channel(CHANGES).0);
+        Self { convoys, forges, namespace: namespace.to_owned(), clock, changes, _changes_held }
     }
 
     /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role,

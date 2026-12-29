@@ -8,6 +8,7 @@
 //! (columns, labels, tab composition) are consumer config and never appear
 //! on the wire.
 
+use rigging_alloc::held::HeapBytes;
 use std::{
     collections::{BTreeMap, HashMap},
     fmt,
@@ -1457,16 +1458,19 @@ pub struct CrewMemberSummary {
 }
 
 /// An AgentSession's lifecycle and latest activity, as recorded at its home.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, flotilla_schema::Describe, HeapBytes)]
 pub struct AgentSessionReading {
     /// How the session ended; absent while it is live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[heap(skip)]
     pub ended: Option<AgentSessionEnd>,
     /// The latest activity recorded; absent until one is observed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[heap(skip)]
     pub activity: Option<AgentActivity>,
     /// When the recorded activity began: the record changes only when the activity does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[heap(skip)]
     pub activity_since: Option<Timestamp>,
     /// What reported it: a harness's native event, or `screen`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1477,6 +1481,7 @@ pub struct AgentSessionReading {
     pub stop_notice: Option<String>,
     /// When the limit the notice names resets, where the notice states it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[heap(skip)]
     pub stop_resets_at: Option<Timestamp>,
     /// Set by the reader: the session's home has not been heard from recently enough to trust
     /// the reading, so the agent is unobservable from here.

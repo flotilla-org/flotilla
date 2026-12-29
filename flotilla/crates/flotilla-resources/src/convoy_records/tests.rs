@@ -303,3 +303,30 @@ fn an_unread_note_reads_every_record_until_a_pass_notes_its_own() {
     memory.note_evidence_unread("c", "ChangeRequest", BTreeSet::new());
     assert_eq!(memory.reading("ChangeRequest", "cr-9"), ["c"], "an ended launch's notes are gone");
 }
+
+// Behaviour: what the notes, their changes and the evidence reads say they hold is what dropping
+// them frees, after launches were noted, noted again and forgotten.
+#[test]
+fn the_notes_claim_what_dropping_them_frees() {
+    let live = || rigging_alloc::thread().expect("counters").sum().live_bytes();
+    let memory = super::ConvoyMemory::default();
+    let launch = |n: usize| format!("convoy-{n:032x}#{}", 1000 + n);
+    for n in 0..900 {
+        memory.update(&launch(n % 300), |notes| {
+            let seat = notes.crew.entry("work".into()).or_default().entry(format!("coder-{}", n % 3)).or_default();
+            seat.stall_report = Some(format!("report {n} {}", "of what was tried ".repeat(8)));
+        });
+        let records = (0..n % 6).map(|at| format!("change-request-{:032x}", n + at)).collect();
+        memory.note_evidence(&launch(n % 300), "ChangeRequest", records);
+    }
+    for n in (0..300).step_by(4) {
+        memory.forget(&launch(n));
+        memory.drop_evidence(&launch(n));
+    }
+    let (claimed, before) = (memory.held.iter().map(|figure| figure.bytes()).sum::<i64>(), live());
+    let changes = memory.changes.clone();
+    drop(memory);
+    let freed = before - live();
+    drop(changes);
+    assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
+}

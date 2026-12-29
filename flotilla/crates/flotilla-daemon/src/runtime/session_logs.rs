@@ -22,6 +22,7 @@
 //! whose reason has a line a cause naming the crews it hits. It is raised as the shipper refuses
 //! or fails a log and withdrawn once every such crew is saved; no timer looks.
 
+use rigging_alloc::held::{Figure, HeapBytes, Tree};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
@@ -1096,25 +1097,46 @@ struct SessionLogs {
 }
 
 /// A stream in the table: shipping, or failed to open.
+#[derive(HeapBytes)]
 struct Listed {
     address: Address,
     harness: String,
     thread: String,
+    #[heap(with = progress_bytes)]
     progress: Result<watch::Receiver<Progress>, String>,
+}
+
+/// The channel holds the progress. An error the shipper puts there comes and goes unseen here, so
+/// it is not counted.
+fn progress_bytes(progress: &Result<watch::Receiver<Progress>, String>) -> usize {
+    match progress {
+        Ok(_) => size_of::<Progress>(),
+        Err(error) => error.heap_bytes(),
+    }
 }
 
 /// The streams this host ships, by session address and store, from its memory: a daemon
 /// restart starts it empty.
-#[derive(Default)]
 pub(super) struct SessionLogTable {
-    streams: Mutex<BTreeMap<(String, String), Listed>>,
+    streams: Mutex<Tree<(String, String), Listed>>,
     changes: watch::Sender<u64>,
+    held: Arc<Figure>,
+}
+
+impl Default for SessionLogTable {
+    fn default() -> Self {
+        Self { streams: Mutex::default(), changes: watch::Sender::default(), held: Figure::new("session logs") }
+    }
 }
 
 impl SessionLogTable {
     fn put(&self, crew: &Crew, store: &str, progress: Result<watch::Receiver<Progress>, String>) {
         let listed = Listed { address: crew.address.clone(), harness: crew.harness.clone(), thread: crew.thread.to_string(), progress };
-        self.streams.lock().unwrap_or_else(PoisonError::into_inner).insert((crew.address.to_string(), store.to_owned()), listed);
+        {
+            let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+            streams.insert((crew.address.to_string(), store.to_owned()), listed);
+            self.held.set(streams.heap_bytes(), streams.len());
+        }
         self.changes.send_modify(|changes| *changes += 1);
     }
 
@@ -1498,5 +1520,31 @@ impl SessionLogReader {
             }
         }
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    // Behaviour: a stream's row takes back what it gave when it is replaced, whatever the shipper
+    // reported through its progress meanwhile.
+    #[test]
+    fn a_row_replaced_after_an_error_counts_the_same() {
+        let (told, progress) = watch::channel(Progress::default());
+        let listed = |progress| Listed {
+            address: "convoy:one".parse().expect("an address"),
+            harness: "claude".into(),
+            thread: "a-thread".into(),
+            progress,
+        };
+        let key = || ("one".to_owned(), "store".to_owned());
+        let mut streams = Tree::default();
+        streams.insert(key(), listed(Ok(progress)));
+        let held = streams.heap_bytes();
+        told.send_modify(|progress| progress.error = Some("the store refused the chunk".repeat(20)));
+        let (_told_again, reopened) = watch::channel(Progress::default());
+        streams.insert(key(), listed(Ok(reopened)));
+        assert_eq!(streams.heap_bytes(), held);
     }
 }

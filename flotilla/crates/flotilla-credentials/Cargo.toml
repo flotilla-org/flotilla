@@ -10,6 +10,7 @@ aws-lc-provider = ["rigging-tls/aws-lc-provider"]
 skip-no-sandbox-tests = ["flotilla-store/skip-no-sandbox-tests"]
 
 [dependencies]
+rigging-alloc = {workspace = true, features = ["chrono"]}
 flotilla-environment = {workspace = true}
 flotilla-vcs = {workspace = true}
 flotilla-config = {workspace = true}

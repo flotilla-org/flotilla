@@ -6,6 +6,7 @@ description = "Convoy on the engine: its home, the old-shape convoy path, its re
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-engine-messages = {workspace = true}
 flotilla-engine-store = {workspace = true}
@@ -24,7 +25,6 @@ tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
 
 [dev-dependencies]
-rigging-alloc = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
 flotilla-messaging = {workspace = true}

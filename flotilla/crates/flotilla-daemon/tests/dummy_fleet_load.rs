@@ -59,7 +59,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
@@ -1094,9 +1094,29 @@ async fn watch_table(http: flotilla_daemon::server::MainHttp, table: String) {
     }
 }
 
-/// What a daemon holds once it has started over a filled store and settled: each stack whose
-/// blocks are still held, with its bytes and blocks. Fill `FLOTILLA_LOAD_DIR` with `load_baseline`
-/// first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
+/// Prints what each part says it holds, what of the rest no part claims, and what one reading of
+/// that costs. The recording's own tables are a part, and no part of the daemon.
+#[cfg(unix)]
+fn said_to_be_held() {
+    const READINGS: u32 = 1_000;
+    let (began, before) = (Instant::now(), rigging_alloc::thread().expect("counted").sum());
+    (0..READINGS).for_each(|_| drop(rigging_alloc::held::report()));
+    let (took, made) = (began.elapsed() / READINGS, rigging_alloc::thread().expect("counted").sum().since(&before));
+    let report = flotilla_tracing::held::report();
+    print!("{}", flotilla_cli::frontend::memory::listing(&report));
+    let recording = report.parts.iter().find(|part| part.part == rigging_alloc::sampling::PART).map_or(0, |part| part.bytes);
+    let (held, unclaimed) = (report.total.expect("counted") - recording, report.unclaimed.expect("counted"));
+    println!("without the recording: {held} bytes, {unclaimed} unclaimed, {:.1}%", 100.0 * unclaimed as f64 / held as f64);
+    println!(
+        "one reading: {took:?}, {} allocations, {} bytes",
+        made.allocations / u64::from(READINGS),
+        made.allocated_bytes / u64::from(READINGS)
+    );
+}
+
+/// What a daemon holds once it has started over a filled store and settled: what its parts say
+/// (`flotilla memory`), and each stack whose blocks are still held, with its bytes and blocks. Fill
+/// `FLOTILLA_LOAD_DIR` with `load_baseline` first. `FLOTILLA_LOAD_HELD_SECS` is how long it settles, `FLOTILLA_LOAD_REPORT` the file written,
 /// `FLOTILLA_LOAD_WATCH` a table a client watches meanwhile.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
@@ -1121,6 +1141,7 @@ async fn held_at_rest() {
     }
     let live = rigging_alloc::process().sum();
     println!("before the fleet: {before}\ncounted: {live:?}");
+    said_to_be_held();
     let mut profile = flotilla_tracing::pprof::stop(nanos()).expect("the recording");
     flotilla_cli::frontend::allocations::name_calls(&mut profile, None).expect("this program's symbols");
     let functions: HashMap<u64, &str> = profile.function.iter().map(|function| (function.id, profile.string(function.name))).collect();

@@ -113,6 +113,11 @@ impl Exposition {
             "flotilla_process_allocated_bytes_total" => "Bytes this daemon has allocated.",
             "flotilla_process_allocations_total" => "Allocations this daemon has made.",
             "flotilla_allocating_now_bytes" => "Bytes allocated in operations running now that no operation is given yet.",
+            "flotilla_held_bytes" => {
+                "Bytes each part of this daemon holds in memory now; `unclaimed` is what the process holds less the rest, so all of \
+                 them add up to it."
+            }
+            "flotilla_held_items" => "How many of its own things each part of this daemon holds in memory now.",
             _ => "Daemon load instrumentation; counters are cumulative and peaks are high-water marks since startup.",
         };
         self.families.entry(self.current.clone()).or_insert_with(|| format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
@@ -151,6 +156,17 @@ impl Exposition {
         self.number("flotilla_allocating_now_bytes", "gauge", "", report.running.bytes);
         self.number("flotilla_process_allocated_bytes_total", "counter", "", report.total.bytes);
         self.number("flotilla_process_allocations_total", "counter", "", report.total.allocations);
+    }
+    fn held(&mut self, report: &flotilla_tracing::held::Report) {
+        for part in &report.parts {
+            self.number("flotilla_held_bytes", "gauge", &format!(",part=\"{}\"", escaped(&part.part)), part.bytes);
+        }
+        if let Some(bytes) = report.unclaimed {
+            self.number("flotilla_held_bytes", "gauge", ",part=\"unclaimed\"", bytes);
+        }
+        for (part, items) in report.parts.iter().map(|part| (&part.part, part.items)) {
+            self.number("flotilla_held_items", "gauge", &format!(",part=\"{}\"", escaped(part)), items);
+        }
     }
     /// One caller's engine reads, by kind: callers are controller kinds and fixed task names.
     fn reads(&mut self, caller: &str, reads: &ReadCounts) {
@@ -202,6 +218,7 @@ fn render(
         }
     }
     out.allocations(&flotilla_tracing::allocations::report());
+    out.held(&flotilla_tracing::held::report());
     if let Some(sync) = &local.blob_sync {
         out.number("flotilla_blob_sync_pending", "gauge", "", sync.pending_count);
         out.number("flotilla_blob_sync_failing", "gauge", "", u8::from(sync.last_error.is_some()));
@@ -620,6 +637,29 @@ mod tests {
         assert_eq!(sum("flotilla_allocated_bytes_total") + sum("flotilla_allocating_now_bytes"), 1_000);
         assert!(text.contains("flotilla_allocated_bytes_total{host=\"here\",operation=\"outside any span\"} 60"), "{text}");
         assert!(text.contains("flotilla_operation_runs_total{host=\"here\",operation=\"views.load\"} 3"), "{text}");
+    }
+
+    // Behaviour: each part has a line, and what they claim above the total shows as a negative
+    // `unclaimed`, which has no line of items.
+    #[test]
+    fn held_lines_add_up_to_what_the_process_holds() {
+        use flotilla_tracing::held::{Part, Report};
+        let part = |part: &str, bytes, items| Part { part: part.into(), bytes, items };
+        let mut out = Exposition { current: String::new(), host: "here".into(), families: Default::default() };
+        let parts = vec![part("convoy records", 900, 3), part("trees", 200, 0)];
+        out.held(&Report { parts, total: Some(1_000), unclaimed: Some(-100) });
+        let text = out.finish();
+        let lines: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(
+            lines,
+            [
+                "flotilla_held_bytes{host=\"here\",part=\"convoy records\"} 900",
+                "flotilla_held_bytes{host=\"here\",part=\"trees\"} 200",
+                "flotilla_held_bytes{host=\"here\",part=\"unclaimed\"} -100",
+                "flotilla_held_items{host=\"here\",part=\"convoy records\"} 3",
+                "flotilla_held_items{host=\"here\",part=\"trees\"} 0",
+            ]
+        );
     }
 
     /// A fleet tier that refuses every request.

@@ -116,3 +116,22 @@ fn the_memory_of_answers_past_use_is_returned_at_the_next_read() {
     assert!(all.live_bytes() > (ISSUES * BODY) as i64, "the answers are held while they are fresh");
     assert!(held < 4 * BODY as i64, "{held} bytes held for one usable answer of {BODY}");
 }
+
+// Behaviour: what the answers say they hold is what dropping them frees.
+#[test]
+fn the_answers_claim_what_dropping_them_frees() {
+    let (reads, _, _engine) = clocked_reads();
+    let source = source();
+    run(async {
+        for id in 0..200 {
+            let request = ForgeReadRequest::Issue { id: id.to_string() };
+            reads.read(&source, request, move || async move { Ok(issue(id)) }).await.expect("read");
+        }
+        let page = IssueResultPage { items: (0..100).map(issue).collect(), total: None, has_more: false };
+        reads.read(&source, page_request(), || async { Ok(page) }).await.expect("a page");
+    });
+    let claimed = reads.held_bytes();
+    let ((), counts) = counted(|| drop(reads));
+    let freed = -counts.live_bytes();
+    assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
+}

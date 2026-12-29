@@ -34,6 +34,8 @@ pub mod view_address;
 
 use std::fmt;
 
+use rigging_alloc::held::HeapBytes;
+
 pub use environment::{
     EnvironmentExitCause, EnvironmentId, EnvironmentInfo, EnvironmentKind, EnvironmentMemoryLimits, EnvironmentRuntimeObservation,
     EnvironmentSpec, EnvironmentStatus, EnvironmentTermination, ImageId, ImageSource,
@@ -61,7 +63,7 @@ pub use view_address::ViewAddress;
 /// This names a home: the key for routing commands, replay cursors, and event
 /// attribution. `HostName` remains only for display metadata and
 /// legacy execution/path contexts that are not a home's identity.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, HeapBytes)]
 #[serde(transparent)]
 pub struct NodeId(String);
 

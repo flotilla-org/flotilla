@@ -9,6 +9,7 @@
 
 use std::{cmp::Ordering, fmt};
 
+use rigging_alloc::held::HeapBytes;
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::{
@@ -19,7 +20,7 @@ use crate::{
 /// A stored code: short text, held inline so it is `Copy` and decodes without allocating. Unused
 /// bytes are zero, so the derived equality and hash are the text's, and a code constant can be a
 /// match pattern.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, HeapBytes)]
 pub struct Code {
     len: u8,
     bytes: [u8; Code::MAX],

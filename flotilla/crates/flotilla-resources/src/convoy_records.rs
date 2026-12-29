@@ -11,6 +11,7 @@
 //! starts again from observation. Readers at other homes see none of it.
 
 use crate::lifecycle_reads::RecordChange;
+use rigging_alloc::held::{Figure, HeapBytes, Tree, TreeSet};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -209,7 +210,7 @@ pub struct WorkFacts {
 }
 
 /// What the convoy's home observes of one crew member, in memory.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, HeapBytes)]
 pub struct CrewNotes {
     pub task_assigned: bool,
     pub pending_follow_up: Option<flotilla_protocol::ResourceRef>,
@@ -222,7 +223,7 @@ pub struct CrewNotes {
 
 /// What the convoy's home observes of one launch, in memory (owner's ruling: local observations
 /// stay local, #3108). Traced where each changes; empty after a restart.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, HeapBytes)]
 pub struct ConvoyNotes {
     pub attention: Option<ConvoyAttention>,
     /// Turn delivery's failures and episodes, by source.
@@ -801,8 +802,9 @@ pub trait ConvoyRecords: Send + Sync {
 /// This home's notes on its launches, in memory.
 #[derive(Debug)]
 pub struct ConvoyMemory {
-    notes: Mutex<BTreeMap<String, ConvoyNotes>>,
+    notes: Mutex<Tree<String, ConvoyNotes>>,
     changes: tokio::sync::broadcast::Sender<String>,
+    _changes_held: rigging_alloc::held::Claim,
     /// Which launches' notes changed, and how many times, since this home started: told and
     /// counted together.
     changed: Mutex<crate::engine_records::UnloggedJournal>,
@@ -811,30 +813,36 @@ pub struct ConvoyMemory {
     /// The evidence records each launch's last pass read: a change of one wakes only the
     /// launches that read it. Kept apart from the notes, which readers see.
     evidence: Mutex<EvidenceReads>,
+    /// What `notes`, `changed` and `evidence` hold, one figure each.
+    held: [Arc<Figure>; 3],
 }
 
 impl Default for ConvoyMemory {
     fn default() -> Self {
+        let (changes, _changes_held) =
+            rigging_alloc::held::made("convoy note changes being told", || tokio::sync::broadcast::channel(256).0);
         Self {
             notes: Mutex::default(),
-            changes: tokio::sync::broadcast::channel(256).0,
+            changes,
+            _changes_held,
             changed: Mutex::default(),
             unreadable: AtomicU64::new(0),
             evidence: Mutex::default(),
+            held: ["convoy notes", "convoy note changes", "convoy evidence reads"].map(Figure::new),
         }
     }
 }
 
 /// Which records each launch's last pass read, by kind and record name, both ways round: the
 /// evidence its promises are observed from and the hosts it waits on for capacity.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, HeapBytes)]
 struct EvidenceReads {
     /// What each launch's last completed pass noted; an empty set is a pass that read none.
-    by_launch: BTreeMap<(String, &'static str), BTreeSet<String>>,
-    by_record: BTreeMap<(&'static str, String), BTreeSet<String>>,
+    by_launch: Tree<(String, &'static str), BTreeSet<String>>,
+    by_record: Tree<(&'static str, String), TreeSet<String>>,
     /// The launches reading every record of a kind: no pass of theirs has noted what it reads,
     /// so any change of the kind wakes them. Each holds the names noted before its first read.
-    every: BTreeMap<(String, &'static str), BTreeSet<String>>,
+    every: Tree<(String, &'static str), BTreeSet<String>>,
 }
 
 impl EvidenceReads {
@@ -843,15 +851,16 @@ impl EvidenceReads {
         let before = self.by_launch.remove(&(name.to_owned(), kind)).unwrap_or_default();
         for record in before.difference(&records) {
             let key = (kind, record.clone());
-            if let Some(launches) = self.by_record.get_mut(&key) {
+            let left = self.by_record.change(&key, |launches| {
                 launches.remove(name);
-                if launches.is_empty() {
-                    self.by_record.remove(&key);
-                }
+                launches.len()
+            });
+            if left == Some(0) {
+                self.by_record.remove(&key);
             }
         }
         for record in records.difference(&before) {
-            self.by_record.entry((kind, record.clone())).or_default().insert(name.to_owned());
+            self.by_record.change_or_new((kind, record.clone()), |launches| launches.insert(name.to_owned()));
         }
         self.by_launch.insert((name.to_owned(), kind), records);
     }
@@ -897,6 +906,7 @@ impl ConvoyMemory {
         // No follower is no reason to fail: one may subscribe later.
         drop(self.changes.send(name.to_owned()));
         changed.record([name.to_owned()]);
+        self.held[1].set(changed.heap_bytes(), changed.len());
     }
 
     /// The launches with a crew member's follow-up pending, read from the notes alone.
@@ -918,16 +928,19 @@ impl ConvoyMemory {
     /// is traced, as the only record of it.
     pub fn update<T>(&self, name: &str, change: impl FnOnce(&mut ConvoyNotes) -> T) -> (T, bool) {
         let mut held = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
-        let notes = held.entry(name.to_owned()).or_default();
-        let before = notes.clone();
-        let output = change(notes);
-        let changed = *notes != before;
-        if changed {
-            tracing::info!(convoy = %name, notes = ?notes, "convoy notes changed");
-        }
-        if *notes == ConvoyNotes::default() {
+        let (output, changed, empty) = held.change_or_new(name.to_owned(), |notes| {
+            let before = notes.clone();
+            let output = change(notes);
+            let changed = *notes != before;
+            if changed {
+                tracing::info!(convoy = %name, notes = ?notes, "convoy notes changed");
+            }
+            (output, changed, *notes == ConvoyNotes::default())
+        });
+        if empty {
             held.remove(name);
         }
+        self.held[0].set(held.heap_bytes(), held.len());
         drop(held);
         if changed {
             self.noted(name);
@@ -952,7 +965,9 @@ impl ConvoyMemory {
     /// capacity wait notes its Hosts by every reference a change may name them by: placement's,
     /// the canonical id and the display name.
     pub fn note_evidence(&self, name: &str, kind: &'static str, records: BTreeSet<String>) {
-        self.evidence.lock().unwrap_or_else(PoisonError::into_inner).replace(name, kind, records);
+        let mut held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
+        held.replace(name, kind, records);
+        self.reckon_evidence(&held);
     }
 
     /// Notes, before a pass's first read that may fail, the `kind` records it names without
@@ -962,14 +977,16 @@ impl ConvoyMemory {
     pub fn note_evidence_unread(&self, name: &str, kind: &'static str, records: BTreeSet<String>) {
         let mut held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
         let EvidenceReads { by_launch, by_record, every } = &mut *held;
-        let Some(noted) = by_launch.get_mut(&(name.to_owned(), kind)) else {
-            every.insert((name.to_owned(), kind), records);
-            return;
-        };
-        for record in records {
-            by_record.entry((kind, record.clone())).or_default().insert(name.to_owned());
-            noted.insert(record);
+        let key = (name.to_owned(), kind);
+        if by_launch.contains_key(&key) {
+            for record in &records {
+                by_record.change_or_new((kind, record.clone()), |launches| launches.insert(name.to_owned()));
+            }
+            by_launch.change(&key, |noted| noted.extend(records));
+        } else {
+            every.insert(key, records);
         }
+        self.reckon_evidence(&held);
     }
 
     /// Ends a pass that completed without noting its `kind` reads: a launch still reading every
@@ -978,7 +995,12 @@ impl ConvoyMemory {
         let mut held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(records) = held.every.remove(&(name.to_owned(), kind)) {
             held.replace(name, kind, records);
+            self.reckon_evidence(&held);
         }
+    }
+
+    fn reckon_evidence(&self, held: &EvidenceReads) {
+        self.held[2].set(held.heap_bytes(), held.by_launch.len() + held.every.len());
     }
 
     /// Drops what launch `name` reads, once it has ended and reads nothing.
@@ -989,13 +1011,14 @@ impl ConvoyMemory {
             held.replace(name, kind, BTreeSet::new());
             held.by_launch.remove(&(name.to_owned(), kind));
         }
+        self.reckon_evidence(&held);
     }
 
     /// The launches whose last pass read the `kind` record `record`, and those reading every
     /// `kind` record.
     pub fn reading(&self, kind: &'static str, record: &str) -> Vec<String> {
         let held = self.evidence.lock().unwrap_or_else(PoisonError::into_inner);
-        let named = held.by_record.get(&(kind, record.to_owned())).into_iter().flatten();
+        let named = held.by_record.get(&(kind, record.to_owned())).into_iter().flat_map(|launches| launches.iter());
         let every = held.every.keys().filter(|(_, read)| *read == kind).map(|(name, _)| name);
         named.chain(every).cloned().collect::<BTreeSet<_>>().into_iter().collect()
     }
@@ -1010,7 +1033,13 @@ impl ConvoyMemory {
 
     /// Drops the notes on launch `name`, once it has ended and its home no longer judges it.
     pub fn forget(&self, name: &str) {
-        if self.notes.lock().unwrap_or_else(PoisonError::into_inner).remove(name).is_some() {
+        let forgotten = {
+            let mut held = self.notes.lock().unwrap_or_else(PoisonError::into_inner);
+            let forgotten = held.remove(name).is_some();
+            self.held[0].set(held.heap_bytes(), held.len());
+            forgotten
+        };
+        if forgotten {
             self.noted(name);
         }
     }

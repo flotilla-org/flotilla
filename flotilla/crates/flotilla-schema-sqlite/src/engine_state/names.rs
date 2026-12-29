@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use flotilla_schema::KindCode;
-use imbl::OrdMap;
-
 use flotilla_schema::RecordName as Named;
+
+use super::memory::OrdMap;
 
 type ByName<V> = OrdMap<Arc<str>, V>;
 

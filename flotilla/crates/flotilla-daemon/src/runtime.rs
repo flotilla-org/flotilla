@@ -356,6 +356,7 @@ impl DaemonRuntime {
             Arc::clone(&daemon.discovery_runtime().http),
             config.state_dir().as_path().to_path_buf(),
         ));
+        rigging_alloc::held::register(&credential_store);
         // `flotilla-work` sources mint on this host's relay install; without `[relay]` they are not held here.
         if let Some(relay) = &relay {
             credential_store.set_flotilla_work(relay.clone());

@@ -9,11 +9,10 @@ use flotilla_schema::{
     reads::{self, ReadShape},
     Cell, CreatedAt, EqCells, Hash, KindCode, ReadError, RecordName, Rows,
 };
-use imbl::OrdSet;
 
 use super::{
     flat::FlatRow,
-    memory::{Before, Found, IndexRow, MemoryState, Placed},
+    memory::{Before, Found, IndexRow, IndexRows, MemoryState, Placed},
     seek::{first_from, last_within},
 };
 use crate::{index::IndexKey, record::ResourceId};
@@ -276,7 +275,7 @@ impl EngineRead for MemoryReading<'_> {
 
 /// The ids of the rows of index `at` under `eq`, in key order, or from the last when `down`.
 struct IndexWalk<'s> {
-    rows: Option<&'s OrdSet<IndexRow>>,
+    rows: Option<&'s IndexRows>,
     at: usize,
     eq: EqCells<'s>,
     down: bool,

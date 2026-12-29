@@ -22,6 +22,7 @@ use flotilla_resources::{
     Repository, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
+use rigging_alloc::held::{nodes, Claim, Figure, HeapBytes};
 use tokio::sync::Mutex;
 
 pub const OWNER_LOCAL_INCREMENTAL_READ_ERROR: &str = "incremental forge reads are owner-local";
@@ -34,7 +35,7 @@ const READ_FRESHNESS: Duration = Duration::seconds(60);
 const LOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// One forge read, keyed with its source.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 pub enum ForgeReadRequest {
     Query { params: IssueQuery, page: u32, count: usize },
     Issue { id: String },
@@ -46,12 +47,13 @@ pub enum ForgeReadRequest {
 }
 
 /// What one held answer is the answer to.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(PartialEq, Eq, PartialOrd, Ord, HeapBytes)]
 struct ReadKey {
     credential: Option<String>,
     source: IssueSource,
     request: ForgeReadRequest,
     /// The type the caller asked for, which the held answer has.
+    #[heap(skip)]
     answer: TypeId,
 }
 
@@ -59,10 +61,20 @@ struct ReadKey {
 /// others of the same request wait for its answer.
 type ReadSlot = Arc<Mutex<Option<HeldRead>>>;
 
+fn answer_bytes<T: HeapBytes>(answer: &Result<Arc<T>, ObservationError>) -> usize {
+    match answer {
+        Ok(answer) => answer.heap_bytes(),
+        Err(ObservationError::Failed(detail) | ObservationError::NotFound(detail)) => detail.heap_bytes(),
+        Err(ObservationError::RateLimited { budget, detail, .. }) => budget.heap_bytes() + detail.heap_bytes(),
+    }
+}
+
 /// This host's latest completed read of one request.
 struct HeldRead {
     usable_until: DateTime<Utc>,
     result: Result<Arc<dyn Any + Send + Sync>, ObservationError>,
+    /// What the answer and its key hold.
+    _held: Claim,
 }
 
 fn canonical_source(source: &IssueSource) -> IssueSource {
@@ -311,11 +323,18 @@ pub struct ForgeReads {
     /// answers, refusals and limits are never another's.
     pub credential: Option<String>,
     reads: Arc<Mutex<BTreeMap<ReadKey, ReadSlot>>>,
+    /// What the answers hold, and the map of them.
+    held: [Arc<Figure>; 2],
     clock: Arc<dyn Clock>,
 }
 impl ForgeReads {
     pub fn new(ownership: SourceOwnership, namespace: String) -> Self {
-        Self { ownership, namespace, credential: None, reads: Default::default(), clock: Arc::new(SystemClock) }
+        let held = [Figure::new("forge answers"), Figure::new("forge answers")];
+        Self { ownership, namespace, credential: None, reads: Default::default(), held, clock: Arc::new(SystemClock) }
+    }
+    /// The bytes it says it holds.
+    pub fn held_bytes(&self) -> i64 {
+        self.held.iter().map(|figure| figure.bytes()).sum()
     }
     pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
@@ -323,7 +342,7 @@ impl ForgeReads {
     }
     pub async fn read<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, String>
     where
-        T: Send + Sync + 'static,
+        T: HeapBytes + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, String>> + Send,
     {
@@ -332,7 +351,7 @@ impl ForgeReads {
     /// The answer to `request`, shared with every other read it is given to.
     pub async fn read_typed<T, F, Fut>(&self, source: &IssueSource, request: ForgeReadRequest, load: F) -> Result<Arc<T>, ObservationError>
     where
-        T: Send + Sync + 'static,
+        T: HeapBytes + Send + Sync + 'static,
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = Result<T, ObservationError>> + Send,
     {
@@ -349,7 +368,9 @@ impl ForgeReads {
             }
             return result.map(Arc::new);
         }
-        let slot = self.slot(ReadKey { credential: self.credential.clone(), source, request, answer: TypeId::of::<T>() }).await;
+        let key = ReadKey { credential: self.credential.clone(), source, request, answer: TypeId::of::<T>() };
+        let key_bytes = key.heap_bytes();
+        let slot = self.slot(key).await;
         let mut held = slot.lock().await;
         if let Some(read) = held.as_ref().filter(|read| read.usable_until > self.clock.now()) {
             return read.result.clone().map(|answer| answer.downcast().expect("a slot holds the type its key names"));
@@ -363,8 +384,10 @@ impl ForgeReads {
             Ok(_) => Some(self.clock.now() + READ_FRESHNESS),
             Err(error) => error.retry_at(),
         };
-        *held = usable_until
-            .map(|usable_until| HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>) });
+        *held = usable_until.map(|usable_until| {
+            let _held = self.held[0].claim(key_bytes + answer_bytes(&result), 1);
+            HeldRead { usable_until, result: result.clone().map(|answer| answer as Arc<dyn Any + Send + Sync>), _held }
+        });
         result
     }
     /// The slot of `key`, once every slot whose answer can no longer be used is dropped.
@@ -373,7 +396,11 @@ impl ForgeReads {
         let now = self.clock.now();
         // A slot is shared only under this lock, so one held here alone has no read in flight.
         reads.retain(|_, slot| Arc::get_mut(slot).is_none_or(|slot| slot.get_mut().as_ref().is_some_and(|read| read.usable_until > now)));
-        reads.entry(key).or_default().clone()
+        let slot = reads.entry(key).or_default().clone();
+        // The two counts of references, and the slot.
+        let slots = reads.len() * size_of::<(usize, usize, Mutex<Option<HeldRead>>)>();
+        self.held[1].set(nodes::<ReadKey, ReadSlot>(reads.len()) + slots, 0);
+        slot
     }
 }
 

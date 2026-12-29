@@ -6,10 +6,11 @@
 //! retirement deletes none of them. A blob whose last reference goes is collected once its grace
 //! has passed. Nothing is listed again to find them.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::{collections::HashSet, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use flotilla_resources::{Artifact, ReadResourceObject, ReadWatchEvent, ResourceProvenance};
+use rigging_alloc::held::{Figure, HeapBytes, Table, TreeSet};
 
 use crate::blobs::BlobDigest;
 
@@ -17,6 +18,7 @@ use crate::blobs::BlobDigest;
 type Key = (String, Option<String>);
 
 /// What retention reads of one artifact.
+#[derive(HeapBytes)]
 struct Entry {
     /// The blob it references.
     digest: BlobDigest,
@@ -27,14 +29,15 @@ struct Entry {
 /// Every home's artifacts as retention reads them.
 pub(crate) struct Retention {
     grace: chrono::Duration,
-    artifacts: HashMap<Key, Entry>,
+    artifacts: Table<Key, Entry>,
     /// This home's unpinned artifacts, by when they expire.
-    expiry: BTreeSet<(DateTime<Utc>, String)>,
+    expiry: TreeSet<(DateTime<Utc>, String)>,
     /// How many artifacts reference each blob.
-    references: HashMap<BlobDigest, usize>,
+    references: Table<BlobDigest, usize>,
     /// The blobs no artifact references any more, by when they may be collected.
-    unreferenced: BTreeSet<(DateTime<Utc>, String)>,
-    collectable: HashMap<BlobDigest, DateTime<Utc>>,
+    unreferenced: TreeSet<(DateTime<Utc>, String)>,
+    collectable: Table<BlobDigest, DateTime<Utc>>,
+    figure: Arc<Figure>,
 }
 
 impl Retention {
@@ -42,11 +45,12 @@ impl Retention {
     pub(crate) fn new(grace: std::time::Duration) -> Self {
         Self {
             grace: chrono::Duration::from_std(grace).unwrap_or(chrono::Duration::MAX),
-            artifacts: HashMap::new(),
-            expiry: BTreeSet::new(),
-            references: HashMap::new(),
-            unreferenced: BTreeSet::new(),
-            collectable: HashMap::new(),
+            artifacts: Table::default(),
+            expiry: TreeSet::default(),
+            references: Table::default(),
+            unreferenced: TreeSet::default(),
+            collectable: Table::default(),
+            figure: Figure::new("artifact retention"),
         }
     }
 
@@ -56,6 +60,13 @@ impl Retention {
             ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) => self.insert(item, now),
             ReadWatchEvent::Deleted { tombstone, provenance } => self.remove(&key(&tombstone.name, &provenance), now),
         }
+        self.reckon();
+    }
+
+    /// Says what is held now.
+    fn reckon(&self) {
+        let blobs = self.references.heap_bytes() + self.unreferenced.heap_bytes() + self.collectable.heap_bytes();
+        self.figure.set(self.artifacts.heap_bytes() + self.expiry.heap_bytes() + blobs, self.artifacts.len());
     }
 
     fn insert(&mut self, item: ReadResourceObject<Artifact>, now: DateTime<Utc>) {
@@ -65,7 +76,9 @@ impl Retention {
         // Every artifact names a blob: a put and the import both refuse one that does not.
         let Ok(digest) = BlobDigest::parse(&spec.digest) else { return };
         let local = key.1.is_none() && !spec.pinned;
-        *self.references.entry(digest.clone()).or_default() += 1;
+        if self.references.change(&digest, |count| *count += 1).is_none() {
+            self.references.insert(digest.clone(), 1);
+        }
         if let Some(at) = self.collectable.remove(&digest) {
             self.unreferenced.remove(&(at, digest.as_str().to_owned()));
         }
@@ -81,9 +94,11 @@ impl Retention {
         if let Some(expires_at) = entry.expires_at {
             self.expiry.remove(&(expires_at, key.0.clone()));
         }
-        let Some(count) = self.references.get_mut(&entry.digest) else { return };
-        *count -= 1;
-        if *count == 0 {
+        let count = self.references.change(&entry.digest, |count| {
+            *count -= 1;
+            *count
+        });
+        if count == Some(0) {
             self.references.remove(&entry.digest);
             self.defer(&entry.digest, now + self.grace);
         }
@@ -92,6 +107,7 @@ impl Retention {
     /// This home's artifact `name`, deleted at `now`.
     pub(crate) fn deleted(&mut self, name: &str, now: DateTime<Utc>) {
         self.remove(&(name.to_owned(), None), now);
+        self.reckon();
     }
 
     /// `digest` was put at `now` for an artifact whose write then failed: unless an artifact
@@ -116,6 +132,7 @@ impl Retention {
     pub(crate) fn collected(&mut self, digest: &BlobDigest) {
         if let Some(at) = self.collectable.remove(digest) {
             self.unreferenced.remove(&(at, digest.as_str().to_owned()));
+            self.reckon();
         }
     }
 
@@ -124,6 +141,7 @@ impl Retention {
         self.collected(digest);
         self.unreferenced.insert((at, digest.as_str().to_owned()));
         self.collectable.insert(digest.clone(), at);
+        self.reckon();
     }
 
     /// The blobs some artifact references.
@@ -213,5 +231,25 @@ mod tests {
 
         retention.apply(ReadWatchEvent::Added(artifact("again", digest.as_str(), ResourceProvenance::Local)), now);
         assert!(retention.collectable(now + grace).is_empty(), "referenced again");
+    }
+
+    // Behaviour: what retention says it holds is what dropping it frees, after artifacts came and went.
+    #[test]
+    fn retention_claims_what_dropping_it_frees() {
+        let live = || rigging_alloc::thread().expect("counters").sum().live_bytes();
+        let now = epoch();
+        let mut retention = Retention::new(std::time::Duration::from_secs(3600));
+        let figure = Arc::clone(&retention.figure);
+        let digest = |n: u32| flotilla_resources::artifact::blob_digest_of(&n.to_le_bytes());
+        for n in 0..900 {
+            let name = &digest(n)[7..];
+            retention.apply(ReadWatchEvent::Added(artifact(name, &digest(n / 2), ResourceProvenance::Local)), now);
+        }
+        (0..900).step_by(3).for_each(|n| retention.deleted(&digest(n)[7..], now));
+        (0..300).step_by(3).for_each(|n| retention.deleted(&digest(n + 1)[7..], now));
+        let (claimed, before) = (figure.bytes(), live());
+        drop(retention);
+        let freed = before - live();
+        assert!((claimed - freed).abs() * 10 <= freed, "claimed {claimed}, freed {freed}");
     }
 }

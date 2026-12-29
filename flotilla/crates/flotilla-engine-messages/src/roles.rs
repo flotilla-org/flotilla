@@ -1,6 +1,7 @@
 //! Fleet roles use the fleet identity, independently of its charter Project.
 //! Handler bindings can change without changing a role address.
 
+use rigging_alloc::held::HeapBytes;
 use std::collections::BTreeMap;
 
 use flotilla_address::{Address, Kind};
@@ -92,7 +93,7 @@ pub const PERSON_ROLES: [FleetRole; 1] = [OPERATOR];
 /// The fleet roles of one fleet. The defaults can be replaced
 /// or extended ([`FleetRoles::declare`]); a sender keeps sending as the same
 /// role whichever handler is later bound to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, HeapBytes)]
 pub struct FleetRoles {
     fleet: Address,
     purposes: BTreeMap<String, String>,

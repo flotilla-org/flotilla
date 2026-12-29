@@ -175,6 +175,12 @@ impl Address {
         &self.text
     }
 
+    /// The bytes it has on the heap, spare room included.
+    pub fn heap_bytes(&self) -> usize {
+        let values = self.values.capacity() * size_of::<String>() + self.values.iter().map(String::capacity).sum::<usize>();
+        self.text.capacity() + values + self.about.as_ref().map_or(0, String::capacity)
+    }
+
     /// The address one segment up, or `None` at a root. A qualifier goes with the segment it
     /// qualifies.
     pub fn parent(&self) -> Option<Self> {

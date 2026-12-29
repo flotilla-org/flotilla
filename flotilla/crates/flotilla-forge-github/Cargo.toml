@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+rigging-alloc = {workspace = true, features = ["chrono", "serde_json"]}
 flotilla-discovery-api = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
 flotilla-protocol = {workspace = true}
