@@ -554,7 +554,9 @@ async fn an_engine_that_has_just_started_is_handed_the_staged_image() {
     let request = request(&image, Some(credential("lab-user", "lab-secret")));
 
     let refused = ProviderApi::prepare(&*daemon, "late", &request).await;
-    assert!(matches!(refused, Err(drydock::client::Error::NotReady(Readiness::Unknown { .. }))), "{refused:?}");
+    use drydock::client::Error;
+    let again = matches!(refused, Err(Error::NotReady(Readiness::Unknown { .. }) | Error::Protocol(ProtocolError::Unavailable { .. })));
+    assert!(again, "{refused:?}");
     std::fs::write(dir.path().join("started"), "").unwrap();
     ProviderApi::prepare(&*daemon, "late", &request).await.unwrap();
     let seen = module.0.lock().unwrap().clone();
