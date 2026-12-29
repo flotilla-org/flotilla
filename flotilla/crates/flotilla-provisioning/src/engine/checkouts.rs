@@ -33,12 +33,13 @@ use flotilla_schema::{read::EngineRead, ChangeItem, Identity, Kind, NewChange, R
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyLabel, ConvoySpec},
-        lifecycle::{LifecycleLabel, LifecycleState},
+        lifecycle::LifecycleState,
     },
     Resource,
 };
 
 use super::{
+    checkout_actuator,
     launch_log::StagedFacts,
     reads::{indexed, keyed, latest, scan, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
@@ -219,14 +220,8 @@ fn inspection_of(integration: &CheckoutIntegration) -> Inspection {
 /// The launches of `repository`'s checkouts that have not ended, across homes: only they are read
 /// whole.
 fn live_of(read: &Reading, repository: &RepositoryKey) -> Result<Vec<View<CheckoutKind>>, ReadError> {
-    let mut live = Vec::new();
-    for launch in read.in_place().walk(CheckoutRequest::by_repository(repository.to_string().as_str()))? {
-        let launch = launch?;
-        if !matches!(launch.get(CheckoutKind::STATE)?, LifecycleLabel::Gone | LifecycleLabel::GaveUp) {
-            live.extend(keyed(read, launch.name(), launch.home())?);
-        }
-    }
-    Ok(live)
+    let launches = checkout_actuator::live_of(&read.in_place(), repository.to_string().as_str(), |_| Ok(true))?;
+    launches.iter().filter_map(|launch| keyed(read, &launch.name, &launch.home).transpose()).collect()
 }
 
 /// The [`CheckoutRecords`] port over one decided store: this home's checkouts through its

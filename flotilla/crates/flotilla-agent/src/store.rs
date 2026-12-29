@@ -196,7 +196,7 @@ impl AgentStateStoreApi for AgentStateStore {
         // Written as it is serialised: every hook saves the whole registry.
         let file = std::fs::File::create(self.path.as_path()).map_err(|e| format!("failed to write agent state: {e}"))?;
         let mut file = std::io::BufWriter::with_capacity(64 * 1024, file);
-        serde_json::to_writer_pretty(&mut file, self.state.registry()).map_err(|e| format!("failed to write agent state: {e}"))?;
+        serde_json::to_writer(&mut file, self.state.registry()).map_err(|e| format!("failed to write agent state: {e}"))?;
         std::io::Write::flush(&mut file).map_err(|e| format!("failed to write agent state: {e}"))
     }
 }
