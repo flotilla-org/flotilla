@@ -362,19 +362,28 @@ phone did before anyone knew. An adding by one person's lost device, agreed to b
 **Two sides can each put the other out.** If one code is used twice, a member settles on each
 `Recover`, and each side then removes the other's member, nothing in the record shows which is right.
 A keeper goes by the side it can believe, and reports the dispute until a `Settle` that counts there
-follows the rival one. People have to agree which it is, or start a new roster.
+follows the rival one. The word of someone whom one of the `Recover`s added doesn't close it either.
+People have to agree which it is, or start a new roster. Anyone who was ever a member can have a
+settled dispute reported again this way, removed or not. It changes no answer, and stops nobody
+settling.
 
-**A device approved again** speaks for what it does from then on. What a `Settle` left out while it
-was gone stays out.
+**A device approved again** speaks in a fleet once a `Settle` there shows it back on the list, and only
+for what it does after that. The device can write that `Settle` itself: it names the new approval, so
+nobody could have written it before. What the device signed while it was gone stays out.
+
+**Whoever is removed can't settle that away.** A removed member could settle the list of whoever
+removed them as if the removal had come from a lost device. So a keeper first works out which removals
+stand on nothing said by anyone removed at the same time, and then doesn't count those people's
+`Settle`s.
 
 **A newcomer has no "first".** A keeper that gets everything at once needs the `Settle` for either
-case. One knot remains: if the lost devices are also what added the person settling it, their
-standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, but never
-one by someone whom only a disputed `Recover` could have added, nor one by someone it then finds
-removed. If two hold up and pick different
-`Recover`s, it shows no devices for that person, and the fleet starts a new roster. A thief who has
-both the old words and a lost device can still mislead a newcomer until an honest `Settle` reaches
-it.
+case. One knot remains, in a dispute: if the lost devices are also what added the person settling it,
+their standing and the `Settle` each rest on the other. A newcomer then believes the `Settle`, but
+never one by someone whom only a disputed `Recover` could have added, or whom someone else removed at
+the same time. If it can't tell which to believe, it shows no devices for that person, or the ones it
+can believe, and reports the dispute. A thief who has both the old words and a lost device can still
+mislead a newcomer until an honest `Settle` reaches it. Where the lost device was only removed, and
+no code used twice, a newcomer believes nobody whom it added until someone else settles.
 
 **A replayed, moved or old record:**
 

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::{Memory, code, device_change, keeper, name, person_offer, project, roster_change, secret, settlement, worker_offer};
 use hegel::{TestCase, generators as gs};
 use muster::{
-    ChangeId, Device, DeviceAction, FleetId, Keeper, Membership, Offer, PersonId, Refusal, RosterAction, RosterChange, Signed, Standing,
-    Unsettled, begin_fleet, begin_person,
+    ChangeId, Device, DeviceAction, FleetId, Keeper, Membership, Offer, Outcome, PersonId, Refusal, RosterAction, RosterChange, Signed,
+    Standing, Unsettled, begin_fleet, begin_person,
 };
 
 const PEOPLE: usize = 3;
@@ -191,8 +191,11 @@ impl World {
         let change =
             RosterChange { roster: Some(self.fleet.clone()), after, by: common::author(by.0, by.1), at: common::AT.into(), action };
         let change = common::forged(common::ROSTER, &change, &[by.1]);
-        let receipts = self.keepers[at].receive(vec![change.clone()]).expect("memory");
-        if receipts.iter().all(|receipt| receipt.outcome.is_held()) && self.all.iter().all(|had| had.id() != change.id()) {
+        // One that can't be placed yet, or ever, is no part of what the keepers share.
+        let mut trial = Keeper::open(self.keepers[at].store().clone()).expect("what it kept");
+        let kept = trial.receive(vec![change.clone()]).expect("memory").iter().all(|receipt| receipt.outcome == Outcome::Kept);
+        if kept {
+            self.keepers[at].receive(vec![change.clone()]).expect("memory");
             self.all.push(change);
         }
     }
