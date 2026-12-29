@@ -251,7 +251,8 @@ impl Flow {
             };
             match told {
                 Ok(()) => self.live.as_mut().expect("the watch").failures = 0,
-                Err(lost) => self.again(lost).await,
+                // Boxed: a watch that reads again is the exception, and its future is long.
+                Err(lost) => Box::pin(self.again(lost)).await,
             }
         }
     }
@@ -339,7 +340,8 @@ impl Live {
             // A step holds the watch: one that panicked takes this task with it, as it would in place.
             return stepped.await.unwrap_or_else(|error| std::panic::resume_unwind(error.into_panic()));
         }
-        let told = live.compare().await;
+        // Boxed, as only a table whose changes name no record compares.
+        let told = Box::pin(live.compare()).await;
         (live, told)
     }
 
