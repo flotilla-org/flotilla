@@ -59,7 +59,7 @@ if [ "$needs_cleat" = "1" ]; then
   fi
   (cd "$cleat_dir" && CARGO_TARGET_DIR="$cleat_target_dir" cargo build --manifest-path "$cleat_manifest" -p cleat --locked --no-default-features $cargo_profile_flags ${cleat_feature_flags[@]+"${cleat_feature_flags[@]}"})
   if [ -n "${cleat+x}" ]; then didbuild=1; fi
-  auto_compile_flags="$auto_compile_flags -I$cleat_dir/crates/cleat/include"
+  auto_compile_flags="$auto_compile_flags -I$cleat_dir/crates/cleat/include -I$cleat_dir/crates/cleat-client/include"
   cleat_link="-L$cleat_lib_dir -lcleat -Wl,-rpath,$cleat_lib_dir"
 fi
 
@@ -235,10 +235,10 @@ then
       --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags -- --ignored --nocapture
     if [ "$host_os" = "Linux" ]; then
       CC="$compiler" python3 ../tools/test-docking-integration.py "$core_lib_dir" "$cleat_lib_dir" \
-        --core-include "$repo_root/crates/wheelhouse-ffi/include" --cleat-include "$cleat_dir/crates/cleat/include"
+        --core-include "$repo_root/crates/wheelhouse-ffi/include" --cleat-include "$cleat_dir/crates/cleat/include" "$cleat_dir/crates/cleat-client/include"
       # Restart behaviour against golden logical-state snapshots (#314).
       CC="$compiler" python3 ../tools/test-state-behaviour.py "$core_lib_dir" "$cleat_lib_dir" \
-        --core-include "$repo_root/crates/wheelhouse-ffi/include" --cleat-include "$cleat_dir/crates/cleat/include"
+        --core-include "$repo_root/crates/wheelhouse-ffi/include" --cleat-include "$cleat_dir/crates/cleat/include" "$cleat_dir/crates/cleat-client/include"
       # Ingress, its recorder, and connector supervision (crates/wheelhouse-ingress).
       cargo test --manifest-path "$repo_root/crates/wheelhouse-ingress/Cargo.toml" -p wheelhouse-ingress --lib --locked \
         --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags

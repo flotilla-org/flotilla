@@ -8,6 +8,7 @@ members = [
     "binnacle/crates/*",
     "cleat/crates/cleat",
     "cleat/crates/cleat-client",
+    "cleat/crates/cleat-client-web",
     "cleat/crates/cleat-protocol",
     "cleat/crates/terminal-screen",
     "drydock/crates/drydock",

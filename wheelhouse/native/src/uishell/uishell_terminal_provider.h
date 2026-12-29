@@ -6,10 +6,10 @@
 
 #define UISHELL_USE_CLEAT_PROVIDER 1
 
-#include "cleat_provider.h"
+#include "cleat_host.h"
 
-#if CLEAT_PROVIDER_ABI_VERSION != 12u
-# error "Wheelhouse requires Cleat provider ABI 12: build against the tree's Cleat (../cleat)"
+#if CLEAT_PROVIDER_ABI_VERSION != 13u
+# error "Wheelhouse requires Cleat provider ABI 13: build against the tree's Cleat (../cleat)"
 #endif
 
 // Views within an attachment (cleat#399, packet protocol 16): one attachment

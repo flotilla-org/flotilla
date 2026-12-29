@@ -4,7 +4,7 @@
 const std = @import("std");
 const options = @import("cleat_options");
 pub const c = @cImport({
-    @cInclude("cleat_provider.h");
+    @cInclude("cleat_host.h");
 });
 pub const Pin = struct { abi: u32, protocol: u32 };
 pub const pin = Pin{ .abi = options.abi, .protocol = options.protocol };
@@ -63,7 +63,7 @@ pub const Provider = struct {
         return .{ .handle = c.cleat_session_create(self.handle, &desc) orelse return error.SessionCreateFailed };
     }
     pub fn attach(self: Provider, id: []const u8, cols: u16, rows: u16) !Session {
-        var desc = std.mem.zeroes(c.cleat_session_desc);
+        var desc = std.mem.zeroes(c.cleat_attach_desc);
         desc.id = id.ptr;
         desc.id_len = id.len;
         desc.cols = cols;

@@ -113,6 +113,7 @@ rust_library(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -148,7 +149,7 @@ rust_library(
 
 rust_test(
     name = "cleat-unittest",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cleat",
     crate_root = "crates/cleat/src/lib.rs",
     edition = "2021",
@@ -179,6 +180,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -259,6 +261,7 @@ rust_binary(
         "DEFAULT": [],
     }),
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -301,7 +304,7 @@ output_path(
 
 rust_test(
     name = "cleat-bin-cleat-unittest",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cleat",
     crate_root = "crates/cleat/src/main.rs",
     edition = "2021",
@@ -334,6 +337,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -379,7 +383,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-argv_launch",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "argv_launch",
     crate_root = "crates/cleat/tests/argv_launch.rs",
     edition = "2021",
@@ -412,6 +416,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -457,7 +462,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-asciicast",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "asciicast",
     crate_root = "crates/cleat/tests/asciicast.rs",
     edition = "2021",
@@ -490,6 +495,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -535,7 +541,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-attach_existing",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "attach_existing",
     crate_root = "crates/cleat/tests/attach_existing.rs",
     edition = "2021",
@@ -568,6 +574,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -613,7 +620,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-attachment_views",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "attachment_views",
     crate_root = "crates/cleat/tests/attachment_views.rs",
     edition = "2021",
@@ -646,6 +653,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -691,7 +699,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-build_metadata",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "build_metadata",
     crate_root = "crates/cleat/tests/build_metadata.rs",
     edition = "2021",
@@ -724,6 +732,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -769,7 +778,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-capture_render",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "capture_render",
     crate_root = "crates/cleat/tests/capture_render.rs",
     edition = "2021",
@@ -802,6 +811,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -847,7 +857,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-cast_reader",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cast_reader",
     crate_root = "crates/cleat/tests/cast_reader.rs",
     edition = "2021",
@@ -880,6 +890,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -925,7 +936,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-child_observation",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "child_observation",
     crate_root = "crates/cleat/tests/child_observation.rs",
     edition = "2021",
@@ -958,6 +969,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1003,7 +1015,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-cli",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cli",
     crate_root = "crates/cleat/tests/cli.rs",
     edition = "2021",
@@ -1036,6 +1048,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1081,7 +1094,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-clipboard",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "clipboard",
     crate_root = "crates/cleat/tests/clipboard.rs",
     edition = "2021",
@@ -1114,6 +1127,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1159,7 +1173,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-clipboard_abi",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "clipboard_abi",
     crate_root = "crates/cleat/tests/clipboard_abi.rs",
     edition = "2021",
@@ -1192,6 +1206,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1237,7 +1252,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-da",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "da",
     crate_root = "crates/cleat/tests/da.rs",
     edition = "2021",
@@ -1270,6 +1285,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1315,7 +1331,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-daemon_root",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "daemon_root",
     crate_root = "crates/cleat/tests/daemon_root.rs",
     edition = "2021",
@@ -1348,6 +1364,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1393,7 +1410,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-declared_environment",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "declared_environment",
     crate_root = "crates/cleat/tests/declared_environment.rs",
     edition = "2021",
@@ -1426,6 +1443,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1471,7 +1489,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-exited_session",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "exited_session",
     crate_root = "crates/cleat/tests/exited_session.rs",
     edition = "2021",
@@ -1504,6 +1522,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1549,7 +1568,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-fd_transfer",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "fd_transfer",
     crate_root = "crates/cleat/tests/fd_transfer.rs",
     edition = "2021",
@@ -1582,6 +1601,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1627,7 +1647,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-graph_segmentation_casts",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "graph_segmentation_casts",
     crate_root = "crates/cleat/tests/graph_segmentation_casts.rs",
     edition = "2021",
@@ -1660,6 +1680,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1705,7 +1726,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-image_backing",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "image_backing",
     crate_root = "crates/cleat/tests/image_backing.rs",
     edition = "2021",
@@ -1738,6 +1759,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1783,7 +1805,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-keys",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "keys",
     crate_root = "crates/cleat/tests/keys.rs",
     edition = "2021",
@@ -1816,6 +1838,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1861,7 +1884,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-lifecycle",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "lifecycle",
     crate_root = "crates/cleat/tests/lifecycle.rs",
     edition = "2021",
@@ -1894,6 +1917,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -1939,7 +1963,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-output_cycles",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "output_cycles",
     crate_root = "crates/cleat/tests/output_cycles.rs",
     edition = "2021",
@@ -1972,6 +1996,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2017,7 +2042,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-program_status_attach",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "program_status_attach",
     crate_root = "crates/cleat/tests/program_status_attach.rs",
     edition = "2021",
@@ -2050,6 +2075,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2095,7 +2121,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-provider_end",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "provider_end",
     crate_root = "crates/cleat/tests/provider_end.rs",
     edition = "2021",
@@ -2128,6 +2154,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2173,7 +2200,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-provider_transfer",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "provider_transfer",
     crate_root = "crates/cleat/tests/provider_transfer.rs",
     edition = "2021",
@@ -2206,6 +2233,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2251,7 +2279,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-proxy_command",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "proxy_command",
     crate_root = "crates/cleat/tests/proxy_command.rs",
     edition = "2021",
@@ -2284,6 +2312,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2329,7 +2358,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-proxy_command_ffi",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "proxy_command_ffi",
     crate_root = "crates/cleat/tests/proxy_command_ffi.rs",
     edition = "2021",
@@ -2362,6 +2391,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2407,7 +2437,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-recording",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "recording",
     crate_root = "crates/cleat/tests/recording.rs",
     edition = "2021",
@@ -2440,6 +2470,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2485,7 +2516,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-remote_transport",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "remote_transport",
     crate_root = "crates/cleat/tests/remote_transport.rs",
     edition = "2021",
@@ -2518,6 +2549,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2563,7 +2595,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-replay",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "replay",
     crate_root = "crates/cleat/tests/replay.rs",
     edition = "2021",
@@ -2596,6 +2628,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2641,7 +2674,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-runtime",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "runtime",
     crate_root = "crates/cleat/tests/runtime.rs",
     edition = "2021",
@@ -2674,6 +2707,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2719,7 +2753,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-screen_queries",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "screen_queries",
     crate_root = "crates/cleat/tests/screen_queries.rs",
     edition = "2021",
@@ -2752,6 +2786,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2797,7 +2832,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-socket_connect",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "socket_connect",
     crate_root = "crates/cleat/tests/socket_connect.rs",
     edition = "2021",
@@ -2830,6 +2865,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2875,7 +2911,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-terminal_screen_cast",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "terminal_screen_cast",
     crate_root = "crates/cleat/tests/terminal_screen_cast.rs",
     edition = "2021",
@@ -2908,6 +2944,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -2953,7 +2990,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-transfer",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "transfer",
     crate_root = "crates/cleat/tests/transfer.rs",
     edition = "2021",
@@ -2986,6 +3023,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3031,7 +3069,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-transfer_state",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "transfer_state",
     crate_root = "crates/cleat/tests/transfer_state.rs",
     edition = "2021",
@@ -3064,6 +3102,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3109,7 +3148,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-upgrade",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "upgrade",
     crate_root = "crates/cleat/tests/upgrade.rs",
     edition = "2021",
@@ -3142,6 +3181,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3187,7 +3227,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-vt",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "vt",
     crate_root = "crates/cleat/tests/vt.rs",
     edition = "2021",
@@ -3220,6 +3260,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3265,7 +3306,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-vt_contracts",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "vt_contracts",
     crate_root = "crates/cleat/tests/vt_contracts.rs",
     edition = "2021",
@@ -3298,6 +3339,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3343,7 +3385,7 @@ rust_test(
 
 rust_test(
     name = "cleat-test-windows_daemon_launch",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "windows_daemon_launch",
     crate_root = "crates/cleat/tests/windows_daemon_launch.rs",
     edition = "2021",
@@ -3376,6 +3418,7 @@ rust_test(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3421,7 +3464,7 @@ rust_test(
 
 rust_binary(
     name = "cleat-example-attachment_latency",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "attachment_latency",
     crate_root = "crates/cleat/examples/attachment_latency.rs",
     edition = "2021",
@@ -3453,6 +3496,7 @@ rust_binary(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3490,7 +3534,7 @@ rust_binary(
 
 rust_binary(
     name = "cleat-example-terminal-fixtures",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "terminal_fixtures",
     crate_root = "crates/cleat/examples/terminal-fixtures.rs",
     edition = "2021",
@@ -3522,6 +3566,7 @@ rust_binary(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3559,7 +3604,7 @@ rust_binary(
 
 rust_binary(
     name = "cleat-example-windows-conpty-spike",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "windows_conpty_spike",
     crate_root = "crates/cleat/examples/windows-conpty-spike.rs",
     edition = "2021",
@@ -3591,6 +3636,7 @@ rust_binary(
     ],
     deps = [
         "//cleat/ghostty:ghostty-vt",
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -3628,9 +3674,225 @@ rust_binary(
 
 rustfmt_check(
     name = "cleat-rustfmt",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     roots = {
         "2021": ["crates/cleat/build.rs", "crates/cleat/examples/attachment_latency.rs", "crates/cleat/examples/terminal-fixtures.rs", "crates/cleat/examples/windows-conpty-spike.rs", "crates/cleat/src/lib.rs", "crates/cleat/src/main.rs", "crates/cleat/tests/argv_launch.rs", "crates/cleat/tests/asciicast.rs", "crates/cleat/tests/attach_existing.rs", "crates/cleat/tests/attachment_views.rs", "crates/cleat/tests/build_metadata.rs", "crates/cleat/tests/capture_render.rs", "crates/cleat/tests/cast_reader.rs", "crates/cleat/tests/child_observation.rs", "crates/cleat/tests/cli.rs", "crates/cleat/tests/clipboard.rs", "crates/cleat/tests/clipboard_abi.rs", "crates/cleat/tests/da.rs", "crates/cleat/tests/daemon_root.rs", "crates/cleat/tests/declared_environment.rs", "crates/cleat/tests/exited_session.rs", "crates/cleat/tests/fd_transfer.rs", "crates/cleat/tests/graph_segmentation_casts.rs", "crates/cleat/tests/image_backing.rs", "crates/cleat/tests/keys.rs", "crates/cleat/tests/lifecycle.rs", "crates/cleat/tests/output_cycles.rs", "crates/cleat/tests/program_status_attach.rs", "crates/cleat/tests/provider_end.rs", "crates/cleat/tests/provider_transfer.rs", "crates/cleat/tests/proxy_command.rs", "crates/cleat/tests/proxy_command_ffi.rs", "crates/cleat/tests/recording.rs", "crates/cleat/tests/remote_transport.rs", "crates/cleat/tests/replay.rs", "crates/cleat/tests/runtime.rs", "crates/cleat/tests/screen_queries.rs", "crates/cleat/tests/socket_connect.rs", "crates/cleat/tests/terminal_screen_cast.rs", "crates/cleat/tests/transfer.rs", "crates/cleat/tests/transfer_state.rs", "crates/cleat/tests/upgrade.rs", "crates/cleat/tests/vt.rs", "crates/cleat/tests/vt_contracts.rs", "crates/cleat/tests/windows_daemon_launch.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "cleat-client.Cargo.toml",
+    src = "crates/cleat-client/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "cleat-client",
+    srcs = glob(["crates/cleat-client/**"], exclude = ["crates/cleat-client/target/**", "crates/cleat-client/**/node_modules/**", "crates/cleat-client/tests/**", "crates/cleat-client/benches/**"]),
+    crate = "cleat_client",
+    crate_root = "crates/cleat-client/src/lib.rs",
+    edition = "2021",
+    features = [
+        "local-images",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A client of a Cleat daemon for the desktop, devices and the browser",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"local-images\"))",
+    ],
+    deps = [
+        "//cleat:cleat-protocol",
+        "//third-party:httparse",
+        "//third-party:libc",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:uuid",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "cleat-client-unittest",
+    srcs = glob(["crates/cleat-client/**"], exclude = ["crates/cleat-client/target/**", "crates/cleat-client/**/node_modules/**"]),
+    crate = "cleat_client",
+    crate_root = "crates/cleat-client/src/lib.rs",
+    edition = "2021",
+    features = [
+        "local-images",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A client of a Cleat daemon for the desktop, devices and the browser",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"local-images\"))",
+    ],
+    deps = [
+        "//cleat:cleat-protocol",
+        "//third-party:httparse",
+        "//third-party:libc",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:uuid",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "cleat-client-rustfmt",
+    srcs = glob(["crates/cleat-client/**"], exclude = ["crates/cleat-client/target/**", "crates/cleat-client/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/cleat-client/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "cleat-client-web.Cargo.toml",
+    src = "crates/cleat-client-web/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "cleat-client-web",
+    srcs = glob(["crates/cleat-client-web/**"], exclude = ["crates/cleat-client-web/target/**", "crates/cleat-client-web/**/node_modules/**", "crates/cleat-client-web/tests/**", "crates/cleat-client-web/benches/**"]),
+    crate = "cleat_client_web",
+    crate_root = "crates/cleat-client-web/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client_web",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client-web.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A terminal on a page through cleat-client: the browser's proof of it, not a product",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client-web",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//cleat:cleat-client",
+        "//cleat:cleat-protocol",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "cleat-client-web-unittest",
+    srcs = glob(["crates/cleat-client-web/**"], exclude = ["crates/cleat-client-web/target/**", "crates/cleat-client-web/**/node_modules/**"]),
+    crate = "cleat_client_web",
+    crate_root = "crates/cleat-client-web/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client_web",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client-web.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A terminal on a page through cleat-client: the browser's proof of it, not a product",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client-web",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//cleat:cleat-client",
+        "//cleat:cleat-protocol",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat-client-web",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "cleat-client-web-rustfmt",
+    srcs = glob(["crates/cleat-client-web/**"], exclude = ["crates/cleat-client-web/target/**", "crates/cleat-client-web/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/cleat-client-web/src/lib.rs"],
     },
     config = "rustfmt.toml",
 )
@@ -4066,6 +4328,7 @@ rust_library(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4099,7 +4362,7 @@ rust_library(
 
 rust_test(
     name = "cleat--no-vt-unittest",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cleat",
     crate_root = "crates/cleat/src/lib.rs",
     edition = "2021",
@@ -4127,6 +4390,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4203,6 +4467,7 @@ rust_binary(
         "DEFAULT": [],
     }),
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4243,7 +4508,7 @@ output_path(
 
 rust_test(
     name = "cleat--no-vt-bin-cleat-unittest",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cleat",
     crate_root = "crates/cleat/src/main.rs",
     edition = "2021",
@@ -4273,6 +4538,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4316,7 +4582,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-argv_launch",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "argv_launch",
     crate_root = "crates/cleat/tests/argv_launch.rs",
     edition = "2021",
@@ -4346,6 +4612,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4389,7 +4656,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-asciicast",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "asciicast",
     crate_root = "crates/cleat/tests/asciicast.rs",
     edition = "2021",
@@ -4419,6 +4686,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4462,7 +4730,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-attach_existing",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "attach_existing",
     crate_root = "crates/cleat/tests/attach_existing.rs",
     edition = "2021",
@@ -4492,6 +4760,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4535,7 +4804,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-attachment_views",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "attachment_views",
     crate_root = "crates/cleat/tests/attachment_views.rs",
     edition = "2021",
@@ -4565,6 +4834,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4608,7 +4878,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-build_metadata",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "build_metadata",
     crate_root = "crates/cleat/tests/build_metadata.rs",
     edition = "2021",
@@ -4638,6 +4908,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4681,7 +4952,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-capture_render",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "capture_render",
     crate_root = "crates/cleat/tests/capture_render.rs",
     edition = "2021",
@@ -4711,6 +4982,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4754,7 +5026,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-cast_reader",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cast_reader",
     crate_root = "crates/cleat/tests/cast_reader.rs",
     edition = "2021",
@@ -4784,6 +5056,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4827,7 +5100,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-child_observation",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "child_observation",
     crate_root = "crates/cleat/tests/child_observation.rs",
     edition = "2021",
@@ -4857,6 +5130,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4900,7 +5174,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-cli",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "cli",
     crate_root = "crates/cleat/tests/cli.rs",
     edition = "2021",
@@ -4930,6 +5204,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -4973,7 +5248,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-clipboard",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "clipboard",
     crate_root = "crates/cleat/tests/clipboard.rs",
     edition = "2021",
@@ -5003,6 +5278,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5046,7 +5322,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-clipboard_abi",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "clipboard_abi",
     crate_root = "crates/cleat/tests/clipboard_abi.rs",
     edition = "2021",
@@ -5076,6 +5352,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5119,7 +5396,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-da",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "da",
     crate_root = "crates/cleat/tests/da.rs",
     edition = "2021",
@@ -5149,6 +5426,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5192,7 +5470,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-daemon_root",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "daemon_root",
     crate_root = "crates/cleat/tests/daemon_root.rs",
     edition = "2021",
@@ -5222,6 +5500,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5265,7 +5544,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-declared_environment",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "declared_environment",
     crate_root = "crates/cleat/tests/declared_environment.rs",
     edition = "2021",
@@ -5295,6 +5574,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5338,7 +5618,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-exited_session",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "exited_session",
     crate_root = "crates/cleat/tests/exited_session.rs",
     edition = "2021",
@@ -5368,6 +5648,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5411,7 +5692,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-fd_transfer",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "fd_transfer",
     crate_root = "crates/cleat/tests/fd_transfer.rs",
     edition = "2021",
@@ -5441,6 +5722,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5484,7 +5766,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-graph_segmentation_casts",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "graph_segmentation_casts",
     crate_root = "crates/cleat/tests/graph_segmentation_casts.rs",
     edition = "2021",
@@ -5514,6 +5796,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5557,7 +5840,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-image_backing",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "image_backing",
     crate_root = "crates/cleat/tests/image_backing.rs",
     edition = "2021",
@@ -5587,6 +5870,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5630,7 +5914,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-keys",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "keys",
     crate_root = "crates/cleat/tests/keys.rs",
     edition = "2021",
@@ -5660,6 +5944,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5703,7 +5988,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-lifecycle",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "lifecycle",
     crate_root = "crates/cleat/tests/lifecycle.rs",
     edition = "2021",
@@ -5733,6 +6018,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5776,7 +6062,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-output_cycles",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "output_cycles",
     crate_root = "crates/cleat/tests/output_cycles.rs",
     edition = "2021",
@@ -5806,6 +6092,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5849,7 +6136,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-program_status_attach",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "program_status_attach",
     crate_root = "crates/cleat/tests/program_status_attach.rs",
     edition = "2021",
@@ -5879,6 +6166,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5922,7 +6210,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-provider_end",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "provider_end",
     crate_root = "crates/cleat/tests/provider_end.rs",
     edition = "2021",
@@ -5952,6 +6240,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -5995,7 +6284,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-provider_transfer",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "provider_transfer",
     crate_root = "crates/cleat/tests/provider_transfer.rs",
     edition = "2021",
@@ -6025,6 +6314,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6068,7 +6358,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-proxy_command",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "proxy_command",
     crate_root = "crates/cleat/tests/proxy_command.rs",
     edition = "2021",
@@ -6098,6 +6388,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6141,7 +6432,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-proxy_command_ffi",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "proxy_command_ffi",
     crate_root = "crates/cleat/tests/proxy_command_ffi.rs",
     edition = "2021",
@@ -6171,6 +6462,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6214,7 +6506,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-recording",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "recording",
     crate_root = "crates/cleat/tests/recording.rs",
     edition = "2021",
@@ -6244,6 +6536,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6287,7 +6580,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-remote_transport",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "remote_transport",
     crate_root = "crates/cleat/tests/remote_transport.rs",
     edition = "2021",
@@ -6317,6 +6610,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6360,7 +6654,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-replay",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "replay",
     crate_root = "crates/cleat/tests/replay.rs",
     edition = "2021",
@@ -6390,6 +6684,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6433,7 +6728,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-runtime",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "runtime",
     crate_root = "crates/cleat/tests/runtime.rs",
     edition = "2021",
@@ -6463,6 +6758,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6506,7 +6802,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-screen_queries",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "screen_queries",
     crate_root = "crates/cleat/tests/screen_queries.rs",
     edition = "2021",
@@ -6536,6 +6832,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6579,7 +6876,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-socket_connect",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "socket_connect",
     crate_root = "crates/cleat/tests/socket_connect.rs",
     edition = "2021",
@@ -6609,6 +6906,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6652,7 +6950,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-terminal_screen_cast",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "terminal_screen_cast",
     crate_root = "crates/cleat/tests/terminal_screen_cast.rs",
     edition = "2021",
@@ -6682,6 +6980,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6725,7 +7024,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-transfer",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "transfer",
     crate_root = "crates/cleat/tests/transfer.rs",
     edition = "2021",
@@ -6755,6 +7054,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6798,7 +7098,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-transfer_state",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "transfer_state",
     crate_root = "crates/cleat/tests/transfer_state.rs",
     edition = "2021",
@@ -6828,6 +7128,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6871,7 +7172,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-upgrade",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "upgrade",
     crate_root = "crates/cleat/tests/upgrade.rs",
     edition = "2021",
@@ -6901,6 +7202,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -6944,7 +7246,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-vt",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "vt",
     crate_root = "crates/cleat/tests/vt.rs",
     edition = "2021",
@@ -6974,6 +7276,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -7017,7 +7320,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-vt_contracts",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "vt_contracts",
     crate_root = "crates/cleat/tests/vt_contracts.rs",
     edition = "2021",
@@ -7047,6 +7350,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -7090,7 +7394,7 @@ rust_test(
 
 rust_test(
     name = "cleat--no-vt-test-windows_daemon_launch",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "windows_daemon_launch",
     crate_root = "crates/cleat/tests/windows_daemon_launch.rs",
     edition = "2021",
@@ -7120,6 +7424,7 @@ rust_test(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -7163,7 +7468,7 @@ rust_test(
 
 rust_binary(
     name = "cleat--no-vt-example-attachment_latency",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "attachment_latency",
     crate_root = "crates/cleat/examples/attachment_latency.rs",
     edition = "2021",
@@ -7192,6 +7497,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -7228,7 +7534,7 @@ rust_binary(
 
 rust_binary(
     name = "cleat--no-vt-example-terminal-fixtures",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "terminal_fixtures",
     crate_root = "crates/cleat/examples/terminal-fixtures.rs",
     edition = "2021",
@@ -7257,6 +7563,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -7293,7 +7600,7 @@ rust_binary(
 
 rust_binary(
     name = "cleat--no-vt-example-windows-conpty-spike",
-    srcs = glob(["crates/cleat/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
+    srcs = glob(["crates/cleat/**", "crates/cleat-client/include/**", "docs/design/semantic-prompt-evidence/**", "docs/design/semantic-prompt-evidence/osc133-claude-ready-normal.cast", "docs/design/semantic-prompt-evidence/osc133-codex-normal.cast", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/claude-code/auth-80x24.cast", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/fixtures/codex/codex-80x24.cast", "recognizers/synthetic.toml", "tools/conpty.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**"]),
     crate = "windows_conpty_spike",
     crate_root = "crates/cleat/examples/windows-conpty-spike.rs",
     edition = "2021",
@@ -7322,6 +7629,7 @@ rust_binary(
         "--check-cfg=cfg(feature,values(\"ghostty-vt\",\"test-image-link-refusal\"))",
     ],
     deps = [
+        "//cleat:cleat-client",
         "//cleat:cleat-protocol",
         "//cleat:terminal-screen",
         "//third-party:clap",
@@ -7353,6 +7661,140 @@ rust_binary(
     named_deps = {},
     incremental_enabled = incremental(),
     runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "cleat-client--no-local-images",
+    srcs = glob(["crates/cleat-client/**"], exclude = ["crates/cleat-client/target/**", "crates/cleat-client/**/node_modules/**", "crates/cleat-client/tests/**", "crates/cleat-client/benches/**"]),
+    crate = "cleat_client",
+    crate_root = "crates/cleat-client/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A client of a Cleat daemon for the desktop, devices and the browser",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"local-images\"))",
+    ],
+    deps = [
+        "//cleat:cleat-protocol--no-local-images",
+        "//third-party:httparse",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "cleat-client--no-local-images-unittest",
+    srcs = glob(["crates/cleat-client/**"], exclude = ["crates/cleat-client/target/**", "crates/cleat-client/**/node_modules/**"]),
+    crate = "cleat_client",
+    crate_root = "crates/cleat-client/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A client of a Cleat daemon for the desktop, devices and the browser",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"local-images\"))",
+    ],
+    deps = [
+        "//cleat:cleat-protocol--no-local-images",
+        "//third-party:httparse",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ] + select({
+        "prelude//os:macos": [],
+        "prelude//os:windows": [
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [],
+    }),
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "cleat/crates/cleat-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_library(
+    name = "cleat-client-web--no-local-images",
+    srcs = glob(["crates/cleat-client-web/**"], exclude = ["crates/cleat-client-web/target/**", "crates/cleat-client-web/**/node_modules/**", "crates/cleat-client-web/tests/**", "crates/cleat-client-web/benches/**"]),
+    crate = "cleat_client_web",
+    crate_root = "crates/cleat-client-web/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "cleat_client_web",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-client-web.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A terminal on a page through cleat-client: the browser's proof of it, not a product",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "cleat-client-web",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//cleat:cleat-client--no-local-images",
+        "//cleat:cleat-protocol--no-local-images",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
     visibility = ["PUBLIC"],
 )
 

@@ -84,7 +84,6 @@ struct UIShell_CleatAttachment
   Arena *arena;
   UIShell_CleatConnection *connection;
   String8 session_id;
-  cleat_session_colors colors;
   cleat_session *session;
   // Times it has attached: once, and again with each reopen of its connection.
   U64 attaches;
@@ -169,12 +168,7 @@ uishell_cleat_remote_argv(Arena *arena, String8 host, String8 cleat, String8 run
 internal cleat_provider *
 uishell_cleat_route_open(UIShell_CleatRoute route)
 {
-  cleat_provider_desc desc =
-  {
-    .abi_version = CLEAT_PROVIDER_ABI_VERSION,
-    .requested_features = UISHELL_CLEAT_PROVIDER_FEATURES,
-    .backend = CLEAT_PROVIDER_BACKEND_DAEMON,
-  };
+  cleat_connection_desc connection = {.abi_version = CLEAT_PROVIDER_ABI_VERSION};
   cleat_provider *provider = 0;
   if(route.binding)
   {
@@ -187,16 +181,22 @@ uishell_cleat_route_open(UIShell_CleatRoute route)
       {
         .size = sizeof(transport), .kind = CLEAT_TRANSPORT_UNIX_SOCKET, .socket_path = route.socket.str, .socket_path_len = route.socket.size,
       };
-      provider = cleat_provider_open_transport(&desc, &transport);
+      provider = cleat_provider_open_transport(&connection, &transport);
       if(provider == 0) { log_user_errorf("Cleat endpoint: could not open the Tender Binding %S", route.socket); }
     }
   }
   else if(!route.ssh)
   {
-    desc.runtime_root = route.runtime_root.size != 0 ? route.runtime_root.str : 0;
-    desc.runtime_root_len = route.runtime_root.size;
-    desc.daemon_name = route.daemon.size != 0 ? route.daemon.str : 0;
-    desc.daemon_name_len = route.daemon.size;
+    cleat_provider_desc desc =
+    {
+      .abi_version = CLEAT_PROVIDER_ABI_VERSION,
+      .requested_features = UISHELL_CLEAT_PROVIDER_FEATURES,
+      .backend = CLEAT_PROVIDER_BACKEND_DAEMON,
+      .runtime_root = route.runtime_root.size != 0 ? route.runtime_root.str : 0,
+      .runtime_root_len = route.runtime_root.size,
+      .daemon_name = route.daemon.size != 0 ? route.daemon.str : 0,
+      .daemon_name_len = route.daemon.size,
+    };
     provider = cleat_provider_open(&desc);
   }
   else
@@ -210,7 +210,7 @@ uishell_cleat_route_open(UIShell_CleatRoute route)
       cleat_str args[8];
       for(U64 i = 0; i < argc; i++) { args[i] = (cleat_str){argv[i].str, argv[i].size}; }
       cleat_provider_transport transport = {.size = sizeof(transport), .kind = CLEAT_TRANSPORT_COMMAND, .argv = args, .argc = argc};
-      provider = cleat_provider_open_transport(&desc, &transport);
+      provider = cleat_provider_open_transport(&connection, &transport);
       if(provider == 0)
       {
         StringJoin join = {.sep = str8_lit(" ")};
@@ -400,12 +400,10 @@ uishell_cleat_attachment_attach(UIShell_CleatAttachment *attachment)
 {
   cleat_provider *provider = attachment->connection->provider;
   if(provider == 0 || attachment->session != 0) { return; }
-  cleat_session_desc desc =
+  cleat_attach_desc desc =
   {
     .id = attachment->session_id.str,
     .id_len = attachment->session_id.size,
-    .vt_engine = CLEAT_PROVIDER_VT_GHOSTTY,
-    .colors = &attachment->colors,
     .role = CLEAT_ROLE_NO_VIEW,
   };
   // Each View sizes its own Cleat view as it opens; the first View's size
@@ -441,9 +439,9 @@ uishell_cleat_attachment_detach(UIShell_CleatAttachment *attachment)
 
 // A View's reference to `session_id` over `route`, with its own Cleat view
 // of `cols`x`rows` cells. The attachment and connection are shared with every
-// other View of the session; the first View's colors are the attachment's.
+// other View of the session.
 internal UIShell_CleatViewRef *
-uishell_cleat_view_acquire(UIShell_CleatRoute route, String8 session_id, cleat_session_colors colors,
+uishell_cleat_view_acquire(UIShell_CleatRoute route, String8 session_id,
                            U16 cols, U16 rows, F32 cell_width_px, F32 cell_height_px)
 {
   UIShell_CleatAttachment *attachment = 0;
@@ -457,7 +455,6 @@ uishell_cleat_view_acquire(UIShell_CleatRoute route, String8 session_id, cleat_s
     attachment = push_array(arena, UIShell_CleatAttachment, 1);
     attachment->arena = arena;
     attachment->session_id = push_str8_copy(arena, session_id);
-    attachment->colors = colors;
     attachment->connection = uishell_cleat_connection_acquire(route);
     attachment->next = uishell_cleat_attachments;
     uishell_cleat_attachments = attachment;

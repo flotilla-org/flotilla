@@ -1311,6 +1311,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cleat-client-web"
+version = "0.1.0"
+dependencies = [
+ "cleat-client",
+ "cleat-protocol",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "cleat-protocol"
 version = "0.1.0"
 dependencies = [
