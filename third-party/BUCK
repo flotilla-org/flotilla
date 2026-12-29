@@ -10160,7 +10160,9 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
-        "wasm32": dict(),
+        "wasm32": dict(
+            features = ["custom"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
