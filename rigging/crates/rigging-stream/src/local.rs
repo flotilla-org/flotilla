@@ -81,7 +81,7 @@ mod platform {
         io::{AsyncRead, AsyncWrite, ReadBuf},
         net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions},
         select,
-        time::sleep,
+        time::{Instant, sleep},
     };
     use windows_sys::Win32::{
         Foundation::{ERROR_ACCESS_DENIED, ERROR_NO_DATA, ERROR_PIPE_BUSY, LocalFree},
@@ -95,10 +95,12 @@ mod platform {
     use crate::ByteStream;
 
     /// While every instance of a pipe is taken, a client tries again this
-    /// often, this many times: a listener here has its next instance ready
-    /// as soon as it hands one over.
+    /// often, for this long: a listener here has its next instance ready as
+    /// soon as it hands one over. A pipe whose listener has gone is busy too,
+    /// for as long as a connection it accepted stays open, so the limit is on
+    /// the time and not the attempts: Windows' timer stretches each short sleep.
     const BUSY_RETRY: Duration = Duration::from_millis(10);
-    const BUSY_ATTEMPTS: u32 = 100;
+    const BUSY_LIMIT: Duration = Duration::from_secs(1);
 
     /// Grants this account, and nobody else, everything on the pipe, and
     /// names it the owner, which is what clients check.
@@ -204,7 +206,7 @@ mod platform {
     /// Only a pipe this account owns: another account could make the name
     /// first. The server may learn who connects, but never act as them.
     pub(super) async fn connect(path: &Path) -> io::Result<ByteStream> {
-        let mut attempts = 0;
+        let started = Instant::now();
         loop {
             match ClientOptions::new().security_qos_flags(SECURITY_IDENTIFICATION).open(path) {
                 Ok(client) => {
@@ -217,7 +219,7 @@ mod platform {
                     }
                     return Ok(Box::new(Pipe(Some(client))));
                 }
-                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && attempts < BUSY_ATTEMPTS => attempts += 1,
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) && started.elapsed() < BUSY_LIMIT => {}
                 Err(error) => return Err(error),
             }
             sleep(BUSY_RETRY).await;

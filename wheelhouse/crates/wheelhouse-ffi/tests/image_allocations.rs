@@ -4,64 +4,12 @@
 //! to the caller's allocator. A frame with nothing new to show does not call
 //! it. Counted by this test binary's global allocator, on the measuring
 //! thread only.
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    cell::Cell,
-    ffi::c_void,
-    fs,
-    path::Path,
-    ptr,
-};
+use std::{ffi::c_void, fs, path::Path, ptr};
 
 use wheelhouse_ffi::*;
 
-struct Counting;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static COUNT: Cell<u64> = const { Cell::new(0) };
-    static LIVE: Cell<i64> = const { Cell::new(0) };
-}
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        count(layout.size() as i64);
-        System.alloc(layout)
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        count_free(layout.size() as i64);
-        System.dealloc(ptr, layout)
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        count(layout.size() as i64);
-        System.alloc_zeroed(layout)
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        count(size as i64 - layout.size() as i64);
-        System.realloc(ptr, layout, size)
-    }
-}
-
-fn count(bytes: i64) {
-    // At a thread's teardown the counters may be gone: nothing to count.
-    let _ = COUNTING.try_with(|on| {
-        if on.get() {
-            let _ = COUNT.try_with(|n| n.set(n.get() + 1));
-            let _ = LIVE.try_with(|n| n.set(n.get() + bytes));
-        }
-    });
-}
-
-fn count_free(bytes: i64) {
-    let _ = COUNTING.try_with(|on| {
-        if on.get() {
-            let _ = LIVE.try_with(|n| n.set(n.get() - bytes));
-        }
-    });
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
+static ALLOCATOR: rigging_alloc::CountingAllocator = rigging_alloc::CountingAllocator;
 
 /// The heap allocations one decode made, after checking it freed them all.
 fn allocations(png: &[u8], pixels: &mut [u8]) -> (u32, u64) {
@@ -76,13 +24,9 @@ fn allocations(png: &[u8], pixels: &mut [u8]) -> (u32, u64) {
     let mut out = WhImage { width: 0, height: 0, rgba: ptr::null_mut() };
     let mut pixels = pixels;
     let alloc = WhImageAllocator { alloc: Some(into), user: (&mut pixels as *mut &mut [u8]).cast() };
-    COUNT.with(|n| n.set(0));
-    LIVE.with(|n| n.set(0));
-    COUNTING.with(|on| on.set(true));
-    let ok = unsafe { wh_image_decode(png.as_ptr(), png.len(), alloc, &mut out) };
-    COUNTING.with(|on| on.set(false));
-    assert_eq!(LIVE.with(Cell::get), 0, "the decoder freed what it allocated");
-    (ok, COUNT.with(Cell::get))
+    let (ok, counts) = rigging_alloc::counted(|| unsafe { wh_image_decode(png.as_ptr(), png.len(), alloc, &mut out) });
+    assert_eq!(counts.live_bytes(), 0, "the decoder freed what it allocated");
+    (ok, counts.allocations)
 }
 
 fn read(path: &str) -> Vec<u8> {

@@ -19,3 +19,4 @@ stream.workspace = true
 [dev-dependencies]
 hegeltest = {workspace = true}
 insta = {workspace = true}
+rigging-alloc = {workspace = true}
